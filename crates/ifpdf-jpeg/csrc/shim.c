@@ -481,9 +481,9 @@ static void encoder_params(j_compress_ptr cinfo, uint32_t width, uint32_t height
   }
 }
 
-/* An ICC profile in APP2 ICC_PROFILE markers (ICC.1:2022, Annex B.4): after jpeg_start_compress,
-   before the first row — right after the JFIF/Adobe markers. icc_len 0 — no markers, the bytes are
-   as before. Rust checks the length (at most 255 chunks). */
+/* An ICC profile in APP2 ICC_PROFILE markers (ICC.1:2010, B.4): after jpeg_start_compress, before
+   the first row — right after the JFIF/Adobe markers. icc_len 0 — no markers, the bytes are as
+   before. Rust checks the length (at most 255 chunks). */
 static void write_icc(j_compress_ptr cinfo, const uint8_t *icc, size_t icc_len) {
   if (icc != NULL && icc_len > 0)
     jpeg_write_icc_profile(cinfo, (const JOCTET *)icc, (unsigned int)icc_len);

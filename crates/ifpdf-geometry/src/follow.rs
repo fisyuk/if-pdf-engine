@@ -10,8 +10,8 @@ use ifpdf_content::{
 };
 use ifpdf_font::Fonts;
 use ifpdf_model::{
-    Annotation, AnnotationChoice, Document, LayerChoice, LayerChoiceError, Object as Obj, Omitted,
-    Page, Rect, Repaired, Value,
+    Annotation, AnnotationChoice, Document, LayerChoice, LayerChoiceError, ObjId, Object as Obj,
+    Omitted, Page, Rect, Repaired, Step, Value,
 };
 
 use crate::clip::Node;
@@ -103,8 +103,48 @@ pub(crate) struct State<'d> {
     pub(crate) next: Look,
     /// The text paint under way paints nothing.
     pub(crate) nothing: bool,
-    /// The group frames kept, the page's included, at most this many (`Limits::objects`).
+    /// The group frames kept, the page's included, at most this many (`Limits::objects`), and the
+    /// soft masks.
     frames: u32,
+    /// The answers got so far, for every value of a chain of references, each with the number of
+    /// values from that one to the end of its chain.
+    asked: HashMap<Asked, (bool, usize)>,
+}
+
+/// A question to a value that annotations and soft masks may share.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Question {
+    /// `/BM` is Normal, or there is none.
+    Normal,
+    /// `/CA` or `/ca` is 1, or no number.
+    One,
+    /// The backdrop is an array of zeros.
+    Zeros,
+    /// The transfer is `/Identity`.
+    Identity,
+}
+
+/// A question to one value: the object it lies in and the whole path to it.
+type Asked = (Question, ObjId, Vec<Step>);
+
+/// The references followed to a value, at most.
+const CHAIN: usize = 8;
+
+impl Question {
+    /// `None`: the chain of references leads to no value.
+    fn answer(self, object: Option<&Obj>) -> bool {
+        match (self, object) {
+            (Question::Normal, object) => object.is_none_or(normal),
+            (Question::One, object) => object.and_then(number).is_none_or(|v| v == 1.0),
+            (Question::Zeros, Some(Obj::Array(items))) => items.iter().all(|item| {
+                #[cfg(test)]
+                seen::item();
+                number(item) == Some(0.0)
+            }),
+            (Question::Identity, Some(Obj::Name(name))) => name.as_bytes() == b"Identity",
+            (Question::Zeros | Question::Identity, _) => false,
+        }
+    }
 }
 
 /// What the follower keeps after the walk, without the document.
@@ -155,6 +195,10 @@ fn normal(blend: &Obj) -> bool {
         Obj::Array(items) => items
             .iter()
             .filter_map(Obj::as_name)
+            .inspect(|_| {
+                #[cfg(test)]
+                seen::item();
+            })
             .find(|name| MODES.contains(name)),
         _ => None,
     };
@@ -205,19 +249,43 @@ impl<'d> State<'d> {
             next: Look::default(),
             nothing: false,
             frames,
+            asked: HashMap::new(),
         }
     }
 
-    /// The object behind a chain of references.
-    fn resolved(&self, value: &Value) -> Option<Obj> {
-        let mut value = value.clone();
-        for _ in 0..8 {
-            match value.object()? {
-                Obj::Ref(id) => value = self.doc.value(*id).ok()??,
-                object => return Some(object.clone()),
+    /// The answer of the value behind a chain of references. Each value of the chain is looked up
+    /// before it is read and keeps the answer: what many share is read once.
+    fn ask(&mut self, question: Question, value: &Value) -> bool {
+        let mut chain: Vec<Asked> = Vec::new();
+        let mut key = (question, value.holder(), value.path().to_vec());
+        let mut read = Some(value.clone());
+        let (answer, length) = loop {
+            let at = chain.len();
+            if at == CHAIN {
+                // Too long from here alone: from its second value on it may be not.
+                chain.truncate(1);
+                break (question.answer(None), CHAIN);
             }
+            if let Some((answer, rest)) = self.asked.get(&key) {
+                if at + rest <= CHAIN {
+                    break (*answer, at + rest);
+                }
+                chain.truncate(1);
+                break (question.answer(None), CHAIN);
+            }
+            if at > 0 {
+                read = self.doc.value(key.1).ok().flatten();
+            }
+            chain.push(key);
+            match read.as_ref().and_then(Value::object) {
+                Some(Obj::Ref(id)) => key = (question, *id, Vec::new()),
+                object => break (question.answer(object), at + 1),
+            }
+        };
+        for (at, key) in chain.into_iter().enumerate() {
+            self.asked.insert(key, (answer, length - at));
         }
-        None
+        answer
     }
 
     fn mask_of(&self, mask: Option<&Arc<SoftMask>>) -> Option<Mask> {
@@ -322,15 +390,17 @@ impl<'d> State<'d> {
         parent: u32,
         annotation: &Annotation,
     ) -> Result<u32, Error> {
-        let read = |key: &[u8]| {
-            let value = annotation.value.key(key)?;
-            self.resolved(&value)
-        };
-        let opaque = [b"CA".as_slice(), b"ca"]
-            .iter()
-            .all(|key| read(key).as_ref().and_then(number).is_none_or(|v| v == 1.0));
-        let blend = read(b"BM").as_ref().is_none_or(normal);
-        if opaque && blend {
+        let plain = [
+            (b"CA".as_slice(), Question::One),
+            (b"ca", Question::One),
+            (b"BM", Question::Normal),
+        ]
+        .into_iter()
+        .all(|(key, question)| {
+            let value = annotation.value.key(key);
+            value.is_none_or(|value| self.ask(question, &value))
+        });
+        if plain {
             return Ok(parent);
         }
         self.push(GroupFrame {
@@ -340,30 +410,35 @@ impl<'d> State<'d> {
         })
     }
 
-    /// `enter` of a soft mask group: one frame per mask.
+    /// `enter` of a soft mask group: one frame per mask, within the cap of the frames kept.
     pub(crate) fn mask(
         &mut self,
         mask: &Arc<SoftMask>,
         (matrix, bbox): (&Matrix, &Rect),
         clip: Option<u32>,
         group: Option<&Group>,
-    ) {
+    ) -> Result<(), Error> {
         let address = Arc::as_ptr(mask).cast::<()>() as usize;
         if self.by_address.contains_key(&address) {
-            return;
+            return Ok(());
+        }
+        let at = u32::try_from(self.masks.len()).unwrap_or(u32::MAX);
+        if at >= self.frames {
+            return Err(Error::Limit {
+                what: String::from("soft masks of the visibility test"),
+                need: u64::from(at) + 1,
+                limit: u64::from(self.frames),
+            });
         }
         let quad = rect_quad(
             [bbox.left, bbox.bottom, bbox.right, bbox.top],
             &matrix.exact,
         );
         let finite = quad.iter().flatten().all(|v| v.is_finite());
-        let identity = mask.transfer.as_ref().is_none_or(|transfer| {
-            matches!(self.resolved(transfer), Some(Obj::Name(name)) if name.as_bytes() == b"Identity")
-        });
-        let backdrop = mask.backdrop.as_ref().is_none_or(|backdrop| {
-            matches!(self.resolved(backdrop), Some(Obj::Array(items))
-                if items.iter().all(|item| number(item) == Some(0.0)))
-        });
+        let transfer = mask.transfer.as_ref();
+        let identity = transfer.is_none_or(|value| self.ask(Question::Identity, value));
+        let backdrop = mask.backdrop.as_ref();
+        let backdrop = backdrop.is_none_or(|value| self.ask(Question::Zeros, value));
         let shape = match mask.subtype.as_bytes() {
             b"Alpha" => true,
             b"Luminosity" => {
@@ -374,7 +449,6 @@ impl<'d> State<'d> {
             }
             _ => false,
         };
-        let at = u32::try_from(self.masks.len()).unwrap_or(u32::MAX);
         self.masks.push(MaskFrame {
             quad,
             clip,
@@ -383,6 +457,7 @@ impl<'d> State<'d> {
         });
         self.by_address.insert(address, at);
         self.held.push(Arc::clone(mask));
+        Ok(())
     }
 
     pub(crate) fn into_looks(self) -> Looks {
@@ -721,6 +796,25 @@ impl Followed {
     }
 }
 
+/// The items of blend arrays and backdrops this thread read, for the tests.
+#[cfg(test)]
+mod seen {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ITEMS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn item() {
+        ITEMS.set(ITEMS.get() + 1);
+    }
+
+    /// The items since the last call.
+    pub(super) fn take() -> u64 {
+        ITEMS.take()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -845,5 +939,117 @@ mod tests {
             "{outcomes:?}"
         );
         assert!((outcomes.len() as u64) < teed);
+    }
+
+    /// A page with the entries `extra`, the resources `resources` and `content`; `rest` from
+    /// object 5.
+    fn page_of(extra: &str, resources: &str, content: &str, rest: Vec<String>) -> Document {
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+                 /Resources << {resources} >> {extra} >>"
+            )
+            .into_bytes(),
+            stream_of("", content).into_bytes(),
+        ];
+        objects.extend(rest.into_iter().map(String::into_bytes));
+        Document::open(
+            ifpdf_model::Bytes::from(ifpdf_cos::testing::document(&objects)),
+            &ifpdf_model::Limits::default(),
+        )
+        .expect("a document")
+    }
+
+    fn stream_of(dict: &str, data: &str) -> String {
+        format!(
+            "<< {dict} /Length {} >>\nstream\n{data}\nendstream",
+            data.len()
+        )
+    }
+
+    /// The follower's error on the page of `doc` under `objects`, its groups and masks.
+    fn followed(doc: &Document, objects: u32) -> (Option<Error>, usize, Vec<MaskFrame>) {
+        let page = doc.page(1).expect("page 1").expect("page");
+        let limits = ifpdf_font::Limits::default();
+        let library = ifpdf_font::Library::new(&limits.freetype).expect("a library");
+        let fonts = Fonts::new(doc, &library, &limits).expect("fonts");
+        let geometry = Limits {
+            objects,
+            ..Limits::default()
+        };
+        let layers = (&LayerChoice::default(), AnnotationChoice::Print);
+        let mut follower = Follower::new(doc, &page, fonts, layers, geometry, Default::default())
+            .expect("a follower");
+        let options = ifpdf_content::Options::default();
+        let mut lead = Lead::default();
+        let mut tee = Tee::new(&mut lead, Some(&mut follower));
+        ifpdf_content::Interpreter::with_layers(doc, doc.layers_ignored(), options)
+            .run(&page, &mut tee)
+            .expect("a run");
+        let error = tee.failure();
+        let state = follower.walk.follow.take().expect("a follower's state");
+        (error, state.groups.len(), state.masks.clone())
+    }
+
+    /// An array the blend modes of 100 annotations lead to, each by a reference of its own,
+    /// is read once; so is one behind the backdrops of 100 soft masks.
+    #[test]
+    fn a_shared_array_is_read_once() {
+        let annotations: String = (0..100).map(|at| format!("{} 0 R ", 7 + 2 * at)).collect();
+        let mut rest = vec![
+            format!("[{}]", "/Unknown ".repeat(1_000)),
+            stream_of(
+                "/Type /XObject /Subtype /Form /BBox [0 0 9 9]",
+                "0 0 9 9 re f",
+            ),
+        ];
+        for at in 0..100 {
+            rest.push(format!(
+                "<< /Type /Annot /Subtype /Stamp /F 4 /Rect [0 0 9 9] /AP << /N 6 0 R >> \
+                 /BM {} 0 R >>",
+                8 + 2 * at
+            ));
+            rest.push(String::from("5 0 R"));
+        }
+        let doc = page_of(&format!("/Annots [{annotations}]"), "", "", rest);
+        seen::take();
+        let (error, groups, _) = followed(&doc, 1_000);
+        let read = seen::take();
+        // Unknown names alone are Normal: no group.
+        assert!(error.is_none() && groups == 1, "{error:?}, {groups}");
+        println!("{read} names read");
+        assert!((1_000..=2_000).contains(&read), "{read} names read");
+        let doc = masks(100, "/BC 6 0 R", vec!["0 ".repeat(1_000)]);
+        seen::take();
+        let (error, _, found) = followed(&doc, 1_000);
+        let read = seen::take();
+        assert!(error.is_none() && found.len() == 100, "{error:?}");
+        println!("{read} numbers read");
+        assert!((1_000..=2_000).contains(&read), "{read} numbers read");
+    }
+
+    /// A page that sets `count` soft masks with `entry`; `arrays` from object 6, a reference each.
+    fn masks(count: usize, entry: &str, arrays: Vec<String>) -> Document {
+        let mut rest = vec![stream_of(
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9] \
+             /Group << /S /Transparency /CS /DeviceGray >>",
+            "0 0 9 9 re f",
+        )];
+        rest.extend(arrays.into_iter().map(|items| format!("[{items}]")));
+        let state =
+            format!("/ExtGState << /G << /SMask << /S /Luminosity /G 5 0 R {entry} >> >> >>");
+        page_of("", &state, &"/G gs\n".repeat(count), rest)
+    }
+
+    /// The soft masks of a page are held, so they count in `Limits::objects` as the group frames
+    /// do.
+    #[test]
+    fn soft_masks_are_bounded() {
+        let (error, _, found) = followed(&masks(2, "", Vec::new()), 2);
+        assert!(error.is_none() && found.len() == 2, "{error:?}");
+        let (error, ..) = followed(&masks(5, "", Vec::new()), 2);
+        assert_eq!(error.as_ref().map(Error::code), Some("geometry.limit"));
     }
 }

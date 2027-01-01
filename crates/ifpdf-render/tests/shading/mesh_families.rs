@@ -36,29 +36,64 @@ pub(crate) fn page(env: &str, res: &str, shading: &[u8], objects: &[Vec<u8>], sh
     pdf.bytes()
 }
 
-/// Types 4 and 5: the cases outside the class against gs on their own page, which gs draws at its
+/// Types 4 to 7: the cases outside the class against gs on their own page, which gs draws at its
 /// smoothness 0.02. They go against gs at `/SM 0`, where gs is nearest to the colour of each
 /// pixel by the standard.
 const FINE: &[&str] = &[
+    "с-002",
+    "с-003",
+    "с-006",
+    "с-010",
+    "с-011",
     "с-012",
+    "с-015",
+    "с-018",
+    "с-022",
+    "с-023",
+    "с-026",
+    "с-027",
     "с-028",
+    "с-030",
+    "с-031",
     "с-033",
+    "с-034",
+    "с-035",
+    "с-038",
+    "с-039",
     "с-040",
+    "с-042",
+    "с-043",
+    "с-050",
+    "с-051",
+    "цс-003",
     "цс-004",
+    "цс-005",
+    "цс-007",
     "цс-008",
+    "цс-009",
     "цс-010",
-    "р11-lab-003",
-    "р11-lab-019",
+    "цс-011",
     "р11-icc-lab-013",
+    "р11-icc-lab-018",
+    "р11-lab-003",
+    "р11-lab-007",
+    "р11-lab-015",
+    "р11-lab-019",
     "р11-т45-008",
     "р11-ц9-сетка-4",
+    "р11-ц9-сетка-6",
 ];
 
-/// Types 4 and 5: the cases that differ from gs at `/SM 0` too, each with its reason. All their
+/// The cases that differ from gs at `/SM 0` too, each with its reason. Types 4 and 5: all their
 /// disputed pixels lie in the strip half a pixel wide along a side of an element, outside its
 /// triangle: the standard names no colour there, the engine takes that of the nearest point of the
-/// triangle, gs another one. Each pixel was checked against the exact value; the distances are in
-/// levels of 255.
+/// triangle, gs another one. Types 6 and 7: the pixels lie in such a strip, at the envelope of a
+/// fold, within a pixel of the edge of the visible sheet, inside a fold, where gs shows another
+/// sheet of the same patch (by ISO 32000-2, 8.7.4.5.7, the largest `v` counts, then the largest
+/// `u`), or on a slope of over 13 levels a pixel, where gs has the colour of the same sheet beside
+/// the centre: [`crate::steep`] has those pixels and bounds the place. Each pixel was checked
+/// against the exact value; the distances are in levels of 255.
+///
 pub(crate) const EDGES: &[(&str, &str)] = &[
     (
         "с-028",
@@ -104,6 +139,156 @@ pub(crate) const EDGES: &[(&str, &str)] = &[
     (
         "р11-ц9-сетка-4",
         "2 pixels: the engine 0.6 off the exact value, gs 15",
+    ),
+    (
+        "r26-110",
+        "130 pixels: the engine 0.3 off the exact value, gs 235",
+    ),
+    (
+        "r26-112",
+        "5 pixels: the engine 0.7 off the exact value, gs 150",
+    ),
+    (
+        "с-002",
+        "49 pixels at 72 ppi, 105, 232, 449 at 150, 300, 600, some inside a fold: the engine \
+         1.0 off the exact value, gs 214",
+    ),
+    (
+        "с-006",
+        "59 pixels: the engine 1.0 off the exact value, gs 36",
+    ),
+    (
+        "с-010",
+        "31 pixels at 72 ppi, 75, 199, 384 at 150, 300, 600, some inside a fold: the engine 0.9 \
+         off the exact value, gs 90",
+    ),
+    (
+        "с-011",
+        "12 pixels: the engine 0.7 off the exact value, gs 65; 1 in the strip of an upper \
+         patch, gs in one colour the same",
+    ),
+    (
+        "с-015",
+        "49 pixels, some inside a fold: the engine 0.9 off the exact value, gs 125",
+    ),
+    (
+        "с-018",
+        "42 pixels at 72 ppi, 119, 248, 490 at 150, 300, 600, some inside a fold: the engine \
+         1.1 off the exact value, gs 135; 4 that gs leaves out in one colour too; 1 in the \
+         strip of an upper patch, gs in one colour the same; 1 on a steep slope",
+    ),
+    (
+        "с-022",
+        "40 pixels at 72 ppi, 97, 252, 464 at 150, 300, 600, some inside a fold: the engine 0.8 \
+         off the exact value, gs 89; 2 that gs leaves out in one colour too",
+    ),
+    (
+        "с-023",
+        "6 pixels: the engine 0.5 off the exact value, gs 70",
+    ),
+    (
+        "с-026",
+        "49 pixels at 72 ppi, 108, 221, 499 at 150, 300, 600, some inside a fold: the engine \
+         1.1 off the exact value, gs 255; 1 that gs leaves out in one colour too",
+    ),
+    (
+        "с-027",
+        "57 pixels, some inside a fold: the engine 0.8 off the exact value, gs 167",
+    ),
+    (
+        "с-030",
+        "7 pixels at 72 ppi, 16, 47, 77 at 150, 300, 600: the engine 0.8 off the exact value, \
+         gs 196",
+    ),
+    (
+        "с-031",
+        "11 pixels: the engine 0.9 off the exact value, gs 34",
+    ),
+    (
+        "с-034",
+        "29 pixels: the engine 1.0 off the exact value, gs 141",
+    ),
+    (
+        "с-035",
+        "49 pixels, some inside a fold: the engine 0.9 off the exact value, gs 199",
+    ),
+    (
+        "с-038",
+        "3 pixels: the engine 1.0 off the exact value, gs 32",
+    ),
+    (
+        "с-039",
+        "42 pixels: the engine 0.9 off the exact value, gs 122",
+    ),
+    (
+        "с-042",
+        "27 pixels at 72 ppi, 65, 123, 274 at 150, 300, 600, some inside a fold: the engine \
+         0.8 off the exact value, gs 134; 1 that gs leaves out in one colour too",
+    ),
+    (
+        "с-043",
+        "9 pixels: the engine 0.7 off the exact value, gs 37",
+    ),
+    (
+        "с-050",
+        "26 pixels: the engine 0.8 off the exact value, gs 131",
+    ),
+    (
+        "с-051",
+        "44 pixels, some inside a fold: the engine 1.3 off the exact value, gs 253",
+    ),
+    (
+        "цс-003",
+        "48 pixels at 72 ppi, 100, 191, 461 at 150, 300, 600, some inside a fold: the engine \
+         0.9 off the exact value, gs 158; 2 that gs leaves out in one colour too",
+    ),
+    (
+        "цс-005",
+        "21 pixels, some inside a fold: the engine 0.8 off the exact value, gs 56",
+    ),
+    (
+        "цс-009",
+        "49 pixels: the engine 0.8 off the exact value, gs 107",
+    ),
+    (
+        "цс-011",
+        "48 pixels at 72 ppi, 76, 182, 346 at 150, 300, 600: the engine 0.9 off the exact \
+         value, gs 196; 1 in the strip of an upper patch, gs in one colour the same",
+    ),
+    (
+        "р11-ц9-сетка-6",
+        "6 pixels: the engine 0.7 off the exact value, gs 41",
+    ),
+    (
+        "с-003",
+        "1 pixel in the strip of an upper patch: the engine has its colour, gs that of the \
+         lower one; in one colour gs paints the strip too",
+    ),
+    (
+        "цс-007",
+        "16 pixels, some inside a fold: the engine equal to a page of the exact colour, gs 57 off it",
+    ),
+    (
+        "р11-lab-007",
+        "44 pixels, some inside a fold: the engine equal to a page of the exact colour, gs 206 off it",
+    ),
+    (
+        "р11-icc-lab-018",
+        "9 pixels: the engine equal to a page of the exact colour, gs 122 off it",
+    ),
+    (
+        "р11-lab-шире-сетка-6",
+        "17 pixels: the engine equal to a page of the exact colour, at one pixel to a page of a \
+         colour within 1/16 pixel, gs 46 off it; 1 on a steep slope",
+    ),
+    (
+        "р11-lab-015",
+        "25 pixels, 10 of them on a steep slope: the engine equal to a page of the exact colour, gs \
+         34 off it",
+    ),
+    (
+        "р11-icc-шире-сетка-6",
+        "21 pixels: the engine within 2 of a page of the exact colour, gs 86 off it",
     ),
 ];
 
@@ -722,7 +907,12 @@ fn o() -> Vec<Case> {
         patch(0, 10.0, 10.0, 50.0, 90.0),
         patch(0, 50.0, 10.0, 90.0, 90.0),
     ]);
-    list.push((one(cut_stream(&two, 0.75), &[]), refuse(), false));
+    // The whole first patch is drawn, the cut one is not: by 'smooth colour'.
+    let whole = Expect::Smooth {
+        twin: one(twin(&m6, &[patch(0, 10.0, 10.0, 50.0, 90.0)]), &[]),
+        blank: page("", "", &two, &[], false),
+    };
+    list.push((one(cut_stream(&two, 0.75), &[]), whole, false));
     // Type 1: no `Function` (Zh11), the function's `Domain` is narrower than the shading's `Domain`
     // (Zh15), a function with one input; a function with 2 outputs on CMYK (Zh29–Zh32): parse
     // errors, 'draft' = gs (empty).
@@ -913,7 +1103,7 @@ fn replace(obj: &[u8], old: &str, new: &str) -> Vec<u8> {
     out
 }
 
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 

@@ -58,11 +58,6 @@ pub(crate) enum Miss {
     Caller,
 }
 
-/// The bytes of a name for texts, a byte 0x00 written `#00`.
-pub(crate) fn nul_name(bytes: &[u8]) -> String {
-    quoted(bytes).replace('\0', "#00")
-}
-
 /// Whether `context`, searched for `frame`, is a resource dictionary of its own for the D3 stop
 /// ([`Dangling`]): not the page dictionary that the frame takes because its own `/Resources` is
 /// omitted (ISO 32000-2 §7.8.3), whose reading stays as before. A gs context of a calling form
@@ -142,7 +137,7 @@ impl Run<'_, '_> {
         self.content(
             format!(
                 "name /{} looked up as /{}, the bytes before #00 (class 2)",
-                nul_name(bytes),
+                quoted(bytes),
                 quoted(short)
             ),
             at,

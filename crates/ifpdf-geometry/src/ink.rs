@@ -61,7 +61,8 @@ impl PageGeometry {
     /// A `tolerance` that is not finite or not above 0 is [`Error::Options`]; one below the
     /// page's floor (the larger side of `/MediaBox` / 2^20) is raised to it, with a
     /// `geometry.tolerance` warning. The flattened points of the call are bounded by
-    /// [`crate::Limits::flattened`]; `cancel` is polled per object and every 4 096 points.
+    /// [`crate::Limits::flattened`]; `cancel` is polled per object, every 4 096 points and
+    /// every 65 536 edges of a clip area that are read to cut the lines of the strokes.
     pub fn ink(&self, ink: &[u8], tolerance: f64, cancel: &Cancel) -> Result<InkPaths, Error> {
         let (t, raised) = region::tolerance(tolerance, self.media)?;
         let mut warnings = Vec::new();

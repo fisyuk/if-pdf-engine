@@ -1,5 +1,6 @@
 //! Whether an input is drawn as in print on an RGB or gray device: the sign of a file for print
-//! (D1), the switches (D4), and the lines the person gets (D5, D6).
+//! (D1), the switches (D4), and the lines the person gets (D5, D6). On a CMYK composite:
+//! whether its spot inks are drawn as in print.
 
 use ifpdf_content::compositor::{Overprint, overprint};
 
@@ -7,8 +8,9 @@ use super::condition;
 use super::exec::{Opened, Report, reopened};
 use super::parse::{Switch, Value};
 use super::plan::Plan;
-use super::raster::last;
-use super::switches::{Kind, SIMULATED};
+use super::raster::{free, last, resources};
+use super::spot_overprint::{self, Reading, Sign};
+use super::switches::{COMPOSITES, Kind, SIMULATED};
 use crate::{CliError, PREFIX};
 
 /// The device takes RGB or gray: a page is drawn in its colour space or as in print.
@@ -25,12 +27,16 @@ pub(super) fn on_device(plan: &Plan, o: &Opened) -> bool {
 }
 
 /// Set [`Opened::simulated`] of every input with pages to draw, and give its line. By
-/// `-d<PREFIX>Proof` where it is given; else on a device of [`SIMULATED`] by the file.
+/// `-d<PREFIX>Proof` where it is given; else on a device of [`SIMULATED`] or [`COMPOSITES`] by the
+/// file.
 pub(super) fn decide(
     plan: &Plan,
     opened: &mut [Opened],
     report: &mut Report,
 ) -> Result<(), CliError> {
+    if COMPOSITES.contains(&plan.device.name) {
+        return composites(plan, opened, report);
+    }
     if !additive(plan.kind) {
         return Ok(());
     }
@@ -72,6 +78,65 @@ pub(super) fn decide(
             .push(format!("Warning: pdf.by_standard: {}: {text}", o.label));
     }
     unread(plan, opened, report)
+}
+
+/// The keys by which DeviceCMYK or a process ink can reach the plates with other numbers. The one of
+/// images is not here, since an image is never covering, and the device link is not, since it takes
+/// the finished composite.
+const CONVERT: [&str; 5] = [
+    "OutputICCProfile",
+    "DefaultCMYKProfile",
+    "ProofProfile",
+    "VectorICCProfile",
+    "TextICCProfile",
+];
+
+/// [`decide`] on a CMYK composite: by the overprint of a spot ink on any page of the document,
+/// selected or not, so that a tint looks the same on all its pages.
+fn composites(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(), CliError> {
+    // The only value that reaches these devices: the spot inks stay on their alternate.
+    if plan.proof.is_some() {
+        return Ok(());
+    }
+    let force = super::keys::keys(&plan.switches).force;
+    let black = ["BlackText", "BlackVector"]
+        .iter()
+        .any(|key| last(&plan.switches, key).is_some_and(|s| s.value == Value::Bool(true)));
+    let threads = resources(plan).threads;
+    for (source, o) in plan.inputs.iter().zip(opened.iter_mut()) {
+        if o.pages.is_empty() {
+            continue;
+        }
+        let Some(doc) = &o.doc else { continue };
+        let repairs = doc.repair_warnings().len();
+        let reading = Reading {
+            keys: &source.keys,
+            force,
+            converted: black || CONVERT.iter().any(|key| !free(plan, key)),
+            threads,
+            cancel: &report.cancel,
+            label: &o.label,
+        };
+        let found = spot_overprint::find(doc, &reading)?;
+        // Pages that are not drawn were read too: their repairs are not of this run.
+        if doc.repair_warnings().len() != repairs {
+            o.doc = Some(reopened(plan, &source.keys, o)?);
+        }
+        let Some(Sign { page, limit }) = found else {
+            continue;
+        };
+        o.simulated = true;
+        let why = match limit {
+            false => format!("overprint of a spot ink on page {page}"),
+            true => format!("the content of page {page} is too much to look through"),
+        };
+        report.warnings.push(format!(
+            "Warning: pdf.by_standard: {}: drawn as in print: {why}; -d{PREFIX}Proof=false draws \
+             spot inks through their alternate colours",
+            o.label
+        ));
+    }
+    Ok(())
 }
 
 /// The sign in a line; on a 1-bit device it is what is not applied.

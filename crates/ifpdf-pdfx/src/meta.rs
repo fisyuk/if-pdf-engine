@@ -3,9 +3,11 @@
 use ifpdf_conform::date::Date;
 use ifpdf_conform::{Cause, Collector, Level, Place};
 use ifpdf_model::{Body, ObjId, Object};
-use ifpdf_xmp::{Property, Value};
+use ifpdf_xmp::{Fault, Property, Value};
 
-use crate::facts::{DC, Facts, Got, PDF, PDFXID, XMP, XMP_MM, XMP_RIGHTS, Xmp, XmpRead, got};
+use crate::facts::{
+    DATES, DC, Facts, Got, PDF, PDFXID, XMP, XMP_MM, XMP_RIGHTS, Xmp, XmpRead, got, named, pdf_date,
+};
 
 /// `/Info` ↔ XMP pairs (15930-7 Table 3): key, URI, property, value kind.
 #[derive(Clone, Copy)]
@@ -146,28 +148,21 @@ fn id_version_old(facts: &Facts<'_>, out: &mut Collector) {
 pub(crate) fn info_required(facts: &Facts<'_>, out: &mut Collector) {
     const RULE: &str = "pdfx.info.required";
     for key in ["CreationDate", "ModDate", "Title"] {
-        let problem =
-            match (key, info_value(facts, key.as_bytes())) {
-                (_, InfoValue::Broken(reason)) => {
-                    out.unchecked(RULE, reason, Cause::File);
-                    continue;
-                }
-                (_, InfoValue::Missing) => format!("no /Info /{key}"),
-                ("Title", InfoValue::Text(text)) if !text.is_empty() => continue,
-                ("Title", InfoValue::Text(_)) => "/Info /Title is empty".to_string(),
-                (_, InfoValue::Text(_)) => {
-                    let Some(Object::Str(bytes)) = facts.doc.info().and_then(|info| {
-                        got(facts.doc, info.get(key.as_bytes())).object().cloned()
-                    }) else {
-                        continue;
-                    };
-                    match Date::parse_pdf(&bytes) {
-                        Ok(_) => continue,
-                        Err(error) => format!("/Info /{key} is not a date: {error}"),
-                    }
-                }
-                _ => format!("/Info /{key} is not a string"),
-            };
+        let problem = match (key, info_value(facts, key.as_bytes())) {
+            (_, InfoValue::Broken(reason)) => {
+                out.unchecked(RULE, reason, Cause::File);
+                continue;
+            }
+            (_, InfoValue::Missing) => format!("no /Info /{key}"),
+            ("Title", InfoValue::Text(text)) if !text.is_empty() => continue,
+            ("Title", InfoValue::Text(_)) => "/Info /Title is empty".to_string(),
+            // The text is decoded already: a date is a text string (ISO 32000-2, 7.9.4).
+            (_, InfoValue::Text(text)) => match Date::parse_pdf(text.as_bytes()) {
+                Ok(_) => continue,
+                Err(error) => format!("/Info /{key} is not a date: {error}"),
+            },
+            _ => format!("/Info /{key} is not a string"),
+        };
         out.finding(RULE, Level::Error, info_place(key), problem);
     }
 }
@@ -416,7 +411,7 @@ fn equivalent(info: &Object, property: &Property, kind: Kind) -> Result<(), Stri
     };
     match (kind, info) {
         (Kind::Date, Object::Str(bytes)) => {
-            let left = Date::parse_pdf(bytes).map_err(|e| format!("date of /Info: {e}"))?;
+            let left = pdf_date(bytes).map_err(|e| format!("date of /Info: {e}"))?;
             let right = Date::parse_xmp(xmp).map_err(|e| format!("date of XMP: {e}"))?;
             if left.same(&right) {
                 Ok(())
@@ -584,26 +579,26 @@ fn require(
     };
     for (uri, name, key) in wanted {
         let property = get(read, uri, name);
-        let filled = match property.map(|property| &property.value) {
-            Some(Value::Text(text)) => !text.is_empty(),
-            Some(Value::Alt(items)) => items
-                .iter()
-                .any(|(_, value)| matches!(value, Value::Text(text) if !text.is_empty())),
-            Some(_) => true,
-            None => false,
+        let date = *uri == XMP && DATES.contains(name);
+        let problem = match property.map(|property| &property.value) {
+            None => format!("no {key}"),
+            Some(Value::Text(text)) if text.is_empty() => format!("{key} is empty"),
+            // 6.10.4: the dates hold "appropriate data".
+            Some(Value::Text(text)) if date && Date::parse_xmp(text).is_err() => {
+                format!("{key} is not a date: {:?}", named(text.as_bytes()))
+            }
+            Some(Value::Text(_)) => continue,
+            Some(_) if date => format!("{key} is not a date: not a simple value"),
+            Some(Value::Alt(items))
+                if !items
+                    .iter()
+                    .any(|(_, value)| matches!(value, Value::Text(text) if !text.is_empty())) =>
+            {
+                format!("{key} is empty")
+            }
+            Some(_) => continue,
         };
-        if !filled {
-            out.finding(
-                rule,
-                level,
-                place(read, property, key),
-                if property.is_some() {
-                    format!("{key} is empty")
-                } else {
-                    format!("no {key}")
-                },
-            );
-        }
+        out.finding(rule, level, place(read, property, key), problem);
     }
 }
 
@@ -647,7 +642,8 @@ pub(crate) fn document_uuid(facts: &Facts<'_>, out: &mut Collector) {
     }
 }
 
-/// 6.10.4: `xmp:CreateDate`, `ModifyDate`, `MetadataDate`, `dc:title` are present and not empty.
+/// 6.10.4: `xmp:CreateDate`, `ModifyDate`, `MetadataDate`, `dc:title` are present and not empty,
+/// and the dates are dates.
 pub(crate) fn required(facts: &Facts<'_>, out: &mut Collector) {
     require(
         facts,
@@ -721,6 +717,13 @@ pub(crate) fn wellformed(facts: &Facts<'_>, out: &mut Collector) {
         ),
         Xmp::Read(read) => {
             for violation in &read.violations {
+                let text = match violation.fault {
+                    Fault::Repeated => {
+                        "a property, a field or a qualifier is given a second time (ISO 16684-1, 6.1)"
+                            .to_string()
+                    }
+                    fault => format!("RDF form: {fault:?}"),
+                };
                 out.finding(
                     RULE,
                     Level::Error,
@@ -730,7 +733,7 @@ pub(crate) fn wellformed(facts: &Facts<'_>, out: &mut Collector) {
                         key: Some("Metadata".to_string()),
                         ..Place::default()
                     },
-                    format!("RDF form: {:?}", violation.fault),
+                    text,
                 );
             }
         }
@@ -893,7 +896,7 @@ pub(crate) fn trapnet_keys(facts: &Facts<'_>, out: &mut Collector) {
                 at("PCM"),
                 format!(
                     "/PCM of the TrapNet appearance {:?} is not equal to the space of the output condition {:?}",
-                    pcm.as_deref().map(String::from_utf8_lossy),
+                    pcm.as_deref().map(named),
                     String::from_utf8_lossy(want)
                 ),
             );

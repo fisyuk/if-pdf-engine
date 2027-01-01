@@ -15,10 +15,16 @@ pub(crate) enum Key {
     /// Space: the address of `Arc<ColorSpace>`; the record holds the `Arc` itself, the address is
     /// not reused while the record is alive.
     Space(usize),
+    /// A DeviceN of many colourants whose registration has passed ([`crate::Converter::register`]):
+    /// the address of `Arc<ColorSpace>`; the record holds the `Arc`, as [`Key::Space`] does.
+    Registered(usize),
     /// A space without its own object — DeviceGray (0), DeviceRGB (1), DeviceCMYK (2): by kind, not
     /// by address (`g`, `rg`, `k` give a new `Arc` on every operator).
     ///
     Device(u8),
+    /// The record of a space that replaced a Device space in a soft mask, inside
+    /// [`Key::Targeted`]: the key of the space.
+    Replaced(Box<Key>),
     Function(ObjId),
     Profile(ObjId),
     /// A profile the engine holds, not a file object ([`crate::held_profile`]): by its contents.

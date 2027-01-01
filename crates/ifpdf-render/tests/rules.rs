@@ -599,6 +599,159 @@ fn image_in_type3_is_cut_by_glyph_frame() {
     assert_eq!(image, rect);
 }
 
+/// Text under a matrix without an inverse draws nothing, in the way of each paint, and clips
+/// everything (ISO 32000-2, 8.3.4, NOTE 3, leaves the result open). `1 3 3 9` has rank 1; its
+/// product with the scale 0.24 keeps a small determinant, so the matrices themselves are asked. The
+/// last text object has a letter that is not flat beside the flat one: a space, without an outline.
+/// The same page with `1 3 3 8` is not empty in any of its rows.
+#[test]
+fn text_under_a_flat_matrix_draws_nothing() {
+    let rows = |d: u32| {
+        let flat = format!("1 3 3 {d}");
+        let tm = format!("q 0.24 0 0 0.24 0 0 cm BT /H 48 Tf {flat} 300 150 Tm");
+        [
+            format!("{tm} (A) Tj ET Q"),
+            format!("{tm} 1 J 1 Tr (A) Tj ET Q"),
+            format!("{tm} /T 48 Tf (A) Tj ET Q"),
+            format!("{tm} 7 Tr (A) Tj ET 0 0 900 900 re f Q"),
+            format!("q {flat} 60 40 cm BT /H 48 Tf 0.24 0 0 0.24 0 0 Tm (A) Tj ET Q"),
+            format!(
+                "q BT /H 48 Tf 7 Tr 1 0 0 1 10 10 Tm ( ) Tj {flat} 60 40 Tm (A) Tj ET \
+                 0 0 200 200 re f Q"
+            ),
+        ]
+    };
+    let painted = |content: &str| {
+        let mut pdf = Pdf::new("0 0 200 200", content);
+        pdf.resources = "/Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> \
+                         /T << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+                         /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /A 5 0 R >> \
+                         /Encoding << /Type /Encoding /Differences [65 /A] >> /FirstChar 65 \
+                         /LastChar 65 /Widths [1000] >> >>"
+            .into();
+        pdf.objects = vec![stream("", b"1000 0 0 0 800 800 d1 0 0 800 800 re f")];
+        painted_plane(&run(&pdf, &Options::new(72)).unwrap(), 3)
+            .iter()
+            .any(|&p| p)
+    };
+    for row in rows(8) {
+        assert!(painted(&row), "{row}");
+    }
+    let page = rows(9).join("\n");
+    assert!(!painted(&page), "{page}");
+}
+
+/// A stroke in a `d1` glyph has the nonstroking colour and alpha of the show, whatever the size of
+/// the glyph and whatever the stroking colour is (ISO 32000-2 Table 111: the glyph 'specifies only
+/// shape, not colour'): each page equals its twin whose stroking colour and alpha are the
+/// nonstroking ones. The twin of two crossing strokes has them in one path: the shape is painted
+/// once. A page of large glyphs has one note, a page of cached ones none. With
+/// `Keys::no_glyph_cache` stroked text under a shading fill draws as without the key, and under a
+/// tiling fill, which keeps its own way, strokes have the stroking colour of the `d0` twin.
+#[test]
+fn stroke_in_d1_glyph_has_the_colour_of_the_show() {
+    const FILL: &str = "0 0.8 0 0.2 k";
+    const SOLID: &str = "0.9 0 0.3 0 K";
+    let page = |content: &str, gs: &str, nocache: bool| {
+        let mut pdf = Pdf::new("0 0 200 200", content);
+        pdf.resources = format!(
+            "/Font << /T 5 0 R >> /ExtGState << /G << {gs} >> >> \
+             /Pattern << /Sh 6 0 R /Ti 7 0 R >>"
+        );
+        let procs = [
+            ("S", "1000 0 0 0 1000 1000 d1 100 w 200 200 600 600 re S"),
+            ("s", "1000 0 d0 100 w 200 200 600 600 re S"),
+            (
+                "A",
+                "1000 0 0 0 1000 1000 d1 40 w BT /H 900 Tf 1 Tr 200 200 Td (A) Tj ET",
+            ),
+            ("a", "1000 0 d0 40 w BT /H 900 Tf 1 Tr 200 200 Td (A) Tj ET"),
+            (
+                "X",
+                "1000 0 0 0 1000 1000 d1 200 w 200 200 m 800 800 l S 200 800 m 800 200 l S",
+            ),
+            (
+                "Y",
+                "1000 0 0 0 1000 1000 d1 200 w 200 200 m 800 800 l 200 800 m 800 200 l S",
+            ),
+        ];
+        let entries: String = (procs.iter().enumerate())
+            .map(|(k, (name, _))| format!("/{name} {} 0 R ", 8 + k))
+            .collect();
+        let differences: String = (procs.iter())
+            .map(|(name, _)| format!("{} /{name} ", name.as_bytes()[0]))
+            .collect();
+        pdf.objects = vec![
+            format!(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 \
+                 0.001 0 0] /CharProcs << {entries} >> /Encoding << /Type /Encoding /Differences \
+                 [{differences}] >> /FirstChar 65 /LastChar 115 /Widths [{}] /Resources << /Font << \
+                 /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>",
+                "1000 ".repeat(51)
+            )
+            .into_bytes(),
+            b"<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceCMYK \
+              /Coords [0 0 200 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] \
+              /C0 [1 0 0 0] /C1 [0 1 0 0] /N 1 >> >> >>"
+                .to_vec(),
+            stream(
+                "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 \
+                 /Resources << >>",
+                b"0 0 1 0 k 0 0 6 6 re f",
+            ),
+        ];
+        (pdf.objects).extend(procs.iter().map(|(_, body)| stream("", body.as_bytes())));
+        let mut options = Options::new(72);
+        options.keys.no_glyph_cache = nocache;
+        let rendered = run(&pdf, &options).unwrap();
+        let notes = (rendered.warnings.iter())
+            .filter(|w| w.code == ifpdf_content::BY_STANDARD && w.text.contains("Table 111"))
+            .count();
+        (hash(&rendered), notes)
+    };
+    let show = |colours: &str, size: u32, text: &str| {
+        let at = if size > 100 { "-100 -100" } else { "20 20" };
+        format!("/G gs {colours} BT /T {size} Tf {at} Td {text} TJ ET")
+    };
+    let empty = page("", "", false).0;
+    let solid = format!("{FILL} {SOLID}");
+    let same = format!("{FILL} 0 0.8 0 0.2 K");
+    let shaded = format!("{FILL} /Pattern CS /Sh SCN");
+    let tiled = format!("{FILL} /Pattern CS /Ti SCN");
+    let shading = format!("/Pattern cs /Sh scn {SOLID}");
+    let shadings = "/Pattern cs /Sh scn /Pattern CS /Sh SCN".to_string();
+    // The colours, the size, the glyphs; the colours and the glyphs of the twin; the notes.
+    let rows = [
+        (&solid, 900, "[(S) 950 (S)]", &same, "[(S) 950 (S)]", 1),
+        (&solid, 900, "[(A)]", &same, "[(A)]", 1),
+        (&shaded, 80, "[(S)]", &same, "[(S)]", 0),
+        (&tiled, 80, "[(S)]", &same, "[(S)]", 0),
+        (&shading, 80, "[(X)]", &shadings, "[(Y)]", 0),
+    ];
+    for (own, equal) in [("", ""), ("/ca 0.5 /CA 0.9", "/ca 0.5 /CA 0.5")] {
+        for (colours, size, text, twin, twin_text, notes) in rows {
+            let at = format!("{colours}, {size}, {text}, {own}");
+            let drawn = page(&show(colours, size, text), own, false);
+            let want = page(&show(twin, size, twin_text), equal, false);
+            assert_ne!(want.0, empty, "{at}: the twin is empty");
+            assert_eq!(drawn, (want.0, notes), "{at}");
+        }
+    }
+    // A blend mode in the resources turns the compositor on; the shows are opaque.
+    let multiply = "/ca 1 >> /M << /BM /Multiply";
+    let text = show(&shading, 80, "[(A)]");
+    let plain = page(&text, multiply, false);
+    assert_ne!(plain.0, empty);
+    assert_eq!(page(&text, multiply, true).0, plain.0, "{text}");
+    for (glyph, d0) in [("[(S)]", "[(s)]"), ("[(A)]", "[(a)]")] {
+        let tiling = format!("/Pattern cs /Ti scn {SOLID}");
+        let drawn = page(&show(&tiling, 80, glyph), multiply, true);
+        let twin = page(&show(&tiling, 80, d0), multiply, true);
+        assert_ne!(twin.0, empty);
+        assert_eq!(drawn, (twin.0, 0), "{glyph} under a tiling fill");
+    }
+}
+
 /// R13: profiles — from `Options::profiles`; a non-CMYK output profile — a model error
 /// `pdf.unsupported` before the run, not a panic.
 #[test]
@@ -1000,4 +1153,215 @@ fn nchannel_mix_fault_leaves_the_fill_out() {
     assert_eq!(records[0].reason, "colour", "{records:#?}");
     let blank = run(&Pdf::new("0 0 20 20", ""), &options).unwrap();
     assert_eq!(hash(&rendered), hash(&blank));
+}
+
+// The prices of the objects (D3 to D6) ----------
+
+/// The page of the price tests: `head`, then `draw` `times` over. `/I1` is an image of one sample,
+/// `/I2` the same with an `/SMask`, `/I3` with a `/Mask`, `/St` a stencil of one sample, all of them
+/// on the unit square; `/G` is a group that fills three pixels.
+fn priced(head: &str, draw: &str, times: usize, options: &Options) -> ifpdf_render::Spent {
+    let mut pdf = dots_pdf("0 0 100 100", &format!("{head} {}", draw.repeat(times)));
+    pdf.resources.push_str(
+        " /XObject << /I1 7 0 R /I2 8 0 R /I3 9 0 R /St 11 0 R /G 13 0 R >> \
+         /Shading << /Sh 12 0 R >> /Pattern << /P << /PatternType 2 /Shading 12 0 R >> >> \
+         /ExtGState << /Half << /ca 0.5 >> /Hue << /ca 0.5 /BM /Hue >> >>",
+    );
+    let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent";
+    pdf.objects.extend([
+        stream(&format!("{image} 8 /ColorSpace /DeviceGray"), &[90]),
+        stream(
+            &format!("{image} 8 /ColorSpace /DeviceGray /SMask 10 0 R"),
+            &[90],
+        ),
+        stream(
+            &format!("{image} 8 /ColorSpace /DeviceGray /Mask 11 0 R"),
+            &[90],
+        ),
+        stream(&format!("{image} 8 /ColorSpace /DeviceGray"), &[200]),
+        stream(&format!("{image} 1 /ImageMask true"), &[0]),
+        b"<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] /Extend [true true] \
+           /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>"
+            .to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >>",
+            b"20 20 3 1 re f",
+        ),
+    ]);
+    run(&pdf, options).unwrap().spent
+}
+
+/// T2 (D3): ten draws more cost ten times the price of the object and its spans in `Spent::work`,
+/// whatever the way through the code. The spans are counted by hand: a one-sample image has one on
+/// each of its device rows, a skewed one a sixteenth of what it examines more, rounded up. A pattern
+/// pays for its path as a plain fill or stroke does, a glyph of `dots.ttf` two edges a contour.
+#[test]
+fn work_of_an_object_is_its_price_and_its_spans() {
+    const SQUARE: &str = "q 10 0 0 10 20 20 cm";
+    // Ten slits of the clip on 100 rows: ten pieces of the span of a row, nine beyond the first.
+    let slits: String = (0..10).map(|k| format!("{} 0 4 100 re ", 10 * k)).collect();
+    let slits = format!("{slits} W n");
+    let page = "q 100 0 0 100 0 0 cm";
+    let work = |head: &str, draw: &str, times| priced(head, draw, times, &Options::new(72)).work;
+    let ten = |head: &str, draw: &str| work(head, draw, 20) - work(head, draw, 10);
+    let path = ten("", "20 20 10 10 re f ") / 10;
+    let stroke = ten("", "20 20 m 30 20 l S ") / 10;
+    let mut bad = Vec::new();
+    for (name, head, draw, price, spans) in [
+        ("upright", "", format!("{SQUARE} /I1 Do Q "), 128, 10),
+        (
+            "turned",
+            "",
+            "q 0 10 -10 0 30 20 cm /I1 Do Q ".into(),
+            128,
+            10,
+        ),
+        // A square on its corner over rows 40 to 59.
+        (
+            "skewed",
+            "",
+            "q 10 10 -10 10 50.5 40.4 cm /I1 Do Q ".into(),
+            128,
+            20 + 1,
+        ),
+        ("/SMask", "", format!("{SQUARE} /I2 Do Q "), 256, 20),
+        ("/Mask", "", format!("{SQUARE} /I3 Do Q "), 256, 20),
+        ("stencil", "", format!("{SQUARE} /St Do Q "), 128, 10),
+        ("slits", &slits, format!("{page} /I1 Do Q "), 128, 100 + 900),
+        (
+            "slits, stencil",
+            &slits,
+            format!("{page} /St Do Q "),
+            128,
+            100 + 900,
+        ),
+        (
+            "inline",
+            "",
+            format!("{SQUARE} BI /W 1 /H 1 /BPC 8 /CS /G ID a EI Q "),
+            128,
+            10,
+        ),
+        ("sh", "", "/Sh sh ".into(), 64, 0),
+        (
+            "pattern",
+            "/Pattern cs /P scn",
+            "20 20 10 10 re f ".into(),
+            64,
+            path,
+        ),
+        (
+            "pattern, stroke",
+            "/Pattern CS /P SCN",
+            "20 20 m 30 20 l S ".into(),
+            64,
+            stroke,
+        ),
+        (
+            "glyph",
+            "",
+            "BT /F1 5 Tf 20 20 Td (A) Tj ET ".into(),
+            64,
+            2 * DOTS,
+        ),
+        (
+            "large glyph",
+            "",
+            "BT /F1 900 Tf 20 20 Td (A) Tj ET ".into(),
+            64,
+            2 * DOTS,
+        ),
+        (
+            "outside",
+            "",
+            "q 10 0 0 10 500 500 cm /I1 Do Q ".into(),
+            128,
+            0,
+        ),
+        (
+            "upright, ca",
+            "/Half gs",
+            format!("{SQUARE} /I1 Do Q "),
+            128,
+            10,
+        ),
+        (
+            "glyph, ca",
+            "/Half gs",
+            "BT /F1 5 Tf 20 20 Td (A) Tj ET ".into(),
+            64,
+            2 * DOTS,
+        ),
+    ] {
+        let ten = ten(head, &draw);
+        if ten != 10 * (price + spans) {
+            bad.push(format!("{name}: {ten}, not 10 × ({price} + {spans})"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// T3 (D6): `pixels` is one limit for the page. A shading of type 1 under `ca` counts 65 for each
+/// pixel as it is computed, fills under `ca` count in the compositor alone. With a limit that holds
+/// each of the two parts and not their sum the page ends with `pixels`, the need being the sum, in
+/// both ways to its end.
+#[test]
+fn pixels_of_the_two_parts_have_one_limit() {
+    let page = |state: &str| {
+        let fills = "0 0 100 100 re f ".repeat(12);
+        let mut pdf = Pdf::new("0 0 100 100", &format!("{state} /Sh sh {fills}"));
+        pdf.resources = "/ExtGState << /Half << /ca 0.5 >> >> /Shading << /Sh << /ShadingType 1 \
+                         /ColorSpace /DeviceGray /Domain [0 100 0 100] /Function 5 0 R >> >>"
+            .into();
+        pdf.objects = vec![stream(
+            "/FunctionType 4 /Domain [0 100 0 100] /Range [0 1]",
+            b"{ add 200 div }",
+        )];
+        pdf
+    };
+    let whole = run(&page("/Half gs"), &Options::new(72)).unwrap();
+    let (computed, sum) = (65 * 100 * 100, whole.spent.pixels);
+    let three_quarters = sum / 4 * 3;
+    assert!(
+        computed < three_quarters && sum - computed < three_quarters,
+        "{sum}: the setup"
+    );
+    for threads in [1, 4] {
+        let mut o = Options::new(72);
+        o.threads = threads;
+        o.limits.pixels = sum;
+        assert_eq!(run(&page("/Half gs"), &o).unwrap().spent.pixels, sum);
+        for most in [three_quarters, sum - 1] {
+            o.limits.pixels = most;
+            match run(&page("/Half gs"), &o) {
+                Err(Error::Limit {
+                    what: "pixels",
+                    need,
+                    limit,
+                }) => assert_eq!((need, limit), (sum, most), "{threads} threads"),
+                other => panic!("{threads} threads: {:?}", other.map(|r| r.spent)),
+            }
+        }
+    }
+}
+
+/// T4 (D4, D5): on rows the compositor holds already, a mark of a fill costs 64 beside its samples
+/// and a mark of an image nothing; a mode of ISO 32000-2, 11.3.5.3 costs 32 a pixel for both, and for a group at its close.
+#[test]
+fn a_mark_that_is_not_an_images_has_a_price() {
+    let at = "q 3 0 0 1 20 20 cm /I1 Do Q ";
+    let head = |state: &str| format!("/Half gs 0 0 100 100 re f {state} gs");
+    let ten = |state: &str, draw: &str| {
+        let pixels = |times| priced(&head(state), draw, times, &Options::new(72)).pixels;
+        pixels(20) - pixels(10)
+    };
+    let fill = "20 20 3 1 re f ";
+    let (samples, hue) = (ten("/Half", at), ten("/Hue", at));
+    assert_eq!(hue - samples, 10 * 3 * 32);
+    assert_eq!(samples, 10 * 3 * 5, "five planes of three pixels");
+    let (marks, hue) = (ten("/Half", fill), ten("/Hue", fill));
+    assert_eq!(hue - marks, 10 * 3 * 32);
+    assert_eq!(marks, samples + 10 * 64);
+    let close = ten("/Hue", "/G Do ") - ten("/Half", "/G Do ");
+    assert_eq!(close, 10 * 3 * 32, "the close of a group");
 }

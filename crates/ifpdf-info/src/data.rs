@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 /// The data schema number: it grows with any change to the schema (R13).
-pub const SCHEMA: u32 = 20;
+pub const SCHEMA: u32 = 22;
 
 /// A page group: pairs `[first, last]` in ascending order, numbers from 1.
 pub type Pages = Vec<[u32; 2]>;
@@ -53,9 +53,9 @@ pub struct Data {
     /// the first page that names the array: later pages with the same array are in no entry and
     /// have no note. The profiles are read once for the document and the pages.
     ///
-    /// The other lists do not use it: `painted` of `inks` under overprint mode 1 compares with the
-    /// first intent of the document, as the render does, and `trees` and the mixing hints read
-    /// those of the catalog.
+    /// The other lists do not use it: `painted` of `inks` under overprint mode 1 compares with one
+    /// intent of the document, the first PDF/X one, else the first, and `trees` and the mixing
+    /// hints read those of the catalog.
     pub page_output_intents: Vec<PageIntents>,
     /// The layers (`/OCProperties /OCGs`) in order; no `/OCProperties` means empty. A
     /// `/OCProperties` the core refuses is read as absent: empty, and the lists count all optional
@@ -144,8 +144,9 @@ pub struct InkValueData {
     /// The facts by ink: by kind and by the bytes of the name, as `inks` of the report. A process
     /// ink can be here and not there: one that is only set, or one that a blend mode or a group
     /// can put ink on. `painted` there can name an ink that is in none of the three lists of a
-    /// page: under overprint mode 1 it asks the profile of the first output intent, not
+    /// page: it asks the profile of the first PDF/X output intent, else of the first one, not
     /// `Request::output_profile`.
+    /// `above` can name a spot ink that `painted` leaves out, one that a group converts.
     pub inks: Vec<InkValue>,
     /// The facts under each set of layers, with `Request::layer_inks`; else `null`. The sets and
     /// what counts under them are those of `layer_inks`; the fact of a page under a choice of
@@ -184,10 +185,11 @@ pub struct InkValue {
     pub unknown: Pages,
     /// The pages whose content sets the ink, visible or hidden by a layer, painted or not: by the
     /// colour operators, the images and the shadings, whose space would mark it in a painting
-    /// without overprint. Not a space or an image that is only listed in the resources, nor the
-    /// initial DeviceGray with nothing painted in it, nor the content of an annotation that its
-    /// flags or the request leave out. `null` for a spot ink and for `All`: they have `plates` in
-    /// `inks` of the report, which leaves out content that an `/OC` of its own hides.
+    /// without overprint, and by the group and the blend mode of a painting. Not a space or an image
+    /// that is only listed in the resources, nor the initial DeviceGray with nothing painted in it,
+    /// nor the content of an annotation that its flags or the request leave out. `null` for a spot
+    /// ink and for `All`: they have `plates` in `inks` of the report, which leaves out content that
+    /// an `/OC` of its own hides.
     pub set: Option<Pages>,
 }
 
@@ -470,8 +472,14 @@ pub struct LayerData {
     pub name: Option<String>,
     /// The default state: `/D` and the standard (§8.11.4.5), without `/AS`.
     pub default: State,
-    /// The state when printing by the Ghostscript rule, with `/AS`.
+    /// The state when printing: `/D` by the standard, then its `/AS` as Ghostscript applies it.
     pub print: State,
+    /// `print` is a state written in the `/Usage` of the layer that a dictionary of the `/AS` of
+    /// `/D` for a print applies (§8.11.4.4), also where it is the default one. A host that prints
+    /// takes `print` where this is true or `print` differs from `default`, else the state its user
+    /// has now. False for a layer that is on for want of `/PrintState`, as Ghostscript has it. In
+    /// data read for the screen it speaks of `/View` and `/ViewState`, as `print` does.
+    pub print_set: bool,
     /// The OCG is in `/Locked` of `/D`: a viewer does not let its user change the state.
     pub locked: bool,
     /// The state of the OCG affects visibility as the engine draws: false when its `/Intent` is
@@ -525,6 +533,10 @@ pub struct AlternateConfig {
     pub order: Vec<OrderEntry>,
     /// `/RBGroups`, as in `LayerConfig`; without the key those of `/D`.
     pub rb_groups: Vec<Vec<usize>>,
+    /// The names of `/Intent`, sorted, each once, in the spelling of the other names; `View`
+    /// without the key, none for an empty array, under which no layer has an effect. With the
+    /// states of `layers` they are the choice of the render for this configuration.
+    pub intents: Vec<String>,
     /// The layers under this configuration: one element per element of `layers` of the data, in
     /// that order.
     pub layers: Vec<AlternateLayer>,
@@ -540,10 +552,15 @@ pub struct AlternateLayer {
     /// The state in print: `default` with the `/AS` of the entry for `/Print`, applied by the
     /// standard (§8.11.4.4). A layer without `/PrintState` keeps its state, where `LayerData` has
     /// it on, as Ghostscript does: one dictionary can print differently as `/D` and as an
-    /// alternate. Of the categories of `/Category` only `/Print` is evaluated; another one gets a
-    /// `pdf.oc` note. A layer the file lists in both `/ON` and `/OFF`, which Table 99 forbids, is
-    /// off here also where no `/AS` sets it, as under `/D`, while `default` can be on.
+    /// alternate. Of the categories of `/Category` `/Print`, `/View` and `/Export` are evaluated: the
+    /// layer is on when every state it has for them is; another one gets a `pdf.oc` note.
     pub print: State,
+    /// `print` is by such a state, as in `LayerData`.
+    pub print_set: bool,
+    /// The state of the layer affects visibility under `intents` (§8.11.2.3): one of the intents of
+    /// the layer is among them, or its `/Intent` cannot be read. `LayerData` answers for `/D`, whose
+    /// rule takes a second-class name, or a name by reference, as no intent.
+    pub counts: bool,
     /// The layer is in `/Locked` of the entry; the locks of `/D` do not apply.
     pub locked: bool,
     /// `/BaseState` `/Unchanged` leaves the layer alone, as it is in neither `/ON` nor `/OFF`: a
@@ -687,11 +704,21 @@ pub struct InkData {
     /// marks the inks it names; DeviceGray marks `Black` (ISO 32000-2 §10.4.2.3); any other device
     /// or CIE-based space marks the four process inks, except that with overprint on and
     /// overprint mode 1 a zero component of a DeviceCMYK or CalCMYK current colour (a path, text
-    /// or a stencil mask) is not marked (§8.6.7), unless an enclosing transparency group's colour
-    /// space is not CMYK. An ICCBased current colour with 4 components whose profile equals the
-    /// first output intent's `/DestOutputProfile` takes the same rule (§8.6.5.7), unless an
-    /// enclosing transparency group's colour space is ICCBased with another profile. Overprint
-    /// mode does not apply to images and shadings (§8.6.7).
+    /// or a stencil mask) is not marked (§8.6.7). An ICCBased current colour with 4 components whose
+    /// profile equals the `/DestOutputProfile` of the output intent takes the same rule
+    /// (§8.6.5.7): of the first with `/S /GTS_PDFX` (ISO 15930-7, 6.4.2.1), else of the first one.
+    /// Overprint mode does not apply to images and shadings (§8.6.7).
+    ///
+    /// In a page group, or an isolated group of a form, whose colour space is not DeviceCMYK,
+    /// CalCMYK or ICCBased with that profile, a painting is converted (§11.7.2, §11.7.3): it marks
+    /// the four process inks, or `Black` alone where the outermost such group is DeviceGray, and
+    /// no spot ink that shares a DeviceN with a process ink, unless the innermost group is CMYK.
+    /// One in spot inks alone, or in `All`, marks these there too.
+    ///
+    /// A painting under a blend mode that does not keep white (§11.7.4.2), its own or that of a
+    /// group around it, marks the four process inks beside its own; where the outermost converting
+    /// group is DeviceGray and the mode is inside it, `Black` alone. An ink named here can have an
+    /// empty plate.
     pub painted: Option<Pages>,
     /// The pages where a spot ink is dropped: a colourant of a DeviceN that names `All`, or a
     /// colourant of a colour space written in an inline image (ISO 32000-2 8.9.7), beyond the

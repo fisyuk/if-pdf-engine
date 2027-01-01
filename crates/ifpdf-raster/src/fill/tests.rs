@@ -223,6 +223,142 @@ fn edges_points_and_lines() {
     }
 }
 
+/// `path` under a coverage and a variant.
+fn covered(page: &Page, (path, rule): &(Path, Rule), how: (Coverage, crate::Variant)) -> Runs {
+    let f = Fill {
+        rule: *rule,
+        coverage: how.0,
+        variant: how.1,
+        flatness: 1.0,
+        clip: &page.clip(),
+        frame: &page.frame(),
+        limits: &Limits::default(),
+    };
+    fill(path, &f).unwrap().0
+}
+
+/// ISO 32000-2 10.7.4, NOTE 1: a part without an area on a whole coordinate paints the half-open
+/// pixels that hold it, the same as one inside those pixels (D02, D06, D10), which gs paints;
+/// [`Coverage::AnyPart`] leaves it out. Parts with an area paint what they did (F15).
+#[test]
+fn part_without_area_paints_the_pixels_that_hold_it() {
+    let p = page(72, 100.0);
+    let right = "10 10 10 20 re 20 10 m 20 30 l f";
+    let twice = "10 10 m 60 10 l 60 60 l 10 60 l h 10 10 m 60 10 l 60 60 l 10 60 l h f*";
+    let cases: [(&str, &str, Runs, Runs); 7] = [
+        (
+            "D03",
+            "10 50.5 m h f",
+            rows(&[(49, 49, &[(10, 10)])]),
+            Runs::default(),
+        ),
+        (
+            "D07",
+            "10 50 m 20 50 l 30 60 m 30 70 l 31 70 l f",
+            rows(&[(30, 39, &[(30, 30)]), (50, 50, &[(10, 19)])]),
+            rows(&[(30, 39, &[(30, 30)])]),
+        ),
+        (
+            "D09",
+            "10 10 m 10 50 l f",
+            rows(&[(50, 89, &[(10, 10)])]),
+            Runs::default(),
+        ),
+        (
+            "D12",
+            "10 10 0 20 re f",
+            rows(&[(70, 89, &[(10, 10)])]),
+            Runs::default(),
+        ),
+        (
+            "E23",
+            "30 30 m 30 30 30 30 30 30 c h f",
+            rows(&[(70, 70, &[(30, 30)])]),
+            Runs::default(),
+        ),
+        (
+            "beside a right side",
+            right,
+            rows(&[(70, 89, &[(10, 20)])]),
+            rows(&[(70, 89, &[(10, 19)])]),
+        ),
+        ("F15", twice, Runs::default(), Runs::default()),
+    ];
+    for (name, content, touched, any_part) in cases {
+        let path = parse(&p, content);
+        for variant in [crate::Variant::Opaque, crate::Variant::Transparent] {
+            let by = |coverage| covered(&p, &path, (coverage, variant));
+            assert_eq!(by(Coverage::Touched), touched, "{name} {variant:?}");
+            assert_eq!(by(Coverage::AnyPart), any_part, "{name} {variant:?}");
+        }
+    }
+}
+
+/// Random paths of one to four parts on half pixels, about one part in three without an area, in
+/// any order: [`Coverage::Touched`] is [`Coverage::AnyPart`] of the path whose parts without an
+/// area on a whole coordinate the test itself moves 1/256 px into their pixel.
+#[test]
+fn touched_is_any_part_of_moved_parts() {
+    let p = page(72, 100.0);
+    let mut rng = Lcg(459);
+    let mut moved_paths = 0;
+    for n in 0..2000 {
+        let rule = [Rule::NonZero, Rule::EvenOdd][n % 2];
+        let (mut path, mut by_hand) = (Path::new(p.matrix), Path::new(p.matrix));
+        let mut any = false;
+        for _ in 0..=rng.next() % 4 {
+            let mut half = |span: u64| (rng.next() % (2 * span)) as f64 / 2.0;
+            let (x, y) = (20.0 + half(20), 20.0 + half(20));
+            let (a, b, c, d) = (half(12), half(12), half(12), half(12));
+            // Points in pixels, y down.
+            let (points, rect): (Vec<(f64, f64)>, bool) = match rng.next() % 12 {
+                0 => (vec![(x, y)], false),
+                1 => (vec![(x, y), (x, y + a), (x, y + b)], false),
+                2 => (vec![(x, y), (x + a, y), (x - b, y)], false),
+                3 => (vec![(x, y), (x, y + a)], true),
+                4..=7 => (vec![(x, y), (x + a, y + b)], true),
+                _ => (vec![(x, y), (x + a, y - b), (x - c, y + d)], false),
+            };
+            let on = |v: fn(&(f64, f64)) -> f64| {
+                let first = v(&points[0]);
+                first.fract() == 0.0 && points.iter().all(|q| v(q) == first)
+            };
+            let unit = |on: bool| if on { 1.0 / 256.0 } else { 0.0 };
+            let (dx, dy) = (unit(on(|q| q.0)), unit(on(|q| q.1)));
+            any |= dx + dy > 0.0;
+            let open = rng.next().is_multiple_of(2) && points.len() > 1;
+            for (to, dx, dy) in [(&mut path, 0.0, 0.0), (&mut by_hand, dx, dy)] {
+                let at = |q: &(f64, f64)| (q.0 + dx, 100.0 - (q.1 + dy));
+                let (x, y) = at(&points[0]);
+                if rect {
+                    let (x1, y1) = at(&points[1]);
+                    to.rect(x, y, x1 - x, y1 - y);
+                    continue;
+                }
+                to.move_to(x, y);
+                for q in &points[1..] {
+                    let (x, y) = at(q);
+                    to.line_to(x, y);
+                }
+                if !open {
+                    to.close();
+                }
+            }
+        }
+        moved_paths += usize::from(any);
+        let (path, by_hand) = ((path, rule), (by_hand, rule));
+        for variant in [crate::Variant::Opaque, crate::Variant::Transparent] {
+            assert_eq!(
+                covered(&p, &path, (Coverage::Touched, variant)),
+                covered(&p, &by_hand, (Coverage::AnyPart, variant)),
+                "path {n} {variant:?}: {:?}",
+                path.0
+            );
+        }
+    }
+    assert!(moved_paths > 300, "{moved_paths} paths with a moved part");
+}
+
 /// §9.3: pixel count and bounding box — curves (§3), trapezoids (§4.6), polygons.
 #[test]
 fn counts_and_boxes() {
@@ -1706,6 +1842,7 @@ fn the_order_of_records_is_not_charged() {
             records: records as u64,
             memory: memory as u64,
             double: 0,
+            touched: 0,
             need: Need {
                 work: least_work as u64,
                 memory: least_memory as u64,

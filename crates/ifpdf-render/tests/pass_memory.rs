@@ -14,11 +14,12 @@
 mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
+use common::robust::on_device;
 use common::*;
-use ifpdf_render::Options;
+use ifpdf_render::{Options, Process};
 
 struct Counting;
 
@@ -289,6 +290,70 @@ fn limit_holds(name: &str, doc: &ifpdf_model::Document, x: u64, beside: u64) {
             top <= memory + (1 << 20),
             "{name} at {memory}: counted peak {top}"
         );
+    }
+}
+
+/// The refusal of a page in memory names every buffer of the page: at `need` − 1 it is refused, at
+/// `need` and the ceilings of phase A drawn, and the peak is at least `need`. Plain: the plates (4
+/// bytes a pixel); under a transparency group: the compositor's page buffer that holds them (5
+/// bytes); each with the mask of "smooth colour" (a byte) and without. A page group of another
+/// space than the device's also takes the output planes of its conversion: an RGB one on CMYK
+/// plates 3 + 4 bytes, without its alpha, a CMYK one on an RGB device 5 + 3; an RGB proof profile
+/// takes what an RGB group does. The pages are so large that each part left out is more than the
+/// ceilings. Catches a first refusal by a part of the buffers, after which the compositor refuses
+/// again.
+#[test]
+fn need_of_a_whole_page_is_enough() {
+    const SIDE: u64 = 2000;
+    let plain = Pdf::new("0 0 2000 2000", &content());
+    let composed = |group: &str| {
+        let mut pdf = Pdf::new("0 0 2000 2000", &format!("/G gs {}", content()));
+        pdf.resources = "/ExtGState << /G << /ca 0.5 >> >>".into();
+        pdf.page.push_str(group);
+        pdf
+    };
+    let rgb = " /Group << /S /Transparency /CS /DeviceRGB >>";
+    let cmyk = " /Group << /S /Transparency /CS /DeviceCMYK >>";
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // `first`: every buffer is there from the start, so `need` − 1 is refused before the raster.
+    for (name, pdf, process, pixel, first) in [
+        ("plain", plain, Process::Cmyk, 4, true),
+        ("composed", composed(""), Process::Cmyk, 5, true),
+        ("RGB group", composed(rgb), Process::Cmyk, 7, false),
+        ("CMYK group", composed(cmyk), Process::Rgb, 8, false),
+        ("RGB proof", composed(""), Process::Cmyk, 7, false),
+    ] {
+        let doc = open(&pdf.bytes());
+        for smooth in [false, true] {
+            let mut options = on_device(&Options::new(72), process);
+            options.threads = 1;
+            options.smooth_mask = smooth;
+            if name == "RGB proof" {
+                let mut keys = ifpdf_color::Overrides::default();
+                keys.proof = Some(Arc::from(SRGB));
+                options.keys.color = Some(Arc::new(keys));
+            }
+            mib_a(&mut options);
+            let refused = |options: &Options| match measured(&doc, options).0 {
+                Err(ifpdf_render::Error::Limit {
+                    what: "memory",
+                    need,
+                    ..
+                }) => need,
+                other => panic!("{name}: {:?}", other.map(|r| r.spent.memory)),
+            };
+            options.limits.memory = 1;
+            let need = refused(&options);
+            assert_eq!(need, SIDE * SIDE * (pixel + u64::from(smooth)), "{name}");
+            options.limits.memory = need - 1;
+            let again = refused(&options);
+            assert!(!first || again == need, "{name}: {again}, not {need}");
+            // The seven ceilings of `mib_a`.
+            options.limits.memory = need + (7 << 20);
+            let (drawn, peak) = measured(&doc, &options);
+            drawn.unwrap_or_else(|e| panic!("{name} at need and ceilings: {e:?}"));
+            assert!(peak >= need, "{name}: need {need}, peak {peak}");
+        }
     }
 }
 

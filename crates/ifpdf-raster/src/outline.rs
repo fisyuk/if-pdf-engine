@@ -68,9 +68,44 @@ pub(crate) struct Outline {
     pub(crate) ends: Vec<usize>,
     /// The box of the source path with the control points of curves (§4.2 item 1).
     pub(crate) source: Option<FBox>,
+    /// The subpaths that [`Outline::touch`] moved.
+    pub(crate) touched: usize,
 }
 
 impl Outline {
+    /// A subpath without an area on a whole coordinate goes one unit into the pixel that holds it,
+    /// to the right and down ([`crate::Coverage::Touched`]).
+    pub(crate) fn touch(&mut self) {
+        let whole = |v: i32| v & 255 == 0;
+        let mut start = 0;
+        for &end in &self.ends {
+            let sub = self.points.get_mut(start..end).unwrap_or_default();
+            start = end;
+            let Some(&(x, y)) = sub.first() else {
+                continue;
+            };
+            let (mut on_x, mut on_y) = (whole(x), whole(y));
+            for p in &*sub {
+                on_x &= p.0 == x;
+                on_y &= p.1 == y;
+                if !on_x && !on_y {
+                    break;
+                }
+            }
+            if !on_x && !on_y {
+                continue;
+            }
+            self.touched += 1;
+            for p in sub {
+                p.0 = p.0.saturating_add(i32::from(on_x));
+                p.1 = p.1.saturating_add(i32::from(on_y));
+                if let Some(source) = &mut self.source {
+                    source.add(wide(*p));
+                }
+            }
+        }
+    }
+
     /// Subpaths: slices of points.
     pub(crate) fn subpaths(&self) -> impl Iterator<Item = &[Stored]> {
         let mut start = 0;
@@ -346,6 +381,7 @@ pub(crate) fn write(
         points: write.out,
         ends,
         source: write.source,
+        touched: 0,
     })
 }
 

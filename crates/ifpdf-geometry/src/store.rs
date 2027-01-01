@@ -2,7 +2,7 @@
 //! user path with its matrix and line state, the clip node of the paint.
 use std::sync::Arc;
 
-use ifpdf_content::FillRule;
+use ifpdf_content::{Dash, FillRule};
 
 /// A path segment; a rectangle is stored as its closed subpath.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,8 +20,8 @@ pub(crate) struct LineState {
     pub(crate) cap: u8,
     pub(crate) join: u8,
     pub(crate) miter: f64,
-    pub(crate) dash: Vec<f64>,
-    pub(crate) phase: f64,
+    /// The dash the stroke was painted with, shared with every other stroke of its `d`.
+    pub(crate) dash: Arc<Dash>,
 }
 
 /// A stroke: the path in user space, the CTM that maps it to default user space (the pen follows
@@ -42,13 +42,66 @@ pub(crate) struct Placed {
 }
 
 /// A glyph outline, once per (font, code): the segments and the lone points (a stroke takes them,
-/// ISO 32000-2, 9.3.6, NOTE 3) in the program's units.
+/// ISO 32000-2, 9.3.6, NOTE 3) in the program's units, and the boxes of both.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GlyphOutline {
     pub(crate) segs: Arc<[Seg]>,
-    pub(crate) points: Vec<[f64; 2]>,
     /// From the program's units to text space.
     pub(crate) matrix: [f64; 6],
+    /// The box of the control points of `segs`; `None`: no point.
+    control: Option<[f64; 4]>,
+    /// The box of the lone points; `None`: none.
+    lone: Option<[f64; 4]>,
+}
+
+impl GlyphOutline {
+    pub(crate) fn new(segs: Vec<Seg>, points: &[[f64; 2]], matrix: [f64; 6]) -> GlyphOutline {
+        GlyphOutline {
+            control: control_box(&segs),
+            lone: crate::cut::box_of(points),
+            segs: Arc::from(segs),
+            matrix,
+        }
+    }
+
+    /// The box of the segments and the lone points.
+    pub(crate) fn own_box(&self) -> Option<[f64; 4]> {
+        match (self.control, self.lone) {
+            (Some(a), Some(b)) => Some(join(a, b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// The box of the corners of the boxes through `m`: the segments', and with `lone` the lone
+    /// points'. It holds every point through `m`, after rounding too: each product and each sum
+    /// keeps the order.
+    pub(crate) fn placed(&self, m: &[f64; 6], lone: bool) -> [f64; 4] {
+        [self.control, self.lone.filter(|_| lone)]
+            .into_iter()
+            .flatten()
+            .map(|own| quad_box(&rect_quad(own, m)))
+            .fold(quad_box(&[]), join)
+    }
+
+    /// Whether the segments through `m`, grown by `reach`, may meet the box `b`: asked before they
+    /// are transformed. A corner that is not finite says nothing.
+    pub(crate) fn may_meet(&self, m: &[f64; 6], reach: f64, b: [f64; 4]) -> bool {
+        let Some(own) = self.control else {
+            return false;
+        };
+        let quad = rect_quad(own, m);
+        !quad.iter().flatten().all(|v| v.is_finite())
+            || crate::flat::meets(crate::edges::grow(quad_box(&quad), reach), b)
+    }
+}
+
+fn join(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
 }
 
 /// The geometry of an object.
@@ -106,6 +159,8 @@ pub(crate) fn apply(m: &[f64; 6], p: [f64; 2]) -> [f64; 2] {
 
 /// The segments through `m`.
 pub(crate) fn transform(segs: &[Seg], m: &[f64; 6]) -> Vec<Seg> {
+    #[cfg(test)]
+    seen::moved(point_count(segs));
     segs.iter()
         .map(|seg| match *seg {
             Seg::Move(p) => Seg::Move(apply(m, p)),
@@ -118,6 +173,8 @@ pub(crate) fn transform(segs: &[Seg], m: &[f64; 6]) -> Vec<Seg> {
 
 /// The box of the control points, `None` for no point.
 pub(crate) fn control_box(segs: &[Seg]) -> Option<[f64; 4]> {
+    #[cfg(test)]
+    seen::boxed(point_count(segs));
     let mut found: Option<[f64; 4]> = None;
     let mut add = |[x, y]: [f64; 2]| {
         found = Some(match found {
@@ -155,8 +212,8 @@ pub(crate) fn finite(segs: &[Seg]) -> bool {
     control_box(segs).is_none_or(|b| b.iter().all(|v| v.is_finite()))
 }
 
-/// The box of a parallelogram.
-pub(crate) fn quad_box(quad: &[[f64; 2]; 4]) -> [f64; 4] {
+/// The box of the corners of a parallelogram; of none, one that grows to any point.
+pub(crate) fn quad_box(quad: &[[f64; 2]]) -> [f64; 4] {
     let mut b = [
         f64::INFINITY,
         f64::INFINITY,
@@ -195,4 +252,89 @@ pub(crate) fn reach(line: &LineState, ctm: &[f64; 6]) -> f64 {
         std::f64::consts::SQRT_2
     };
     half_width(line, ctm) * corner
+}
+
+/// The points this thread read, for the tests.
+#[cfg(test)]
+pub(crate) mod seen {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BOXED: Cell<u64> = const { Cell::new(0) };
+        static MOVED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// `n` points read by a control box.
+    pub(super) fn boxed(n: u64) {
+        BOXED.set(BOXED.get() + n);
+    }
+
+    /// `n` points transformed.
+    pub(super) fn moved(n: u64) {
+        MOVED.set(MOVED.get() + n);
+    }
+
+    /// The points read by control boxes and those transformed since the last call.
+    pub(crate) fn take() -> (u64, u64) {
+        (BOXED.take(), MOVED.take())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lone points outside the box of the segments are in the box of a stroked glyph: all of
+    /// them under a turn, and without one the box is that of the points placed one by one.
+    /// The box of a fill leaves them out.
+    #[test]
+    fn lone_points_are_in_the_box_of_a_stroke() {
+        let lone = [[-300.0, 10.0], [900.0, 1500.0], [250.0, -700.0]];
+        let segs = vec![
+            Seg::Move([0.0, 0.0]),
+            Seg::Line([500.0, 0.0]),
+            Seg::Cubic([500.0, 700.0], [250.0, 800.0], [0.0, 700.0]),
+            Seg::Close,
+        ];
+        let own: Vec<_> = [
+            [0.0, 0.0],
+            [500.0, 0.0],
+            [500.0, 700.0],
+            [250.0, 800.0],
+            [0.0, 700.0],
+        ]
+        .into_iter()
+        .collect();
+        let outline = GlyphOutline::new(segs, &lone, [0.001, 0.0, 0.0, 0.001, 0.0, 0.0]);
+        let one_by_one = |m: &[f64; 6], points: &[&[[f64; 2]]]| {
+            let placed: Vec<_> = points
+                .iter()
+                .copied()
+                .flatten()
+                .map(|p| apply(m, *p))
+                .collect();
+            crate::cut::box_of(&placed).expect("points")
+        };
+        let straight = [0.012, 0.0, 0.0, 0.012, 72.3, 144.7];
+        assert_eq!(
+            outline.placed(&straight, true),
+            one_by_one(&straight, &[&own, &lone])
+        );
+        assert_eq!(
+            outline.placed(&straight, false),
+            one_by_one(&straight, &[&own])
+        );
+        let (sin, cos) = 0.5f64.sin_cos();
+        let turned = [
+            0.012 * cos,
+            0.012 * sin,
+            -0.012 * sin,
+            0.012 * cos,
+            72.3,
+            144.7,
+        ];
+        let points = one_by_one(&turned, &[&own, &lone]);
+        let found = outline.placed(&turned, true);
+        assert!(crate::cut::within(points, found), "{points:?} in {found:?}");
+    }
 }

@@ -121,6 +121,28 @@ const EXTENT_ARRAY: usize = 32;
 /// What converting a white takes from the work: a colour link, in decoded bytes.
 pub(crate) const LINK: usize = 1 << 22;
 
+/// The profiles of the colour conversion with `output` for DeviceCMYK and the output, and the
+/// built-in ones for Gray and RGB.
+pub(crate) fn profiles(output: Arc<[u8]>) -> Profiles {
+    Profiles::new(
+        builtin_gray_profile().into(),
+        builtin_rgb_profile().into(),
+        output.clone(),
+        output,
+    )
+}
+
+/// The options a colour of the document is converted with: the default ones, with `profiles` where
+/// they are not the built-in ones, within the decoded bytes left in `work`.
+pub(crate) fn options(profiles: Option<Arc<Profiles>>, work: &Work) -> Options {
+    let mut options = Options::default();
+    if let Some(profiles) = profiles {
+        options.profiles = profiles;
+    }
+    options.limits.decoded = options.limits.decoded.min(work.left());
+    options
+}
+
 /// Takes `amount` of the work left; `None`, and nothing left: it is not there.
 pub(crate) fn charge(work: &mut Work, amount: usize) -> Option<()> {
     let left = work.left().checked_sub(amount);
@@ -204,17 +226,8 @@ pub fn white(
     work: &mut Work,
 ) -> Option<[bool; 4]> {
     charge(work, LINK)?;
-    let mut options = Options::default();
-    if output != builtin_cmyk_profile() {
-        let output: Arc<[u8]> = output.into();
-        options.profiles = Arc::new(Profiles::new(
-            builtin_gray_profile().into(),
-            builtin_rgb_profile().into(),
-            output.clone(),
-            output,
-        ));
-    }
-    options.limits.decoded = options.limits.decoded.min(work.left());
+    let own = (output != builtin_cmyk_profile()).then(|| Arc::new(profiles(output.into())));
+    let options = options(own, work);
     let planes = Planes::default();
     let mut converter = Converter::new(doc, &planes, &options).ok()?;
     let mut values = vec![u16::MAX; planes.count()];

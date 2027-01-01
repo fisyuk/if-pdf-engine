@@ -10,6 +10,7 @@
 //! columns and rows (item 9: clipping does not affect the values).
 
 use std::ops::{ControlFlow, Range};
+use std::sync::Arc;
 
 use crate::limits::{Error, Limits, check, reserve};
 
@@ -277,6 +278,133 @@ impl Taps {
     }
 }
 
+/// The pass along the rows: the weights of the output columns, close together in the order of the
+/// samples in the stream. The samples a column reads follow one another ([`Taps`] joins the
+/// repeated edge ones), so its sum is a loop over two slices. It holds nothing of the rows: threads
+/// may share it ([`Filter::along`]).
+#[derive(Debug, Default)]
+pub struct Along {
+    /// The samples of a row by component, those of [`Filter::columns`], and the components.
+    width: usize,
+    components: usize,
+    columns: Vec<Column>,
+    /// Parts of 4096 (item 4): the lobes of the kernel leave them far inside `i16`.
+    weights: Vec<i16>,
+}
+
+/// An output column of [`Along`].
+#[derive(Clone, Copy, Debug)]
+struct Column {
+    /// Its first sample, counted from [`Filter::columns`].
+    first: u32,
+    /// The number of its weights and the place of the first.
+    len: u32,
+    place: usize,
+}
+
+impl Along {
+    /// The weights `taps` of the output columns `cols` of an image `spec`; `reads` is
+    /// [`Filter::columns`]. While it is made both forms live, within `memory` bytes.
+    fn new(
+        taps: &Taps,
+        spec: &FilterSpec,
+        cols: &Range<u32>,
+        reads: &Range<u32>,
+        memory: u64,
+    ) -> Result<Along, Error> {
+        let bytes = cols.len() * size_of::<Column>() + taps.len() * size_of::<i16>();
+        check("memory", taps.memory() + bytes as u64, memory)?;
+        let mut along = Along {
+            width: reads.len(),
+            components: spec.components,
+            ..Along::default()
+        };
+        reserve(&mut along.columns, cols.len())?;
+        reserve(&mut along.weights, taps.len())?;
+        let weight = |&(_, q): &(u32, i32)| q.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+        for col in cols.clone() {
+            let place = along.weights.len();
+            let (low, high) = taps.span(col).unwrap_or_default();
+            let taps = taps.of(col);
+            let first = if spec.reverse_row {
+                along.weights.extend(taps.iter().rev().map(weight));
+                spec.x.n - 1 - high
+            } else {
+                along.weights.extend(taps.iter().map(weight));
+                low
+            };
+            along.columns.push(Column {
+                first: first.saturating_sub(reads.start),
+                len: taps.len() as u32,
+                place,
+            });
+        }
+        Ok(along)
+    }
+
+    fn memory(&self) -> u64 {
+        (self.columns.capacity() * size_of::<Column>() + self.weights.capacity() * size_of::<i16>())
+            as u64
+    }
+
+    /// The numbers [`Along::row`] gives: the output columns by components.
+    pub fn len(&self) -> usize {
+        self.columns.len() * self.components
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn components(&self) -> usize {
+        self.components
+    }
+
+    /// The multiplications of a row.
+    fn cost(&self) -> u64 {
+        (self.weights.len() * self.components) as u64
+    }
+
+    /// The row whose samples are `planes` ([`Filter::push_planes`]) after the pass, rounded to
+    /// bytes (item 5), into `out` of [`Along::len`]: what [`Filter::push_made`] takes.
+    pub fn row(&self, planes: &[u16], out: &mut [u8]) {
+        for (comp, sums) in self.by_component(planes) {
+            let cells = out.iter_mut().skip(comp).step_by(self.components);
+            for (cell, a) in cells.zip(sums) {
+                *cell = ((a + 2048) >> 12).clamp(0, 255) as u8;
+            }
+        }
+    }
+
+    /// Each component and the sums of its columns.
+    fn by_component(
+        &self,
+        planes: &[u16],
+    ) -> impl Iterator<Item = (usize, impl Iterator<Item = i32>)> {
+        (0..self.components).map(move |comp| {
+            let plane = planes.get(comp * self.width..).unwrap_or_default();
+            (comp, self.sums(plane))
+        })
+    }
+
+    /// The sums of the columns over `plane`, the samples of one component.
+    fn sums(&self, plane: &[u16]) -> impl Iterator<Item = i32> {
+        self.columns.iter().map(|column| {
+            let samples = plane.get(column.first as usize..).unwrap_or_default();
+            let weights = column.place..column.place + column.len as usize;
+            dot(samples, self.weights.get(weights).unwrap_or_default())
+        })
+    }
+}
+
+/// The sum of samples (0 to [`FRAC_ONE`]) by weights; it fits in `i32` (§4.4, item 5).
+#[inline]
+fn dot(samples: &[u16], weights: &[i16]) -> i32 {
+    (samples.iter().zip(weights))
+        .map(|(&v, &q)| i32::from(v as i16) * i32::from(q))
+        .fold(0, i32::wrapping_add)
+}
+
 /// An image for the filter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FilterSpec {
@@ -335,9 +463,8 @@ impl FilterSpec {
 #[derive(Debug)]
 pub struct Filter {
     spec: FilterSpec,
-    cols: Range<u32>,
     rows: Range<u32>,
-    x: Taps,
+    x: Arc<Along>,
     y: Taps,
     /// Input rows needed by the visible output rows.
     needs: Range<u32>,
@@ -350,7 +477,10 @@ pub struct Filter {
     next: u32,
     out: Vec<u16>,
     rules: FilterRules,
-    work: u64,
+    /// Multiplications of weights by samples: of the pass along the rows and of that down the
+    /// columns.
+    along: u64,
+    down: u64,
     limit_work: u64,
     memory: u64,
 }
@@ -358,10 +488,15 @@ pub struct Filter {
 /// The columns whose sums over the rows are made at once.
 const SUMS: usize = 64;
 
+/// [`Filter::work`] of so many multiplications.
+fn price(along: u64, down: u64) -> u64 {
+    along.div_ceil(128).saturating_add(down.div_ceil(8))
+}
+
 impl Filter {
     /// A filter of output columns `cols` and rows `rows` (numbers of axes x and y). The memory of
     /// the weights, of the row ring and of the output row — before allocation, no more than
-    /// `limits.memory`; the work (weight multiplications) no more than `limits.work`.
+    /// `limits.memory`; the work ([`Filter::work`]) no more than `limits.work`.
     pub fn new(
         spec: &FilterSpec,
         cols: Range<u32>,
@@ -381,9 +516,8 @@ impl Filter {
         };
         let mut filter = Filter {
             spec: *spec,
-            cols: cols.clone(),
             rows: rows.clone(),
-            x: Taps::default(),
+            x: Arc::default(),
             y: Taps::default(),
             needs: 0..0,
             columns: 0..0,
@@ -393,15 +527,18 @@ impl Filter {
             next: rows.end,
             out: Vec::new(),
             rules: *rules,
-            work: 0,
+            along: 0,
+            down: 0,
             limit_work: limits.work,
             memory: 0,
         };
         if cols.is_empty() || rows.is_empty() || spec.x.n == 0 || spec.y.n == 0 {
             return Ok(filter);
         }
-        filter.x = Taps::new(spec.x, rx, cols.clone(), rules, limits.memory)?;
+        let taps = Taps::new(spec.x, rx, cols.clone(), rules, limits.memory)?;
         let (needs, columns) = spec.reads(&cols, &rows, rules);
+        filter.x = Arc::new(Along::new(&taps, spec, &cols, &columns, limits.memory)?);
+        drop(taps);
         filter.columns = columns;
         let left = limits.memory.saturating_sub(filter.x.memory());
         filter.y = Taps::new(spec.y, ry, rows.clone(), rules, left)?;
@@ -441,9 +578,11 @@ impl Filter {
         self.memory
     }
 
-    /// Work: multiplications of weights by samples.
+    /// Work, in units of tens of nanoseconds: of the multiplications of weights by samples, a
+    /// 128th of those along the rows, of which one costs under half a nanosecond, and an eighth
+    /// of those down the columns, each rounded up for the filter.
     pub fn work(&self) -> u64 {
-        self.work
+        price(self.along, self.down)
     }
 
     /// Input rows that affect the visible output rows; [`Filter::push`] skips the others.
@@ -452,7 +591,8 @@ impl Filter {
     }
 
     /// Samples of an input row (numbers in the stream) that the weights of the visible output
-    /// columns touch: [`Filter::push_window`] takes only them.
+    /// columns touch: [`Filter::push_planes`] and [`Filter::push_window`] take only them.
+    ///
     pub fn columns(&self) -> Range<u32> {
         self.columns.clone()
     }
@@ -462,10 +602,12 @@ impl Filter {
         self.next >= self.rows.end
     }
 
-    fn charge(&mut self, n: u64) -> Result<(), Error> {
-        let need = self.work.saturating_add(n);
-        check("work", need, self.limit_work)?;
-        self.work = need;
+    /// Count `along` and `down` more multiplications, within the limit of the work.
+    fn charge(&mut self, along: u64, down: u64) -> Result<(), Error> {
+        let along = self.along.saturating_add(along);
+        let down = self.down.saturating_add(down);
+        check("work", price(along, down), self.limit_work)?;
+        (self.along, self.down) = (along, down);
         Ok(())
     }
 
@@ -492,43 +634,95 @@ impl Filter {
         j: u32,
         start: u32,
         row: &[u16],
-        mut emit: impl FnMut(u32, &[u16]) -> ControlFlow<()>,
+        emit: impl FnMut(u32, &[u16]) -> ControlFlow<()>,
     ) -> Result<(), Error> {
         if !self.needs.contains(&j) {
             return Ok(());
         }
         let comps = self.spec.components;
-        let stride = self.cols.len() * comps;
-        self.charge((self.x.len() * comps) as u64)?;
-        let slot = (j - self.needs.start) as usize % self.cap * stride;
-        let n = self.spec.x.n as usize;
-        for (ci, col) in self.cols.clone().enumerate() {
-            let taps = self.x.of(col);
-            for comp in 0..comps {
-                let mut a = 0i64;
-                for &(k, q) in taps {
-                    let k = if self.spec.reverse_row {
-                        n - 1 - k as usize
-                    } else {
-                        k as usize
-                    };
-                    let b = k
-                        .checked_sub(start as usize)
-                        .and_then(|k| row.get(k * comps + comp))
-                        .copied()
-                        .unwrap_or(0);
-                    a += i64::from(b) * i64::from(q);
-                }
-                let at = slot + ci * comps + comp;
-                if self.rules.byte_between {
-                    if let Some(cell) = self.ring.get_mut(at) {
-                        *cell = ((a + 2048) >> 12).clamp(0, 255) as u8;
-                    }
-                } else if let Some(cell) = self.wide.get_mut(at) {
-                    *cell = a.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+        let width = self.columns.len();
+        if comps == 1 && start == self.columns.start && row.len() == width {
+            return self.push_planes(j, row, emit);
+        }
+        let mut planes = Vec::new();
+        reserve(&mut planes, width * comps)?;
+        for comp in 0..comps {
+            planes.extend(self.columns.clone().map(|k| {
+                k.checked_sub(start)
+                    .and_then(|k| row.get(k as usize * comps + comp))
+                    .copied()
+                    .unwrap_or(0)
+            }));
+        }
+        self.push_planes(j, &planes, emit)
+    }
+
+    /// As [`Filter::push_window`], the row by components: the samples of [`Filter::columns`] of
+    /// component 0, then those of component 1 and so on; samples past the end of `planes` are 0.
+    pub fn push_planes(
+        &mut self,
+        j: u32,
+        planes: &[u16],
+        emit: impl FnMut(u32, &[u16]) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        if !self.needs.contains(&j) {
+            return Ok(());
+        }
+        self.charge(self.x.cost(), 0)?;
+        let slot = self.slot(j);
+        if self.rules.byte_between {
+            self.x
+                .row(planes, self.ring.get_mut(slot).unwrap_or_default());
+        } else {
+            let out = self.wide.get_mut(slot).unwrap_or_default();
+            for (comp, sums) in self.x.by_component(planes) {
+                let cells = out.iter_mut().skip(comp).step_by(self.spec.components);
+                for (cell, a) in cells.zip(sums) {
+                    *cell = a;
                 }
             }
         }
+        self.down(j, emit)
+    }
+
+    /// The pass along the rows, to be made apart from the filter: on other threads.
+    pub fn along(&self) -> Arc<Along> {
+        Arc::clone(&self.x)
+    }
+
+    /// As [`Filter::push_planes`], the row being what [`Along::row`] made of it (with
+    /// [`FilterRules::byte_between`]). The work is counted here, at the same row.
+    pub fn push_made(
+        &mut self,
+        j: u32,
+        made: &[u8],
+        emit: impl FnMut(u32, &[u16]) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        if !self.needs.contains(&j) {
+            return Ok(());
+        }
+        self.charge(self.x.cost(), 0)?;
+        let slot = self.slot(j);
+        let cells = self.ring.get_mut(slot).unwrap_or_default();
+        for (cell, &v) in cells.iter_mut().zip(made) {
+            *cell = v;
+        }
+        self.down(j, emit)
+    }
+
+    /// The place of the needed row `j` in the ring.
+    fn slot(&self, j: u32) -> Range<usize> {
+        let at = (j - self.needs.start) as usize % self.cap * self.x.len();
+        at..at + self.x.len()
+    }
+
+    /// The pass down the columns: the output rows whose last input row is `j`.
+    fn down(
+        &mut self,
+        j: u32,
+        mut emit: impl FnMut(u32, &[u16]) -> ControlFlow<()>,
+    ) -> Result<(), Error> {
+        let stride = self.x.len();
         let max = match self.spec.target {
             Target::Image => i64::from(FRAC_ONE),
             Target::Mask => 255,
@@ -540,7 +734,7 @@ impl Filter {
                 _ => {}
             }
             let count = self.y.of(i).len();
-            self.charge((count * stride) as u64)?;
+            self.charge(0, (count * stride) as u64)?;
             let taps = self.y.of(i);
             // The rows of the weights a chunk of columns at a time: the place of a row in the ring
             // is found once for a chunk, and the sums of a chunk are a loop over plain slices.

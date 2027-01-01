@@ -56,6 +56,10 @@ pub enum Clip {
     },
     /// The text clip up to `ET` at `Tr` 4–7. Without glyphs no node is set (ISO 32000-1 §9.3.6); it
     /// is empty only for the implicit `ET` at a change of `Tr` (as gs does: everything is clipped).
+    /// A glyph shown under a matrix without an inverse (`Tm`, the CTM or, for numbers out of range,
+    /// their product with the text parameters) has zeros in the linear part of its `matrix` and
+    /// `gs`: it has no area, and glyphs without any area clip everything. Text at size 0 or with
+    /// `Tz 0` is not in the list: it clips nothing (ISO 32000-2, Table 103).
     Text {
         parent: Arc<Clip>,
         glyphs: Arc<[(Arc<Font>, Glyph)]>,

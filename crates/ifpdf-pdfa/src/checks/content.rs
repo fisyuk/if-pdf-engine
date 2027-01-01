@@ -41,11 +41,13 @@ use ifpdf_content::{
 };
 use ifpdf_cos::filter::Work;
 use ifpdf_cos::{Body, Dict, ErrorKind, ObjId, Object};
+use ifpdf_font::embed::UnshownStates;
 use ifpdf_host::Cancel;
 use ifpdf_model::{Category, Document, Page, Resources, Step, Value};
 
 use super::fonts::{First, FontFacts, Show};
 use super::marked::{Marked, Stack};
+use super::objects::text;
 use super::{Ctx, Found, Got, Shape, Silent, Stop, lex, unpack};
 use crate::chain;
 use crate::parts::Conformance;
@@ -53,7 +55,10 @@ use crate::parts::Conformance;
 mod facts;
 
 pub(crate) use facts::{Colors, DEFAULTS, Defaults, Family, Spread, device_family};
-use facts::{Families, Painter, Pending, ResKey, res_key, same_as, target_of};
+use facts::{
+    Families, Kept, Painter, Pending, Pendings, ResKey, SpaceKey, Watch, res_key, same_as,
+    target_of,
+};
 
 /// The resource key of the used set: an indirect object; a direct value — the holder, the name and
 /// the whole way inside the holder, the name its last step. One holder can have many values of one
@@ -231,12 +236,22 @@ pub(crate) struct Used {
 }
 
 /// What a used resource leads to: a stream of the list with its owner, whether that has its own
-/// `/Resources`, and the kind; a further resource (the `/ExtGState` of a shading pattern, the
-/// font of a state).
+/// `/Resources`, and the kind; the glyph streams of a Type 3 font, its key and the same of its
+/// `/Resources`; a further resource (the `/ExtGState` of a shading pattern, the font of a state).
 #[derive(Clone, Debug)]
 enum Lead {
     Stream(Target, Owner, bool, Kinds),
+    Glyphs(Arc<[ObjId]>, Key, bool),
     Resource(Category, Value),
+}
+
+/// The steps of following `leads`: one, and one for each stream or resource.
+fn steps(leads: &[Lead]) -> u64 {
+    let each = leads.iter().map(|lead| match lead {
+        Lead::Glyphs(glyphs, ..) => glyphs.len(),
+        _ => 1,
+    });
+    1 + u64::try_from(each.sum::<usize>()).unwrap_or(u64::MAX - 1)
 }
 
 /// A stream and the resource dictionary it is read with; `None` — the owner's own could not be
@@ -285,12 +300,16 @@ struct Appearances {
     /// `/F` has Print and no Hidden, and the dictionary or an appearance stream has `/OC`: the census
     /// may pass over it by optional content.
     layered: bool,
+    /// The same `/F`, and `/AP /N` is a dictionary of states that leads to a stream.
+    states: bool,
 }
 
 /// What one dictionary of appearance states leads to, kept once for all the annotations that name it.
 #[derive(Clone, Debug)]
 struct States {
     leads: Arc<[Lead]>,
+    /// `/N` is a dictionary, not a stream.
+    dictionary: bool,
     /// An appearance stream has `/OC`.
     layered: bool,
 }
@@ -302,6 +321,8 @@ struct Known {
     /// The dictionaries of states: `/N` with a number (`false`), a direct `/N` of an `/AP` with one
     /// (`true`).
     states: BTreeMap<(ObjId, bool), States>,
+    /// The states not shown that went through a second census.
+    unshown: UnshownStates,
 }
 
 /// An annotation dictionary of the `/Annots` of one page.
@@ -310,6 +331,8 @@ struct Listing {
     index: usize,
     id: Option<ObjId>,
     layered: bool,
+    /// [`Appearances::states`].
+    states: bool,
     /// The leads of a dictionary met for the first time; `None` — [`Pass::known`] has them from an
     /// earlier page.
     leads: Option<Arc<[Lead]>>,
@@ -428,7 +451,11 @@ pub(crate) struct Pass {
     pairs: BTreeMap<Pair, Option<usize>>,
     lists: Lists,
     /// What each used resource leads to.
-    leads: BTreeMap<(Category, Key), Vec<Lead>>,
+    leads: BTreeMap<(Category, Key), Arc<[Lead]>>,
+    /// The glyph streams of each indirect `/CharProcs`, by its number: many fonts can name one.
+    glyphs: BTreeMap<ObjId, Arc<[ObjId]>>,
+    /// The owners of the streams of the list beyond the first of each.
+    shared: Kept,
     /// Some stream other than a `/Contents` is read with the resources of a page: a used resource
     /// met again is walked for the streams read with the page's.
     borrowed: bool,
@@ -549,7 +576,15 @@ pub(crate) fn run(cx: &mut Ctx<'_>, limits: &Limits) {
         work: &mut cx.work,
         cancel: &cx.cancel,
     };
-    let pass = timed(cx.doc, cx.number, cx.level, limits, &mut meter, None);
+    let pass = timed(
+        cx.doc,
+        cx.number,
+        cx.level,
+        limits,
+        Caps::of(limits),
+        &mut meter,
+        None,
+    );
     let judges: [&dyn Fn(&mut Ctx<'_>); 5] = [
         &|cx| judge(cx, &pass, limits),
         &|cx| super::graphics::run(cx, &pass),
@@ -924,7 +959,46 @@ impl Meter<'_> {
 /// The census of pages, the list of streams and their lexing (of part `number`).
 #[cfg(test)]
 pub(crate) fn pass(doc: &Document, number: u8, limits: &Limits, meter: &mut Meter<'_>) -> Pass {
-    timed(doc, number, Conformance::B, limits, meter, None)
+    timed(
+        doc,
+        number,
+        Conformance::B,
+        limits,
+        Caps::of(limits),
+        meter,
+        None,
+    )
+}
+
+/// [`pass`] of part 2 with the bounds `caps`.
+#[cfg(test)]
+pub(crate) fn capped(doc: &Document, limits: &Limits, meter: &mut Meter<'_>, caps: Caps) -> Pass {
+    timed(doc, 2, Conformance::B, limits, caps, meter, None)
+}
+
+/// The most of what a pass holds in memory, parts of the items a page may read. Past one of them
+/// the page is cut.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Caps {
+    /// The records of colours selected in another stream ([`Pendings`]), of one census of a page.
+    pub paints: usize,
+    /// The owners of the streams of the list beyond the first of each, of a document: fonts that
+    /// share a `/CharProcs` make the product of fonts and glyphs.
+    pub owners: usize,
+    /// The pairs of a stream or a used object and a resource dictionary, of a document
+    /// ([`Colors::kept`]).
+    pub pairs: usize,
+}
+
+impl Caps {
+    fn of(limits: &Limits) -> Self {
+        let items = limits.content.items;
+        Self {
+            paints: items / 16,
+            owners: items / 4,
+            pairs: items,
+        }
+    }
 }
 
 /// The time of one page: the pass — the census with a sink, list replenishment, decompression,
@@ -1019,7 +1093,15 @@ pub fn times(doc: &Document, part: &ifpdf_conform::Part) -> ContentTimes {
             cancel: &cx.cancel,
         };
         let mut pages = Vec::new();
-        let pass = timed(doc, number, level, &limits, &mut meter, Some(&mut pages));
+        let pass = timed(
+            doc,
+            number,
+            level,
+            &limits,
+            Caps::of(&limits),
+            &mut meter,
+            Some(&mut pages),
+        );
         base(doc, &limits, &mut pages);
         let start = Instant::now();
         super::graphics::run(&mut cx, &pass);
@@ -1084,10 +1166,15 @@ fn timed(
     number: u8,
     level: Conformance,
     limits: &Limits,
+    caps: Caps,
     meter: &mut Meter<'_>,
     mut times: Option<&mut Vec<(PageTime, Vec<Target>)>>,
 ) -> Pass {
-    let mut pass = Pass::default();
+    let mut pass = Pass {
+        shared: Kept::up_to(caps.owners),
+        ..Pass::default()
+    };
+    pass.colors.kept = Kept::up_to(caps.pairs);
     // Level facts: a level B pass keeps none of them.
     pass.fonts.keep_raw = level != Conformance::B;
     pass.fonts.keep_bare = level == Conformance::A;
@@ -1145,7 +1232,7 @@ fn timed(
         pass.marked.steps = 0;
         let parents = pass.marked.on.then(|| {
             let parents = page.dict().get(b"StructParents");
-            parents.and_then(|key| chain::object(doc, key)?.as_int())
+            parents.and_then(|key| chain::read(doc, key)?.int())
         });
         let mut annots = annotations(doc, &page, &mut pass.known, meter);
         // The interpreter's own list, but for a page with null items, which it refuses; the list
@@ -1196,9 +1283,10 @@ fn timed(
                 page: page_number,
                 page_resources: page.resources(),
                 colors: &mut pass.colors,
-                pending: Vec::new(),
+                pending: Pendings::up_to(caps.paints),
                 unselected: BTreeMap::new(),
                 mask_depth: 0,
+                watch: Watch::Shown,
             },
         };
         let mut time = PageTime {
@@ -1229,13 +1317,29 @@ fn timed(
                     ..
                 },
         } = sink;
-        // Fonts of hidden content (ISO 19005-2, 6.9, NOTE 4): the glyphs come from execution
-        // alone. Part 1 forbids optional content.
+        // Content that is not shown is judged as shown content: what is hidden by layers — part 1
+        // forbids optional content — and the states of the printed annotations that are not in
+        // effect. The glyphs and the initial colour come from execution alone.
+        //
         let passed = annots
             .listed
             .iter()
             .any(|item| item.layered && !entered.contains(&item.index));
-        if number != 1 && whole && (hidden || passed) {
+        let layers = number != 1 && (hidden || passed);
+        let mut unshown = Unshown::default();
+        if whole {
+            let list = states(doc, &page, &annots, given.as_ref(), &mut pass.known, meter);
+            match list {
+                Ok(Some(list)) => given = Some(list),
+                Ok(None) if !layers => whole = false,
+                Ok(None) => {}
+                Err(stop) => {
+                    pass.cut.push((page_number, stop.reason, stop.cause));
+                    whole = layers;
+                }
+            }
+        }
+        if whole {
             pass.shadow.allowance = *meter.budget;
             pass.shadow.steps = 0;
             let options = Options {
@@ -1252,21 +1356,41 @@ fn timed(
             let marks = parents.map(|parents| {
                 Stack::new(doc, number, page.resources(), parents, &mut pass.shadow)
             });
-            let mut text = Text {
-                marks,
-                used: &mut pass.used,
-                page: page_number,
-                fresh: Vec::new(),
-                fonts: &mut pass.fonts,
-                again: true,
+            // The colours apart from those of the shown content, the `/Default*` parsed once.
+            pass.colors.lend(&mut unshown.colors);
+            let mut sink = Collect {
+                text: Text {
+                    marks,
+                    used: &mut pass.used,
+                    page: page_number,
+                    fresh: Vec::new(),
+                    fonts: &mut pass.fonts,
+                    again: true,
+                },
+                hidden: false,
+                entered: BTreeSet::new(),
+                painter: Painter {
+                    doc,
+                    number,
+                    page: page_number,
+                    page_resources: page.resources(),
+                    colors: &mut unshown.colors,
+                    pending: Pendings::up_to(caps.paints),
+                    unselected: BTreeMap::new(),
+                    mask_depth: 0,
+                    watch: Watch::Nothing,
+                },
             };
             let shown = unlayered(doc, options, meter.cancel);
             let result = match &given {
-                Some(list) => shown.census_measured_with(&page, list.clone(), &mut text),
-                None => shown.census_measured(&page, &mut text),
+                Some(list) => shown.census_measured_with(&page, list.clone(), &mut sink),
+                None => shown.census_measured(&page, &mut sink),
             };
-            let marked = text.steps();
-            fresh.append(&mut text.fresh);
+            let marked = sink.text.steps();
+            fresh.append(&mut sink.text.fresh);
+            unshown.pending = sink.painter.pending;
+            unshown.unselected = sink.painter.unselected;
+            unshown.colors.lend(&mut pass.colors);
             if let Err(cut) = census_paid(page_number, result, marked, meter) {
                 pass.cut.push(cut);
             }
@@ -1283,6 +1407,7 @@ fn timed(
             pass.walked.clear();
             pass.walk_key = walk_key;
         }
+        let paid = unshown_transparency(page_number, &annots, &pass.known, &mut pass.colors, meter);
         let mut list = List {
             doc,
             number,
@@ -1294,6 +1419,8 @@ fn timed(
             pairs: &mut pass.pairs,
             lists: &mut pass.lists,
             leads: &mut pass.leads,
+            glyphs: &mut pass.glyphs,
+            shared: &mut pass.shared,
             annotations: &pass.known.annotations,
             borrowed: &mut pass.borrowed,
             walked: &mut pass.walked,
@@ -1310,13 +1437,13 @@ fn timed(
             Kinds::CONTENTS,
         );
         for (category, key, value) in fresh {
-            list.resource(category, key, &value);
+            list.resource(category, key, &value, meter);
         }
         for item in annots.listed {
             if meter.cancel.is_cancelled() {
                 break;
             }
-            list.annotation(item, meter.cancel);
+            list.annotation(item, meter);
         }
         list.settle(meter);
         time.list = start.elapsed();
@@ -1364,6 +1491,11 @@ fn timed(
         }
         list.restore(&page, pending, &pass.lexis);
         list.unselected(unselected, &pass.lexis);
+        list.unshown(&page, unshown, &pass.lexis);
+        // What the censuses and the names left out of [`Colors::kept`] shows here.
+        if !paid || std::mem::take(&mut list.colors.kept.over) {
+            list.over = true;
+        }
         if list.over {
             pass.cut.push((
                 page_number,
@@ -1383,6 +1515,105 @@ fn timed(
         }
     }
     pass
+}
+
+/// The colour facts of the second census of a page.
+#[derive(Default)]
+struct Unshown {
+    colors: Colors,
+    pending: Pendings,
+    unselected: BTreeMap<(Target, ResKey, Family), Hit>,
+}
+
+/// The annotations of `page` for the second census: its own list, `given` if it was read already,
+/// then one annotation for each state a printed one does not show and no census has judged yet.
+/// `Ok(None)` — nothing to judge. The budget pays the search ([`UnshownStates::next`]).
+fn states(
+    doc: &Document,
+    page: &Page<'_>,
+    annots: &Annots,
+    given: Option<&Arc<Vec<ifpdf_model::Annotation>>>,
+    known: &mut Known,
+    meter: &mut Meter<'_>,
+) -> Result<Option<Arc<Vec<ifpdf_model::Annotation>>>, Stop> {
+    let with: BTreeSet<usize> = annots
+        .listed
+        .iter()
+        .filter(|item| item.states)
+        .map(|item| item.index)
+        .collect();
+    if with.is_empty() {
+        return Ok(None);
+    }
+    let refused = |error: ifpdf_cos::Error| Stop {
+        reason: format!("annotations: {} ({error})", error.kind.code()),
+        cause: if error.kind == ErrorKind::Limit {
+            Cause::Engine
+        } else {
+            Cause::File
+        },
+    };
+    let own = match given {
+        Some(list) => list.clone(),
+        None => Arc::new(page.annotations_omitted().map_err(refused)?.0.value),
+    };
+    let mut more = Vec::new();
+    for annotation in own.iter().filter(|item| with.contains(&item.index)) {
+        let mut spend = |steps| meter.spend(steps);
+        let states = &mut known.unshown;
+        let new = states.next(doc, page.resources(), annotation, &mut spend);
+        let Some(mut new) = new.map_err(refused)? else {
+            return Err(Stop {
+                reason: "annotations: over the step cap".to_owned(),
+                cause: Cause::Engine,
+            });
+        };
+        more.append(&mut new);
+    }
+    if more.is_empty() {
+        return Ok(None);
+    }
+    let mut list = Vec::with_capacity(own.len() + more.len());
+    list.extend(own.iter().cloned());
+    list.append(&mut more);
+    Ok(Some(Arc::new(list)))
+}
+
+/// Marks `page` in `colors` when a printed annotation names a state known to be transparent (T87): a
+/// state goes through a second census once in the document, this rule judges each page. A dictionary of
+/// states that many annotations of the page name is looked through once. `false`: the budget is spent.
+fn unshown_transparency(
+    page: usize,
+    annots: &Annots,
+    known: &Known,
+    colors: &mut Colors,
+    meter: &mut Meter<'_>,
+) -> bool {
+    if colors.appearances.is_empty() || colors.transparent.contains(&page) {
+        return true;
+    }
+    let mut met = BTreeSet::new();
+    for item in annots.listed.iter().filter(|item| item.states) {
+        let earlier = || Some(&known.annotations.get(&item.id?)?.leads);
+        let Some(leads) = item.leads.as_ref().or_else(earlier) else {
+            continue;
+        };
+        if !met.insert(leads.as_ptr()) {
+            continue;
+        }
+        if !meter.spend(u64::try_from(leads.len()).unwrap_or(u64::MAX)) {
+            return false;
+        }
+        let transparent = |lead: &Lead| match lead {
+            Lead::Stream(Target::Object(id), ..) => colors.appearances.contains(id),
+            _ => false,
+        };
+        if leads.iter().any(transparent) {
+            colors.transparent.insert(page);
+            return true;
+        }
+    }
+    true
 }
 
 /// The interpreter of the second census: no optional content, so all of it is shown. The flag
@@ -1491,6 +1722,7 @@ fn annotations(
                 index,
                 id,
                 layered: met.layered,
+                states: met.states,
                 leads: None,
             });
             continue;
@@ -1510,6 +1742,7 @@ fn annotations(
             index,
             id,
             layered: read.layered,
+            states: read.states,
             leads: Some(read.leads.clone()),
         });
         if let Some(id) = id {
@@ -1567,12 +1800,14 @@ fn appearances(
     };
     let mut shared = None;
     let mut met = None;
+    let mut dictionary = false;
     if let Some(ap) = dict.get(b"AP")
         && let Some((holder, ap)) = end(doc, ap)?
         && let Some(normal) = ap.dict().and_then(|ap| ap.get(b"N"))
         && let Some((id, normal)) = end(doc, normal)?
     {
         if let Some(states) = normal.dict() {
+            dictionary = true;
             shared = id
                 .map(|id| (id, false))
                 .or(holder.map(|holder| (holder, true)));
@@ -1601,6 +1836,7 @@ fn appearances(
     let read = met.unwrap_or_else(|| {
         let read = States {
             leads: leads.into(),
+            dictionary,
             layered,
         };
         if let Some(shared) = shared {
@@ -1610,12 +1846,13 @@ fn appearances(
     });
     Ok(Some(Appearances {
         layered: printed && (read.layered || set(dict, b"OC")),
+        states: printed && read.dictionary && !read.leads.is_empty(),
         leads: read.leads,
     }))
 }
 
 /// The census sink of the names and the text: the found names of the T3 categories, the fonts shown
-/// and the marked content over them. The second census of a page has this one alone.
+/// and the marked content over them.
 struct Text<'s> {
     used: &'s mut BTreeMap<(Category, Key), Used>,
     page: usize,
@@ -1629,7 +1866,7 @@ struct Text<'s> {
     again: bool,
 }
 
-/// The first census sink: also the annotations entered and the colour.
+/// The census sink: also the annotations entered and the colour.
 struct Collect<'s> {
     text: Text<'s>,
     /// An operator of hidden content was met.
@@ -1704,7 +1941,7 @@ impl Sink for Text<'_> {
                 Scope::Pattern { pattern, .. } => marks.enter(Some(pattern)),
                 Scope::Glyph { font, .. } => marks.enter(Some(font)),
                 Scope::SoftMask { mask, .. } => marks.enter(Some(&mask.group)),
-                Scope::Annotation { .. } => marks.enter(None),
+                Scope::Annotation { .. } => marks.annotation(),
             }
         }
         Flow::Continue
@@ -1757,6 +1994,10 @@ impl Sink for Collect<'_> {
         match scope {
             Scope::Annotation { annotation, .. } => {
                 self.entered.insert(annotation.index);
+                self.painter.annotation(match annotation.appearance() {
+                    ifpdf_model::Appearance::Stream(stream) => stream.id(),
+                    _ => None,
+                });
             }
             Scope::Page { group: Some(group) } => {
                 let resources = self.painter.page_resources;
@@ -1783,8 +2024,12 @@ impl Sink for Collect<'_> {
 
     fn leave(&mut self, scope: &Scope<'_>) {
         self.text.leave(scope);
-        if let Scope::SoftMask { .. } = scope {
-            self.painter.mask_depth = self.painter.mask_depth.saturating_sub(1);
+        match scope {
+            Scope::SoftMask { .. } => {
+                self.painter.mask_depth = self.painter.mask_depth.saturating_sub(1);
+            }
+            Scope::Annotation { .. } => self.painter.annotation_over(),
+            _ => {}
         }
     }
 
@@ -1812,7 +2057,11 @@ struct List<'l> {
     /// [`Pass::lists`].
     lists: &'l mut Lists,
     /// [`Pass::leads`].
-    leads: &'l mut BTreeMap<(Category, Key), Vec<Lead>>,
+    leads: &'l mut BTreeMap<(Category, Key), Arc<[Lead]>>,
+    /// [`Pass::glyphs`].
+    glyphs: &'l mut BTreeMap<ObjId, Arc<[ObjId]>>,
+    /// [`Pass::shared`].
+    shared: &'l mut Kept,
     /// [`Pass::annotations`].
     annotations: &'l BTreeMap<ObjId, Appearances>,
     /// [`Pass::borrowed`].
@@ -1824,7 +2073,7 @@ struct List<'l> {
     /// Used resources and judged pairs met again on this page, to walk ([`List::settle`]); each is
     /// put in [`List::walked`] when pushed, so the walk holds an item at most once.
     walk: Vec<Visit>,
-    /// The walk ran out of the step budget.
+    /// The walk ran out of the step budget, or something did not fit in [`Caps`].
     over: bool,
     /// Pairs of a stream and a dictionary new on this page, in order.
     fresh: Vec<Read<'l>>,
@@ -1841,6 +2090,10 @@ impl<'l> List<'l> {
             owners: BTreeMap::new(),
             kinds: Kinds::default(),
         });
+        if !listed.owners.is_empty() && !listed.owners.contains_key(&owner) && !self.shared.take() {
+            self.over = true;
+            return;
+        }
         listed.owners.insert(owner.clone(), own);
         listed.kinds.insert(kind);
         if self.inert.contains(&target) {
@@ -1853,6 +2106,10 @@ impl<'l> List<'l> {
         }
         match self.pairs.get(&pair) {
             None => {
+                if !self.colors.kept.take() {
+                    self.over = true;
+                    return;
+                }
                 self.pairs.insert(pair, None);
                 self.fresh.push(Read { target, resources });
             }
@@ -1890,7 +2147,7 @@ impl<'l> List<'l> {
 
     /// The resource `value` of category `category` is found (the census — through `Collect`, here —
     /// T53 and a shading pattern): the first time — into the set and the list; again — to walk.
-    fn found(&mut self, category: Category, value: Value) {
+    fn found(&mut self, category: Category, value: Value, meter: &mut Meter<'_>) {
         let key = Key::of(&value);
         if self.used.contains_key(&(category, key.clone())) {
             if *self.borrowed {
@@ -1905,7 +2162,7 @@ impl<'l> List<'l> {
                 page: self.page,
             },
         );
-        self.resource(category, key, &value);
+        self.resource(category, key, &value, meter);
     }
 
     /// `visit` to the walk, the first time on this page dictionary.
@@ -1932,12 +2189,12 @@ impl<'l> List<'l> {
                         .get(&(category, key))
                         .cloned()
                         .unwrap_or_default();
-                    if !meter.spend(1 + u64::try_from(leads.len()).unwrap_or(u64::MAX)) {
+                    if !meter.spend(steps(&leads)) {
                         self.over = true;
                         break;
                     }
-                    for lead in leads {
-                        self.follow(lead);
+                    for lead in leads.iter() {
+                        self.follow(lead, meter);
                     }
                 }
                 Visit::Annotation(id) => {
@@ -1951,7 +2208,7 @@ impl<'l> List<'l> {
                         if meter.cancel.is_cancelled() {
                             break;
                         }
-                        self.follow(lead.clone());
+                        self.follow(lead, meter);
                     }
                 }
                 Visit::Pair(pair) => {
@@ -1982,10 +2239,21 @@ impl<'l> List<'l> {
         self.walk.clear();
     }
 
-    fn follow(&mut self, lead: Lead) {
+    fn follow(&mut self, lead: &Lead, meter: &mut Meter<'_>) {
         match lead {
-            Lead::Stream(target, owner, own, kind) => self.add(target, owner, own, kind),
-            Lead::Resource(category, value) => self.found(category, value),
+            Lead::Stream(target, owner, own, kind) => {
+                self.add(*target, owner.clone(), *own, *kind);
+            }
+            Lead::Glyphs(glyphs, font, own) => {
+                for glyph in glyphs.iter() {
+                    if meter.cancel.is_cancelled() {
+                        break;
+                    }
+                    let owner = Owner::Font(font.clone());
+                    self.add(Target::Object(*glyph), owner, *own, Kinds::GLYPH);
+                }
+            }
+            Lead::Resource(category, value) => self.found(*category, value.clone(), meter),
         }
     }
 
@@ -2038,7 +2306,7 @@ impl<'l> List<'l> {
                                 (target, self.page),
                             );
                         }
-                        self.found(*category, value);
+                        self.found(*category, value, meter);
                         // Only a resource that leads somewhere is walked again.
                         if self
                             .leads
@@ -2053,7 +2321,7 @@ impl<'l> List<'l> {
                     lexis.unresolved.get_or_insert(Stop {
                         reason: format!(
                             "name /{} of stream {}: {}",
-                            String::from_utf8_lossy(name),
+                            text(name),
                             describe(target),
                             error.kind.code()
                         ),
@@ -2153,42 +2421,51 @@ impl<'l> List<'l> {
 
     /// Restoring a colour selected in another stream: the lexis of the selecting stream has a
     /// Device operator of the family, and the node equals the `/Default*` entry of the painting
-    /// stream or of the selecting stream.
-    fn restore(&mut self, page: &Page<'l>, pending: Vec<Pending>, lexes: &BTreeMap<Target, Lexis>) {
-        for item in pending {
+    /// stream or of the selecting stream. The selecting stream is asked once for its dictionaries,
+    /// and once for each space.
+    fn restore(&mut self, page: &Page<'l>, pending: Pendings, lexes: &BTreeMap<Target, Lexis>) {
+        self.over |= pending.kept.over;
+        let mut dictionaries = BTreeMap::new();
+        let mut answers: BTreeMap<(Target, Family, SpaceKey), bool> = BTreeMap::new();
+        for Pending {
+            painted,
+            space,
+            hit,
+        } in pending.list
+        {
+            let (chosen, family) = (painted.chosen, painted.family);
             if !lexes
-                .get(&item.chosen)
-                .is_some_and(|lexis| lexis.device.get(item.family).count > 0)
+                .get(&chosen)
+                .is_some_and(|lexis| lexis.device.get(family).count > 0)
             {
                 continue;
             }
-            let entry_matches = |defaults: Option<&Defaults>| {
-                defaults
-                    .and_then(|defaults| defaults.entries.get(item.family).as_ref())
-                    .is_some_and(|(_, entry)| same_as(self.doc, &item.space, entry))
+            let doc = self.doc;
+            let matches = |defaults: &Defaults| {
+                let entry = defaults.entries.get(family).as_ref();
+                entry.is_some_and(|(_, entry)| same_as(doc, &space, entry))
             };
-            let mut equal = entry_matches(self.colors.defaults.get(&item.resources));
-            if !equal {
-                for resources in self.resources_of(page, item.chosen, None) {
-                    let defaults = self
-                        .colors
-                        .defaults_of(self.doc, self.number, &resources)
-                        .clone();
-                    if entry_matches(Some(&defaults)) {
-                        equal = true;
-                        break;
+            let own = self.colors.defaults.get(&painted.resources);
+            let equal = own.is_some_and(matches) || {
+                let question = (chosen, family, painted.space.clone());
+                match answers.get(&question) {
+                    Some(answer) => *answer,
+                    None => {
+                        let dictionaries = dictionaries
+                            .entry(chosen)
+                            .or_insert_with(|| self.resources_of(page, chosen, None));
+                        let answer = dictionaries.iter().any(|resources| {
+                            matches(self.colors.defaults_of(doc, self.number, resources))
+                        });
+                        answers.insert(question, answer);
+                        answer
                     }
                 }
-            }
+            };
             if equal {
-                self.colors.restored(
-                    self.used,
-                    self.page,
-                    item.target,
-                    item.resources,
-                    item.family,
-                    item.hit,
-                );
+                let resources = painted.resources.clone();
+                self.colors
+                    .restored(self.used, self.page, painted.target, resources, family, hit);
             }
         }
     }
@@ -2211,6 +2488,18 @@ impl<'l> List<'l> {
             self.colors
                 .restored(self.used, self.page, target, resources, family, hit);
         }
+    }
+
+    /// The colours of the second census: judged as those of the first, apart from them, then only
+    /// what the shown content lacks is added.
+    fn unshown(&mut self, page: &Page<'l>, mut unshown: Unshown, lexes: &BTreeMap<Target, Lexis>) {
+        self.colors.lend(&mut unshown.colors);
+        std::mem::swap(self.colors, &mut unshown.colors);
+        self.restore(page, unshown.pending, lexes);
+        self.unselected(unshown.unselected, lexes);
+        std::mem::swap(self.colors, &mut unshown.colors);
+        unshown.colors.lend(self.colors);
+        self.colors.fill(unshown.colors);
     }
 
     /// A stream object `object` (a reference to a stream) of kind `kind` as a lead, its owner is
@@ -2260,18 +2549,24 @@ impl<'l> List<'l> {
 
     /// A resource from the set of used: a form, a pattern cell, Type 3 `/CharProcs`, the `/G` of an
     /// `ExtGState` soft mask and the font its `/Font` sets (ISO 32000-1, Table 58). What it leads
-    /// to is kept for the pages that meet it again.
-    fn resource(&mut self, category: Category, key: Key, value: &Value) {
-        let leads = self.leads_of(category, &key, value);
+    /// to is kept for the pages that meet it again. The steps are those of [`List::settle`], paid
+    /// before anything is followed.
+    fn resource(&mut self, category: Category, key: Key, value: &Value, meter: &mut Meter<'_>) {
+        let leads: Arc<[Lead]> = self.leads_of(category, &key, value).into();
+        crate::tally::add("leads", leads.len());
         self.walked.insert(Visit::Resource(category, key.clone()));
         self.leads.insert((category, key), leads.clone());
-        for lead in leads {
-            self.follow(lead);
+        if !meter.spend(steps(&leads)) {
+            self.over = true;
+            return;
+        }
+        for lead in leads.iter() {
+            self.follow(lead, meter);
         }
     }
 
     /// What resource `value` leads to ([`List::resource`]).
-    fn leads_of(&self, category: Category, key: &Key, value: &Value) -> Vec<Lead> {
+    fn leads_of(&mut self, category: Category, key: &Key, value: &Value) -> Vec<Lead> {
         let mut leads = Vec::new();
         match category {
             Category::Pattern if value.stream().is_none() => {
@@ -2283,9 +2578,9 @@ impl<'l> List<'l> {
                 };
                 let dict = &stream.dict;
                 let kind = match category {
-                    Category::XObject => (self.name(dict.get(b"Subtype")).as_deref()
-                        == Some(b"Form".as_slice()))
-                    .then_some(Kinds::FORM),
+                    Category::XObject => self
+                        .named(dict.get(b"Subtype"), b"Form")
+                        .then_some(Kinds::FORM),
                     _ => (self.int(dict.get(b"PatternType")) == Some(1)).then_some(Kinds::CELL),
                 };
                 if let Some(kind) = kind {
@@ -2302,33 +2597,21 @@ impl<'l> List<'l> {
                 let Some(dict) = value.dict() else {
                     return leads;
                 };
-                if self.name(dict.get(b"Subtype")).as_deref() != Some(b"Type3".as_slice()) {
+                if !self.named(dict.get(b"Subtype"), b"Type3") {
                     return leads;
                 }
                 let own = has_resources(dict);
-                let Some(procs) = self.dict(dict.get(b"CharProcs")) else {
-                    return leads;
-                };
-                // One lead a glyph stream, however many codes name it.
-                let mut glyphs = BTreeSet::new();
-                for (_, glyph) in procs.iter() {
-                    let Object::Ref(id) = glyph else {
-                        continue;
-                    };
-                    if let Ok(Some((id, parsed))) = chain::get(self.doc, *id)
-                        && matches!(parsed.body, Body::Stream(_))
-                        && glyphs.insert(id)
-                    {
-                        let owner = Owner::Font(key.clone());
-                        leads.push(Lead::Stream(Target::Object(id), owner, own, Kinds::GLYPH));
-                    }
+                let glyphs = self.glyphs_of(dict.get(b"CharProcs"));
+                if !glyphs.is_empty() {
+                    leads.push(Lead::Glyphs(glyphs, key.clone(), own));
                 }
             }
             Category::ExtGState => {
                 let Some(dict) = value.dict() else {
                     return leads;
                 };
-                if let Some(mask) = self.dict(dict.get(b"SMask")) {
+                let mask = self.read(dict.get(b"SMask"));
+                if let Some(mask) = mask.as_ref().and_then(Got::dict) {
                     leads.extend(self.stream_lead(mask.get(b"G"), Kinds::MASK));
                 }
                 // The font the state sets is selected as by `Tf` (ISO 32000-1, Table 58): item 0 of
@@ -2343,20 +2626,50 @@ impl<'l> List<'l> {
         leads
     }
 
+    /// The glyph streams of the `/CharProcs` `procs`, each once, however many codes name it; found
+    /// once for an indirect dictionary.
+    fn glyphs_of(&mut self, procs: Option<&Object>) -> Arc<[ObjId]> {
+        let Some(Ok(Some((id, procs)))) = procs.map(|procs| end(self.doc, procs)) else {
+            return Arc::default();
+        };
+        if let Some(known) = id.and_then(|id| self.glyphs.get(&id)) {
+            return known.clone();
+        }
+        let mut met = BTreeSet::new();
+        let mut glyphs = Vec::new();
+        for (_, glyph) in procs.dict().into_iter().flat_map(Dict::iter) {
+            crate::tally::add("glyphs", 1);
+            let Object::Ref(id) = glyph else {
+                continue;
+            };
+            if let Ok(Some((id, parsed))) = chain::get(self.doc, *id)
+                && matches!(parsed.body, Body::Stream(_))
+                && met.insert(id)
+            {
+                glyphs.push(id);
+            }
+        }
+        let glyphs: Arc<[ObjId]> = glyphs.into();
+        if let Some(id) = id {
+            self.glyphs.insert(id, glyphs.clone());
+        }
+        glyphs
+    }
+
     /// An annotation of the page: the first time what it leads to goes into the list; again — to walk
     /// for the streams read with the page's resources. Its states are as many as the file likes, so
-    /// `cancel` is read at each lead.
-    fn annotation(&mut self, item: Listing, cancel: &Cancel) {
+    /// the cancel flag is read at each lead.
+    fn annotation(&mut self, item: Listing, meter: &mut Meter<'_>) {
         match (item.leads, item.id) {
             (Some(leads), id) => {
                 if let Some(id) = id {
                     self.walked.insert(Visit::Annotation(id));
                 }
                 for lead in leads.iter() {
-                    if cancel.is_cancelled() {
+                    if meter.cancel.is_cancelled() {
                         return;
                     }
-                    self.follow(lead.clone());
+                    self.follow(lead, meter);
                 }
             }
             (None, Some(id)) if *self.borrowed => self.push(Visit::Annotation(id)),
@@ -2364,24 +2677,18 @@ impl<'l> List<'l> {
         }
     }
 
-    /// A dereferenced value (not a stream).
-    fn resolve(&self, object: Option<&Object>) -> Option<Object> {
-        chain::object(self.doc, object?)
+    /// A dereferenced value (not a stream), where it lies.
+    fn read<'o>(&self, object: Option<&'o Object>) -> Option<Got<'o>> {
+        chain::read(self.doc, object?)
     }
 
-    fn name(&self, object: Option<&Object>) -> Option<Vec<u8>> {
-        self.resolve(object)?.as_name().map(<[u8]>::to_vec)
+    fn named(&self, object: Option<&Object>, name: &[u8]) -> bool {
+        self.read(object)
+            .is_some_and(|got| got.name() == Some(name))
     }
 
     fn int(&self, object: Option<&Object>) -> Option<i64> {
-        self.resolve(object)?.as_int()
-    }
-
-    fn dict(&self, object: Option<&Object>) -> Option<Dict> {
-        match self.resolve(object)? {
-            Object::Dict(dict) => Some(dict),
-            _ => None,
-        }
+        self.read(object)?.int()
     }
 }
 
@@ -2554,6 +2861,7 @@ fn lex_stream(
         depth: 0,
         skips: Vec::new(),
         last_end: 0,
+        image_end: None,
         out_of_budget: false,
     };
     let result = each_operator(doc, op_target, &mut |record| {
@@ -2608,6 +2916,8 @@ struct Walk {
     skips: Vec<Range<usize>>,
     /// The end of the last record in the joined bytes.
     last_end: usize,
+    /// The end of the last record where it is an inline image.
+    image_end: Option<Pos>,
     out_of_budget: bool,
 }
 
@@ -2618,7 +2928,11 @@ impl Walk {
         let name = record.name.as_slice();
         let end = flat(&lexis.bases, span.to);
         self.last_end = end;
-        if !OPERATORS.contains(&name) {
+        // An operator read apart from the `EI` it is glued to (`EIQ`) is one token of the file,
+        // outside Table A.1. An operand there starts a token of its own (`EI/G0 gs`).
+        let glued = self.image_end == Some(span.from) && record.operands.is_empty();
+        self.image_end = record.inline.is_some().then_some(span.to);
+        if glued || !OPERATORS.contains(&name) {
             lexis.unknown.add(span);
         }
         match name {

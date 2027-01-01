@@ -91,7 +91,7 @@ pub struct Report {
     /// Separation objects with the alternate rewritten to the target's Device space.
     pub separation_spaces: usize,
     /// DeviceN and NChannel objects with the alternate rewritten to the target's Device space
-    /// or, at gray and RGB, with a `/Process` of another space removed.
+    /// or with a `/Process` of another space removed.
     pub device_n_spaces: usize,
     /// New colour space objects `/CV<n>`: a copy of a rewritten Separation or DeviceN with the tint
     /// function of another rendering intent it is painted under.

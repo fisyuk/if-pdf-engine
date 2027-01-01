@@ -364,6 +364,15 @@ pub fn trapped() -> Base {
     b
 }
 
+/// `text` as a PDF string in UTF-16BE with its mark (ISO 32000-2, 7.9.2.2).
+pub fn utf16(text: &str) -> String {
+    let units: String = text
+        .encode_utf16()
+        .map(|unit| format!("{unit:04X}"))
+        .collect();
+    format!("<FEFF{units}>")
+}
+
 pub fn swap(text: &mut String, from: &str, to: &str) {
     assert!(text.contains(from), "no {from:?}");
     *text = text.replace(from, to);

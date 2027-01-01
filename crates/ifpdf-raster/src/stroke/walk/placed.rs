@@ -5,7 +5,7 @@
 use super::super::geom::P;
 use super::super::grid::{Band, Line, Placer, on, point};
 use super::super::piece::{self, End, Outline, Seg, Shape, Start};
-use super::super::{Cap, Join, charge};
+use super::super::{Cap, Join, Kind, charge};
 use super::{Eff, Walker};
 use crate::fill::{Reach, RowCut};
 use crate::fixed::FIXED_LIMIT;
@@ -55,7 +55,145 @@ fn out(v: i64, high: bool) -> i64 {
     v.saturating_add(if high { 255 } else { 0 }) & !255
 }
 
+/// Two segments placed by themselves that meet at a right angle end at the crossing of their
+/// centres, on which their join is built. The first segment of a closed subpath is drawn before its
+/// corner with the last is known: it starts where its path does, which lies in the line across.
+pub(super) fn corner(before: &mut Seg, after: &mut Seg) {
+    if let (Some(a), Some(b)) = (before.across, after.across)
+        && a != b
+    {
+        let at = point(a, on(before.e, a), on(after.o, b));
+        (before.e, after.o) = (at, at);
+    }
+}
+
 impl Walker<'_, '_> {
+    /// Where the raster is the picture, a line on its place is a rule of the standard over that of
+    /// gs.
+    pub(super) fn mark_width(&self) {
+        if self.ctx.side == 1 {
+            self.mark_differs(Kind::Width);
+        }
+    }
+
+    /// The segment `seg` on the place `line` of its own: across itself on whole pixels and widened
+    /// to a line that it touches; along itself as it was.
+    pub(super) fn alone(&mut self, mut line: Line, seg: &mut Seg, placer: &Placer) {
+        self.mark_width();
+        let (axis, along) = (line.across, 1 - line.across);
+        if !line.thin {
+            let (o, e) = (on(seg.o, along), on(seg.e, along));
+            let (a, b) = (on(seg.o, axis), on(seg.e, axis));
+            let band = placer.band(&line, (a.min(b), a.max(b)), (o.min(e), o.max(e)));
+            let mut bands = self.ctx.bands.get();
+            let (from, to) = bands.meet(axis, band).drawn;
+            self.ctx.bands.set(bands);
+            (line.at, line.half) = ((from + to) / 2, (to - from) / 2);
+        }
+        let sign = if on(seg.u, along) < 0 { -1 } else { 1 };
+        (seg.o, seg.e) = (
+            point(axis, line.at, on(seg.o, along)),
+            point(axis, line.at, on(seg.e, along)),
+        );
+        seg.c = point(axis, 0, sign * on(seg.c, along).saturating_abs());
+        seg.p = self.across(point(axis, 0, sign * line.half));
+        (seg.thin, seg.across) = (false, Some(axis));
+    }
+
+    /// The transverse vector of a segment with the vector `c` along it.
+    fn across(&self, c: P) -> P {
+        if self.ctx.s.reflected {
+            (c.1, -c.0)
+        } else {
+            (-c.1, c.0)
+        }
+    }
+
+    /// Whether a segment without a length is a dot of its own: with a round cap, where the raster
+    /// is the picture and the stroke adjusts; a width of 0 has gs' rule.
+    pub(super) fn dots(&self) -> bool {
+        let ctx = self.ctx;
+        ctx.side == 1 && ctx.s.adjust && !ctx.s.gs && ctx.s.cap == Cap::Round && ctx.hw > 0.0
+    }
+
+    /// The dot at `at` of a stroke of a pixel and wider: as many whole pixels across as its lines
+    /// are thick, on the place of a line on both axes.
+    pub(super) fn dot(&mut self, at: P, placer: &Placer) -> Result<(), Error> {
+        self.mark_width();
+        // As the adjustment of a round cap leaves it (§5.4).
+        self.gradient.memory = None;
+        let centre = (placer.place(0, at.0), placer.place(1, at.1));
+        let seg = Seg {
+            o: centre,
+            e: centre,
+            c: (placer.half(0), 0),
+            p: self.across((placer.half(1), 0)),
+            u: (256, 0),
+            thin: false,
+            nf: false,
+            some: false,
+            across: None,
+        };
+        let shape = Shape {
+            matrix: &self.ctx.matrix,
+            cap: Cap::Round,
+            check: self.ctx.check,
+            r0: self.ctx.s.reflected,
+        };
+        let mut outline = Outline::default();
+        piece::build(&mut outline, &seg, None, Start::Cap, End::Cap, &shape)?;
+        self.fill(outline)
+    }
+
+    /// A dot at `at` thinner than a pixel: the pixel that holds it. The rule of §4.3 finds none
+    /// where the point is on the middle of a row.
+    pub(super) fn thin_dot(&mut self, at: P, transparent: bool) -> Result<(), Error> {
+        let ctx = self.ctx;
+        self.mark_width();
+        let (x, y) = (at.0 & !255, at.1 & !255);
+        let frame = [x, y, x.saturating_add(256), y.saturating_add(256)];
+        super::super::record::thin(at, at);
+        if transparent {
+            // The polygon of a round cap erases the memory (§5.4).
+            self.gradient.memory = None;
+            return self.fill(Outline::block(frame, ctx.s.reflected));
+        }
+        self.extend_contour(frame);
+        self.thin_plain = true;
+        if let Some(marks) = self.marks.as_mut() {
+            let reach = [at.0, at.1, at.0, at.1];
+            return super::give(marks, Some(reach), || super::Mark::Thin(at, at));
+        }
+        let bounds = ctx.bounds;
+        if bounds.is_empty() {
+            return Ok(());
+        }
+        charge(
+            "stroke_thin_pixels",
+            &mut self.spent.thin_pixels,
+            super::thin::estimate(at, at, 1, &bounds),
+            ctx.s.limits.thin_pixels,
+        )?;
+        if self.misses(&Reach::of([at.0, at.1, at.0, at.1])) {
+            return Ok(());
+        }
+        let (row, col) = (at.1 >> 8, at.0 >> 8);
+        let window = match ctx.search {
+            Some(search) => search.within,
+            None => ctx.window.map(|(rows, _)| rows),
+        };
+        ctx.cuts(RowCut::of(row, row + 1, window));
+        let (y0, y1) = window.map_or((bounds.y0, bounds.y1), |(from, to)| {
+            (bounds.y0.max(from), bounds.y1.min(to))
+        });
+        let holds = |v: i64, from: i32, to: i32| i64::from(from) <= v && v < i64::from(to);
+        self.pixels.clear();
+        if holds(row, y0, y1) && holds(col, bounds.x0, bounds.x1) {
+            self.pixels.push((row, col, col + 1));
+        }
+        self.put_pixels()
+    }
+
     /// The segment `eff` of the line `line`, the `index`-th of its subpath or dash.
     pub(super) fn place(
         &mut self,
@@ -64,6 +202,7 @@ impl Walker<'_, '_> {
         placer: &Placer,
         index: u64,
     ) -> Result<(), Error> {
+        self.mark_width();
         let along = 1 - line.across;
         let (o, mut e) = (on(eff.o, along), on(eff.e, along));
         let u = match eff.tan {
@@ -73,7 +212,7 @@ impl Walker<'_, '_> {
         let up = u >= 0;
         if eff.zero && !eff.dot && !line.thin && self.ctx.s.cap == Cap::Butt {
             // §10.5, as for a raw one.
-            e += if up { 256 } else { -256 };
+            e = e.saturating_add(if up { 256 } else { -256 });
         }
         if !line.thin {
             // The recognizer of §5.4 is for lines that are not placed.
@@ -246,6 +385,7 @@ impl Walker<'_, '_> {
                 thin: false,
                 nf: false,
                 some: false,
+                across: None,
             }
         };
         let mut join = None;
@@ -395,6 +535,7 @@ mod tests {
     const GRID: Grid = Grid {
         picture: PAGE,
         clip: PAGE,
+        whole: true,
     };
     const FRACTIONS: [f64; 4] = [0.0, 0.25, 0.5, 0.75];
 
@@ -757,6 +898,7 @@ mod tests {
         let grid = Grid {
             picture: clipped(0.0, 0.0, 50.0, 50.0),
             clip: PAGE,
+            whole: true,
         };
         let edit = |s: &mut Stroke<'_>| s.grid = Some(grid);
         for turn in [false, true] {

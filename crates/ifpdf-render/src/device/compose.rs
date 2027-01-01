@@ -96,12 +96,14 @@ pub(crate) struct Compose {
     /// The output of an RGB or gray device: the device channels and alpha; `None` — plates.
     ///
     device: Option<(u8, bool)>,
-    /// The buffer of an RGB or gray device on a page where gs does not turn the compositor on:
-    /// the gs raster rules under the compositor (a glyph — an outline with a fill 'centre',
-    /// rule T1) do not act, the raster — as without the compositor.
+    /// gs does not turn its compositor on for the page (`Head::gs_raster` is false): the buffer is
+    /// only that of an RGB or gray device, or the engine alone composes, on every device. The gs
+    /// raster rules under the compositor (the 'transparent painting' of a path) do not act, the
+    /// raster — as without the compositor.
     plain: bool,
-    /// A glyph on the CMYK page buffer is the bitmap, as without the compositor
-    /// (`Options::glyph_bitmap_in_compositor`): the gs CMYK composite class.
+    /// A glyph on the CMYK page buffer is the bitmap, as without the compositor: the gs CMYK
+    /// composite class (`Options::glyph_bitmap_in_compositor`), or a page where gs does not turn
+    /// its compositor on (`Head::gs_raster` is false).
     glyph_bitmap: bool,
     /// The 16-bit buffer is the screen input of a 1-bit gray device (`Options::screen`).
     ///
@@ -256,6 +258,10 @@ pub(crate) struct Source<'a> {
     overprint: Option<Drawn<'a>>,
     /// The pixels are painted in part.
     part: Option<InPart>,
+    /// The mark is one of an image or a stencil mask, whose spans and clip pieces phase A has
+    /// charged: [`Blend::mark`] asks no price of it, for how recorded pieces join depends on the
+    /// threads.
+    image: bool,
 }
 
 /// How a pixel that an image paints in part keeps the further of what is there and what the paint
@@ -501,7 +507,8 @@ impl Blend {
         }
     }
 
-    /// Paint [x0, x1) of the row y; `ink8` — the work buffer of the colour reduction to 8 bit.
+    /// Paint [x0, x1) of the row y; `ink8` — the work buffer of the colour reduction to 8 bit. On
+    /// a stack a mark that is not an image's has the price of a row ([`Source::image`]).
     fn mark(
         &mut self,
         y: u32,
@@ -511,8 +518,13 @@ impl Blend {
         work: &mut Work,
     ) -> Result<(), ifpdf_blend::Error> {
         let part = src.part;
+        let price = |work: &mut Work| match src.image {
+            true => Ok(()),
+            false => work.spend_row(0),
+        };
         match self {
             Blend::D8(s) => {
+                price(work)?;
                 let ink = match src.ink {
                     Paint::Const8(v) => ifpdf_blend::Ink::Const(v),
                     Paint::Row8(v) => ifpdf_blend::Ink::Row(v),
@@ -532,6 +544,7 @@ impl Blend {
                 }
             }
             Blend::D16(s) => {
+                price(work)?;
                 let ink = match src.ink {
                     Paint::Const16(v) => ifpdf_blend::Ink::Const(v),
                     Paint::Row16(v) => ifpdf_blend::Ink::Row(v),
@@ -951,6 +964,7 @@ pub(crate) struct OwnSource {
     mode: Mode,
     overprint: Option<OwnDrawn>,
     part: Option<InPart>,
+    image: bool,
 }
 
 impl OwnSource {
@@ -967,6 +981,7 @@ impl OwnSource {
             mode: src.mode,
             overprint: src.overprint.as_ref().map(OwnDrawn::of),
             part: src.part,
+            image: src.image,
         }
     }
 
@@ -994,6 +1009,7 @@ impl OwnSource {
             && self.shape == src.shape
             && self.mode == src.mode
             && self.part == src.part
+            && self.image == src.image
     }
 
     fn source(&self) -> Source<'_> {
@@ -1009,6 +1025,7 @@ impl OwnSource {
             mode: self.mode,
             overprint: self.overprint.as_ref().map(OwnDrawn::drawn),
             part: self.part,
+            image: self.image,
         }
     }
 
@@ -1051,6 +1068,7 @@ impl OwnSource {
             && self.shape == src.shape
             && self.mode == src.mode
             && self.part == src.part
+            && self.image == src.image
     }
 
     /// This template's object with the ink `ink`.
@@ -1062,6 +1080,7 @@ impl OwnSource {
             mode: self.mode,
             overprint: self.overprint.as_ref().map(OwnDrawn::drawn),
             part: self.part,
+            image: self.image,
         }
     }
 
@@ -1598,6 +1617,7 @@ impl EntryForm {
                 flat: false,
             }),
             part: None,
+            image: true,
         };
         inks.push(&src).map(Some)
     }
@@ -2353,10 +2373,11 @@ impl CellMarks {
         self.marks.iter().all(|(runs, _)| runs.is_empty())
     }
 
-    /// The work of painting them in a tile of `rows` rows: the pixels of their spans and 64 a span,
-    /// since a mark on the stack costs far more than a copied span; for each row 8 to find the tile
-    /// and 1 a mark, since every band walks the tiles that meet it and may be of one row, and the
-    /// number of bands is not in the charge. Of an empty cell 0: nothing walks its tiles.
+    /// The units, before [`super::tiles`] weighs them, of painting them in a tile of `rows` rows:
+    /// the pixels of their spans and 64 a span, since a mark on the stack costs far more than a
+    /// copied span; for each row 8 to find the tile and 1 a mark, since every band walks the tiles
+    /// that meet it and may be of one row, and the number of bands is not in the charge. Of an empty
+    /// cell 0: nothing walks its tiles.
     pub(crate) fn work(&self, rows: i64) -> u64 {
         if self.is_empty() {
             return 0;
@@ -3921,9 +3942,10 @@ fn plain_mode(space: &ColorSpace, mode: Mode) -> bool {
     !matches!(mode, Mode::Normal | Mode::CompatibleOverprint) && !overprint_space(space)
 }
 
-/// `B`, `b` in the implicit group of ISO 32000-1 §11.7.4.4 or in the temporary group of a mask:
-/// without them — `ca` = `CA` = 1, Normal, no mask (as [`Device::compose_fill_stroke`]).
-pub(crate) fn fill_stroke_grouped(state: &GState<'_>) -> bool {
+/// `B`, `b` in the implicit group of ISO 32000-1 §11.7.4.4 or in the temporary group of a mask by
+/// the state alone: without them — `ca` = `CA` = 1, Normal, no mask (as
+/// [`Device::compose_fill_stroke`]). The whole answer is [`Device::fill_stroke_grouped`].
+fn state_grouped(state: &GState<'_>) -> bool {
     state.soft_mask.is_some()
         || unit(state.alpha.fill) != 1.0
         || unit(state.alpha.stroke) != 1.0
@@ -4236,15 +4258,23 @@ impl Compose {
         self.page_convert = Some(back);
     }
 
-    /// The gs compositor is not enabled on the page: the buffer is only the buffer of an RGB
-    /// or gray device, the raster — as without a compositor.
+    /// The CMYK page buffer of a page where gs does not turn its compositor on; on an RGB or gray
+    /// device — [`Compose::set_device`].
+    pub(crate) fn set_plain(&mut self, on: bool) {
+        self.plain = on;
+    }
+
+    /// The gs compositor is not enabled on the page (`Head::gs_raster` is false): the engine
+    /// alone composes, or the buffer is only the buffer of an RGB or gray device; the raster — as
+    /// without a compositor.
     pub(crate) fn plain(&self) -> bool {
         self.plain
     }
 
     /// The CMYK page buffer keeps the glyph bitmap of a page without the compositor
-    /// (`Options::glyph_bitmap_in_compositor`); not read on the buffer of an RGB or gray
-    /// device ([`Compose::set_device`]), which keeps its bitmap anyway.
+    /// (`Options::glyph_bitmap_in_compositor`); not read on the buffer of an RGB or gray device
+    /// ([`Compose::set_device`]), which keeps its bitmap anyway.
+    ///
     pub(crate) fn set_glyph_bitmap(&mut self, on: bool) {
         self.glyph_bitmap = on;
     }
@@ -4255,7 +4285,9 @@ impl Compose {
     /// `psdcmyk`, `psdcmyk16`) fill the glyph path; the CMYK composite devices (`tiff32nc`,
     /// `pamcmyk32`, `tiffscaled32`, …) keep the bitmap of a page without the compositor
     /// ([`Compose::set_glyph_bitmap`]); on an RGB or gray device a glyph is always a bitmap (gs on
-    /// `png16m` and `pnggray`). The flag [`Compose::plain`] (the stroke fill variant) is not
+    /// `png16m` and `pnggray`). On a page where gs does not turn its compositor on
+    /// (`Head::gs_raster` is false) every class keeps the bitmap: the engine alone composes there,
+    /// and gs fills no outline. The flag [`Compose::plain`] (the stroke fill variant) is not
     /// changed by this: a stroke with `/CA` on a page with transparency and on `png16m` —
     /// 'transparent painting'.
     ///
@@ -4923,17 +4955,18 @@ impl Compose {
         ink: SpanInk<'_>,
         drawn: &[bool],
     ) -> Result<(), Error> {
-        self.object_part(y, (x0, x1), ink, drawn, None)
+        self.object_part(y, (x0, x1), ink, drawn, (None, false))
     }
 
-    /// [`Compose::object_span`]; `part`: its pixels are painted in part ([`Source::part`]).
+    /// [`Compose::object_span`]; `part`: its pixels are painted in part ([`Source::part`]); `image`:
+    /// it is an image's ([`Source::image`]).
     fn object_part(
         &mut self,
         y: i32,
         (x0, x1): (i32, i32),
         ink: SpanInk<'_>,
         drawn: &[bool],
-        part: Option<InPart>,
+        (part, image): (Option<InPart>, bool),
     ) -> Result<(), Error> {
         let Some(marking) = self.object.as_ref() else {
             return Ok(());
@@ -5012,6 +5045,7 @@ impl Compose {
             mode,
             overprint,
             part,
+            image,
         };
         stack
             .mark(y as u32, a as u32, b as u32, &src, &mut self.work)
@@ -5233,13 +5267,13 @@ impl Device<'_> {
     }
 
     /// The fill variant in the compositor ([`variant`]); on a page where gs does not enable the
-    /// compositor ([`Compose::plain`]), — without the 'transparent painting' flag: the flag is a
-    /// rule of the gs compositor, and without it `op`, `OP` in DeviceCMYK do not change the raster.
-    /// On an RGB or gray device, where gs enables the compositor, the flags `op`, `OP` give no
-    /// flag, `ca`, `CA` and the mode do (`png16m` and `pnggray` rasterize a stroke and a fill with
-    /// `/OP`, `/op` as without them, a stroke with `/CA 0.5` — as `tiffsep`). The rule — for the
-    /// fill and stroke of a path; a glyph path — [`Device::glyph_variant`].
-    ///
+    /// compositor ([`Compose::plain`], the flag `Head::gs_raster`; on the CMYK buffer too), —
+    /// without the 'transparent painting' flag: the flag is a rule of the gs compositor, and
+    /// without it `op`, `OP` in DeviceCMYK do not change the raster. On an RGB or gray device,
+    /// where gs enables the compositor, the flags `op`, `OP` give no flag, `ca`, `CA` and the mode
+    /// do (`png16m` and `pnggray` rasterize a stroke and a fill with `/OP`, `/op` as without them,
+    /// a stroke with `/CA 0.5` — as `tiffsep`). The rule — for the fill and stroke of a path; a
+    /// glyph path — [`Device::glyph_variant`].
     pub(crate) fn paint_variant(&self, state: &GState<'_>, op: Op) -> ifpdf_raster::Variant {
         match self.compose.as_ref() {
             Some(compose) if compose.plain() => ifpdf_raster::Variant::Opaque,
@@ -5470,10 +5504,12 @@ impl Device<'_> {
     /// The fill variant of a glyph path in the compositor ([`text_variant`]); on an RGB or gray
     /// device the flags `op`, `OP` give no flag, as in [`Device::paint_variant`]: gs on `png16m`
     /// and `pnggray` rasterizes a glyph with `/OP true /op true /OPM 1` in mode Darken or Lighten
-    /// (`Tr` 0, 2, 6) the same as without them, and `tiffsep` — differently.
-    ///
+    /// (`Tr` 0, 2, 6) the same as without them, and `tiffsep` — differently. On a page where gs
+    /// does not enable the compositor ([`Compose::plain`], the flag `Head::gs_raster`) — no flag,
+    /// as for a path.
     pub(crate) fn glyph_variant(&self, state: &GState<'_>, op: Op) -> ifpdf_raster::Variant {
         match self.compose.as_ref() {
+            Some(compose) if compose.plain() => ifpdf_raster::Variant::Opaque,
             Some(compose) if compose.device.is_some() => variant_of(state, op, true, false),
             _ => text_variant(state, op),
         }
@@ -7053,6 +7089,7 @@ impl Device<'_> {
                 mode: inner,
                 overprint: ov,
                 part: None,
+                image: false,
             };
             // Inside a temporary group gs paints a pixel touched twice by the raster also twice:
             // visible if the repeat changes the result in the group — the mode is not Normal (the
@@ -7089,6 +7126,7 @@ impl Device<'_> {
                 mode: inner,
                 overprint: ov,
                 part: None,
+                image: false,
             };
             let frame = runs_rect(runs);
             let space = compose.top_space().cloned();
@@ -7124,6 +7162,7 @@ impl Device<'_> {
                 mode: inner,
                 overprint: ov,
                 part: None,
+                image: false,
             };
             // A pixel the raster covered twice gs composes twice — where this changes the result
             // (not in a knockout group: there the second painting is onto the same backdrop). The
@@ -7293,6 +7332,34 @@ impl Device<'_> {
         self.fill_stroke_close(group)
     }
 
+    /// Whether the fill and the stroke of `B`, `b`, `Tr` 2, 6 in `state` go through the implicit
+    /// group or the group of a mask: by the state, and at alpha 1 in Normal as one object of a
+    /// knockout group ([`Device::fill_stroke_one_object`]).
+    pub(crate) fn fill_stroke_grouped(&mut self, state: &GState<'_>) -> Result<bool, Error> {
+        if state_grouped(state) {
+            return Ok(true);
+        }
+        self.fill_stroke_one_object(state.overprint.fill && state.overprint.stroke)
+    }
+
+    /// Whether a fill and a stroke with both overprint flags (`op`) paint into a knockout group:
+    /// the file's own, the page group, the `TK` group of a text or that of a Type 3 glyph. They
+    /// are one object there, in a non-isolated, non-knockout group (ISO 32000-2 §11.7.4.4, NOTE 1
+    /// for text); painted one by one, the stroke would remove the fill beneath it. In another
+    /// group the two ways give one picture.
+    fn fill_stroke_one_object(&mut self, op: bool) -> Result<bool, Error> {
+        let Some(compose) = self.compose.as_mut() else {
+            return Ok(false);
+        };
+        if !op || compose.overprint_off() {
+            return Ok(false);
+        }
+        if compose.stack.is_none() {
+            compose.start(None)?;
+        }
+        Ok(compose.top_knockout())
+    }
+
     /// Open the implicit group of `B`, `b`, `Tr` 2, 6 by `spec` (the rule of
     /// [`Device::compose_fill_stroke`]); its parts paint with the inner looks of the result,
     /// [`Device::fill_stroke_close`] closes it. `overlap` — the parts to check against the
@@ -7312,10 +7379,23 @@ impl Device<'_> {
             if let Some(compose) = self.compose.as_mut() {
                 compose.content_note(FILL_STROKE_COMPATIBLE.into());
             }
+            // In a knockout group the clause's group around the two.
+            let inner = spec.ca == spec.sa && self.fill_stroke_one_object(spec.op)?;
+            if inner {
+                self.object_group(
+                    spec.frame,
+                    Params {
+                        isolated: false,
+                        knockout: false,
+                        alpha: FULL,
+                        mode: Mode::Normal,
+                    },
+                )?;
+            }
             return Ok(Some(FsGroup {
                 fill: spec.fill.clone(),
                 stroke: spec.stroke.clone(),
-                inner: false,
+                inner,
                 outer: None,
             }));
         }
@@ -7409,7 +7489,7 @@ impl Device<'_> {
         outer: Option<usize>,
     ) -> Result<Option<FsGroup>, Error> {
         let mode = spec.mode;
-        if ca == 1.0 && sa == 1.0 && mode == Mode::Normal {
+        if ca == 1.0 && sa == 1.0 && mode == Mode::Normal && !self.fill_stroke_one_object(op)? {
             // Without a group: the 'after the mask' state — as for the object.
             let direct = |look: &Look| Look {
                 masked_state: look.masked_state,
@@ -7899,7 +7979,9 @@ impl Device<'_> {
         drawn: &[bool],
     ) -> Result<(), Error> {
         match self.compose.as_mut() {
-            Some(compose) => compose.object_span(y, x0, x1, SpanInk::Planes(values), drawn),
+            Some(compose) => {
+                compose.object_part(y, (x0, x1), SpanInk::Planes(values), drawn, (None, true))
+            }
             None => Ok(()),
         }
     }
@@ -7922,7 +8004,8 @@ impl Device<'_> {
             true => InPart::Group,
             false => InPart::Mark { light },
         };
-        compose.object_part(y, (x0, x1), SpanInk::Planes(values), drawn, Some(part))
+        let of = (Some(part), true);
+        compose.object_part(y, (x0, x1), SpanInk::Planes(values), drawn, of)
     }
 
     /// Where an image of `planes` planes goes by the greatest tint in the top buffer.
@@ -8607,8 +8690,9 @@ pub(crate) struct TilesPaint {
 }
 
 impl TilesPaint {
-    /// The parameters of painting with a pattern in the state `state`: fill or stroke (`stroke`).
-    pub(crate) fn of(state: &GState<'_>, stroke: bool) -> TilesPaint {
+    /// The parameters of painting with a pattern in the state `state`: fill or stroke (`stroke`);
+    /// `grouped` — [`Device::fill_stroke_grouped`] of the state.
+    pub(crate) fn of(state: &GState<'_>, stroke: bool, grouped: bool) -> TilesPaint {
         let alpha = unit(if stroke {
             state.alpha.stroke
         } else {
@@ -8631,7 +8715,7 @@ impl TilesPaint {
             state_alpha: (state.alpha.fill, state.alpha.stroke),
             mask: state.soft_mask.clone(),
             normal: mode == Mode::Normal,
-            grouped: fill_stroke_grouped(state),
+            grouped,
         }
     }
 }
@@ -8811,6 +8895,7 @@ mod joined_tests {
                     mode: Mode::Normal,
                     overprint: None,
                     part: None,
+                    image: false,
                 };
                 inks.push(&src).expect("an entry");
             }
@@ -8892,6 +8977,7 @@ mod mark_rows_tests {
             mode: Mode::Normal,
             overprint: None,
             part: None,
+            image: false,
         };
         let shared = Arc::new(OwnSource::of(&src(0)));
         let mut cmd = BlendCmd::run(10, rows[0].0, &src(0), shared).expect("a run");

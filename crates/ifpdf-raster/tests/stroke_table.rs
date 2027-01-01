@@ -542,8 +542,37 @@ const STANDARD: [(&str, Equivalent, &str, &str); 16] = [
     ("И16", Equivalent::Row("И16-контур"), "", THIN),
 ];
 
-fn check(select: impl Fn(&Case) -> bool) -> (usize, Vec<String>) {
+/// The rows of the table with `/SA true`, given or by the harness, that hold a line along an axis or
+/// a dot a pixel wide and wider, or a dot under a pixel.
+const PLACED: usize = 159;
+
+/// Whether every pixel of `a` is in `b` or beside one of it, over a corner too.
+fn within(w: usize, a: &[bool], b: &[bool]) -> bool {
+    let h = b.len() / w.max(1);
+    (0..a.len()).filter(|&at| a[at]).all(|at| {
+        let (x, y) = (at % w, at / w);
+        (y.saturating_sub(1)..(y + 2).min(h))
+            .any(|y| (x.saturating_sub(1)..(x + 2).min(w)).any(|x| b[y * w + x]))
+    })
+}
+
+/// A row that takes the rule of ISO 32000-2 10.7.5 for a line with `/SA true`
+/// ([`ifpdf_raster::StrokeKinds::width`]) is not compared with the gs canon, whose lines are a
+/// pixel thicker: its ink lies within a pixel of the canon's (that of `gs`, the row or its
+/// equivalent input, in the gs mode), and the canon's within a pixel of it, so no line is lost.
+fn placed_as_gs(case: &Case, gs: &Case) -> Result<(), String> {
+    let (w, _, ours, _) = raster(case, Mode::Direct)?;
+    let (_, _, theirs, _) = raster_in(gs, Mode::Direct, true)?;
+    match (within(w, &ours, &theirs), within(w, &theirs, &ours)) {
+        (true, true) => Ok(()),
+        (near, whole) => Err(format!("near the canon {near}, all of it {whole}")),
+    }
+}
+
+/// The rows compared, those of them by [`placed_as_gs`], and the ones that failed.
+fn check(select: impl Fn(&Case) -> bool) -> (usize, usize, Vec<String>) {
     let mut total = 0;
+    let mut placed = 0;
     let mut bad = Vec::new();
     let all = cases();
     for case in all.iter().filter(|c| select(c)) {
@@ -580,6 +609,24 @@ fn check(select: impl Fn(&Case) -> bool) -> (usize, Vec<String>) {
                 Equivalent::Row(_) => other.as_ref().map_or("", |c| c.expected.as_str()),
                 _ => expected,
             };
+            if let Ok((ours, work)) = &ours
+                && work.kinds.width
+            {
+                placed += 1;
+                let input = other.as_ref().unwrap_or(case);
+                let same = other.as_ref().is_none_or(
+                    |other| matches!(render(other, Mode::Direct), Ok((got, _)) if got == *ours),
+                );
+                let near = placed_as_gs(case, input);
+                if !(counted && same && near.is_ok()) {
+                    bad.push(format!(
+                        "{} (by the standard, placed): counted {counted}, as its input {same}, \
+                         {near:?}: {ours}",
+                        case.name
+                    ));
+                }
+                continue;
+            }
             let same = match &other {
                 Some(other) => {
                     let theirs = render(other, Mode::Direct);
@@ -598,6 +645,15 @@ fn check(select: impl Fn(&Case) -> bool) -> (usize, Vec<String>) {
             continue;
         }
         match render(case, Mode::Direct) {
+            Ok((got, work)) if work.kinds.width => {
+                placed += 1;
+                if let Err(e) = placed_as_gs(case, case) {
+                    bad.push(format!(
+                        "{} (placed): {e}\n  canon: {}\n  got:   {got}",
+                        case.name, case.expected
+                    ));
+                }
+            }
             Ok((got, _)) if got == case.expected => {}
             Ok((got, _)) => bad.push(format!(
                 "{}\n  expected: {}\n  got:      {got}",
@@ -606,15 +662,19 @@ fn check(select: impl Fn(&Case) -> bool) -> (usize, Vec<String>) {
             Err(e) => bad.push(format!("{}: {e}", case.name)),
         }
     }
-    (total, bad)
+    (total, placed, bad)
 }
 
 /// Step 3: all cases of the table — §15 and the measurements of the author and of step 0.
 #[test]
 fn table_all() {
-    let (total, bad) = check(|_| true);
-    eprintln!("table: matched {} of {total}", total - bad.len());
+    let (total, placed, bad) = check(|_| true);
+    eprintln!(
+        "table: matched {} of {total}, placed {placed}",
+        total - bad.len()
+    );
     assert!(total >= 384, "{total}");
+    assert_eq!(placed, PLACED, "rows with a line or a dot of 10.7.5");
     assert!(
         bad.is_empty(),
         "did not match {} of {total}:\n{}",
@@ -625,7 +685,7 @@ fn table_all() {
 
 #[test]
 fn table_polylines() {
-    let (total, bad) = check(polyline);
+    let (total, _, bad) = check(polyline);
     assert!(total > 150, "{total}");
     assert!(
         bad.is_empty(),

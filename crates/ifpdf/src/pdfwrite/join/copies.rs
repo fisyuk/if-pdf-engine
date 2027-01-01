@@ -4,9 +4,10 @@
 //! transfer does not see.
 use std::collections::BTreeMap;
 
-use ifpdf_model::{Dict, Document, Error, ErrorKind, ObjId, Object, Step};
+use ifpdf_model::{Dict, Document, Error, ErrorKind, ObjId, Object};
 
 use super::fields::Source;
+use super::names;
 
 /// The bytes of an item in the edit memory of the store.
 const ITEM: u64 = 64;
@@ -36,39 +37,44 @@ pub(crate) fn weigh(
     // The places of each page object; a page without one is known by its number.
     let mut places: BTreeMap<(Option<ObjId>, usize), (usize, usize)> = BTreeMap::new();
     for &n in numbers {
-        let Some(page) = doc.page(n) else { continue };
+        let Some(page) = doc.page_value(n) else {
+            continue;
+        };
         let page = page?;
         let key = (page.id(), if page.id().is_some() { 0 } else { n });
         let known = places.entry(key).or_insert((n, 0));
         known.1 += 1;
         if known.1 > 1 || page.id().is_none() {
-            add(weight(page.dict()), 1)?;
+            add(page.dict().map_or(0, weight), 1)?;
         }
     }
     let mut pages: Vec<(usize, usize)> = places.into_values().collect();
     // The most repeated first: a field node is copied once for each k of its pages.
     pages.sort_by_key(|(n, count)| (std::cmp::Reverse(*count), *n));
-    let mut known: BTreeMap<(ObjId, Vec<Step>), u64> = BTreeMap::new();
+    let mut known: BTreeMap<Place, u64> = BTreeMap::new();
     let mut above = std::collections::BTreeSet::new();
     for (n, count) in pages {
-        let Some(page) = doc.page(n) else { continue };
-        for annotation in page?.annotations()?.value {
-            let key = (annotation.value.holder(), annotation.value.path().to_vec());
-            match known.get(&key) {
+        for (place, item) in annotations(doc, n)? {
+            let id = match place {
+                Place::Object(id) => Some(id),
+                Place::Item(..) => None,
+            };
+            match known.get(&place) {
                 Some(weight) => add(*weight, count)?,
                 None => {
-                    let title = annotation.id.map_or(0, |id| source.title(id));
-                    let weight = weight(annotation.dict()) + title;
-                    known.insert(key, weight);
+                    let title = id.map_or(0, |id| source.title(id));
+                    let own = names::look(doc, Some(&item), |item| item.as_dict().map(weight));
+                    let weight = own?.flatten().unwrap_or(0) + title;
+                    known.insert(place, weight);
                     add(weight, count - 1)?;
                 }
             }
             if count > 1 {
-                let mut at = annotation.id.and_then(|id| source.parent(id));
+                let mut at = id.and_then(|id| source.parent(id));
                 while let Some(id) = at
                     && above.insert(id)
                 {
-                    let node = super::names::dict(doc, Some(&Object::Ref(id)))?;
+                    let node = names::dict(doc, Some(&Object::Ref(id)))?;
                     let node = node.as_ref().map_or(0, weight);
                     add(node + source.title(id), count - 1)?;
                     at = source.parent(id);
@@ -77,6 +83,40 @@ pub(crate) fn weigh(
         }
     }
     Ok(())
+}
+
+/// Where an annotation dictionary stands: an object, or an item of an array, which is an object or
+/// that of the page with the number.
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+enum Place {
+    Object(ObjId),
+    Item(Result<ObjId, usize>, usize),
+}
+
+/// The items of `/Annots` of page `n`; one that is no annotation is not refused, for a page of the
+/// output document may have it.
+fn annotations(doc: &Document, n: usize) -> Result<Vec<(Place, Object)>, Error> {
+    let Some(page) = doc.page_value(n).transpose()? else {
+        return Ok(Vec::new());
+    };
+    let Some(annots) = page.dict().and_then(|page| page.get(b"Annots")) else {
+        return Ok(Vec::new());
+    };
+    let array = names::end(doc, annots)?.or(page.id()).ok_or(n);
+    let items = names::look(doc, Some(annots), |annots| match annots {
+        Object::Array(items) => items.clone(),
+        _ => Vec::new(),
+    })?;
+    let items = items.unwrap_or_default().into_iter().enumerate();
+    items
+        .map(|(at, item)| {
+            let place = match names::end(doc, &item)? {
+                Some(id) => Place::Object(id),
+                None => Place::Item(array, at),
+            };
+            Ok((place, item))
+        })
+        .collect()
 }
 
 /// The items of the dictionary by the store's estimate, and the bytes of its strings.

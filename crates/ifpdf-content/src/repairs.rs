@@ -314,7 +314,8 @@ pub(crate) fn group_resets(param: Param) -> bool {
 /// What the next note marks ([`Run::marking`], [`Run::skip`]).
 #[derive(Debug)]
 pub(crate) struct Mending {
-    /// Empty: a repair of the painting operator itself, which waits in [`Run::mended`].
+    /// Empty: a repair of the painting operator itself, which waits in [`Run::mended`], or of a
+    /// path construction operator ([`Omit::path`]), which the path keeps.
     params: Vec<Param>,
     /// The reason and the clause family of the mark.
     omit: Omit,
@@ -401,6 +402,21 @@ impl Run<'_, '_> {
         let done = note(self);
         self.mending = None;
         done
+    }
+
+    /// The note `note` gives is of the extra operands of the operator `name`: a repair of what it
+    /// paints, or of the path it constructs, whose paint births the record. One that does neither
+    /// gets no record.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn extra(&mut self, name: &[u8], note: impl FnOnce(&mut Self)) {
+        let omit = Omit::operator(name, "operands").filter(|_| self.takes_repairs);
+        self.mending = omit.map(|omit| Mending {
+            params: Vec::new(),
+            omit: omit.family(Some(crate::run::family_of(name, "operands"))),
+        });
+        note(self);
+        self.mending = None;
     }
 
     /// The note `note` gives is of the operator `name` run where it shall not be; one that paints
@@ -652,6 +668,12 @@ impl Run<'_, '_> {
             offset,
             own: false,
         });
+        if omit.path {
+            // The path keeps it once the operator ran ([`Run::close_repairs`]).
+            self.token.get_or_insert(mark);
+            self.told = true;
+            return;
+        }
         if params.is_empty() {
             self.wait(mark);
             return;
@@ -857,6 +879,8 @@ mod tests {
         cell: &'a str,
         glyph: &'a str,
         gs: bool,
+        /// `operands.value_items`; 0: the default.
+        value_items: usize,
     }
 
     const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 5 0 R";
@@ -898,7 +922,7 @@ mod tests {
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 5 0 R /Contents 4 0 R >>".to_owned(),
             stream("", page.content),
             format!(
-                "<< /Font << /F 6 0 R /T 7 0 R /Flat 14 0 R >> /XObject << /Form 8 0 R /Image 9 0 R /Flat 15 0 R >> \
+                "<< /Font << /F 6 0 R /T 7 0 R /Flat 14 0 R /Wide 17 0 R >> /XObject << /Form 8 0 R /Image 9 0 R /Flat 15 0 R /Long 16 0 R >> \
                  /ColorSpace << /White [/CalGray << >>] /Sep [/Separation /S {TINT}] \
                  /One [/DeviceN [/S] {TINT}] >> \
                  /Pattern << /Cell 10 0 R >> /Properties << /Off 12 0 R >> \
@@ -924,11 +948,18 @@ mod tests {
             ),
             format!("<< {TYPE3} /FontMatrix [0 0 0 0 0 0] /CharProcs << /a 11 0 R >> >>"),
             stream("/Type /XObject /Subtype /Form /BBox [0 0 50 0]", FILL),
+            stream(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Decode [0 1 0 1]",
+                "0",
+            ),
+            "<< /Type /Font /Subtype /Type0 /BaseFont /A /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /A /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor << /Type /FontDescriptor /FontName /A /Flags 4 /FontBBox [0 -200 1000 800] >> >>] >>".to_owned(),
         ]);
         let read = doc.page(1).expect("page 1").expect("page 1");
-        let mut interpreter = Interpreter::new(&doc, Options::default())
-            .expect("interpreter")
-            .value;
+        let mut options = Options::default();
+        if page.value_items > 0 {
+            options.limits.operands.value_items = page.value_items;
+        }
+        let mut interpreter = Interpreter::new(&doc, options).expect("interpreter").value;
         interpreter.set_gs_reading(page.gs);
         let mut sink = Records::default();
         let outcome = interpreter.run(&read, &mut sink).expect("run");
@@ -1478,6 +1509,119 @@ mod tests {
             (note.cause_stream, note.cause_offset)
         );
         assert!(warned(&seen, note), "{note:?} {:?}", seen.warnings);
+    }
+
+    /// The `pdf.content` notes of a painted object that are its repairs: each gives one record with
+    /// its reason, its clause and the places of the paint and of the note; of an operator that
+    /// paints nothing, and of a path no operator paints, none.
+    #[test]
+    fn content_notes_of_a_paint_are_records() {
+        let (syntax, objects) = ("ISO 32000-2 7.8.2", "ISO 32000-2 8.2");
+        // Two arrays past the elements of a line of operands: the first is dropped, and what is
+        // left is the right count of operands.
+        let heavy = format!("BT /F 9 Tf [1 {0}] [(a) {0}] TJ ET", "0 ".repeat(199));
+        // The content, the painting operator, the cause, the reason and the clause.
+        let rows: [(&str, &str, &str, &str, &str); 10] = [
+            (&heavy, "[1 ", "TJ", "operands", syntax),
+            ("7 /Image Do", "7 /Image Do", "7 /Image", "operands", syntax),
+            (
+                "BT /F 9 Tf 7 (a) Tj ET",
+                "7 (a) Tj",
+                "7 (a)",
+                "operands",
+                syntax,
+            ),
+            ("7 0 0 9 9 re f", "f", "7 0", "operands", syntax),
+            (
+                "7 BI /W 1 /H 1 /BPC 8 /CS /G ID x EI",
+                "BI",
+                "BI",
+                "operands",
+                syntax,
+            ),
+            (
+                "BT BI /W 1 /H 1 /BPC 8 /CS /G ID x EI ET",
+                "BI",
+                "BI",
+                "misplaced",
+                objects,
+            ),
+            (
+                "0 0 9 9 re BI /W 1 /H 1 /BPC 8 /CS /G ID x EI n",
+                "BI",
+                "BI",
+                "misplaced",
+                objects,
+            ),
+            (
+                "0 0 9 9 re /Image Do n",
+                "/Image",
+                "/Image",
+                "misplaced",
+                objects,
+            ),
+            (
+                "BI /W 1 /H 1 /BPC 8 /CS /G /D [0 1 0 1] ID x EI",
+                "BI",
+                "BI",
+                "image_dict",
+                "ISO 32000-2 8.9.7",
+            ),
+            (
+                "/Long Do",
+                "/Long",
+                "/Long",
+                "image_dict",
+                "ISO 32000-2 8.9.5",
+            ),
+        ];
+        for (content, paint, cause, reason, clause) in rows {
+            let seen = run(Page {
+                content,
+                value_items: 200,
+                ..Page::default()
+            });
+            let [record] = &seen.repaired[..] else {
+                panic!("{content}: {:?}", seen.repaired);
+            };
+            assert_eq!(
+                (record.reason, record.clause, record.code),
+                (reason, Some(clause), "pdf.content"),
+                "{content}"
+            );
+            assert_eq!(
+                (record.offset, record.cause_offset),
+                (content.rfind(paint), content.find(cause)),
+                "{content}"
+            );
+            assert!(warned(&seen, record), "{content}: {record:?}");
+        }
+        for content in ["7 3 w 0 0 9 9 re f", "7 0 0 9 9 re n"] {
+            let seen = run(Page {
+                content,
+                ..Page::default()
+            });
+            assert!(seen.repaired.is_empty(), "{content}: {:?}", seen.repaired);
+        }
+    }
+
+    /// An incomplete code of a Type0 string is one record a show, not one a code; an invisible show
+    /// gives none, to the next paint neither.
+    #[test]
+    fn an_incomplete_code_is_a_record_of_its_show() {
+        let content =
+            "BT /Wide 9 Tf [<004100> <004200>] TJ <00> Tj 3 Tr <004300> Tj ET 0 0 9 9 re f";
+        let seen = run(Page {
+            content,
+            ..Page::default()
+        });
+        let records: Vec<_> = (seen.repaired.iter())
+            .map(|record| (record.reason, record.clause, record.offset))
+            .collect();
+        let clause = Some("ISO 32000-2 7.8.2");
+        let expected = ["[<0041", "<00> Tj"].map(|show| ("operands", clause, content.find(show)));
+        assert_eq!(records, expected, "{:?}", seen.repaired);
+        assert!(seen.repaired.iter().all(|record| warned(&seen, record)));
     }
 
     /// Whether the run gave the warning `note` is about: its code, its text, its place.

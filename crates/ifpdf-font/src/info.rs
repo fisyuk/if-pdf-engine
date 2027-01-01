@@ -114,21 +114,84 @@ pub(crate) struct Info {
 /// What was parsed for the page, by object: an `/Encoding`, `/Differences` or `CIDToGIDMap` shared
 /// by N fonts is parsed and decompressed once; the bytes of `/Differences` and of the map are a
 /// shared `Arc` and count into `held` once, while the names of `/Encoding` and `/BaseEncoding` are
-/// copied and counted at each delivery.
+/// copied and counted at each delivery. The key is the object at the end of the chain of references
+/// ([`end`]), so fonts with a reference of their own to one object share it.
+///
 #[derive(Default)]
 pub(crate) struct Memo {
     encodings: HashMap<ObjId, Result<EncodingSpec, Refusal>>,
     differences: HashMap<ObjId, Result<Option<Differences>, Refusal>>,
     maps: HashMap<ObjId, Result<Arc<[u8]>, Refusal>>,
     tounicodes: HashMap<ObjId, Option<Arc<ToUnicode>>>,
+    /// What [`Meter::hold`] took for the entries.
+    bytes: usize,
+    /// The numbers under which an error is kept.
+    failed: Vec<ObjId>,
 }
 
-/// The object number, if the value is a reference.
-fn ref_of(value: Option<Value>) -> Option<ObjId> {
-    match value.as_ref().and_then(Value::object) {
-        Some(Object::Ref(id)) => Some(*id),
-        _ => None,
+impl Memo {
+    /// For the next [`Fonts`](crate::Fonts) of one embedding: an error goes, it hangs on what the
+    /// last ones had spent; and so does everything past `limit` bytes, so that the memo is never a
+    /// reason to refuse.
+    pub(crate) fn settle(&mut self, limit: usize) {
+        if self.bytes > limit {
+            *self = Self::default();
+            return;
+        }
+        for id in std::mem::take(&mut self.failed) {
+            drop_error(&mut self.encodings, id);
+            drop_error(&mut self.differences, id);
+            drop_error(&mut self.maps, id);
+        }
     }
+}
+
+fn drop_error<T>(found: &mut HashMap<ObjId, Result<T, Refusal>>, id: ObjId) {
+    if found.get(&id).is_some_and(Result::is_err) {
+        found.remove(&id);
+    }
+}
+
+/// Where the references of a value lead, see [`end`].
+enum End<'m, T> {
+    /// To an object that the memo has.
+    Known(&'m T),
+    /// To this value: an object with its number, or the value itself where it is no reference.
+    Value(Option<ObjId>, Value),
+    /// To nothing, or further than [`resolve`] goes.
+    Absent,
+}
+
+/// The end of the chain of references of `value`, as [`resolve`] walks it; each link is looked for in
+/// `memo` before it is read. An error comes with the number of the object that was not read.
+///
+/// The eighth link is not looked for: `resolve` has no value after its eighth read, whatever it read,
+/// and an answer there would hang on the order of the fonts.
+fn end<'m, T>(
+    doc: &Document,
+    value: Option<Value>,
+    memo: &'m HashMap<ObjId, T>,
+) -> Result<End<'m, T>, (ObjId, Refusal)> {
+    let Some(mut value) = value else {
+        return Ok(End::Absent);
+    };
+    let mut last = None;
+    for left in (0..8).rev() {
+        let Some(&Object::Ref(id)) = value.object() else {
+            return Ok(End::Value(last, value));
+        };
+        if left > 0
+            && let Some(known) = memo.get(&id)
+        {
+            return Ok(End::Known(known));
+        }
+        match doc.value(id).map_err(|e| (id, Refusal::Pdf(e)))? {
+            Some(next) => value = next,
+            None => return Ok(End::Absent),
+        }
+        last = Some(id);
+    }
+    Ok(End::Absent)
 }
 
 /// A decoded stream and what it cost, also when it failed.
@@ -211,6 +274,8 @@ fn map_prefix(
         .stream()
         .ok_or(Refusal::Broken("CIDToGIDMap is not a stream"))?;
     let collect = |cap: usize| {
+        #[cfg(test)]
+        crate::steps::add(crate::steps::Step::Decoded, 1);
         let mut out = Vec::new();
         let mut work = Work::new(cap);
         let result = doc.decode(stream, cap, &mut work, |block| {
@@ -245,20 +310,17 @@ fn cid_to_gid(
     memo: &mut Memo,
     meter: &mut Meter,
 ) -> Result<Option<Arc<[u8]>>, Refusal> {
-    let Some(map) = get(doc, descendant, b"CIDToGIDMap")? else {
-        return Ok(None);
+    let (id, map) = match end(doc, descendant.key(b"CIDToGIDMap"), &memo.maps) {
+        Ok(End::Known(found)) => return found.clone().map(Some),
+        Ok(End::Value(id, map)) if map.stream().is_some() => (id, map),
+        Ok(End::Value(..) | End::Absent) => return Ok(None),
+        Err((_, e)) => return Err(e),
     };
-    if map.stream().is_none() {
-        return Ok(None);
-    }
-    let id = ref_of(descendant.key(b"CIDToGIDMap"));
-    if let Some(id) = id
-        && let Some(found) = memo.maps.get(&id)
-    {
-        return found.clone().map(Some);
-    }
+    let held = meter.held;
     let found = map_prefix(doc, &map, budget, meter);
     if let Some(id) = id {
+        memo.bytes += meter.held - held;
+        memo.failed.extend(found.is_err().then_some(id));
         memo.maps.insert(id, found.clone());
     }
     found.map(Some)
@@ -296,21 +358,17 @@ pub(crate) fn tounicode(
     memo: &mut Memo,
     meter: &mut Meter,
 ) -> Result<Option<Arc<ToUnicode>>, Refusal> {
-    let Some(stream) = get(doc, font, b"ToUnicode")? else {
-        return Ok(None);
+    let (id, stream) = match end(doc, font.key(b"ToUnicode"), &memo.tounicodes) {
+        Ok(End::Known(found)) => return Ok(found.clone()),
+        Ok(End::Value(id, stream)) if stream.stream().is_some() => (id, stream),
+        Ok(End::Value(..) | End::Absent) => return Ok(None),
+        Err((_, e)) => return Err(e),
     };
-    if stream.stream().is_none() {
-        return Ok(None);
-    }
-    let id = ref_of(font.key(b"ToUnicode"));
-    if let Some(id) = id
-        && let Some(found) = memo.tounicodes.get(&id)
-    {
-        return Ok(found.clone());
-    }
     let found = tounicode_chain(&stream, |link| {
         // Past the limit the other maps of the page decode nothing more.
         meter.work(0)?;
+        #[cfg(test)]
+        crate::steps::add(crate::steps::Step::Decoded, 1);
         let decoded = decode(doc, link, budget);
         meter.work(decoded.spent)?;
         let body = match decoded.data {
@@ -325,6 +383,7 @@ pub(crate) fn tounicode(
         };
         Ok(Link { body, base })
     })?;
+    let held = meter.held;
     let found = match found {
         Some(map) => {
             meter.hold(map.weight())?;
@@ -333,6 +392,7 @@ pub(crate) fn tounicode(
         None => None,
     };
     if let Some(id) = id {
+        memo.bytes += meter.held - held;
         memo.tounicodes.insert(id, found.clone());
     }
     Ok(found)
@@ -345,17 +405,22 @@ pub(crate) fn encoding(
     memo: &mut Memo,
     meter: &mut Meter,
 ) -> Result<EncodingSpec, Refusal> {
-    let id = ref_of(font.key(b"Encoding"));
-    if let Some(id) = id
-        && let Some(found) = memo.encodings.get(&id)
-    {
-        if let Ok(spec) = found {
-            meter.hold(spec.copied())?;
+    let (held, kept) = (meter.held, memo.bytes);
+    let (id, found) = match end(doc, font.key(b"Encoding"), &memo.encodings) {
+        Ok(End::Known(found)) => {
+            if let Ok(spec) = found {
+                meter.hold(spec.copied())?;
+            }
+            return found.clone();
         }
-        return found.clone();
-    }
-    let found = encoding_of(doc, font, memo, meter);
+        Ok(End::Value(id, enc)) => (id, encoding_of(doc, &enc, memo, meter)),
+        Ok(End::Absent) => return Ok(EncodingSpec::None),
+        Err((id, e)) => (Some(id), Err(e)),
+    };
     if let Some(id) = id {
+        // With its `/Differences`, which the memo may have counted already.
+        memo.bytes = kept + (meter.held - held);
+        memo.failed.extend(found.is_err().then_some(id));
         memo.encodings.insert(id, found.clone());
     }
     found
@@ -363,13 +428,10 @@ pub(crate) fn encoding(
 
 fn encoding_of(
     doc: &Document,
-    font: &Value,
+    enc: &Value,
     memo: &mut Memo,
     meter: &mut Meter,
 ) -> Result<EncodingSpec, Refusal> {
-    let Some(enc) = get(doc, font, b"Encoding")? else {
-        return Ok(EncodingSpec::None);
-    };
     if let Some(name) = enc.object().and_then(Object::as_name) {
         meter.hold(name.len())?;
         return Ok(EncodingSpec::Name(name.to_vec()));
@@ -377,21 +439,21 @@ fn encoding_of(
     if enc.dict().is_none() {
         return Ok(EncodingSpec::None);
     }
-    let base = name_of(&get(doc, &enc, b"BaseEncoding")?);
+    let base = name_of(&get(doc, enc, b"BaseEncoding")?);
     meter.hold(base.as_ref().map_or(0, Vec::len))?;
-    let id = ref_of(enc.key(b"Differences"));
-    if let Some(id) = id
-        && let Some(found) = memo.differences.get(&id)
-    {
-        let differences = found.clone()?;
-        return Ok(EncodingSpec::Dict { base, differences });
-    }
-    let found = match get(doc, &enc, b"Differences") {
-        Ok(None) => Ok(Some(Arc::from(Vec::new()))),
-        Ok(Some(diff)) => differences(doc, &diff, meter),
-        Err(e) => Err(e),
+    let held = meter.held;
+    let (id, found) = match end(doc, enc.key(b"Differences"), &memo.differences) {
+        Ok(End::Known(found)) => {
+            let differences = found.clone()?;
+            return Ok(EncodingSpec::Dict { base, differences });
+        }
+        Ok(End::Value(id, diff)) => (id, differences(doc, &diff, meter)),
+        Ok(End::Absent) => (None, Ok(Some(Arc::from(Vec::new())))),
+        Err((id, e)) => (Some(id), Err(e)),
     };
     if let Some(id) = id {
+        memo.bytes += meter.held - held;
+        memo.failed.extend(found.is_err().then_some(id));
         memo.differences.insert(id, found.clone());
     }
     Ok(EncodingSpec::Dict {
@@ -414,6 +476,8 @@ fn differences(
     let mut i = 0;
     while let Some(item) = diff.item(i) {
         i += 1;
+        #[cfg(test)]
+        crate::steps::add(crate::steps::Step::Walked, 1);
         let item = resolve(doc, item)?;
         match item.as_ref().and_then(|v| v.object()) {
             Some(Object::Int(n)) => code = *n,
@@ -588,4 +652,151 @@ pub(crate) fn read(
         program,
         tounicode,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{document, stream};
+
+    const FONTS: u32 = 20;
+    /// The objects that end a chain of references, and the first of those that only refer to one.
+    const ENCODING: u32 = 3;
+    const DIFFERENCES: u32 = 4;
+    const MAP: u32 = 5;
+    const TOUNICODE: u32 = 6;
+    const FIRST: u32 = 7;
+
+    /// For each end in turn, objects that are a reference to it: `FONTS` of them, then a chain of 7.
+    fn linked() -> Document {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [] /Count 0 >>".to_owned(),
+            "<< /Differences [65 /a /b] >>".to_owned(),
+            "[65 /a /b]".to_owned(),
+            stream("", "map!"),
+            stream(
+                "",
+                "begincmap 1 begincodespacerange <00> <FF> endcodespacerange\n\
+                 1 beginbfchar <41> <0041> endbfchar endcmap",
+            ),
+        ];
+        for end in [ENCODING, DIFFERENCES, MAP, TOUNICODE] {
+            objects.extend((0..FONTS).map(|_| format!("{end} 0 R")));
+            let first = objects.len() as u32 + 1;
+            objects.extend((1..7).map(|n| format!("{} 0 R", first + n)));
+            objects.push(format!("{end} 0 R"));
+        }
+        let mut fonts = vec![String::new()];
+        for (end, key) in [
+            (ENCODING, "/Encoding"),
+            (DIFFERENCES, "/Encoding << /Differences"),
+            (MAP, "/CIDToGIDMap"),
+            (TOUNICODE, "/ToUnicode"),
+        ] {
+            let close = if key.contains("<<") { ">>" } else { "" };
+            for n in 0..=FONTS {
+                fonts.push(format!("<< {key} {} 0 R {close} >>", link(end, n)));
+            }
+        }
+        // One object holds the font dictionaries: they are read by number.
+        objects.extend(fonts.into_iter().skip(1));
+        document(&objects)
+    }
+
+    /// The object by which font `n` refers to `end`; that of font `FONTS` opens the chain of 7.
+    fn link(end: u32, n: u32) -> u32 {
+        FIRST + (end - ENCODING) * (FONTS + 7) + n
+    }
+
+    fn font(doc: &Document, end: u32, n: u32) -> Value {
+        let first = FIRST + 4 * (FONTS + 7);
+        let id = ObjId::new(first + (end - ENCODING) * (FONTS + 1) + n, 0);
+        doc.value(id).unwrap().unwrap()
+    }
+
+    /// The fonts of `end` read by `read` with one memory: what the first is charged, what all the fonts
+    /// that share the end are, and whether the font whose chain [`resolve`] does not walk to its end
+    /// has anything.
+    fn shared(
+        doc: &Document,
+        end: u32,
+        read: impl Fn(&Value, &mut Memo, &mut Meter) -> Result<bool, Refusal>,
+    ) -> [usize; 2] {
+        let mut memo = Memo::default();
+        let mut meter = Meter {
+            held: 0,
+            held_limit: 1 << 20,
+            programs: 0,
+            programs_limit: 1 << 20,
+        };
+        let mut held = Vec::new();
+        for n in 0..FONTS {
+            let found = read(&font(doc, end, n), &mut memo, &mut meter).unwrap();
+            assert!(found && meter.held > 0, "{end}");
+            held.push(meter.held);
+        }
+        let far = read(&font(doc, end, FONTS), &mut memo, &mut meter).unwrap();
+        assert!(!far, "{end}: a chain that is too long");
+        [held[0], held[FONTS as usize - 1]]
+    }
+
+    /// Fonts with a reference of their own to one object pay for it once.
+    #[test]
+    fn a_memo_goes_by_the_end_of_the_references() {
+        let doc = linked();
+        let named = |spec: EncodingSpec| match spec {
+            EncodingSpec::Dict { differences, .. } => differences.is_some_and(|d| d.len() == 2),
+            _ => false,
+        };
+        let held = [
+            shared(&doc, ENCODING, |font, memo, meter| {
+                Ok(named(encoding(&doc, font, memo, meter)?))
+            }),
+            shared(&doc, DIFFERENCES, |font, memo, meter| {
+                Ok(named(encoding(&doc, font, memo, meter)?))
+            }),
+            shared(&doc, MAP, |font, memo, meter| {
+                Ok(cid_to_gid(&doc, font, 1 << 20, memo, meter)?.is_some())
+            }),
+            shared(&doc, TOUNICODE, |font, memo, meter| {
+                Ok(tounicode(&doc, font, 1 << 20, memo, meter)?.is_some())
+            }),
+        ];
+        assert_eq!(held.map(|[_, last]| last), held.map(|[first, _]| first));
+    }
+
+    /// Between two fonts a memo loses its errors, and past the limit all it has.
+    #[test]
+    fn a_memo_settles_between_fonts() {
+        let [good, bad] = [1, 2].map(|n| ObjId::new(n, 0));
+        let filled = || {
+            let broken = || Refusal::Broken("test");
+            let mut memo = Memo {
+                bytes: 100,
+                failed: vec![bad],
+                ..Memo::default()
+            };
+            memo.encodings.insert(good, Ok(EncodingSpec::None));
+            memo.encodings.insert(bad, Err(broken()));
+            memo.differences.insert(good, Ok(None));
+            memo.differences.insert(bad, Err(broken()));
+            memo.maps.insert(good, Ok(Arc::from(&b"map!"[..])));
+            memo.maps.insert(bad, Err(broken()));
+            memo.tounicodes.insert(good, None);
+            memo
+        };
+        let left = |limit: usize| {
+            let mut memo = filled();
+            memo.settle(limit);
+            assert!(memo.failed.is_empty(), "{limit}");
+            let mut left: Vec<ObjId> = memo.encodings.into_keys().collect();
+            left.extend(memo.differences.into_keys());
+            left.extend(memo.maps.into_keys());
+            left.extend(memo.tounicodes.into_keys());
+            (left, memo.bytes)
+        };
+        assert_eq!(left(100), (vec![good; 4], 100), "at the limit");
+        assert_eq!(left(99), (Vec::new(), 0), "past it");
+    }
 }

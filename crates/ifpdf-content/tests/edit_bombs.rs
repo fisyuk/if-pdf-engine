@@ -287,7 +287,7 @@ fn rewrite_page_scope_on_10000_pages() {
 #[ignore = "bomb A7: release, one by one"]
 fn rewrite_over_file_bytes() {
     let mut doc = open(one_page(b"0 g"));
-    let limit = Limits::default().file_bytes;
+    let limit = doc.store().limits().file_bytes;
     let mut rewrite = Rewrite::new();
     rewrite.insert(Scope::Object, part(4, 3), vec![b' '; limit + 1]);
     let start = Instant::now();

@@ -117,12 +117,15 @@ fn shared_holder(count: usize) -> Vec<u8> {
 fn shared_holder_bomb_five_objects() {
     let _serial = serial();
     let bytes = shared_holder(5);
-    limit_kind(&both_run(&bytes, Limits::default()), "элементов");
+    limit_kind(
+        &both_run(&bytes, Limits::default()),
+        "elements of read objects",
+    );
     let no_cache = Limits {
         cache_items: 0,
         ..Limits::default()
     };
-    limit_kind(&both_run(&bytes, no_cache), "элементов");
+    limit_kind(&both_run(&bytes, no_cache), "elements of read objects");
 }
 
 #[test]
@@ -150,7 +153,7 @@ fn form_called_a_million_times() {
     let page = Page::new(&repeat("/F Do\n", 1_000_000), b"<</XObject <</F 10 0 R>>>>")
         .obj(10, &form(&repeat("0 g\n", 1000), Some(b"<<>>"), b""));
     let (run, inks) = both(&page.bytes(), Limits::default());
-    limit_kind(&run, "операторов");
+    limit_kind(&run, "page operator limit exceeded");
     assert_eq!(inks.expect("inks — Ok").spent.operators, 1_001_000);
 }
 
@@ -170,7 +173,7 @@ fn fan_of_forty_levels() {
         page = page.obj(100 + level, &form(&body, Some(&resources), b""));
     }
     let (run, inks) = both(&page.bytes(), Limits::default());
-    limit_kind(&run, "операторов");
+    limit_kind(&run, "page work limit exceeded");
     let inks = inks.expect("inks — Ok");
     assert!(inks.spent.operators < 200, "{:?}", inks.spent);
 }
@@ -197,7 +200,7 @@ fn chains_of_600_and_1100_forms() {
     let _serial = serial();
     let outcome = run_page(&chain(600)).expect("600 — Ok");
     assert!(has(&outcome, "pdf.gs_limit", "form nesting"));
-    limit_kind(&run_page(&chain(1100)), "вложенности");
+    limit_kind(&run_page(&chain(1100)), "nesting limit exceeded");
 }
 
 #[test]
@@ -221,7 +224,7 @@ fn ten_million_numbers_before_re() {
     let _serial = serial();
     let content = cat(&[&repeat("1 ", 10_000_000), b"0 0 1 1 re f"]);
     let outcome = run_page(&Page::new(&content, b"<<>>").bytes()).expect("Ok");
-    assert!(has(&outcome, "pdf.content", "больше 128 операндов"));
+    assert!(has(&outcome, "pdf.content", "more than 128 operands"));
 }
 
 /// `gs` operators in one text object, `/N` (`TK false`) and `/Y` (`TK true`) alternating.
@@ -315,7 +318,10 @@ fn flate_gibibyte_of_zeros() {
             .to_vec(),
     );
     objects.insert(4, stream(b"/Filter /FlateDecode", &data));
-    limit_kind(&run_page(&build(&objects, b"")), "распаковки");
+    limit_kind(
+        &run_page(&build(&objects, b"")),
+        "page decompression limit exceeded",
+    );
 }
 
 /// One part of 1 MiB, 300 times in `/Contents`: a join of 300 MiB beyond the decompression
@@ -339,7 +345,10 @@ fn contents_part_repeated_300_times() {
         .into_bytes(),
     );
     objects.insert(5, stream(b"", &part));
-    limit_kind(&run_page(&build(&objects, b"")), "склейка");
+    limit_kind(
+        &run_page(&build(&objects, b"")),
+        "joining the /Contents parts",
+    );
 }
 
 // ---- visible ----
@@ -366,31 +375,6 @@ fn ocmd_shared_by_reference() {
     let outcome = run_page(&page.bytes()).expect("Ok");
     assert!(outcome.spent.items < 2 * 999_000, "{:?}", outcome.spent);
     assert!(outcome.spent.items > 999_000, "{:?}", outcome.spent);
-}
-
-/// 20,000 `gs` over an `/ExtGState` of 20,000 entries, the first to a missing object: the place of
-/// that entry is found once per dictionary, not per `gs`.
-#[test]
-#[ignore]
-fn many_states_after_a_missing_entry() {
-    let _serial = serial();
-    const COUNT: usize = 20_000;
-    let run = |repeats: usize| {
-        let mut states = String::from("<< /ExtGState << /A 99 0 R ");
-        let mut content = String::new();
-        for index in 0..COUNT {
-            states.push_str(&format!("/G{index} << /ca 0.5 >> "));
-        }
-        states.push_str(">> >>");
-        for index in 0..repeats {
-            content.push_str(&format!("/G{index} gs "));
-        }
-        let page = Page::new(content.as_bytes(), states.as_bytes());
-        run_page(&page.bytes()).expect("Ok").spent.items
-    };
-    let (one, all) = (run(1), run(COUNT));
-    assert!(one >= COUNT, "the dictionary is counted: {one}");
-    assert!(all < one + 4 * COUNT, "once: {one}, {all}");
 }
 
 /// 99,000 different OCMDs with a shared `/OCGs`, `BDC` with each: the weight of `/OCGs` once.
@@ -689,7 +673,7 @@ fn self_referencing_pattern_and_glyph() {
     );
     let outcome = run_page(&page.bytes()).expect("Ok");
     assert!(
-        has(&outcome, "pdf.gs_repair", "glyph loop"),
+        has(&outcome, "pdf.gs_repair", "pattern loop"),
         "{:?}",
         outcome.repairs
     );
@@ -773,7 +757,7 @@ fn megabyte_string_form_called_many_times() {
     let form_resources = cat(&[b"<</Font <</F ", HELVETICA, b">>>>"]);
     let page = Page::new(&repeat("/F Do ", 1000), b"<</XObject <</F 10 0 R>>>>")
         .obj(10, &form(&body, Some(&form_resources), b""));
-    limit_kind(&run_page(&page.bytes()), "глифов");
+    limit_kind(&run_page(&page.bytes()), "page glyph limit exceeded");
 }
 
 /// A chain of 1,000 forms, the inner one with 10,000 different names that exist nowhere: the probes
@@ -1425,15 +1409,17 @@ fn recheck_clip_nodes_in_the_estimate() {
     assert_eq!(outcome.spent.segments, limit);
 }
 
-/// To N5: `BT 7 Tr ET` × (2^20 + 1), the content Flate-compressed: the node of an empty text clip
+/// To N5: `BT 7 Tr 0 Tr ET` × (2^20 + 1), the content Flate-compressed: the node of an empty text clip
 /// carries no segments, the nodes are within the limit as a separate count (before the fix: `Ok`,
-/// 139 bytes per node, with no limit up to 24 million nodes per 256 MiB of unpacked data).
+/// 139 bytes per node, with no limit up to 24 million nodes per 256 MiB of unpacked data). The clip
+/// ends at the change of `Tr`: at an `ET` one without glyphs does not clip (ISO 32000-1, 9.3.6) and
+/// makes no node.
 #[test]
 #[ignore]
 fn recheck_empty_text_clips() {
     let _serial = serial();
     let limit = ifpdf_content::Limits::default().segments;
-    let content = repeat("BT 7 Tr ET\n", limit + 1);
+    let content = repeat("BT 7 Tr 0 Tr ET\n", limit + 1);
     limit_kind(
         &run_page(&flate_page(&content, b"<<>>").bytes()),
         "clip node",
@@ -1496,7 +1482,7 @@ fn recheck_dash_saves() {
     let _serial = serial();
     let save = cat(&[b"[", &repeat("1 ", 999_990), b"] 0 d q\n"]);
     let page = flate_page(&save.repeat(120), b"<<>>");
-    limit_kind(&run_page(&page.bytes()), "пунктиров");
+    limit_kind(&run_page(&page.bytes()), "limit on dashes in saved states");
 }
 
 /// N7, the states of the calling streams: a chain of 120 forms, each sets a dash of 999,990 ones
@@ -1524,7 +1510,7 @@ fn recheck_dashes_of_caller_frames() {
     }
     xobjects.push_str(">>>>");
     page.resources = xobjects.into_bytes();
-    limit_kind(&run_page(&page.bytes()), "пунктиров");
+    limit_kind(&run_page(&page.bytes()), "limit on dashes in saved states");
 }
 
 /// The memory check: an array of 999,999 numbers before an unknown operator, the content
@@ -1814,7 +1800,7 @@ fn chains_of_inherited_pattern_colors() {
         if k < 600 {
             assert!(run.is_ok(), "{run:?}");
         } else {
-            limit_kind(&run, "вложенности");
+            limit_kind(&run, "nesting limit exceeded");
         }
         assert!(inks.is_ok(), "{inks:?}");
         if cycle {

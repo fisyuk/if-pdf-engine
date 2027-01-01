@@ -8,6 +8,8 @@ use std::sync::Arc;
 use ifpdf_cos::{Body, Error, ObjId, Object, Parsed, Store};
 use ifpdf_model::{Chain, Document, Value};
 
+use crate::checks::Got;
+
 /// An object read, with the number it has in the file.
 pub(crate) type Held = (ObjId, Arc<Parsed>);
 
@@ -58,15 +60,16 @@ pub(crate) fn value(doc: &Document, id: ObjId) -> Option<Value> {
     }
 }
 
-/// `object` at the end of its references; a stream — `None`.
-pub(crate) fn object(doc: &Document, object: &Object) -> Option<Object> {
-    let Object::Ref(id) = object else {
-        return Some(object.clone());
-    };
-    match &get(doc, *id).ok()??.1.body {
-        Body::Object(object) => Some(object.clone()),
-        Body::Stream(_) => None,
+/// `object` at the end of its references, where it lies and not copied; a stream — `None`.
+pub(crate) fn read<'o>(doc: &Document, object: &'o Object) -> Option<Got<'o>> {
+    match object {
+        Object::Ref(id) => held(get(doc, *id).ok()??),
+        object => Some(Got::Direct(object)),
     }
+}
+
+fn held<'o>((_, parsed): Held) -> Option<Got<'o>> {
+    matches!(parsed.body, Body::Object(_)).then_some(Got::Held(parsed))
 }
 
 /// The ends found so far, each object read once and each chain walked once while this value lives: a
@@ -96,14 +99,11 @@ impl Ends {
         self.end(store, object.as_ref_id()?)
     }
 
-    /// [`object`] through `store`.
-    pub(crate) fn object(&self, store: &Store, object: &Object) -> Option<Object> {
-        let Object::Ref(id) = object else {
-            return Some(object.clone());
-        };
-        match &self.get(store, *id).ok()??.1.body {
-            Body::Object(object) => Some(object.clone()),
-            Body::Stream(_) => None,
+    /// [`read`] through `store`.
+    pub(crate) fn read<'o>(&self, store: &Store, object: &'o Object) -> Option<Got<'o>> {
+        match object {
+            Object::Ref(id) => held(self.get(store, *id).ok()??),
+            object => Some(Got::Direct(object)),
         }
     }
 

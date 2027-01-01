@@ -24,6 +24,7 @@
 
 use std::fmt;
 
+mod codestream;
 #[allow(unsafe_code)]
 mod ffi;
 mod jp2h;
@@ -219,6 +220,11 @@ pub struct Header {
     pub memory: u64,
     /// Rsiz (T.800, A.5.1) names an extension of Part 2, or cannot be read.
     pub part2: bool,
+    /// The declared tiles, and those of them without a tile-part.
+    tiles: u32,
+    empty_tiles: u32,
+    /// OpenJPEG's tables for the code blocks and precincts of one tile.
+    tables: u64,
 }
 
 /// Decompression parameters.
@@ -247,7 +253,7 @@ pub struct Decoded {
     pub header: Header,
     /// All components, alpha too: samples by rows.
     pub planes: Vec<Vec<i32>>,
-    /// The first 16 OpenJPEG warnings.
+    /// The first 16 OpenJPEG warnings, behind the facade's own one on tiles without data.
     pub warnings: Vec<String>,
     pub warning_count: u64,
     /// Largest OpenJPEG memory during decompression, in bytes.
@@ -261,7 +267,7 @@ pub struct View<'a> {
     pub header: Header,
     /// Their samples by rows, not copied.
     pub planes: &'a [&'a [i32]],
-    /// The first 16 OpenJPEG warnings.
+    /// The first 16 OpenJPEG warnings, behind the facade's own one on tiles without data.
     pub warnings: Vec<String>,
     pub warning_count: u64,
     /// Largest OpenJPEG memory during decompression, in bytes.
@@ -322,25 +328,49 @@ fn own_boxes(data: &[u8], jp2: bool) -> Result<Boxes, Error> {
     })
 }
 
+/// What OpenJPEG takes at most to read the header of `data`, by the SIZ segment: its tables for every
+/// declared tile. `None` where there is no such segment, or OpenJPEG refuses it before its tables.
+pub fn header_memory(data: &[u8]) -> Option<u64> {
+    codestream::siz(data).map(|siz| siz.header_memory())
+}
+
 /// Header without decompression: SIZ and its own parsing of the boxes. A number of components above
-/// `max_components` gives [`ErrorKind::Limit`].
+/// `max_components` and a [`header_memory`] above `max_memory` give [`ErrorKind::Limit`] before
+/// OpenJPEG makes its tables.
 pub fn read_header(data: &[u8], limits: &Limits) -> Result<Header, Error> {
     check_limits(limits)?;
     ffi::cpu_check()?;
     let jp2 = kind_of(data)?;
     let boxes = own_boxes(data, jp2)?;
     let cap = usize::from(limits.max_components);
-    let (info, comps, report) =
-        ffi::read_header(data, jp2, limits.max_memory, cap).map_err(|r| Error::from_report(&r))?;
-    if info.numcomps > u32::from(limits.max_components) {
-        return Err(Error::new(
+    let check_components = |count: u32| match count > u32::from(limits.max_components) {
+        true => Err(Error::new(
             ErrorKind::Limit,
             format!(
-                "JPX: {} components, limit max_components {}",
-                info.numcomps, limits.max_components
+                "JPX: {count} components, limit max_components {}",
+                limits.max_components
             ),
-        ));
+        )),
+        false => Ok(()),
+    };
+    let siz = codestream::siz(data);
+    if let Some(siz) = &siz {
+        check_components(siz.components.into())?;
+        let need = siz.header_memory();
+        if need > limits.max_memory {
+            return Err(Error::new(
+                ErrorKind::Limit,
+                format!(
+                    "codec_memory: JPX header with {} tiles takes {need} bytes, limit {}",
+                    siz.tiles, limits.max_memory
+                ),
+            ));
+        }
     }
+    let (info, comps, report) =
+        ffi::read_header(data, jp2, limits.max_memory, cap).map_err(|r| Error::from_report(&r))?;
+    check_components(info.numcomps)?;
+    let read = siz.as_ref().map(|siz| siz.read());
     Ok(Header {
         codestream_only: !jp2,
         x0: info.x0,
@@ -354,6 +384,9 @@ pub fn read_header(data: &[u8], limits: &Limits) -> Result<Header, Error> {
         coded: data.len() as u64,
         memory: report.peak(),
         part2: jp2h::rsiz(data).is_none_or(|rsiz| rsiz & jp2h::PART2 != 0),
+        tiles: siz.map_or(0, |siz| siz.tiles),
+        empty_tiles: read.as_ref().map_or(0, |read| read.empty_tiles),
+        tables: read.map_or(0, |read| read.tables(data.len() as u64)),
     })
 }
 
@@ -367,13 +400,16 @@ pub fn planes_memory(header: &Header, options: &Options) -> u64 {
 }
 
 /// The decode's working memory by the header: what OpenJPEG holds, for its planes are read in place
-/// ([`decode_view`]). The planes of the decoded components ([`planes_memory`]), 256 KiB, an eighth
-/// of a byte per sample of them, the coded stream (with interleaved tile-parts all of it can be
-/// alive), the planes of one tile when the image has several (a single one is moved into the image,
-/// several are copied) and [`Header::memory`], the tables of every tile. Counted on 31 streams of 1
-/// to 4 components, 1 to 4,096 tiles and code blocks of 64 × 64: 1 to 19 % above the peak. With
-/// smaller code blocks or precincts the peak can be above it: the tables OpenJPEG keeps for every
-/// block are not counted.
+/// ([`decode_view`]). The planes of the decoded components ([`planes_memory`]), the coded stream
+/// (with interleaved tile-parts all of it can be alive), the planes of one tile when the image has
+/// several (a single one is moved into the image, several are copied), [`Header::memory`], the
+/// tables of every tile, and the larger of two numbers: 256 KiB with an eighth of a byte per sample
+/// of the components, or 128 KiB with the tables for the code blocks and precincts of one tile.
+/// Counted on 31 streams of 1 to 4 components, 1 to 4,096 tiles and code blocks of 64 × 64: 1 to
+/// 19 % above the peak. It is an upper bound: with small code blocks that end a segment on each
+/// pass it can be several times the peak, 3.2 on the twelve files of probe `tables`, 4 and more
+/// with other blocks and layers.
+///
 pub fn working_memory(header: &Header, options: &Options) -> u64 {
     working(header, planes_memory(header, options), &header.components)
 }
@@ -410,9 +446,9 @@ fn working(header: &Header, planes: u64, decoded: &[Component]) -> u64 {
             tile = tile.saturating_add(w.saturating_mul(h).saturating_mul(4));
         }
     }
+    let beside = (256 << 10) + samples / 8;
     planes
-        .saturating_add(256 << 10)
-        .saturating_add(samples / 8)
+        .saturating_add(beside.max(header.tables.saturating_add(128 << 10)))
         .saturating_add(header.coded)
         .saturating_add(tile)
         .saturating_add(header.memory)
@@ -524,6 +560,12 @@ fn run<R>(
         component,
         cap: usize::from(limits.max_components),
     };
+    let own = (header.empty_tiles > 0).then(|| {
+        format!(
+            "{} of {} tiles have no data",
+            header.empty_tiles, header.tiles
+        )
+    });
     ffi::decode(&request, |info, comps, planes, report| {
         let components = components(comps);
         check(components.iter().map(|c| plane(c, 1)).sum())?;
@@ -537,8 +579,8 @@ fn run<R>(
                 ..header
             },
             planes,
-            warnings: report.warnings(),
-            warning_count: report.warning_count(),
+            warning_count: report.warning_count() + u64::from(own.is_some()),
+            warnings: own.into_iter().chain(report.warnings()).collect(),
             peak_memory: report.peak(),
         }))
     })

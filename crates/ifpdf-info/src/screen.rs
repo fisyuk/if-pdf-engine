@@ -6,18 +6,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ifpdf_content::{
-    Clip, Color, ColorSpace, Font, FontKind, PROCESS_NAMES, Paint, PaintKind, PatternRef, Segment,
-};
+use ifpdf_content::{Clip, Font, FontKind, Paint, PaintKind, PatternRef, Segment};
 use ifpdf_model::{ObjId, Object, Value};
 
 use crate::data::{
     ComponentData, ComponentHalftone, HalftoneData, InkScreen, Placed, ScreenData, ScreenPage,
     SpotFunction, Transfer,
 };
-use crate::pages::LIMIT;
+#[cfg(doc)]
+use crate::layered::INK_STEPS;
+use crate::layered::walk_units;
+use crate::pages::{LIMIT, note_name};
+use crate::place::{Names, Painted, PaintedSpace, names, process_names};
 use crate::read::{Reader, VALUE};
 use crate::text;
+use crate::texts::{Kind, Texts};
 use crate::tree::{self, Budget, Tree};
 
 /// Distinct halftones per call at most; the paints under a further one are not recorded.
@@ -46,6 +49,8 @@ struct Entry {
 #[derive(Default)]
 struct Acc {
     inks: BTreeSet<Vec<u8>>,
+    /// An ink did not fit in the texts, and the note counts the halftone on this page.
+    short: bool,
     count: u32,
     bounds: Option<[f64; 4]>,
     boxes: Vec<[f64; 4]>,
@@ -84,206 +89,31 @@ pub struct Screen {
     accs: BTreeMap<usize, Acc>,
     clips: BTreeMap<usize, (Arc<Clip>, Option<[f64; 4]>)>,
     fonts: BTreeMap<usize, (Arc<Font>, [f64; 4])>,
-    seen: BTreeMap<(usize, usize), Arc<ColorSpace>>,
+    /// The spaces whose names are in an entry of `accs`, by its halftone, the address of the space,
+    /// which the census keeps, and which names: a space marks others in another place.
+    seen: BTreeSet<(usize, usize, Names)>,
     cells: usize,
     pending: Option<Pending>,
+    /// What is left of [`INK_STEPS`], its size, and the page where it ended: no more inks of spaces
+    /// are told after that.
+    steps: usize,
+    max_steps: usize,
+    ended: Option<u32>,
 }
 
-/// The `unmarked` bits of a paint's fill and stroke colours, in [`PROCESS_NAMES`] order:
-/// Cyan 0, Magenta 1, Yellow 2, Black 3.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Opm {
-    pub fill: u8,
-    pub stroke: u8,
-}
-
-/// The spaces a counted paint paints (D5), shared by the screening and the layer inks, with
-/// whether a colour is a tiling pattern, whose cells' paints give its inks.
-pub(crate) struct Painted<'p> {
-    pub spaces: Vec<PaintedSpace<'p>>,
-    pub tiling: bool,
-}
-
-/// A space a paint paints.
-#[derive(Clone, Copy)]
-pub(crate) struct PaintedSpace<'p> {
-    pub space: &'p ColorSpace,
-    /// The `Arc` that holds the space, if any.
-    pub hold: Option<&'p Arc<ColorSpace>>,
-    /// The process components it leaves unmarked.
-    pub unmarked: u8,
-    /// The shading pattern the colour is: its halftone is not the one of the paint.
-    pub pattern: Option<&'p PatternRef<'p>>,
-}
-
-/// The spaces of `paint` (D5): a path by its fill and stroke, a show by its `Tr` (a Type 3 font's
-/// glyphs paint for themselves), an image by its space or an image mask by the fill colour, a
-/// shading by its space; a shading pattern by its space, a tiling pattern by its cells. `None`: the
-/// paint counts nowhere. A fill colour and a stencil carry `opm.fill`, a stroke colour
-/// `opm.stroke`; an image, a shading and a shading pattern leave nothing unmarked (ISO 32000-2
-/// §8.6.7: overprint mode does not apply to images and shadings).
-pub(crate) fn painted<'p>(paint: &'p Paint<'_>, opm: Opm) -> Option<Painted<'p>> {
-    let state = paint.state;
-    let mut colors: Vec<(&Color<'_>, u8)> = Vec::new();
-    let mut spaces: Vec<PaintedSpace<'p>> = Vec::new();
-    let plain = |space: &'p ColorSpace, hold, unmarked| PaintedSpace {
-        space,
-        hold,
-        unmarked,
-        pattern: None,
-    };
-    match &paint.kind {
-        PaintKind::Path { fill, stroke, .. } => {
-            if fill.is_some() {
-                colors.push((&state.fill, opm.fill));
-            }
-            if *stroke {
-                colors.push((&state.stroke, opm.stroke));
-            }
-        }
-        PaintKind::Text { font, .. } => {
-            if font.type3.is_some() {
-                return None;
-            }
-            let render = state.text.render;
-            if matches!(render, 0 | 2 | 4 | 6) {
-                colors.push((&state.fill, opm.fill));
-            }
-            if matches!(render, 1 | 2 | 5 | 6) {
-                colors.push((&state.stroke, opm.stroke));
-            }
-        }
-        PaintKind::Image(image) => {
-            if image.masks.stencil {
-                colors.push((&state.fill, opm.fill));
-            } else if let Some(space) = &image.space {
-                spaces.push(plain(space, Some(space), 0));
-            }
-        }
-        PaintKind::Shading { space, .. } => spaces.push(plain(space, None, 0)),
-    }
-    if colors.is_empty() && spaces.is_empty() && !matches!(paint.kind, PaintKind::Image(_)) {
-        return None;
-    }
-    let mut tiling = false;
-    for (color, unmarked) in colors {
-        match &color.pattern {
-            Some(pattern) => match &pattern.shading {
-                Some((space, _)) => spaces.push(PaintedSpace {
-                    pattern: Some(pattern),
-                    ..plain(space, Some(space), 0)
-                }),
-                None => tiling = true,
-            },
-            None => spaces.push(plain(&color.space, Some(&color.space), unmarked)),
-        }
-    }
-    Some(Painted { spaces, tiling })
-}
-
-/// What inks a space paints (D5), by its leaf past the Indexed and Pattern bases.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Leaf {
-    /// Separation or DeviceN: the names of the space.
-    Named,
-    /// DeviceGray: `Black`.
-    Gray,
-    /// A tiling pattern without a base: none.
-    Nothing,
-    /// Any other space: the four process inks.
-    Process,
-}
-
-/// The leaf kind of `space` (D5).
-pub(crate) fn leaf(space: &ColorSpace) -> Leaf {
-    let mut leaf = space;
-    while let ColorSpace::Indexed { base, .. } | ColorSpace::Pattern { base: Some(base) } = leaf {
-        leaf = base;
-    }
-    match leaf {
-        ColorSpace::Separation { .. } | ColorSpace::DeviceN { .. } => Leaf::Named,
-        ColorSpace::DeviceGray => Leaf::Gray,
-        ColorSpace::Pattern { base: None } => Leaf::Nothing,
-        _ => Leaf::Process,
-    }
-}
-
-/// The process inks a paint in `space` marks, as bits in [`PROCESS_NAMES`] order, without the
-/// components of `unmarked` (D1 (d)): none for a named space or a tiling pattern without a base,
-/// `Black` for a final base DeviceGray (ISO 32000-2 §10.4.2.3), the four inks for any other space
-/// (§10.2).
-pub(crate) fn process(space: &ColorSpace, unmarked: u8) -> u8 {
-    bits(leaf(space), unmarked)
-}
-
-/// [`process`] by the leaf kind.
-fn bits(leaf: Leaf, unmarked: u8) -> u8 {
-    match leaf {
-        Leaf::Named | Leaf::Nothing => 0,
-        Leaf::Gray => 1 << 3,
-        Leaf::Process => 0b1111 & !unmarked,
-    }
-}
-
-/// The process components a colour leaves unmarked, as bits in [`PROCESS_NAMES`] order: under
-/// overprint on (`overprint`, the flag of the paint's side) and `/OPM 1` (`mode`), in a CMYK
-/// blending space (`cmyk_group`, D2), the components of a DeviceCMYK or CalCMYK colour, or of an
-/// ICCBased one with 4 components whose profile is the output intent's (`equal`, D1 (g)), that
-/// are not `> 0` (ISO 32000-2 §8.6.7). A pattern colour, an Indexed space and any other space
-/// leave none; a missing component is marked.
-pub(crate) fn unmarked(
-    color: &Color<'_>,
-    overprint: bool,
-    mode: u8,
-    cmyk_group: bool,
-    equal: bool,
-) -> u8 {
-    if color.pattern.is_some() || !overprint || mode != 1 || !cmyk_group {
-        return 0;
-    }
-    let eligible = match &*color.space {
-        ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_) => true,
-        ColorSpace::IccBased { .. } => equal && color.space.components() == 4,
-        _ => false,
-    };
-    if !eligible {
-        return 0;
-    }
-    let mut out = 0;
-    for plane in 0..PROCESS_NAMES.len() {
-        let marked = color
-            .components
-            .get(plane)
-            .is_none_or(|value| value.partial_cmp(&0.0) == Some(std::cmp::Ordering::Greater));
-        if !marked {
-            out |= 1 << plane;
-        }
-    }
-    out
-}
-
-/// The ink names `space`, of leaf kind `leaf`, paints (D5), into `out`; the process inks without
-/// the components of `unmarked`.
-pub(crate) fn names(space: &ColorSpace, leaf: Leaf, unmarked: u8, out: &mut BTreeSet<Vec<u8>>) {
-    match leaf {
-        Leaf::Named => {
-            let mut names = BTreeSet::new();
-            crate::sink::inks(space, &mut names);
-            out.extend(names.into_iter().map(|(_, name)| name));
-        }
-        _ => {
-            let bits = bits(leaf, unmarked);
-            for (plane, name) in PROCESS_NAMES.iter().enumerate() {
-                if bits & (1 << plane) != 0 {
-                    out.insert(name.to_vec());
-                }
-            }
+impl Acc {
+    /// An ink of the page, paid when it enters the set as often as the page tells it: under type 5
+    /// its component has the name too.
+    fn ink(&mut self, name: &[u8], copies: usize, texts: &mut Texts) {
+        if !self.inks.contains(name) && texts.ink(copies, name.len(), &mut self.short) {
+            self.inks.insert(name.to_vec());
         }
     }
 }
 
 impl Screen {
-    pub fn new(boxes: bool) -> Screen {
+    /// `steps` — [`INK_STEPS`].
+    pub fn new(boxes: bool, steps: usize) -> Screen {
         Screen {
             boxes,
             budget: Budget::default(),
@@ -297,9 +127,12 @@ impl Screen {
             accs: BTreeMap::new(),
             clips: BTreeMap::new(),
             fonts: BTreeMap::new(),
-            seen: BTreeMap::new(),
+            seen: BTreeSet::new(),
             cells: 0,
             pending: None,
+            steps,
+            max_steps: steps,
+            ended: None,
         }
     }
 
@@ -376,30 +209,40 @@ impl Screen {
     }
 
     /// A counted painting event (visible, not in a soft mask, not hidden glyph content).
-    pub(crate) fn paint(&mut self, reader: &mut Reader<'_>, paint: &Paint<'_>, opm: Opm) {
+    pub(crate) fn paint(
+        &mut self,
+        reader: &mut Reader<'_>,
+        paint: &Paint<'_>,
+        painted: &Painted<'_>,
+        texts: &mut Texts,
+    ) {
         let state = paint.state;
-        let Some(Painted { spaces, tiling }) = painted(paint, opm) else {
-            return;
-        };
+        let tiling = painted.tiling;
         if self.cells == 0 {
             self.flush();
         }
         let current = state.device.halftone.as_ref();
         // The halftones the paint meets: it counts once under each.
         let mut hits = BTreeSet::new();
-        for painted in &spaces {
-            let index = match painted.pattern {
-                Some(pattern) => self.pattern(reader, pattern),
-                None => self.halftone(reader, current),
+        for space in painted.own() {
+            let index = match space.pattern {
+                Some(pattern) => self.pattern(reader, pattern, texts),
+                None => self.halftone(reader, current, texts),
             };
             if let Some(index) = index {
-                self.inks(index, painted.space, painted.hold, painted.unmarked);
+                self.inks(index, space, texts);
                 hits.insert(index);
             }
         }
-        // An image whose space is not known. The cells of a tiling pattern count for themselves.
-        if spaces.is_empty() && !tiling {
-            hits.extend(self.halftone(reader, current));
+        // An image whose space is not known. The cells of a tiling pattern count for themselves;
+        // the pattern is painted as one object where its mode marks inks.
+        if (tiling && painted.mode != 0) || (!tiling && painted.own().next().is_none()) {
+            hits.extend(self.halftone(reader, current, texts));
+        }
+        if painted.mode != 0 {
+            for index in &hits {
+                self.process(*index, painted.mode, texts);
+            }
         }
         if self.cells > 0 {
             // A cell's events give inks; the operator's count and box go to their halftones.
@@ -427,33 +270,60 @@ impl Screen {
         }
     }
 
-    /// The inks of a space under halftone `index` (D5).
-    fn inks(
-        &mut self,
-        index: usize,
-        space: &ColorSpace,
-        hold: Option<&Arc<ColorSpace>>,
-        unmarked: u8,
-    ) {
-        let leaf = leaf(space);
+    /// How often a page tells an ink of halftone `index`.
+    fn copies(&self, index: usize) -> usize {
+        let entry = self.entries.get(index);
+        1 + usize::from(entry.is_some_and(|entry| entry.halftone.halftone_type == Some(5)))
+    }
+
+    /// The process inks `bits` under halftone `index`.
+    fn process(&mut self, index: usize, bits: u8, texts: &mut Texts) {
+        let copies = self.copies(index);
         let acc = self.accs.entry(index).or_default();
-        if leaf == Leaf::Named
-            && let Some(hold) = hold
-        {
-            let address = Arc::as_ptr(hold) as usize;
-            if self.seen.contains_key(&(index, address)) {
+        for name in process_names(bits) {
+            acc.ink(name, copies, texts);
+        }
+    }
+
+    /// The inks of a space under halftone `index` (D5).
+    fn inks(&mut self, index: usize, painted: &PaintedSpace<'_>, texts: &mut Texts) {
+        let which = painted.marks.names;
+        self.process(index, painted.marks.process, texts);
+        if which == Names::None || self.ended.is_some() {
+            return;
+        }
+        if let Some(hold) = painted.hold {
+            let key = (index, Arc::as_ptr(hold) as usize, which);
+            if !self.seen.insert(key) {
                 return;
             }
-            self.seen.insert((index, address), hold.clone());
         }
-        names(space, leaf, unmarked, &mut acc.inks);
+        let Some(left) = self.steps.checked_sub(walk_units(painted.space)) else {
+            self.ended = Some(self.page);
+            return;
+        };
+        self.steps = left;
+        let mut found = BTreeSet::new();
+        #[cfg(test)]
+        crate::layered::walked(painted.space);
+        names(painted.space, which, &mut found);
+        let copies = self.copies(index);
+        let acc = self.accs.entry(index).or_default();
+        for (_, name) in found {
+            acc.ink(&name, copies, texts);
+        }
     }
 
     /// The entry of the halftone a shading pattern is painted with: `/HT` of its `/ExtGState`,
     /// which is in effect while it is painted, else the one at the start of its parent content
     /// stream, never the one at the paint (ISO 32000-2 §8.7.4.1, Table 75; gs does the same,
     /// `measure pattern_ht`). The pattern is read once per call.
-    fn pattern(&mut self, reader: &mut Reader<'_>, pattern: &PatternRef<'_>) -> Option<usize> {
+    fn pattern(
+        &mut self,
+        reader: &mut Reader<'_>,
+        pattern: &PatternRef<'_>,
+        texts: &mut Texts,
+    ) -> Option<usize> {
         let ident = match (pattern.id, pattern.pattern.object()) {
             (Some(id), _) => Ident::Object(id),
             (None, object) => {
@@ -464,7 +334,7 @@ impl Screen {
             Some((own, _)) => *own,
             None => {
                 let own = match own_halftone(reader, &pattern.pattern, pattern.id) {
-                    Some(value) => Own::Entry(self.halftone(reader, Some(&value))),
+                    Some(value) => Own::Entry(self.halftone(reader, Some(&value), texts)),
                     None => Own::None,
                 };
                 let held = pattern.id.is_none().then(|| pattern.pattern.clone());
@@ -474,12 +344,17 @@ impl Screen {
         };
         match own {
             Own::Entry(index) => index,
-            Own::None => self.halftone(reader, pattern.start.device.halftone.as_ref()),
+            Own::None => self.halftone(reader, pattern.start.device.halftone.as_ref(), texts),
         }
     }
 
     /// The entry of the halftone in effect; `None` past [`HALFTONES`].
-    fn halftone(&mut self, reader: &mut Reader<'_>, value: Option<&Value>) -> Option<usize> {
+    fn halftone(
+        &mut self,
+        reader: &mut Reader<'_>,
+        value: Option<&Value>,
+        texts: &mut Texts,
+    ) -> Option<usize> {
         let ident = match value {
             None => Ident::Default,
             // The name first: an indirect `/Default` is the default too.
@@ -510,7 +385,7 @@ impl Screen {
                 value: None,
                 pages: Vec::new(),
             })),
-            (_, Some(value)) => self.distinct(reader, value),
+            (_, Some(value)) => self.distinct(reader, value, texts),
         };
         let held = matches!(ident, Ident::Direct(_))
             .then(|| value.cloned())
@@ -526,7 +401,12 @@ impl Screen {
 
     /// A halftone value not met before by identity: equal by value to a known one (its record
     /// digest, no `cut`), or a new entry.
-    fn distinct(&mut self, reader: &mut Reader<'_>, value: &Value) -> Option<usize> {
+    fn distinct(
+        &mut self,
+        reader: &mut Reader<'_>,
+        value: &Value,
+        texts: &mut Texts,
+    ) -> Option<usize> {
         let what = match value.id() {
             Some(id) => format!("halftone {} {}", id.num, id.r#gen),
             None => "halftone".to_string(),
@@ -561,7 +441,8 @@ impl Screen {
             }
             return None;
         }
-        let halftone = read_halftone(reader, value, &what);
+        // The entry stays for the call, whatever becomes of the page.
+        let halftone = texts.kept(|texts| read_halftone(reader, value, &what, texts));
         let index = self.push(Entry {
             halftone,
             objects: object.into_iter().collect(),
@@ -728,6 +609,16 @@ impl Screen {
             .unwrap_or([0.0, -0.25, 1.0, 1.0]);
         self.fonts.insert(address, (font.clone(), found));
         found
+    }
+
+    /// The `info.limit` note of the call, once, if the inks of spaces ended.
+    pub fn note(&self) -> Option<String> {
+        self.ended.map(|page| {
+            format!(
+                "screening: more than {} names of colour spaces gone through in the call; from page {page} the inks of halftones are not complete",
+                self.max_steps
+            )
+        })
     }
 
     /// The entries: the default first, then by first use; without the ones no page kept.
@@ -920,7 +811,7 @@ fn component(reader: &mut Reader<'_>, value: Option<&Value>, ink: &[u8]) -> Opti
         VALUE,
         format!(
             "type 5 halftone: neither /{} nor /Default (ISO 32000-2 Table 132 requires /Default)",
-            text::name(ink)
+            note_name(ink)
         ),
     );
     None
@@ -949,7 +840,12 @@ fn halftone_type(reader: &mut Reader<'_>, value: &Value, what: &str) -> Option<u
 }
 
 /// The type 1 fields: frequency, angle, spot function, transfer.
-fn type1(reader: &mut Reader<'_>, value: &Value, what: &str) -> ComponentHalftone {
+fn type1(
+    reader: &mut Reader<'_>,
+    value: &Value,
+    what: &str,
+    texts: &mut Texts,
+) -> ComponentHalftone {
     let frequency = read_number(reader, value, b"Frequency", what);
     let angle = read_number(reader, value, b"Angle", what);
     let spot_function = reader.get(value, b"SpotFunction", what).and_then(|found| {
@@ -957,21 +853,17 @@ fn type1(reader: &mut Reader<'_>, value: &Value, what: &str) -> ComponentHalfton
             return Some(SpotFunction::Function);
         }
         match found.object() {
-            Some(Object::Name(name)) => Some(SpotFunction::Name(text::name(name.as_bytes()))),
+            Some(Object::Name(name)) => texts
+                .name(Kind::Spot, name.as_bytes())
+                .map(SpotFunction::Name),
             Some(Object::Array(items)) => {
-                let names: Option<Vec<String>> = items
-                    .iter()
-                    .map(|item| match item {
-                        Object::Name(name) => Some(text::name(name.as_bytes())),
-                        _ => None,
-                    })
-                    .collect();
-                if names.is_none() {
+                let Ok(names) = texts.array(Kind::Spot, items) else {
                     reader.note(
                         VALUE,
                         format!("{what} /SpotFunction: an array of non-names"),
                     );
-                }
+                    return None;
+                };
                 names.map(SpotFunction::Names)
             }
             _ => {
@@ -1006,7 +898,12 @@ fn type1(reader: &mut Reader<'_>, value: &Value, what: &str) -> ComponentHalfton
 }
 
 /// The standard entries of a halftone (D4), read without failing the page.
-fn read_halftone(reader: &mut Reader<'_>, value: &Value, what: &str) -> HalftoneData {
+fn read_halftone(
+    reader: &mut Reader<'_>,
+    value: &Value,
+    what: &str,
+    texts: &mut Texts,
+) -> HalftoneData {
     let mut data = HalftoneData {
         default: false,
         halftone_type: None,
@@ -1023,7 +920,7 @@ fn read_halftone(reader: &mut Reader<'_>, value: &Value, what: &str) -> Halftone
     data.halftone_type = halftone_type(reader, value, what);
     match data.halftone_type {
         Some(1) => {
-            let fields = type1(reader, value, what);
+            let fields = type1(reader, value, what, texts);
             data.frequency = fields.frequency;
             data.angle = fields.angle;
             data.spot_function = fields.spot_function;
@@ -1043,11 +940,14 @@ fn read_halftone(reader: &mut Reader<'_>, value: &Value, what: &str) -> Halftone
                 .unwrap_or_default();
             keys.sort();
             for key in keys {
-                let place = format!("{what} /{}", text::name(&key));
+                if !texts.take(Kind::Component, key.len()) {
+                    continue;
+                }
+                let place = format!("{what} /{}", note_name(&key));
                 let halftone = match reader.get(value, &key, &place) {
                     Some(part) if part.dict().is_some() => {
                         match halftone_type(reader, &part, &place) {
-                            Some(1) => type1(reader, &part, &place),
+                            Some(1) => type1(reader, &part, &place, texts),
                             other => {
                                 if other == Some(5) {
                                     reader.note(

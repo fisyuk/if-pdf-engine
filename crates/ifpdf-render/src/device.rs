@@ -31,7 +31,7 @@ use ifpdf_content::{
     Segment, Sink, Span,
 };
 use ifpdf_model::{Document, Name, Object};
-use ifpdf_raster::clip::{ClipCache, clip};
+use ifpdf_raster::clip::{ClipCache, clip, clip_with};
 use ifpdf_raster::{Area, Coverage, Fill, Frame, Path, Rule, Runs, Work};
 
 use crate::band::Band;
@@ -132,7 +132,9 @@ pub(crate) struct Painter<'a> {
 
 impl Painter<'_> {
     pub(crate) fn put(&mut self, runs: &Runs) -> Result<(), Error> {
-        let pixels = self.pixels.saturating_add(runs.count());
+        // A span costs about 8 samples beside its own.
+        let spans = (runs.spans() as u64).saturating_mul(8);
+        let pixels = (self.pixels.saturating_add(runs.count())).saturating_add(spans);
         if pixels > self.limit {
             return Err(Error::Limit {
                 what: "pixels",
@@ -352,6 +354,9 @@ pub(crate) struct Device<'d> {
     pub(crate) codes: bool,
     frame: Frame,
     base: Arc<Area>,
+    /// The page's own base area where it is no rectangle, the page being turned
+    /// ([`crate::Options::turn`]), and its box: [`Device::page_rect`].
+    turned: Option<(Arc<Area>, ifpdf_raster::PixelRect)>,
     cache: ClipCache<Clip>,
     /// The cut areas by clip node beside the whole areas of [`Device::cache`]: those known by rows
     /// ([`Area::Cut`], [`Device::held_clip`]), in a rough render those built over the base
@@ -1275,7 +1280,7 @@ impl<'d> Device<'d> {
         color: &ifpdf_color::Options,
         library: Option<&'d ifpdf_font::Library>,
         composing: bool,
-        gs_composing: bool,
+        gs_raster: bool,
         pass: &crate::Pass,
         kept: Option<crate::KeptDocument>,
     ) -> Result<Device<'d>, Error> {
@@ -1335,10 +1340,12 @@ impl<'d> Device<'d> {
                 None,
             );
             if device_planes {
-                compose.set_device(converter.output_space(), options.alpha, !gs_composing);
+                compose.set_device(converter.output_space(), options.alpha, !gs_raster);
             } else {
-                // The CMYK page buffer, the glyph raster of its device class.
-                compose.set_glyph_bitmap(options.glyph_bitmap_in_compositor);
+                //
+                //
+                compose.set_glyph_bitmap(options.glyph_bitmap_in_compositor || !gs_raster);
+                compose.set_plain(!gs_raster);
                 if let Some(back) = proof {
                     compose.set_proof(converter.output_space(), back);
                 }
@@ -1469,6 +1476,7 @@ impl<'d> Device<'d> {
             // pixels inside it. The bands hold only the window's rows and the output only its
             // columns.
             base: Arc::new(Area::Rect(layout.clip)),
+            turned: None,
             cache: ClipCache::new(CACHE_ENTRIES, options.limits.clip_cache),
             cut_cache: ClipCache::new(CACHE_ENTRIES, options.limits.clip_cache),
             bounds: Vec::new(),
@@ -1514,6 +1522,7 @@ impl<'d> Device<'d> {
             kept,
             spent: Spent {
                 memory,
+                fill_gs_differs: u64::from(layout.widened),
                 ..Spent::default()
             },
             error: None,
@@ -1593,10 +1602,10 @@ impl<'d> Device<'d> {
             sites: Sites::default(),
             areas: None,
         };
-        if let Some(crop) = &layout.crop {
+        for crop in layout.turned.iter().chain(&layout.crop) {
             let path = crop.path();
             // On the finished picture, then times k: the matrix turns by right angles only, so the
-            // area is a rectangle.
+            // area is a rectangle. The slanted clips of a turned page have k 1.
             let k = crop.times;
             let (base, frame) = if k == 1 {
                 (Arc::clone(&device.base), device.frame)
@@ -1624,7 +1633,23 @@ impl<'d> Device<'d> {
                 });
             }
         }
+        if layout.turned.is_some() {
+            let base = Arc::clone(&device.base);
+            let outer = base.outer();
+            device.turned = Some((base, outer));
+        }
         Ok(device)
+    }
+
+    /// The rectangle that holds the base area: the area itself, or the box of a turned page's while
+    /// the base is that page's own; none for another area, that of a pattern cell. Its readers take
+    /// rows and columns from it to build a clip in; the pixels stay the base's.
+    fn page_rect(&self) -> Option<ifpdf_raster::PixelRect> {
+        match (&*self.base, &self.turned) {
+            (Area::Rect(page), _) => Some(*page),
+            (_, Some((base, outer))) if Arc::ptr_eq(base, &self.base) => Some(*outer),
+            _ => None,
+        }
     }
 
     /// The page's work: the render, the colour conversion (the memory of the colour caches — as a
@@ -2224,6 +2249,8 @@ impl<'d> Device<'d> {
         self.spent.edges = self.spent.edges.max(work.edges);
         self.spent.records = self.spent.records.max(work.records);
         self.spent.work = self.spent.work.saturating_add(work.total());
+        let touched = u64::from(work.touched > 0);
+        self.spent.fill_gs_differs = self.spent.fill_gs_differs.saturating_add(touched);
         let memory = self.memory_now().saturating_add(work.memory);
         self.spent.memory = self.spent.memory.max(memory);
         if self.spent.work > self.limits.work {
@@ -2312,8 +2339,9 @@ impl<'d> Device<'d> {
                 let far = raster.beyond_fixed();
                 self.far |= far;
                 let limits = self.raster_limits();
-                let rule = raster_rule(*rule);
-                let result = clip(&area, &raster, rule, *flatness, &self.frame, &limits)
+                let (rule, coverage) = (raster_rule(*rule), self.path_coverage());
+                let frame = &self.frame;
+                let result = clip_with(&area, &raster, rule, coverage, *flatness, frame, &limits)
                     .map_err(|e| self.raster_error(e))?;
                 match result {
                     Some((next, work)) => {
@@ -2352,7 +2380,7 @@ impl<'d> Device<'d> {
     ) -> Result<Arc<Area>, Error> {
         if self.image_cut.rough
             && !self.in_tile()
-            && let Area::Rect(page) = *self.base
+            && let Some(page) = self.page_rect()
         {
             if self.image_cut.misses(&bound) {
                 self.image_cut.mark_cut();
@@ -2363,15 +2391,16 @@ impl<'d> Device<'d> {
         self.held_clip(node)
     }
 
-    /// The clip area of `node` in a rough render, built over the base `held` (page ∩ H). A whole
-    /// area in the cache is cut to `held`; the cut areas go to [`Device::cut_cache`]. The build
-    /// makes the render's work depend on H, so it cuts the record ([`ImageCut::cut`]).
+    /// The clip area of `node` in a rough render, built over the base within `held` (page ∩ H; of a
+    /// turned page its box ∩ H). A whole area in the cache is cut to it; the cut areas go to
+    /// [`Device::cut_cache`]. The build makes the render's work depend on H, so it cuts the record
+    /// ([`ImageCut::cut`]).
     fn held_area_of(
         &mut self,
         node: &Arc<Clip>,
         held: ifpdf_raster::PixelRect,
     ) -> Result<Arc<Area>, Error> {
-        let base = Arc::new(Area::Rect(held));
+        let base = Arc::new(text::meet(&self.base, &Area::Rect(held)));
         let mut chain: Vec<Arc<Clip>> = Vec::new();
         let mut current = Arc::clone(node);
         // The cut area the chain starts from.
@@ -2587,7 +2616,7 @@ impl<'d> Device<'d> {
     ) -> Result<(Option<ifpdf_raster::PixelRect>, areas::Tally), Error> {
         let how = (
             raster_rule(rule),
-            Coverage::AnyPart,
+            self.path_coverage(),
             variant,
             state.flatness,
         );
@@ -2801,11 +2830,11 @@ impl<'d> Device<'d> {
             Some(bound) if !build => Ok(LazyClip::Bound(bound)),
             // A node that must be built is built over the held area; the page is itself.
             _ if self.image_cut.rough && self.cuttable() && !matches!(**node, Clip::Page) => {
-                match *self.base {
-                    Area::Rect(page) => self
+                match self.page_rect() {
+                    Some(page) => self
                         .held_area_of(node, self.image_cut.held.intersect(&page))
                         .map(LazyClip::Area),
-                    _ => self.area(node).map(LazyClip::Area),
+                    None => self.area(node).map(LazyClip::Area),
                 }
             }
             _ => self.held_clip(node).map(LazyClip::Area),
@@ -3256,7 +3285,7 @@ impl<'d> Device<'d> {
         let limits = self.raster_limits();
         let fill = Fill {
             rule,
-            coverage: Coverage::AnyPart,
+            coverage: self.path_coverage(),
             variant,
             flatness: state.flatness,
             clip: area,
@@ -3458,7 +3487,7 @@ impl<'d> Device<'d> {
             && cut.nonempty(&runs).is_none()
             && self.uncut_reads(&self.path_look(compose::Look::of(state)))
         {
-            let how = (how.0, Coverage::AnyPart, how.1, state.flatness);
+            let how = (how.0, self.path_coverage(), how.1, state.flatness);
             self.uncut = self.fill_search_uncut(raster.get(), &state.clip, how, rows)?;
         }
         Ok(runs)
@@ -3642,6 +3671,15 @@ impl<'d> Device<'d> {
                 .pixels
                 .saturating_add(work.pixels)
                 .saturating_add(self.list.finish_pixels);
+            // One limit for the page: each part was held to it as it grew, here their sum.
+            //
+            if spent.pixels > self.limits.pixels {
+                return Err(Error::Limit {
+                    what: "pixels",
+                    need: spent.pixels,
+                    limit: self.limits.pixels,
+                });
+            }
             spent.masks = work.masks;
             spent.touched = work.touched;
             spent.compose_gs_differs = work.gs_differs;
@@ -3926,7 +3964,7 @@ impl<'d> Device<'d> {
             let limits = self.raster_limits();
             let fill = Fill {
                 rule: raster_rule(rule),
-                coverage: Coverage::AnyPart,
+                coverage: self.path_coverage(),
                 variant,
                 flatness: state.flatness,
                 clip: &clip,
@@ -4020,6 +4058,34 @@ pub(crate) fn unmodelled_text(kind: &str) -> String {
 /// bypassing the region collection (`Tr` 2, 6 the interpreter divides into a fill and a stroke).
 const TILING_TEXT_MASK: &str = "fill of text or a stencil mask with a tiling pattern";
 
+/// The paint `paint` in the state `state`.
+fn with_state<'r>(paint: &Paint<'r>, state: &'r GState<'r>) -> Paint<'r> {
+    Paint {
+        kind: match paint.kind {
+            PaintKind::Path {
+                path,
+                fill,
+                stroke,
+                clip,
+            } => PaintKind::Path {
+                path,
+                fill,
+                stroke,
+                clip,
+            },
+            PaintKind::Text { font, glyphs } => PaintKind::Text { font, glyphs },
+            PaintKind::Image(image) => PaintKind::Image(image),
+            PaintKind::Shading { shading, space } => PaintKind::Shading { shading, space },
+        },
+        state,
+        visible: paint.visible,
+        spans: paint.spans,
+        resources: paint.resources,
+        layers: paint.layers,
+        default_in_mask: paint.default_in_mask,
+    }
+}
+
 /// The colour is a tiling pattern.
 pub(crate) fn tiling_color(color: &Color<'_>) -> bool {
     matches!(&*color.space, ColorSpace::Pattern { .. })
@@ -4097,6 +4163,13 @@ impl Device<'_> {
                 // A path with a stroke under the compositor (step 5v): the stroke is one object,
                 // `B` and `b` — the implicit group of ISO 32000-1 §11.7.4.4.
                 if *stroke && self.composing() {
+                    let grouped = match fill {
+                        Some(_) => match self.fill_stroke_grouped(paint.state) {
+                            Ok(grouped) => grouped,
+                            Err(error) => return self.fail(error),
+                        },
+                        None => false,
+                    };
                     // A fill with a type 2 pattern colour (step 5g): without an implicit group
                     // (`ca` = `CA` = 1, Normal, no mask) — the shading, then the stroke as its own
                     // object; in a group — a kind without a model. The stroke is rasterized as a
@@ -4107,7 +4180,7 @@ impl Device<'_> {
                         && shading_fill(paint.state)
                     {
                         let state = paint.state;
-                        if compose::fill_stroke_grouped(state) {
+                        if grouped {
                             // The implicit group of the solid `B` with a shading part; a
                             // tiling stroke paints at its cell (R3).
                             let fill_pattern = state.fill.pattern.clone();
@@ -4150,12 +4223,16 @@ impl Device<'_> {
                     }
                     // A stroke with a shading pattern: the fill — a compositor object, the stroke
                     // — a shading object on the stroke region; `B`, `b` under transparency (the
-                    // implicit group §11.7.4.4) — a kind without a model.
-                    //
-                    if let Some(pattern) = stroke::shading_pattern(paint.state) {
+                    // implicit group §11.7.4.4) — a kind without a model. A `d1` glyph that
+                    // collects its shape takes a lone stroke into it: crossing strokes are
+                    // painted once.
+                    let shape = fill.is_none()
+                        && self.glyph_collecting()
+                        && self.strokes_by_fill(paint.state);
+                    if let Some(pattern) = stroke::shading_pattern(paint.state).filter(|_| !shape) {
                         let state = paint.state;
                         if let Some(rule) = fill
-                            && compose::fill_stroke_grouped(state)
+                            && grouped
                         {
                             // The implicit group of the solid `B` with a shading stroke; a
                             // tiling fill paints at its cell (R3).
@@ -4195,7 +4272,7 @@ impl Device<'_> {
                         // The implicit group with a tiling stroke, open until its cell.
                         //
                         if let Some(rule) = fill
-                            && compose::fill_stroke_grouped(paint.state)
+                            && grouped
                         {
                             let fill_by = if tiling_color(&paint.state.fill) {
                                 stroke::By::Tiling
@@ -4245,7 +4322,12 @@ impl Device<'_> {
                         // Under transparency the group a late stroke may follow: the frame of
                         // the solid `B`; the mask's group holds the stroke too (the frame and
                         // a pixel's margin of the stroke edge).
-                        if self.composing() && compose::fill_stroke_grouped(paint.state) {
+                        let grouped = self.composing()
+                            && match self.fill_stroke_grouped(paint.state) {
+                                Ok(grouped) => grouped,
+                                Err(error) => return self.fail(error),
+                            };
+                        if grouped {
                             let frame = self.fill_stroke_frame(path, paint.state);
                             let drawn = compose::grown(&frame, 2, self.width, self.height);
                             self.fs_next = Some(compose::FsSpec::of(paint.state, frame, drawn));
@@ -4425,10 +4507,12 @@ impl Device<'_> {
         }
         // The compositor: groups and masks open at the region entry; the region is open also
         // when skipped — its exit closes what is open.
+        let levels = self.compose_open().0;
         let run = match self.compose_enter(scope) {
             Ok(run) => run,
             Err(error) => return self.fail(error),
         };
+        self.images.enter(scope, self.compose_open().0 > levels);
         if !run {
             return Flow::Skip;
         }
@@ -4516,6 +4600,7 @@ impl Device<'_> {
         {
             self.error = Some(error);
         }
+        self.images.leave(scope);
         if let Scope::Pattern { tile: Some(at), .. } = scope {
             self.tile_leave(at.index, at.count);
         }
@@ -4761,7 +4846,7 @@ impl Device<'_> {
     fn shaded_check(&mut self, paint: &Paint<'_>) -> Result<(), Error> {
         let (fill, stroke) = match &paint.kind {
             PaintKind::Shading { shading, space } => {
-                return crate::shading::check(self, shading, Arc::new((*space).clone()));
+                return crate::shading::check(self, shading, Arc::clone(space));
             }
             PaintKind::Path { fill, stroke, .. } => (fill.is_some(), *stroke),
             PaintKind::Text { .. } => {
@@ -5123,6 +5208,22 @@ impl Sink for Device<'_> {
             return Flow::Stop;
         }
         self.frame_reads = true;
+        // A stroke in a `d1` glyph has the nonstroking colour of the show, whatever branch
+        // paints it.
+        let stroked;
+        let inked;
+        let mut cell = None;
+        let paint = match self.glyph_stroke_state(paint) {
+            Some(own) => {
+                // The interpreter sends the cell of a tiling pattern that no longer paints.
+                let color = &paint.state.stroke;
+                cell = tiling_color(color).then(|| color.pattern.as_ref().and_then(|p| p.id));
+                stroked = own;
+                inked = with_state(paint, &stroked);
+                &inked
+            }
+            None => paint,
+        };
         // A paint of a `d0` glyph under its own soft mask inside the show's.
         if paint.visible {
             self.glyph_own_mask_note(paint.state);
@@ -5139,6 +5240,15 @@ impl Sink for Device<'_> {
             let tile = self.in_tile();
             self.strokes.note_writer(paint.state, tile);
         }
+        // Before the cull, which looks at every glyph and may load it.
+        if let PaintKind::Text { glyphs, .. } = &paint.kind
+            && paint.visible
+        {
+            let work = (glyphs.len() as u64).saturating_mul(crate::limits::GLYPH);
+            if let Err(error) = crate::image::charge(self, work) {
+                return self.fail(error);
+            }
+        }
         if let Some(flow) = self.cull(paint) {
             return flow;
         }
@@ -5148,31 +5258,7 @@ impl Sink for Device<'_> {
             Ok(None) => paint,
             Ok(Some(own)) => {
                 state = own;
-                swapped = Paint {
-                    kind: match paint.kind {
-                        PaintKind::Path {
-                            path,
-                            fill,
-                            stroke,
-                            clip,
-                        } => PaintKind::Path {
-                            path,
-                            fill,
-                            stroke,
-                            clip,
-                        },
-                        PaintKind::Text { font, glyphs } => PaintKind::Text { font, glyphs },
-                        PaintKind::Image(image) => PaintKind::Image(image),
-                        PaintKind::Shading { shading, space } => {
-                            PaintKind::Shading { shading, space }
-                        }
-                    },
-                    state: &state,
-                    visible: paint.visible,
-                    spans: paint.spans,
-                    resources: paint.resources,
-                    layers: paint.layers,
-                };
+                swapped = with_state(paint, &state);
                 &swapped
             }
             Err(error) => return self.fail(error),
@@ -5201,6 +5287,13 @@ impl Sink for Device<'_> {
             // paint is its late stroke, or the group closes.
             let late = self.fs_paint();
             let flow = self.paint_event(paint, late);
+            if let Some(pattern) = cell {
+                let nothing = (
+                    ifpdf_raster::Area::Runs(ifpdf_raster::Runs::default()),
+                    None,
+                );
+                self.tiling_area(true, pattern, nothing, paint.state);
+            }
             self.fs_paint_done();
             flow
         };

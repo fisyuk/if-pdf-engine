@@ -103,7 +103,9 @@ impl Default for Options {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
-    /// The limits of the content interpreter, as `ifpdf_render::Options::content`.
+    /// The limits of the content interpreter, as `ifpdf_render::Options::content`. Its `held` also
+    /// bounds, in a count of its own, the bytes kept for the chains of streams that paint pattern
+    /// cells and for the runs of a cell after its first (`text.limit`).
     pub content: ifpdf_content::Limits,
     /// The glyphs of the list, 2^22; a glyph with several characters of Unicode text counts once
     /// for each. At the limit the list takes about half a gigabyte in long shows and 1.5 GB when
@@ -119,11 +121,12 @@ pub struct Limits {
     /// test as a limit does, with `geometry.limit`.
     pub shown: u64,
     /// The limits of the geometry the test of [`Options::shown`] stores and flattens, as
-    /// `ifpdf_geometry::Limits`: `objects` (the painted objects of the page, and the group frames of
-    /// the test, the page's included), `points` and `flattened` (the points one run's test flattens). Its `content`
-    /// is not read: the page runs once, under [`content`](Self::content). A hit of `objects` or
-    /// `points` leaves every glyph `None`, a hit of `flattened` the glyphs not reached; each with
-    /// one `text.shown` warning naming `geometry.limit`.
+    /// `ifpdf_geometry::Limits`: `objects` (the painted objects of the page, the group frames of the
+    /// test, the page's included, and its soft masks, each in a count of its own), `points` and
+    /// `flattened` (the points one run's test flattens). Its `content` is not read: the page runs
+    /// once, under [`content`](Self::content). A hit of `objects` or `points` leaves every glyph
+    /// `None`, a hit of `flattened` the glyphs not reached; each with one `text.shown` warning naming
+    /// `geometry.limit`.
     ///
     /// `points` also bounds, in a count of its own and with [`Options::shown`] off too, what the
     /// inks of the list keep ([`Run::fill`], [`Run::stroke`]): 4 units for an ink and 1 for each
@@ -216,7 +219,8 @@ pub struct Run {
     /// glyph procedures paint; for the cases "not known" of [`fill`](Self::fill); and past the
     /// limit [`Limits::geometry`]. A part that is known is given all the same.
     ///
-    /// A pattern cell runs once in the list. Where that run may not tell the inks of every
+    /// A pattern cell runs once in the list, or once for each chain of streams that paint it, where
+    /// it takes a name from them. Where that run may not tell the inks of every
     /// painting, all runs in pattern cells and all parts painted with a coloured pattern on the
     /// page are not known:
     /// - a cell repeats under another colour, rendering mode or font inherited from the content
@@ -371,7 +375,8 @@ pub enum Error {
     Cancelled,
     /// `text.limit`: no part of the list is returned.
     Limit { what: String, need: u64, limit: u64 },
-    /// `text.options`: a layer of [`LayerChoice::States`] is not in the catalog `/OCGs`, or
+    /// `text.options`: a layer of [`LayerChoice::States`] or [`LayerChoice::Configuration`] is not in
+    /// the catalog `/OCGs`, or
     /// [`Options::shown_within`] is not finite or not ordered while [`Options::shown`] is on.
     Options(String),
     /// The code of the document model (`pdf.*`).

@@ -48,11 +48,14 @@ fn name(name: &Name) -> String {
     String::from_utf8_lossy(name.as_bytes()).into_owned()
 }
 
-/// A family by R5 with `/N`, the base and the names.
+/// A family by R5 with `/N` and the profile object, the base and the names.
 fn family(space: &ColorSpace) -> String {
     match space {
         ColorSpace::Indexed { base, .. } => format!("Indexed/{}", family(base)),
-        ColorSpace::IccBased { n, .. } => format!("ICCBased {n}"),
+        ColorSpace::IccBased { n, profile, .. } => match profile {
+            Src::Value(value) => format!("ICCBased {n} {:?}", value.id()),
+            Src::Inline(_) => format!("ICCBased {n}"),
+        },
         ColorSpace::Pattern { base } => {
             format!("Pattern/{}", base.as_deref().map_or("-".into(), family))
         }
@@ -317,6 +320,17 @@ fn k_cases() -> Vec<(&'static str, Vec<u8>)> {
             .bytes(),
         ),
         (
+            "K7 two ICCBased of 4 components",
+            Page::new(
+                b"/C4 cs 0 0 0 0 sc /F Do /C5 cs 0 0 0 0 sc /F Do",
+                b"<</ColorSpace <</C4 [/ICCBased 20 0 R] /C5 [/ICCBased 21 0 R]>> /XObject <</F 10 0 R>>>>",
+            )
+            .obj(10, &inheriting())
+            .obj(20, &icc(4))
+            .obj(21, &icc(4))
+            .bytes(),
+        ),
+        (
             "K4 глиф d0 в Tr 3",
             Page::new(
                 b"0 g BT /T3 12 Tf 3 Tr 10 10 Td (a) Tj ET",
@@ -499,8 +513,9 @@ fn k_cases_differ_in_run() {
         run_set(bytes)
     };
     let has = |set: &BTreeSet<Tuple>, context: &str, color: &str| {
-        set.iter()
-            .any(|tuple| tuple.0 == context && tuple.4.iter().any(|c| c == color) && !tuple.3)
+        set.iter().any(|tuple| {
+            tuple.0 == context && tuple.4.iter().any(|c| c.starts_with(color)) && !tuple.3
+        })
     };
     let k1 = get("K1");
     assert!(has(&k1, "page", "Indexed/DeviceRGB") && has(&k1, "page", "Indexed/DeviceCMYK"));

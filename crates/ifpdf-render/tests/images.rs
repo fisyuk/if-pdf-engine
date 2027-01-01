@@ -90,7 +90,19 @@ impl Job<'_> {
         )
     }
 
+    /// Whether the row is in [`TOP_ROWS`].
+    fn by_gs_mode(&self) -> bool {
+        TOP_ROWS.contains(&(self.case.name.as_str(), self.ppi))
+    }
+
+    /// The options of the job; the rules of gs for the page's clip in a row of [`TOP_ROWS`].
     fn options(&self) -> Options {
+        let mut o = self.standard_options();
+        o.gs_mode = self.by_gs_mode();
+        o
+    }
+
+    fn standard_options(&self) -> Options {
         let mut o = common::gs_options(self.ppi);
         o.bits = self.device.bits();
         o.draft = self.draft;
@@ -229,6 +241,25 @@ fn seen(job: &Job<'_>, smooth: bool, mut options: Options) -> Result<Seen, Error
         Device::Psd16 => seen_psd,
     };
     common::shared::memo(&job.case.pdf, &options, own)
+}
+
+/// The rows whose page is k + ½ pixels high (3 pt at 300 ppi, 30 pt at 150). By the standard the
+/// row that the page covers by half at its top is painted (ISO 32000-2 10.7.4), in gs it stays
+/// white: the row is 'matched' in the gs mode, and by default gives another picture, counted
+/// ([`top_row`]).
+const TOP_ROWS: [(&str, u32); 2] = [("§9-I6", 300), ("§9-I7d6", 150)];
+
+/// A row of [`TOP_ROWS`] by default: not the picture of the gs mode, and counted.
+fn top_row(job: &Job<'_>) -> Result<(), String> {
+    let render = |options| seen(job, false, options).map_err(|e| format!("render: {e}"));
+    let (mine, gs) = (render(job.standard_options())?, render(job.options())?);
+    if mine.hash == gs.hash {
+        return Err("by the standard = the gs mode, but the row is in TOP_ROWS".into());
+    }
+    if mine.spent.fill_gs_differs == 0 || gs.spent.fill_gs_differs != 0 {
+        return Err("the row at the page's top is not counted, or is in the gs mode".into());
+    }
+    Ok(())
 }
 
 /// Rows (case, device, ppi) that left 'matched' by the pixel centres ([`Expect::StandardRec`],
@@ -2593,6 +2624,9 @@ fn record_of(expect: Expect) -> &'static str {
 
 /// The own work outcome: the hash or the expectation, the size.
 fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
+    if job.by_gs_mode() {
+        top_row(job)?;
+    }
     let label = match (job.draft, job.case.expect) {
         (false, Expect::NotReady(label)) => Some(label),
         _ => None,
@@ -2962,6 +2996,11 @@ fn with_gs() {
         let key = job.key();
         let sha = gsref::hex(&gsref::sha256(&job.case.pdf));
         let mut errors = Vec::new();
+        if job.by_gs_mode()
+            && let Err(e) = top_row(job)
+        {
+            errors.push(e);
+        }
         let what = match job.expect() {
             Expect::StandardAs(clause) => Some(format!("by the standard ({clause})")),
             Expect::StandardRec(code) => Some(format!("by the standard ({code})")),

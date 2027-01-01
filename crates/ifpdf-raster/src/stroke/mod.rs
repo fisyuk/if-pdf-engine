@@ -122,8 +122,10 @@ pub struct Stroke<'a> {
     /// is that wide ([`thin_side`]).
     pub output_pixel: u8,
     /// Where the pixels of the finished picture stand, for a stroke whose straight lines are placed
-    /// on them ([`Grid`]; 10.7.5); `None`: a line stays where its path is. Read only where
-    /// [`thin_side`] is over 1.
+    /// on them ([`Grid`]; 10.7.5); `None`: a line stays where its path is. Read where [`thin_side`]
+    /// is over 1, and where it is 1 for a stroke of a pixel and wider with [`Stroke::adjust`],
+    /// outside the gs mode: there `None` places each line by itself, in the outer box of
+    /// [`Stroke::clip`].
     pub grid: Option<Grid>,
     /// The flatness of the graphics state, before the clamp.
     pub flatness: f64,
@@ -195,6 +197,11 @@ pub struct StrokeKinds {
     /// half a pixel (§10.2) and takes the first element again after an odd gap ending at a vertex
     /// (§10.3 item 4).
     pub dash: bool,
+    /// With `/SA true` a line of a pixel and wider along an axis is as many whole pixels thick as
+    /// is nearest to its width (ISO 32000-2 10.7.5), and a dot of a round cap is not lost; gs paints
+    /// a pixel more (§5.2) and loses a thin dot on the middle of a row (§4.3). Not counted where a
+    /// pixel of the picture is several of the raster ([`Stroke::output_pixel`]).
+    pub width: bool,
 }
 
 /// One kind of [`StrokeKinds`], set at its mark site.
@@ -206,6 +213,8 @@ pub(crate) enum Kind {
     Thin,
     /// [`StrokeKinds::dash`].
     Dash,
+    /// [`StrokeKinds::width`].
+    Width,
 }
 
 impl StrokeKinds {
@@ -216,13 +225,14 @@ impl StrokeKinds {
             Kind::Adjust => self.adjust = true,
             Kind::Thin => self.thin = true,
             Kind::Dash => self.dash = true,
+            Kind::Width => self.width = true,
         }
         self
     }
 
     /// No kind.
     pub fn is_empty(self) -> bool {
-        !(self.adjust || self.thin || self.dash)
+        !(self.adjust || self.thin || self.dash || self.width)
     }
 
     /// The kinds of both sets.
@@ -232,6 +242,7 @@ impl StrokeKinds {
             adjust: self.adjust || other.adjust,
             thin: self.thin || other.thin,
             dash: self.dash || other.dash,
+            width: self.width || other.width,
         }
     }
 }
@@ -273,7 +284,8 @@ pub struct StrokeWork {
     /// finer than the gs threshold (§10.2; §8.4.3.6), a non-zero width that is thin for gs, without
     /// the adjustment outside a Type 3 glyph (§4.1, §3 item 6: in gs a thin path, by ISO 32000-1
     /// §10.6.4 every touched pixel), the gs adjustment when `/SA` is not set
-    /// ([`Stroke::gs_adjust`]; Table 52). In the gs mode ([`Stroke::gs`]) it is 0.
+    /// ([`Stroke::gs_adjust`]; Table 52), the thickness of a line along an axis with `/SA true`
+    /// ([`StrokeKinds::width`]). In the gs mode ([`Stroke::gs`]) it is 0.
     ///
     ///
     pub gs_differs: u64,
@@ -667,7 +679,12 @@ mod tests {
 
     /// The stroke of `path` on [`PAGE`] with butt caps, `edit` applied to its parameters.
     fn drawn(path: &Path, edit: &dyn Fn(&mut Stroke<'_>)) -> Runs {
-        let (clip, frame) = (Area::Rect(PAGE), Frame::new(100, 100).unwrap());
+        drawn_in(std::slice::from_ref(path), &PAGE, edit)
+    }
+
+    /// What the strokes of `paths` paint inside `clip`, one after another.
+    fn drawn_in(paths: &[Path], clip: &PixelRect, edit: &dyn Fn(&mut Stroke<'_>)) -> Runs {
+        let (clip, frame) = (Area::Rect(*clip), Frame::new(100, 100).unwrap());
         let (fill_limits, limits) = (Limits::default(), StrokeLimits::default());
         let mut s = Stroke {
             width: 0.0,
@@ -691,7 +708,347 @@ mod tests {
         };
         edit(&mut s);
         let (mut memory, mut spent) = (Gradient::default(), StrokeWork::default());
-        stroke_area(path, &s, &mut memory, &mut spent).unwrap()
+        let mut all = Vec::new();
+        for path in paths {
+            all.extend(cells(
+                &stroke_area(path, &s, &mut memory, &mut spent).unwrap(),
+            ));
+        }
+        Runs::from_pixels(&mut all)
+    }
+
+    /// The pixels of `runs`: row, column.
+    fn cells(runs: &Runs) -> Vec<(i64, i64)> {
+        let row = |(y, spans): (i32, &[[i32; 2]])| {
+            let columns: Vec<i32> = spans.iter().flat_map(|s| s[0]..s[1]).collect();
+            columns
+                .into_iter()
+                .map(move |x| (i64::from(y), i64::from(x)))
+        };
+        runs.rows().flat_map(row).collect()
+    }
+
+    /// The columns painted in the row `row`, the rows in the column `column`.
+    fn cross(runs: &Runs, row: i64, column: i64) -> (Vec<i64>, Vec<i64>) {
+        let all = cells(runs);
+        let of = |on: &dyn Fn(&(i64, i64)) -> Option<i64>| all.iter().filter_map(on).collect();
+        (
+            of(&|p| (p.0 == row).then_some(p.1)),
+            of(&|p| (p.1 == column).then_some(p.0)),
+        )
+    }
+
+    /// The grid of a stroke on the page where the raster is the picture.
+    const WHOLE: Grid = Grid {
+        picture: PAGE,
+        clip: PAGE,
+        whole: true,
+    };
+    const VARIANTS: [crate::Variant; 2] = [crate::Variant::Opaque, crate::Variant::Transparent];
+
+    /// `s` as a stroke of `width` with `/SA true` where the raster is the picture.
+    fn single(s: &mut Stroke<'_>, width: f32, variant: crate::Variant, grid: Option<Grid>) {
+        (s.width, s.variant, s.grid) = (width, variant, grid);
+        (s.adjust, s.gs_adjust, s.output_pixel) = (true, true, 1);
+    }
+
+    /// A rectangle, its corners rounded by `r`.
+    fn frame_path([x0, y0, x1, y1]: [f64; 4], r: f64) -> Path {
+        let mut p = Path::new([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        if r == 0.0 {
+            p.rect(x0, y0, x1 - x0, y1 - y0);
+            return p;
+        }
+        let k = 0.45 * r;
+        p.move_to(x0 + r, y0);
+        p.line_to(x1 - r, y0);
+        p.curve_to(x1 - k, y0, x1, y0 + k, x1, y0 + r);
+        p.line_to(x1, y1 - r);
+        p.curve_to(x1, y1 - k, x1 - k, y1, x1 - r, y1);
+        p.line_to(x0 + r, y1);
+        p.curve_to(x0 + k, y1, x0, y1 - k, x0, y1 - r);
+        p.line_to(x0, y0 + r);
+        p.curve_to(x0, y0 + k, x0 + k, y0, x0 + r, y0);
+        p.close();
+        p
+    }
+
+    /// ISO 32000-2 10.7.5: a line of a pixel and wider with `/SA true` is the number of whole
+    /// pixels nearest to its width, on the nearest place, on a tie the one to the right and down,
+    /// opaque and transparent.
+    #[test]
+    fn adjusted_line_is_as_thick_as_it_is_wide() {
+        for (width, first, n) in [
+            (1.0, [5, 15, 25, 35], 1),
+            (1.2, [5, 15, 25, 35], 1),
+            (1.5, [4, 14, 25, 35], 2),
+            (2.0, [4, 14, 25, 35], 2),
+            (2.5, [4, 14, 24, 34], 3),
+            (3.0, [4, 14, 24, 34], 3),
+        ] {
+            let want: Vec<i64> = first.iter().flat_map(|&a| a..a + n).collect();
+            for (turn, variant) in [false, true]
+                .into_iter()
+                .flat_map(|turn| VARIANTS.map(|variant| (turn, variant)))
+            {
+                let mut path = Path::new([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+                for at in [5.0, 15.25, 25.5, 35.75] {
+                    let (a, b) = match turn {
+                        false => ((at, 10.5), (at, 30.5)),
+                        true => ((10.5, at), (30.5, at)),
+                    };
+                    path.move_to(a.0, a.1);
+                    path.line_to(b.0, b.1);
+                }
+                let got = cross(
+                    &drawn(&path, &|s| single(s, width, variant, Some(WHOLE))),
+                    20,
+                    20,
+                );
+                let got = if turn { got.1 } else { got.0 };
+                assert_eq!(got, want, "{width} {turn} {variant:?}");
+            }
+        }
+    }
+
+    /// A line along an edge of its clip or of the page whose place is outside stands on the pixel
+    /// inside: a frame clipped to itself has its four sides, two cells side by side have theirs.
+    /// The clip of the grid may go past the page, whose edge is one all the same.
+    #[test]
+    fn adjusted_line_on_an_edge_stays() {
+        let rect = |x0: i32, y0: i32, x1: i32, y1: i32| PixelRect { x0, y0, x1, y1 };
+        let own = |clip: PixelRect, width: f32| {
+            let [x0, y0, x1, y1] = [clip.x0, clip.y0, clip.x1, clip.y1].map(f64::from);
+            let path = [frame_path([x0, y0, x1, y1], 0.0)];
+            let grid = Some(Grid { clip, ..WHOLE });
+            drawn_in(&path, &clip, &|s| single(s, width, VARIANTS[0], grid))
+        };
+        for width in [1.0, 2.0] {
+            let sides = (vec![10, 29], vec![10, 29]);
+            assert_eq!(cross(&own(rect(10, 10, 30, 30), width), 20, 20), sides);
+            let next = cross(&own(rect(30, 10, 50, 30), width), 20, 40);
+            assert_eq!(next, (vec![30, 49], vec![10, 29]), "{width}");
+            // The page's own frame, the clip without edges.
+            let open = Some(Grid {
+                clip: rect(-9, -9, 109, 109),
+                ..WHOLE
+            });
+            let page = frame_path([0.0, 0.0, 100.0, 100.0], 0.0);
+            let got = drawn(&page, &|s| single(s, width, VARIANTS[0], open));
+            assert_eq!(cross(&got, 20, 20), (vec![0, 99], vec![0, 99]), "{width}");
+        }
+        let narrow = rect(0, 0, 60, 100);
+        let grid = Some(Grid {
+            picture: narrow,
+            ..WHOLE
+        });
+        let path = [device(&[(60.3, 10.5), (60.3, 30.5)])];
+        let got = drawn_in(&path, &narrow, &|s| single(s, 1.0, VARIANTS[0], grid));
+        assert_eq!(cross(&got, 20, 20).0, [59]);
+    }
+
+    /// The straight sides of a path with a curve or a slant are placed one by one: as thick, on
+    /// an edge inside it, meeting the curve; two that meet at a right angle end at one corner. A
+    /// dot of a dash on the edge of the page stays too.
+    #[test]
+    fn adjusted_lines_beside_curves_are_placed() {
+        // Every pixel is reached from the first one over sides and corners.
+        let joined = |runs: &Runs| {
+            let mut left: std::collections::BTreeSet<(i64, i64)> =
+                cells(runs).into_iter().collect();
+            let mut next: Vec<(i64, i64)> = left.pop_first().into_iter().collect();
+            while let Some((y, x)) = next.pop() {
+                for at in (-1..2).flat_map(|dy| (-1..2).map(move |dx| (y + dy, x + dx))) {
+                    if left.remove(&at) {
+                        next.push(at);
+                    }
+                }
+            }
+            left.is_empty()
+        };
+        let own = PixelRect {
+            x0: 10,
+            y0: 10,
+            x1: 30,
+            y1: 30,
+        };
+        let round = frame_path([10.0, 10.0, 30.0, 30.0], 4.0);
+        for variant in VARIANTS {
+            for (clip, far) in [(PAGE, 30), (own, 29)] {
+                let grid = Some(Grid { clip, ..WHOLE });
+                let path = std::slice::from_ref(&round);
+                let got = drawn_in(path, &clip, &|s| single(s, 1.0, variant, grid));
+                for at in 15..=25 {
+                    let sides = (vec![10, far], vec![10, far]);
+                    assert_eq!(cross(&got, at, at), sides, "{variant:?} {far}: {at}");
+                }
+                assert!(joined(&got), "{variant:?} {far}");
+            }
+            // Along the right and the bottom side of the page, then a slant.
+            let path = device(&[(100.0, 20.5), (100.0, 100.0), (20.5, 100.0), (10.2, 90.4)]);
+            let got = drawn(&path, &|s| single(s, 1.0, variant, Some(WHOLE)));
+            assert_eq!(cross(&got, 60, 60), (vec![99], vec![99]), "{variant:?}");
+            assert!(joined(&got), "{variant:?}");
+            // The corner in the middle of the page: nothing past the lines' columns and rows, also
+            // under the disc of a round join.
+            for (corner, width) in [40.0, 40.25, 40.5, 40.75]
+                .into_iter()
+                .flat_map(|corner| [1.0, 1.4, 2.0, 2.5, 3.0].map(|width| (corner, width)))
+            {
+                let points = [
+                    (corner, 60.5),
+                    (corner, corner),
+                    (60.5, corner),
+                    (70.2, 50.4),
+                ];
+                let n = (f64::from(width) + 0.5).floor();
+                let from = (corner - n / 2.0 + 0.5).floor() as i64;
+                let line = from..from + n as i64;
+                let want: Vec<(i64, i64)> = (from..45)
+                    .flat_map(|y| (from..45).map(move |x| (y, x)))
+                    .filter(|(y, x)| line.contains(y) || line.contains(x))
+                    .collect();
+                for join in [Join::Miter, Join::Round] {
+                    let got = drawn(&device(&points), &|s| {
+                        single(s, width, variant, Some(WHOLE));
+                        s.join = join;
+                    });
+                    let around: Vec<(i64, i64)> = cells(&got)
+                        .into_iter()
+                        .filter(|p| p.0 < 45 && p.1 < 45)
+                        .collect();
+                    assert_eq!(around, want, "{variant:?} {corner} {width} {join:?}");
+                }
+            }
+            // Every join of such a corner is the one of the same two lines placed whole: a bevel and
+            // the arc of a wide line leave pixels out, and which ones the crossing decides.
+            for (at, side) in [40.0, 40.25, 40.5, 40.75]
+                .into_iter()
+                .flat_map(|at| [-1.0, 1.0].map(|side| (at, side)))
+            {
+                let points = [
+                    (at, at + 20.0),
+                    (at, at),
+                    (at + side * 20.0, at),
+                    (at + side * 30.2, at + 10.4),
+                ];
+                for (join, width) in [Join::Bevel, Join::Round]
+                    .into_iter()
+                    .flat_map(|join| [2.5, 8.0].map(|width| (join, width)))
+                {
+                    let around = |points: &[(f64, f64)]| {
+                        let mut got = cells(&drawn(&device(points), &|s| {
+                            single(s, width, variant, Some(WHOLE));
+                            s.join = join;
+                        }));
+                        got.retain(|p| (30..50).contains(&p.0) && (30..50).contains(&p.1));
+                        got
+                    };
+                    let (alone, whole) = (around(&points), around(&points[..3]));
+                    assert_eq!(alone, whole, "{variant:?} {at} {side} {width} {join:?}");
+                }
+            }
+            let dots = device(&[(100.0, 10.5), (100.0, 30.5)]);
+            let got = drawn(&dots, &|s| {
+                single(s, 1.0, variant, Some(WHOLE));
+                s.cap = Cap::Round;
+                s.dash = Some(Dash {
+                    array: &[0.0, 2.0],
+                    phase: 0.0,
+                });
+            });
+            let want: Vec<(i64, i64)> = (10..=30).step_by(2).map(|y| (y, 99)).collect();
+            assert_eq!(cells(&got), want, "{variant:?}");
+        }
+        // Stairs shorter than half a pixel, whose ends the crossings swap: the opaque stroke is the
+        // transparent one.
+        for (at, step) in [40.0, 40.25, 40.5, 40.75]
+            .into_iter()
+            .flat_map(|at| [0.1, 0.3, 0.45].map(|step| (at, step)))
+        {
+            for (x, y) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                let path = device(&[
+                    (at, at + y * 20.0),
+                    (at, at),
+                    (at + x * step, at),
+                    (at + x * step, at + y * step),
+                ]);
+                let [opaque, clear] =
+                    VARIANTS.map(|variant| drawn(&path, &|s| single(s, 1.5, variant, None)));
+                assert_eq!(opaque, clear, "{at} {step} {x} {y}");
+            }
+        }
+    }
+
+    /// Strokes that touch stay solid where the raster is the picture, placed whole and line by line.
+    /// Lines of 1.2 are a pixel thick and a pixel or two apart: each is widened to the one before
+    /// it.
+    #[test]
+    fn adjusted_strokes_that_touch_stay_solid() {
+        for (width, step, from) in [(1.0, 1.0, 10.3), (1.5, 1.5, 10.0), (1.2, 1.2, 10.0)] {
+            let line = |i: i32| {
+                let x = from + step * f64::from(i);
+                device(&[(x, 10.5), (x, 30.5)])
+            };
+            let lines: Vec<Path> = (0..12).map(line).collect();
+            for grid in [Some(WHOLE), None] {
+                let got = drawn_in(&lines, &PAGE, &|s| single(s, width, VARIANTS[0], grid));
+                let (got, _) = cross(&got, 20, 20);
+                let solid: Vec<i64> = (got[0]..=got[got.len() - 1]).collect();
+                assert_eq!(got, solid, "{width} {}", grid.is_some());
+            }
+        }
+    }
+
+    /// A segment without length with round caps is a dot as wide as a line: under a pixel and at
+    /// one the pixel that holds it, also on the middle of a row, where the thin path finds no
+    /// centre; so a dotted line has all its dots. A width of 0 stays gs' own.
+    #[test]
+    fn adjusted_dot_is_never_lost() {
+        let points: [(f64, f64); 5] = [
+            (20.0, 20.5),
+            (20.5, 10.5),
+            (30.0, 20.0),
+            (30.5, 30.0),
+            (40.25, 20.25),
+        ];
+        let round = |s: &mut Stroke<'_>, width: f32, variant: crate::Variant| {
+            single(s, width, variant, Some(WHOLE));
+            s.cap = Cap::Round;
+        };
+        let dot = |at: (f64, f64)| device(&[at, at]);
+        for variant in VARIANTS {
+            for at in points {
+                let (x, y) = (at.0.floor() as i64, at.1.floor() as i64);
+                for width in [0.3, 0.6, 0.9, 1.0] {
+                    let got = drawn(&dot(at), &|s| round(s, width, variant));
+                    assert_eq!(cells(&got), [(y, x)], "{at:?} {width} {variant:?}");
+                }
+                let got = drawn(&dot(at), &|s| round(s, 1.5, variant));
+                let (x, y) = ((at.0 - 0.5).floor() as i64, (at.1 - 0.5).floor() as i64);
+                let square = [(y, x), (y, x + 1), (y + 1, x), (y + 1, x + 1)];
+                assert_eq!(cells(&got), square, "{at:?} {variant:?}");
+                let zero = |gs: bool| {
+                    drawn(&dot(at), &|s| {
+                        round(s, 0.0, variant);
+                        s.gs = gs;
+                    })
+                };
+                assert_eq!(zero(false), zero(true), "{at:?} {variant:?}");
+            }
+            let line = device(&[(10.0, 20.5), (50.0, 20.5)]);
+            let got = drawn(&line, &|s| {
+                round(s, 0.6, variant);
+                s.dash = Some(Dash {
+                    array: &[0.0, 2.0],
+                    phase: 0.0,
+                });
+            });
+            let (got, _) = cross(&got, 20, 20);
+            for x in (10..50).step_by(2) {
+                assert!(got.contains(&x), "{variant:?}: {got:?}");
+            }
+        }
     }
 
     /// A line of width 0 at `output_pixel` 4 has the same pixels under transparency (a polygon)
@@ -909,6 +1266,7 @@ mod tests {
         let grid = Grid {
             picture: PAGE,
             clip: PAGE,
+            whole: true,
         };
         for (variant, path, grid) in [
             (crate::Variant::Opaque, &path, None),

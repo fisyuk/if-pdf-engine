@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use ifpdf_content::{CellTransparency, Clip, GState, Matrix, PatternRef, Tile, Tiling};
 use ifpdf_model::{Document, ObjId, Object, Value};
-use ifpdf_raster::image::{Joint, Placement};
+use ifpdf_raster::image::{Interpolation, Joint, Placement};
 use ifpdf_raster::{Area, PixelRect, Runs};
 
 use super::Device;
@@ -631,7 +631,7 @@ pub(crate) struct Masks {
 /// the limit ends a page of endless walks in about the time it ends any other. Measured: an element
 /// takes 50 to 650 ns, the longer dictionaries the less (13 ns in one of 60 keys); a unit of fills,
 /// rectangles and image samples 15 to 90 ns.
-const WALK_WORK: u64 = 8;
+pub(super) const WALK_WORK: u64 = 8;
 
 /// The transparency signs of the cells an image was drawn in ([`Device::cell_as_page`]).
 pub(super) struct CellSigns {
@@ -913,9 +913,26 @@ struct Room {
     work: u64,
 }
 
-/// The work of a fill of `tiles` tiles on `columns` columns of a turned lattice, a tile of
-/// `pixels` pixels: 8 more for finding it, 256 a column, which every band walks again, tiles in
-/// it or not. The number of bands is not in the charge.
+/// The charge of a cell that is repeated, of `units` in all: a sixteenth of them, rounded up. One
+/// is a pixel of a plane copied or one looked at, 1.1 to 2.0 ns, where a unit of
+/// [`crate::Limits::work`] is tens of nanoseconds.
+fn light(units: u64) -> u64 {
+    units.div_ceil(LIGHT)
+}
+
+/// The units of a repeated cell in one of [`crate::Limits::work`].
+const LIGHT: u64 = 16;
+
+/// The charge of `count` tiles drawn one by one: a tile writes up to its frame on the device, of
+/// which the page shows no more than the box of `region`.
+fn tiles_work(count: usize, grid: &Grid, region: &Area) -> u64 {
+    let shown = area_pixels(&Area::Rect(region.outer()));
+    light((count as u64).saturating_mul(grid.tile_pixels().min(shown)))
+}
+
+/// The units of a fill of `tiles` tiles on `columns` columns of a turned lattice, a tile of
+/// `pixels` pixels: 8 more for finding it, 256 a column, which every band walks again, tiles in it
+/// or not. The number of bands is not in the charge.
 fn slanted_work(tiles: u64, pixels: u64, columns: i64) -> u64 {
     tiles
         .saturating_mul(pixels.saturating_add(8))
@@ -937,7 +954,7 @@ fn rows_memory(row: u64) -> u64 {
     row.saturating_add(more.saturating_sub(ROWS_FREE))
 }
 
-/// The work of building a [`Sample`]: the pixels of its marks × planes.
+/// The units of building a [`Sample`]: the pixels of its marks × planes.
 fn sample_work(record: &Record, planes: u64) -> u64 {
     let pixels = |sum: u64, (runs, _): &(Runs, _)| sum.saturating_add(runs.count());
     (record.cells.iter().fold(0, pixels)).saturating_mul(planes)
@@ -1024,7 +1041,8 @@ impl Device<'_> {
     /// The sample of a cell does not fit where the image `placement` in it may paint a pixel that
     /// only some tiles lose, also when it paints nothing in the sample; under the compositor the
     /// marks of such a cell are not repeated.
-    pub(crate) fn tile_sampled(&mut self, placement: &Placement) {
+    /// `interp`: the filter that draws the image.
+    pub(crate) fn tile_sampled(&mut self, placement: &Placement, interp: Option<&Interpolation>) {
         if let Some(active) = self.tilings.last()
             && active.probe.is_some()
             && let [x, y] = active.joints.map(|joint| joint.map(|(pixel, _)| pixel))
@@ -1034,7 +1052,7 @@ impl Device<'_> {
                 crate::ImageFilter::Greatest => placement.fine_sides(),
                 _ => [false; 2],
             }
-            && placement.may_overhang(x.filter(|_| !fine_x), y.filter(|_| !fine_y))
+            && placement.may_overhang(interp, x.filter(|_| !fine_x), y.filter(|_| !fine_y))
         {
             if let Target::Record(record) = &mut self.target {
                 record.other = true;
@@ -1074,7 +1092,17 @@ impl Device<'_> {
         (area, source): Built,
         state: &GState<'_>,
     ) {
-        let mut paint = self.composing().then(|| TilesPaint::of(state, stroke));
+        let mut paint = None;
+        if self.composing() {
+            let grouped = match self.fill_stroke_grouped(state) {
+                Ok(grouped) => grouped,
+                Err(error) => {
+                    self.error.get_or_insert(error);
+                    false
+                }
+            };
+            paint = Some(TilesPaint::of(state, stroke, grouped));
+        }
         let next = self.fs_next.take();
         let mut fs = None;
         let mut overlap = None;
@@ -1347,7 +1375,7 @@ impl Device<'_> {
                 let limits = self.raster_limits();
                 let fill = ifpdf_raster::Fill {
                     rule: *rule,
-                    coverage: ifpdf_raster::Coverage::AnyPart,
+                    coverage: self.path_coverage(),
                     variant: *variant,
                     flatness: *flatness,
                     clip: area,
@@ -1463,8 +1491,7 @@ impl Device<'_> {
                 found.map(|(outer, _)| outer)
             }
             By::Fill(rule, variant, flatness) => {
-                let any = ifpdf_raster::Coverage::AnyPart;
-                let how = (*rule, any, *variant, *flatness);
+                let how = (*rule, self.path_coverage(), *variant, *flatness);
                 (self.fill_walk_uncut(path, clip, how, seen)).map(|(outer, _)| outer)
             }
             By::Stroke(pen, dash, frame) => {
@@ -1489,8 +1516,7 @@ impl Device<'_> {
     ) -> Result<(Option<PixelRect>, super::areas::Tally), Error> {
         match &source.by {
             By::Fill(rule, variant, flatness) => {
-                let any = ifpdf_raster::Coverage::AnyPart;
-                let how = (*rule, any, *variant, *flatness);
+                let how = (*rule, self.path_coverage(), *variant, *flatness);
                 self.fill_walk_rows(&source.path, &source.clip, how, Some(rows), seen)
             }
             _ => Ok((
@@ -1517,7 +1543,7 @@ impl Device<'_> {
             let limits = self.raster_limits();
             let fill = ifpdf_raster::Fill {
                 rule: *rule,
-                coverage: ifpdf_raster::Coverage::AnyPart,
+                coverage: self.path_coverage(),
                 variant: *variant,
                 flatness: *flatness,
                 clip: &area,
@@ -2466,7 +2492,9 @@ impl Device<'_> {
         let composed = pending.paint.is_some();
         let sampled = match composed {
             false => self.may_sample(tiling, nested),
-            true => pending.source.is_none() && self.may_repeat(tiling, nested),
+            // The region of a tall tile may be cut to H's rows here: the answer does not ask, as a
+            // prepared page replays it in windows of other rows.
+            true => self.may_repeat(tiling, nested),
         };
         let stop = Stop {
             tiles: remaining,
@@ -2546,11 +2574,13 @@ impl Device<'_> {
         // The cell runs once: the tiles one by one are charged where it does not fit.
         let runs = if probe { 1 } else { count };
         self.spent.tiles = self.spent.tiles.saturating_add(runs as u64);
-        // The pixels of tiles one by one — into the page work before execution: a tile writes up to
-        // its frame on the device, an overlap (`BBox` larger than the step) multiplies the writing;
-        // beyond `Limits::work` — `render.limit` (`work`).
-        let work = (count as u64).saturating_mul(grid.tile_pixels());
-        let work = if probe { 0 } else { work };
+        // The pixels of tiles one by one — into the page work before execution: an overlap (`BBox`
+        // larger than the step) multiplies the writing; beyond `Limits::work` — `render.limit`
+        // (`work`).
+        let work = match probe {
+            true => 0,
+            false => tiles_work(count, &grid, &region),
+        };
         self.spent.work = self.spent.work.saturating_add(work);
         if self.spent.work > self.limits.work {
             self.error.get_or_insert(Error::Limit {
@@ -2954,7 +2984,7 @@ impl Device<'_> {
         let walk = u64::try_from(ks.len())
             .unwrap_or(u64::MAX)
             .saturating_add(u64::try_from(ls.len()).unwrap_or(u64::MAX));
-        if walk > left {
+        if light(walk) > left {
             self.probe_fallback(probe.count, probe.over);
             return;
         }
@@ -3012,12 +3042,13 @@ impl Device<'_> {
                 return;
             }
         };
-        let work = pixels
+        let units = pixels
             .saturating_mul(planes)
             .saturating_mul(starts.0.widest(x.clip))
             .saturating_mul(starts.1.widest(y.clip))
             .saturating_add(walk)
             .saturating_add(sample_work(&record, planes));
+        let work = light(units);
         if work > left {
             self.sample_memory = held;
             self.probe_fallback(probe.count, probe.over);
@@ -3088,10 +3119,10 @@ impl Device<'_> {
         };
         let left = self.limits.work.saturating_sub(self.spent.work);
         let cell = cell.map(|cell| {
-            let work = (tiles.0 as u64)
+            let units = (tiles.0 as u64)
                 .saturating_mul(cell.work(rows))
                 .saturating_add(walk);
-            (cell, work)
+            (cell, light(units))
         });
         let fits = |cell: &compose::CellMarks, work| {
             cell.bytes() <= self.limits.tile_raster && work <= left
@@ -3101,13 +3132,9 @@ impl Device<'_> {
             self.probe_fallback(tiles.0, tiles.1);
             return;
         };
-        // A cell without a mark gives no command, and the tile limit refuses it as one by one.
+        // A cell without a mark gives no command and counts one tile, however many there are, as
+        // without the compositor.
         let empty = cell.is_empty();
-        if empty && tiles.1 {
-            self.cell_undo(before);
-            self.probe_fallback(tiles.0, tiles.1);
-            return;
-        }
         self.sample_memory = self.sample_memory.max(cell.bytes());
         let now = self.memory_now();
         if now > self.limits.memory {
@@ -3202,8 +3229,9 @@ impl Device<'_> {
             return;
         };
         let (frame, region) = (active.frame, Arc::clone(&active.region));
-        let work = slanted_work(tiles.0 as u64, slant.pixels(), columns)
+        let units = slanted_work(tiles.0 as u64, slant.pixels(), columns)
             .saturating_add(sample_work(record, self.target.planes() as u64));
+        let work = light(units);
         if work > self.limits.work.saturating_sub(self.spent.work) {
             self.probe_fallback(tiles.0, tiles.1);
             return;
@@ -3247,7 +3275,7 @@ impl Device<'_> {
         let Some(work) = self
             .tilings
             .last()
-            .map(|a| (n as u64).saturating_mul(a.grid.tile_pixels()))
+            .map(|a| tiles_work(n, &a.grid, &a.region))
         else {
             return;
         };
@@ -3609,7 +3637,8 @@ fn free(tiling: &Tiling<'_>, bounds: &PixelRect, stop: &Stop, floor: bool) -> Op
         Some(room) if slant.pixels() <= room.raster => {
             let columns = slanted_work(0, 0, walk.columns());
             let tile = slanted_work(1, slant.pixels(), 0);
-            stop.tiles.max(room.work.saturating_sub(columns) / tile)
+            let units = room.work.saturating_mul(LIGHT);
+            stop.tiles.max(units.saturating_sub(columns) / tile)
         }
         _ => stop.tiles,
     };

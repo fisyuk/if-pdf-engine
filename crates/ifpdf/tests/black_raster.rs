@@ -237,14 +237,8 @@ fn k10e_refusal_of_the_step_refuses_the_run() {
         "transform.context",
     );
     assert_eq!(raster, written, "the text of the pdfwrite path");
-    let first = &["-dFirstPage=1", "-dLastPage=1", "-dBlackText"];
-    refused(
-        &d,
-        "tiff32nc",
-        first,
-        &["-o", "o.tif", "two.pdf"],
-        "transform.context",
-    );
+    // A page that is not selected refuses nothing.
+    tif(&d, FIRST, "two.pdf", "o.tif");
     tif(&d, &[], "one.pdf", "plain1.tif");
     tif(
         &d,
@@ -252,6 +246,113 @@ fn k10e_refusal_of_the_step_refuses_the_run() {
         "two.pdf",
         "plain2.tif",
     );
+}
+
+/// Page 1 selected, with the black step.
+const FIRST: &[&str] = &["-dFirstPage=1", "-dLastPage=1", "-dBlackText"];
+
+/// Page 1 draws the form of object 5 under an RGB colour; `kids` are the pages after it, `objects`
+/// the objects from 6 on.
+fn first_page_and(kids: &str, objects: &[Vec<u8>]) -> Vec<u8> {
+    let count = 1 + kids.matches(" 0 R").count();
+    let mut all = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [3 0 R {kids}] /Count {count} >>").into_bytes(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << \
+          /XObject << /X 5 0 R >> >> >>"
+            .to_vec(),
+        stream_bytes("", b"0.8 0 0 rg /X Do"),
+        stream_bytes(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << {FONT} >>"),
+            b"BT /F1 40 Tf 10 30 Td (a) Tj ET 0 0 50 20 re f",
+        ),
+    ];
+    all.extend_from_slice(objects);
+    raw(&all)
+}
+
+/// The step works on the selected pages: page 1 is drawn as from a file of its own, whatever
+/// stands on the pages after it and whatever it shares with them. gs reads the selected pages
+/// only.
+#[test]
+fn pages_not_selected_do_not_reach_the_step() {
+    let d = dir("s1438_black_pages");
+    let page = |contents: &str, resources: &str| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents {contents} \
+             /Resources << {resources} >> >>"
+        )
+        .into_bytes()
+    };
+    let unread = b"BT /F1 12 Tf (a) Tj ET";
+    let unread = stream_bytes(
+        "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Filter /Unknown",
+        unread,
+    );
+    let shares = format!("/XObject << /X 5 0 R >> {SPOT}");
+    let cases = [
+        ("content", "6 0 R", vec![page("7 0 R", ""), b"7".to_vec()]),
+        (
+            "resources",
+            "6 0 R",
+            vec![
+                page("7 0 R", "/XObject << /Y 8 0 R >>"),
+                stream_bytes("", b"0 0 9 9 re f"),
+                unread,
+            ],
+        ),
+        (
+            "context",
+            "6 0 R",
+            vec![
+                page("7 0 R", &shares),
+                stream_bytes("", b"/CS0 cs 1 sc /X Do"),
+            ],
+        ),
+        (
+            "twice",
+            "6 0 R 6 0 R",
+            vec![
+                page("7 0 R", ""),
+                stream_bytes("", b"1 0 0 rg 0 0 9 9 re f"),
+            ],
+        ),
+    ];
+    std::fs::write(d.join("alone.pdf"), first_page_and("", &[])).unwrap();
+    let alone = tif(&d, BT, "alone.pdf", "alone.tif");
+    assert_ne!(alone, tif(&d, &[], "alone.pdf", "plain.tif"), "the step");
+    for (name, kids, objects) in cases {
+        let input = format!("{name}.pdf");
+        std::fs::write(d.join(&input), first_page_and(kids, &objects)).unwrap();
+        let first = tif(&d, FIRST, &input, "first.tif");
+        assert!(first == alone, "{name}: page 1 differs");
+    }
+    let both = &["-o", "o%d.tif", "context.pdf"];
+    refused(&d, "tiff32nc", BT, both, "transform.context");
+}
+
+/// A `/Link` without `/AP` and with Print set is drawn alike on print and on screen, so
+/// `-dPrinted=false` stands beside the step.
+#[test]
+fn a_link_border_under_the_rule_of_the_screen() {
+    let d = dir("s1438_black_link");
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Annots [ \
+                << /Type /Annot /Subtype /Link /Rect [20 20 80 80] /F 4 /Border [0 0 6] \
+                /C [1 0 0] >> ] >>";
+    let file = raw(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        page.as_bytes().to_vec(),
+    ]);
+    std::fs::write(d.join("in.pdf"), file).unwrap();
+    let print = tif(&d, BV, "in.pdf", "print.tif");
+    assert_ne!(
+        print,
+        tif(&d, &[], "in.pdf", "red.tif"),
+        "the border is red"
+    );
+    let screen = tif(&d, &["-dBlackVector", "-dPrinted=false"], "in.pdf", "o.tif");
+    assert!(screen == print, "the screen differs");
 }
 
 /// K10 (f): the keys the step is refused with — `switch.unsupported`, no file.

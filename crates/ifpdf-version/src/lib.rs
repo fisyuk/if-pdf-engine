@@ -5,8 +5,8 @@
 //!
 //! A feature introduced after the target is converted where the engine has the conversion: below 1.4
 //! transparency by `ifpdf-flatten` and JBIG2 images; below 1.5 optional content (T306), JPEG 2000 and
-//! 16-bit images, and the classic layout by the full save under the cap; below 1.6 OpenType font
-//! programs; below 2.0 UTF-8 text strings. It stays when a reader of the target, ignoring it, prints
+//! 16-bit images, predefined CMaps, and the classic layout by the full save under the cap; below 1.6 OpenType font
+//! programs; below 2.0 UTF-8 text strings and streams, those of the property lists in content too. It stays when a reader of the target, ignoring it, prints
 //! the same page (ISO 15930-3, D.1): with the warning [`CHANGED`], but for a newer ICC profile. Else
 //! the change refuses ([`LOWER`]). Every refusal comes before any edit. Then [`ifpdf_model::Document::set_version`] makes the target the
 //! header and the cap of the output (T304).
@@ -46,11 +46,16 @@
 )]
 
 mod census;
+mod cmaps;
 mod error;
 mod fonts;
+mod held;
 mod images;
+mod inflated;
 mod layers;
+mod lists;
 mod pool;
+mod shared;
 mod strings;
 
 pub use census::{Census, Class, Feature, Found, Place, census};
@@ -109,7 +114,7 @@ pub struct Lowered {
     pub images: usize,
     /// OpenType font programs written in an older form.
     pub fonts: usize,
-    /// UTF-8 text strings written in UTF-16BE.
+    /// UTF-8 text strings, text streams and strings of property lists written in UTF-16BE.
     pub strings: usize,
     /// The features kept above the target (class [`Class::Keep`]).
     pub kept: Vec<Found>,
@@ -118,7 +123,7 @@ pub struct Lowered {
 
 /// Lowers the document to `change.version` (1.3–1.7, below [`Document::version`]): the census and
 /// the preparation of every step refuse before any edit; then the keys of transparency or the
-/// flattening (below 1.4), optional content (below 1.5), images, font programs and text strings
+/// flattening (below 1.4), optional content (below 1.5), images, font programs, CMaps and text strings
 /// are one transaction; [`Document::set_version`] is the next one. A target at or above the document version: only
 /// `set_version` when it is below the header, else nothing.
 ///
@@ -172,7 +177,12 @@ pub fn lower_threads(
     let census::Survey {
         census,
         fonts,
+        cmaps,
         strings,
+        lists,
+        detections,
+        layers: mut plan,
+        inflated,
     } = census::survey(doc, target, limits, threads)?;
     if let Some(found) = census
         .features
@@ -217,10 +227,13 @@ pub fn lower_threads(
             ids.map(|id| (id, found.feature.name()))
         })
         .collect();
-    let images = images::plan(doc, &images, limits, threads).map_err(|error| Error {
-        text: format!("lowering to PDF {}: {}", dotted(target), error.text),
-        ..error
-    })?;
+    let images =
+        images::plan(doc, &images, target >= V14, limits, threads, &inflated).map_err(|error| {
+            Error {
+                text: format!("lowering to PDF {}: {}", dotted(target), error.text),
+                ..error
+            }
+        })?;
     let prepared = match flatten {
         Some(flatten) => {
             let prepared = ifpdf_flatten::prepare(doc, flatten, limits).map_err(|error| {
@@ -244,7 +257,7 @@ pub fn lower_threads(
     let mut left = None;
     let mut keys = None;
     if target < V14 && transparent.is_none() {
-        match ifpdf_flatten::neutralize(doc, limits) {
+        match ifpdf_flatten::neutralize(doc, &detections, limits) {
             Ok(found) => keys = Some(found),
             Err(error) => {
                 left = Some(changed(
@@ -255,11 +268,12 @@ pub fn lower_threads(
             }
         }
     }
-    let plan = if target < V15 {
-        Some(layers::plan(doc, limits)?)
-    } else {
-        None
-    };
+    let pages: Vec<usize> = prepared
+        .as_ref()
+        .map(|p| p.pages().iter().map(|page| page + 1).collect())
+        .unwrap_or_default();
+    let resolved = plan.as_mut().map(layers::Plan::edits).unwrap_or_default();
+    let (rewrite, in_lists, kept_lists) = lists.prepare(doc, resolved, &pages)?;
     let mut warnings = Vec::new();
     let mut flattened = Vec::new();
     let mut report = None;
@@ -268,8 +282,10 @@ pub fn lower_threads(
         || keys.as_ref().is_some_and(|keys| !keys.is_empty())
         || !images.is_empty()
         || !fonts.is_empty()
-        || !strings.is_empty();
-    let counts = (images.len(), fonts.ids().count(), strings.len());
+        || !cmaps.is_empty()
+        || !strings.is_empty()
+        || !rewrite.is_empty();
+    let counts = (images.len(), fonts.ids().count(), strings.len() + in_lists);
     if let Some((count, first)) = images.lost() {
         warnings.push(changed(
             target,
@@ -280,6 +296,22 @@ pub fn lower_threads(
             Some(first),
         ));
     }
+    if let Some((count, first)) = images.opaque() {
+        warnings.push(changed(
+            target,
+            &format!(
+                "opacity in the data of {} not written: only a flattened page keeps it",
+                counted(count, "image")
+            ),
+            Some(first),
+        ));
+    }
+    warnings.extend(images.drawn().map(|(id, text)| Warning {
+        code: "pdf.gs_repair",
+        text: format!("lowering to PDF {}: {text}", dotted(target)),
+        page: None,
+        object: Some(id),
+    }));
     warnings.extend(left);
     if let Some(keys) = &keys {
         warnings.extend(keys.warnings().iter().cloned().map(Warning::from));
@@ -291,24 +323,20 @@ pub fn lower_threads(
             warnings.push(changed(target, &text, first.id));
         }
     }
+    for (text, object) in kept_lists.lines() {
+        warnings.push(changed(target, &text, object));
+    }
     if has_edits {
-        let pages: Vec<usize> = prepared
-            .as_ref()
-            .map(|p| p.pages().iter().map(|page| page + 1).collect())
-            .unwrap_or_default();
-        let rewrite = match &plan {
-            Some(plan) => Some(plan.rewrite(doc, &pages)?),
-            None => None,
-        };
         let (flat, layers) = doc.edit_pages(|edit| {
             // First: its places are paths of the document as it was read.
             if let Some(keys) = keys {
                 keys.commit(edit)?;
             }
-            let layers = match (&plan, rewrite) {
-                (Some(plan), Some(rewrite)) => Some(plan.commit(edit, rewrite, &pages)?),
-                _ => None,
+            let layers = match &plan {
+                Some(plan) => Some(plan.commit(edit, &pages)?),
+                None => None,
             };
+            rewrite.commit(edit, &EditOptions::default(), &[], &[])?;
             let flat = match prepared {
                 Some(prepared) if !prepared.is_empty() => {
                     edit.touch_contents(&pages, &[], &EditOptions::default())?;
@@ -320,6 +348,7 @@ pub fn lower_threads(
             // image dictionary stays removed.
             images.commit(edit)?;
             fonts.commit(edit)?;
+            cmaps.commit(edit)?;
             strings.commit(edit)?;
             Ok((flat, layers))
         })?;
@@ -429,8 +458,8 @@ fn transfer(doc: &Document) -> Result<Option<(Option<ObjId>, &'static str)>, Err
                 return Ok(false);
             }
             if let Some(tr2) = dict.get(b"TR2") {
-                let resolved = ifpdf_content::edit::resolve(doc, tr2)?;
-                if resolved.as_ref().and_then(Object::as_name) != Some(b"Default") {
+                let resolved = held::end(doc, tr2)?;
+                if resolved.as_ref().and_then(held::Held::name) != Some(b"Default") {
                     found = Some((value.id(), "TR2"));
                     return Ok(false);
                 }

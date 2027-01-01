@@ -2,14 +2,19 @@
 //! 32000-2, Table 124): `glyf` as `/FontFile2`, the bare `CFF ` table as `/FontFile3` of
 //! `/Type1C` or `/CIDFontType0C`.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ifpdf_font::{OpenType, open_type};
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Body, Bytes, Dict, Document, Name, ObjId, Object, PageEdit, StreamData};
+use ifpdf_model::{
+    Body, Bytes, Dict, Document, ErrorKind, Name, ObjId, Object, PageEdit, StreamData,
+};
 
-use crate::census::{live, resolve};
+use crate::census::live;
 use crate::error::Error;
-use crate::pool::each;
+use crate::held::held;
+use crate::inflated::Inflated;
+use crate::pool::{Room, each};
 use crate::{Limits, dict_of};
 
 /// The form a program takes.
@@ -60,6 +65,7 @@ pub(crate) fn plan(
     ids: &[ObjId],
     limits: &Limits,
     threads: usize,
+    inflated: &Inflated,
 ) -> Result<Plan, Error> {
     let mut plan = Plan::default();
     if ids.is_empty() {
@@ -76,11 +82,18 @@ pub(crate) fn plan(
         }
     }
     let items: Vec<(ObjId, Named)> = named.into_iter().collect();
+    let reader = Reader {
+        doc,
+        limits,
+        inflated,
+        room: Room::default(),
+        tables: AtomicU64::new(0),
+    };
     let forms = each(
         &items,
         threads,
         || (),
-        |(), (id, named)| form(doc, *id, named, limits),
+        |(), (id, named)| reader.form(*id, named),
     )?;
     for ((id, named), form) in items.into_iter().zip(forms) {
         match form {
@@ -132,12 +145,14 @@ fn dict_names(
         }
     }
     if let Some(value) = dict.get(b"FontDescriptor")
-        && let Some(Object::Dict(descriptor)) = resolve(doc, Some(value))?
+        && let Some(descriptor) = held(doc, Some(value))?
+        && let Some(descriptor) = descriptor.dict()
         && let Some(Object::Ref(program)) = descriptor.get(b"FontFile3")
         && let Some(found) = named.get_mut(program)
-        && let Some(Object::Name(subtype)) = resolve(doc, dict.get(b"Subtype"))?
+        && let Some(subtype) = held(doc, dict.get(b"Subtype"))?
+        && let Some(subtype) = subtype.name()
     {
-        found.fonts.insert(subtype.as_bytes().to_vec());
+        found.fonts.insert(subtype.to_vec());
     }
     for (_, value) in dict.iter() {
         names(doc, value, at, named)?;
@@ -145,66 +160,100 @@ fn dict_names(
     Ok(())
 }
 
-/// The form of the program `id` for every font that names it; `Err(why)`: it is not converted.
-fn form(
-    doc: &Document,
-    id: ObjId,
-    named: &Named,
-    limits: &Limits,
-) -> Result<Result<Form, String>, Error> {
-    if named.second.is_some() {
-        return Ok(Err("its font descriptor has a second font program".into()));
-    }
-    let Some(parsed) = doc.get(id)? else {
-        return Ok(Err("the object is missing".into()));
-    };
-    let Body::Stream(stream) = &parsed.body else {
-        return Ok(Err("it is no stream".into()));
-    };
-    if stream.dict.contains_key(b"F") {
-        return Ok(Err("its data are in an external file".into()));
-    }
-    let budget = limits.content.decoded;
-    let mut data = Vec::new();
-    if let Err(error) = doc.decode(stream, budget, &mut Work::new(budget), |chunk| {
-        data.extend_from_slice(chunk);
-    }) {
-        return Ok(Err(error.to_string()));
-    }
-    let program = match open_type(&data) {
-        Ok(program) => program,
-        Err(why) => return Ok(Err(why.into())),
-    };
-    let form = match program {
-        OpenType::Cff2 => return Ok(Err("it has a CFF2 table".into())),
-        OpenType::Glyf => {
-            let pair = |font: &[u8]| matches!(font, b"TrueType" | b"CIDFontType2");
-            if let Some(font) = named.fonts.iter().find(|font| !pair(font)) {
-                return Ok(Err(other(font, "glyf")));
-            }
-            Form::TrueType(data.len())
+/// What the threads need to read the programs.
+struct Reader<'a> {
+    doc: &'a Document,
+    limits: &'a Limits,
+    inflated: &'a Inflated,
+    room: Room,
+    /// The bytes of the `CFF ` tables, which are held to the commit.
+    tables: AtomicU64,
+}
+
+impl Reader<'_> {
+    /// The form of the program `id` for every font that names it; `Err(why)`: it is not converted.
+    fn form(&self, id: ObjId, named: &Named) -> Result<Result<Form, String>, Error> {
+        if named.second.is_some() {
+            return Ok(Err("its font descriptor has a second font program".into()));
         }
-        OpenType::Cff { table, cid } => {
-            let mut subtypes = BTreeSet::new();
-            for font in &named.fonts {
-                subtypes.insert(match font.as_slice() {
-                    b"Type1" | b"MMType1" if !cid => "Type1C",
-                    b"CIDFontType0" => "CIDFontType0C",
-                    _ if cid => return Ok(Err(other(font, "CFF with ROS"))),
-                    _ => return Ok(Err(other(font, "CFF"))),
-                });
-            }
-            if subtypes.len() > 1 {
-                return Ok(Err(
-                    "a simple font and a CIDFont share it and need different forms".into(),
-                ));
-            }
-            // A program that no font uses is written by its tables alone.
-            let own = if cid { "CIDFontType0C" } else { "Type1C" };
-            Form::Cff(subtypes.first().copied().unwrap_or(own), table)
+        let Some(parsed) = self.doc.get(id)? else {
+            return Ok(Err("the object is missing".into()));
+        };
+        let Body::Stream(stream) = &parsed.body else {
+            return Ok(Err("it is no stream".into()));
+        };
+        if stream.dict.contains_key(b"F") {
+            return Ok(Err("its data are in an external file".into()));
         }
-    };
-    Ok(Ok(form))
+        let full = self.limits.content.decoded;
+        let read = |budget: u64| {
+            let budget = usize::try_from(budget).unwrap_or(full);
+            let mut data = Vec::new();
+            let mut work = Work::new(budget);
+            let decoded = self.doc.decode(stream, budget, &mut work, |chunk| {
+                data.extend_from_slice(chunk);
+            });
+            (decoded.map(|_| data), budget - work.left())
+        };
+        let stored = stream.data.len() as u64;
+        // The room, where it was taken, is held as long as the data.
+        let ((data, given), _, _taken) = self.room.read(stored, full as u64, read, |(data, _)| {
+            data.as_ref()
+                .is_err_and(|error| error.kind == ErrorKind::Limit)
+        });
+        self.inflated
+            .read(self.doc, stream, given as u64)
+            .map_err(|over| over.error("the OpenType programs cannot be read"))?;
+        let data = match data {
+            Ok(data) => data,
+            Err(error) => return Ok(Err(error.to_string())),
+        };
+        let program = match open_type(&data) {
+            Ok(program) => program,
+            Err(why) => return Ok(Err(why.into())),
+        };
+        let form = match program {
+            OpenType::Cff2 => return Ok(Err("it has a CFF2 table".into())),
+            OpenType::Glyf => {
+                let pair = |font: &[u8]| matches!(font, b"TrueType" | b"CIDFontType2");
+                if let Some(font) = named.fonts.iter().find(|font| !pair(font)) {
+                    return Ok(Err(other(font, "glyf")));
+                }
+                Form::TrueType(data.len())
+            }
+            OpenType::Cff { table, cid } => {
+                let mut subtypes = BTreeSet::new();
+                for font in &named.fonts {
+                    subtypes.insert(match font.as_slice() {
+                        b"Type1" | b"MMType1" if !cid => "Type1C",
+                        b"CIDFontType0" => "CIDFontType0C",
+                        _ if cid => return Ok(Err(other(font, "CFF with ROS"))),
+                        _ => return Ok(Err(other(font, "CFF"))),
+                    });
+                }
+                if subtypes.len() > 1 {
+                    return Ok(Err(
+                        "a simple font and a CIDFont share it and need different forms".into(),
+                    ));
+                }
+                // A program that no font uses is written by its tables alone.
+                let own = if cid { "CIDFontType0C" } else { "Type1C" };
+                let bytes = table.len() as u64;
+                let sum = self.tables.fetch_add(bytes, Ordering::Relaxed);
+                if sum.saturating_add(bytes) > self.limits.bytes {
+                    return Err(Error::unconvertible(
+                        "the OpenType programs",
+                        &format!(
+                            "their CFF tables have more than {} bytes (Limits::bytes)",
+                            self.limits.bytes
+                        ),
+                    ));
+                }
+                Form::Cff(subtypes.first().copied().unwrap_or(own), table)
+            }
+        };
+        Ok(Ok(form))
+    }
 }
 
 fn other(font: &[u8], table: &str) -> String {
@@ -292,5 +341,55 @@ fn rename_in(dict: &mut Dict, id: ObjId) {
     if matches!(dict.get(b"FontFile3"), Some(Object::Ref(program)) if *program == id) {
         dict.remove(b"FontFile3");
         dict.insert(Name::new("FontFile2"), Object::Ref(id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inflated::tests::{OTF, padded, streams};
+
+    /// A program past the small budget gives the form of the full one; the `CFF ` tables of all
+    /// programs have one bound. Catches: the small budget taken for the limit of the program.
+    #[test]
+    fn programs_past_the_small_budget() {
+        let long = padded(OTF, 1 << 20);
+        let program = "/Subtype /OpenType";
+        let doc = streams(&[(program, &long, 1), (program, OTF, 0)]);
+        let table = |id: u32, small: u64, bytes: u64| {
+            let limits = Limits {
+                bytes,
+                ..Limits::for_ppi(72)
+            };
+            let mut room = Room::default();
+            room.small = small;
+            let reader = Reader {
+                doc: &doc,
+                limits: &limits,
+                inflated: &Inflated::default(),
+                room,
+                tables: AtomicU64::new(0),
+            };
+            match reader.form(ObjId::new(id, 0), &Named::default()) {
+                Ok(Ok(Form::Cff(_, table))) => Ok(table),
+                Ok(other) => panic!("{other:?}"),
+                Err(error) => Err(error),
+            }
+        };
+        let own = table(5, 1, 1 << 30).unwrap();
+        assert_eq!(table(4, 1, 1 << 30), Ok(own.clone()));
+        assert_eq!(table(4, 64 << 20, 1 << 30), Ok(own.clone()));
+
+        let ids = [ObjId::new(4, 0), ObjId::new(5, 0)];
+        let both = |bytes: u64| {
+            let limits = Limits {
+                bytes,
+                ..Limits::for_ppi(72)
+            };
+            plan(&doc, &ids, &limits, 1, &Inflated::default()).map(|plan| plan.programs.len())
+        };
+        let sum = 2 * own.len() as u64;
+        assert_eq!(both(sum), Ok(2));
+        assert_eq!(both(sum - 1).unwrap_err().code, crate::LOWER);
     }
 }

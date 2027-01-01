@@ -10,14 +10,15 @@
 //! none: the annotations of a page with such a drawing are made page content first.
 //!
 //!
-//! The step walks the whole document whatever pages are selected: a page outside
-//! `-dFirstPage`, `-dLastPage` can refuse the run (`docs/guide/compatibility.md`).
+//! The step walks a whole document, so the pages that are not selected are emptied before it
+//! ([`selected_alone`]): gs reads the selected pages only.
 
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ifpdf_content::edit::annots::{Drawing, flatten_for_drawing};
-use ifpdf_model::Document;
+use ifpdf_model::{Dict, Document, Name, Object, Put};
 use ifpdf_transform::{BlackPaint, Limits};
 
 use super::condition::{Choice, Conditions};
@@ -53,6 +54,10 @@ pub(super) fn run(
     // text leaves its page as it was.
     let fonts: OnceCell<Option<ifpdf_render::GaugeFonts>> = OnceCell::new();
     for ((source, o), drawing) in plan.inputs.iter().zip(opened).zip(&mut drawings) {
+        // Nothing to draw, nothing to ask for.
+        if o.pages.is_empty() {
+            continue;
+        }
         let device_path = simulated::on_device(plan, o);
         let Some(doc) = &mut o.doc else { continue };
         let ([gray, rgb, cmyk, output], line) =
@@ -65,6 +70,7 @@ pub(super) fn run(
         });
         // The step edits a document that is only drawn.
         doc.edits_for_drawing();
+        selected_alone(doc, &o.pages);
         if !source.keys.hide_annots {
             let pages = o.pages.iter().map(|&number| number as usize).collect();
             *drawing = flatten_for_drawing(doc, &pages, &fonts, |fonts, doc| {
@@ -86,6 +92,37 @@ pub(super) fn run(
         report.warnings.append(&mut lines.warnings);
     }
     Ok(drawings)
+}
+
+/// Empties every page of `doc` that is not in `pages`, so the step neither reads nor changes for it:
+/// no `/Contents`, no `/Annots` and an empty `/Resources` of its own, since the step also walks the
+/// forms and images that the resources name and no content paints. Only the entry of the page
+/// changes, not an object other pages share, and the page numbers stay.
+///
+/// It adds no refusal: a page object used twice or a dictionary directly in `/Kids`, which
+/// [`page_id`](ifpdf_model::PageEdit::page_id) refuses, is left whole, and so is the document when
+/// the edit fails.
+fn selected_alone(doc: &mut Document, pages: &[u32]) {
+    let pages: BTreeSet<usize> = pages.iter().map(|&number| number as usize).collect();
+    let rest: Vec<usize> = (1..=doc.page_count())
+        .filter(|number| !pages.contains(number))
+        .collect();
+    if rest.is_empty() {
+        return;
+    }
+    let _ = doc.edit_pages(|edit| {
+        for number in rest {
+            let Ok(id) = edit.page_id(number) else {
+                continue;
+            };
+            let mut page = edit.page_dict(number)?;
+            page.remove(b"Contents");
+            page.remove(b"Annots");
+            page.insert(Name::new(b"Resources"), Object::Dict(Dict::default()));
+            edit.batch().put(id, Put::Object(Object::Dict(page)))?;
+        }
+        Ok(())
+    });
 }
 
 /// A threshold takes the values the `pdfwrite` table takes (any number); another value is

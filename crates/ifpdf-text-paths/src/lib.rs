@@ -13,6 +13,12 @@
 //!   points become a form with a knockout transparency group, called in the state of the show. What
 //!   one call cannot give (glyphs that differ in state, a stroke with `ca` unlike `CA`, a glyph that
 //!   sets transparency itself) is refused, [`codes::NOT_READY`].
+//! - At `TK` false the paints of a Type 3 `d0` glyph become such a group in an opaque show too, where
+//!   the glyph is transparent itself in what prints of it: a paint in a layer that is off for printing
+//!   brings no group; under overprint alone they stay one by one, with a warning,
+//!   [`codes::KNOCKOUT`].
+//! - Text under a matrix without an inverse draws nothing and is not written.
+//! - The `/Font` of an ExtGState (Table 57) goes with the fonts; its other keys stay.
 //! - A repair inside a text object refuses, [`codes::REPAIR`], unless it changes no text operator
 //!   ([`ifpdf_content::keeps_text`]).
 //!
@@ -88,6 +94,8 @@ pub mod codes {
     pub const CONTEXT: &str = "transform.text_context";
     pub const REPAIR: &str = "transform.text_repair";
     pub const LIMIT: &str = "transform.limit";
+    /// A warning: at `TK` false the paints of a `d0` glyph are written one by one under overprint.
+    pub const KNOCKOUT: &str = "transform.text_knockout";
     pub const SUBSTITUTED: &str = "transform.text_substituted";
     pub const KEPT: &str = "transform.text_kept";
     pub const FONTS_REMAIN: &str = "transform.text_fonts_remain";
@@ -190,8 +198,8 @@ pub struct Report {
     pub glyphs: BTreeMap<(String, u8), u64>,
     /// Removed glyphs of mode 3.
     pub dropped: u64,
-    /// Glyphs under a degenerate CTM or with a degenerate glyph matrix (degenerate `Tm`):
-    /// they draw nothing, and nothing is written in their place.
+    /// Glyphs under a degenerate CTM or with a degenerate glyph matrix (degenerate `Tm`): filled or
+    /// stroked, they draw nothing, and nothing is written in their place.
     pub degenerate: u64,
     pub forms: u64,
     pub in_place: u64,
@@ -245,17 +253,28 @@ impl Default for Limits {
 }
 
 mod collect;
+mod seen;
 mod write;
+
+/// How the pages are run: as they print.
+pub(crate) fn options(limits: &Limits) -> ifpdf_content::Options {
+    ifpdf_content::Options {
+        limits: limits.content,
+        annotations: ifpdf_model::AnnotationChoice::Print,
+        ..ifpdf_content::Options::default()
+    }
+}
 
 /// The stream `id` has a show or `Tf` (a holder with text, R7). A stream that cannot be read counts
 /// as with text: its fonts stay (a refusal, not half).
 pub(crate) fn shows_text(doc: &Document, id: ObjId) -> bool {
-    match ifpdf_content::edit::operators(doc, ifpdf_content::edit::OpTarget::Stream(id)) {
-        Ok(ops) => ops
-            .iter()
-            .any(|o| matches!(o.name.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"" | b"Tf")),
-        Err(_) => true,
-    }
+    use ifpdf_content::edit::{OpTarget, each_operator};
+    let mut found = false;
+    let read = each_operator(doc, OpTarget::Stream(id), &mut |o| {
+        found = matches!(o.name.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"" | b"Tf");
+        !found
+    });
+    found || read.is_err()
 }
 
 /// Converts all text of the document to curves (R1): preparation works on `&Document`, writing is
@@ -285,14 +304,9 @@ pub fn run(doc: &mut Document, plan: &TextPaths, limits: &Limits) -> Result<Repo
         .map_err(|e| Error::new(codes::LIMIT, e.to_string()))?;
     {
         let doc: &Document = doc;
-        let options = ifpdf_content::Options {
-            limits: limits.content,
-            annotations: ifpdf_model::AnnotationChoice::Print,
-            ..ifpdf_content::Options::default()
-        };
         // Every layer is on: hidden text is converted like the rest, its marks stay in the stream.
         let interpreter =
-            ifpdf_content::Interpreter::with_layers(doc, doc.layers_ignored(), options);
+            ifpdf_content::Interpreter::with_layers(doc, doc.layers_ignored(), options(limits));
         for number in 1..=doc.page_count() {
             let Some(page) = doc.page(number) else {
                 continue;

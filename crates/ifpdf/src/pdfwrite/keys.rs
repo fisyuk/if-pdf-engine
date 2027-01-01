@@ -114,7 +114,7 @@ const S154: &str = "black";
 /// Hint `-dBlackText`, `-dBlackVector`: the class, the record and the differences from gs (a)–(e)
 /// and (zh) — a refusal on a stream the step cannot read.
 ///
-const BLACK: &str = "text (-dBlackText) or paths (-dBlackVector) in gray, RGB, CMYK, CalGray, CalRGB, Lab or ICC colour become black 0 g, or white 1 g when L* >= -dBlackThresholdL and |a*|, |b*| <= -dBlackThresholdC; under overprint with /OPM 1 an object in DeviceCMYK or in an ICC CMYK equal to the output profile is written 0 0 0 1 k (0 0 0 0 k) and does not knock out; under /DefaultGray it is written 0 0 0 1 k; with -sColorConversionStrategy=Gray or RGB it is 0 g or 1 g in these cases too, under /DefaultGray with =RGB 0 0 0 rg or 1 1 1 rg; the white area is centred on a* = b* = 0; without -sDefault*Profile the thresholds use the built-in profiles (the DeviceCMYK boundary is K 0.155); transform.context, exit 1 and no output file where an object colour cannot be written in place, the error names the kind; without a colour conversion a non-CMYK -sOutputICCProfile is profile.space, exit 1; a stream with a filter the engine cannot decode is pdf.unsupported, exit 1 and no output file";
+const BLACK: &str = "text (-dBlackText) or paths (-dBlackVector) in gray, RGB, CMYK, CalGray, CalRGB, Lab or ICC colour become black 0 g, or white 1 g when L* >= -dBlackThresholdL and |a*|, |b*| <= -dBlackThresholdC; under overprint with /OPM 1 an object in DeviceCMYK or in an ICC CMYK equal to the output profile is written 0 0 0 1 k (0 0 0 0 k) and does not knock out; under /DefaultGray it is written 0 0 0 1 k; with -sColorConversionStrategy=Gray or RGB it is 0 g or 1 g in these cases too, under /DefaultGray with =RGB 0 0 0 rg or 1 1 1 rg; the white area is centred on a* = b* = 0; without -sDefault*Profile the thresholds use the profile of the output intent of a first input that claims PDF/X or, without a colour conversion or with =CMYK, of a definition file or of -c, else the built-in profiles (the DeviceCMYK boundary is K 0.155); -dUsePDFX3Profile=false: the built-in profiles; transform.context, exit 1 and no output file where an object colour cannot be written in place, the error names the kind; without a colour conversion a non-CMYK -sOutputICCProfile is profile.space, exit 1; a stream with a filter the engine cannot decode is pdf.unsupported, exit 1 and no output file";
 /// Thresholds: any number, as in gs (§6); |v| ≥ 10¹² is a value refusal.
 const THRESHOLD: When = When::Range(-999_999_999_999_999, 999_999_999_999_999);
 const THRESHOLD_HINT: &str = "any number; acts only with -dBlackText or -dBlackVector";
@@ -198,7 +198,7 @@ pub const UNSUPPORTED_WITH_CONVERSION: &str =
 /// Owner of the rows of conversion to gray and RGB.
 const S172: &str = "gray-rgb";
 /// Hint `-sColorConversionStrategy=Gray`, `=RGB`.
-const GRAY_RGB: &str = "converts colour to DeviceGray or DeviceRGB through ICC profiles: the target is -sOutputICCProfile, without it the built-in sGrey or sRGB; output intents are dropped, PDF/X and PDF/A claims, those of an unknown part too, are dropped with conform.dropped warnings";
+const GRAY_RGB: &str = "converts colour to DeviceGray or DeviceRGB through ICC profiles: the target is -sOutputICCProfile, without it the built-in sGrey or sRGB; DeviceCMYK, and with =Gray DeviceRGB, of a first input that claims PDF/X are read through the profile of its output intent, unless -sDefaultCMYKProfile, -sDefaultRGBProfile or -dUsePDFX3Profile=false says otherwise; output intents are dropped, PDF/X and PDF/A claims, those of an unknown part too, are dropped with conform.dropped warnings";
 
 /// Owner of the `=CMYK` row and of the Preserve pair.
 const S152: &str = "cmyk";
@@ -229,7 +229,7 @@ const PDFX: &str = "PDF/X: =1 PDF/X-1a mode, =3 (also no value, true, false, 2) 
      intent comes from the definition file or from -c, else it is that of the input, which \
      -sColorConversionStrategy=CMYK keeps when it converts to its profile";
 const PDFX_VALUES: &str = "-dPDFX takes 0 to 4, true, false or no value";
-const PDFA: &str = "PDF/A-1b, -2b or -3b: level b only; -dPDFACompatibilityPolicy chooses what happens when the file cannot conform; a PDF 2.0 file is written as 1.7 unless -dCompatibilityLevel is given; a PDF/X claim stays when the converted file still conforms to it, else it is dropped with a warning; the output intent comes from pdfmarks before or after the PDF, in a definition file given as an input or in -c (/DOCINFO, /OBJ, /PUT); without one the PDF/A rules judge device colour";
+const PDFA: &str = "PDF/A-1b, -2b or -3b: level b only; -dPDFACompatibilityPolicy chooses what happens when the file cannot conform; a PDF 2.0 file, and with =2 and =3 one of a version such as 1.9, is written as 1.7 unless -dCompatibilityLevel is given; a PDF/X claim stays when the converted file still conforms to it, else it is dropped with a warning; the output intent comes from pdfmarks before or after the PDF, in a definition file given as an input or in -c (/DOCINFO, /OBJ, /PUT); without one the PDF/A rules judge device colour";
 const PDFA_VALUES: &str = "-dPDFA takes 1, 2, 3, true, false or no value (PDF/A-1b, -2b, -3b) and 0 (no PDF/A); another value is refused";
 const PS: &str = "only through -c setdistillerparams, which is not supported";
 
@@ -540,6 +540,33 @@ pub const KEYS: &[Key] = &[
          refused with -sColorConversionStrategy=CMYK, Gray or RGB; no effect elsewhere",
     ),
     key(
+        &["VectorBlackPt", "TextBlackPt", "ImageBlackPt"],
+        ANY,
+        NoAction,
+        S147,
+        "black point compensation of the marks of one kind in flattened pages, 0 or 1, before \
+         -dBlackPtComp; refused with -sColorConversionStrategy=CMYK, Gray or RGB and with \
+         -dBlackText or -dBlackVector; no effect elsewhere",
+    ),
+    key(
+        &["VectorKPreserve", "TextKPreserve", "ImageKPreserve"],
+        ANY,
+        NoAction,
+        S147,
+        "black preservation of the marks of one kind in flattened pages that become a CMYK image, \
+         0, 1 or 2 as -dKPreserve and before it; refused with -sColorConversionStrategy=CMYK, Gray \
+         or RGB and with -dBlackText or -dBlackVector; no effect elsewhere",
+    ),
+    key(
+        &["VectorICCProfile", "TextICCProfile", "ImageICCProfile"],
+        ANY,
+        NoAction,
+        S147,
+        "refused with -sColorConversionStrategy=CMYK, Gray or RGB and with -dBlackText or \
+         -dBlackVector; no effect elsewhere, with a switch.ignored warning where a page is \
+         flattened, which has one output profile",
+    ),
+    key(
         COLOUR_UNSUPPORTED,
         ANY,
         NoAction,
@@ -591,19 +618,20 @@ pub const KEYS: &[Key] = &[
         S152,
         "with -sColorConversionStrategy=CMYK the target is the built-in output profile where \
          -sOutputICCProfile gives none: neither the output intent of a PDF/X file nor that of a \
-         definition is asked; no effect elsewhere",
+         definition is asked; with =RGB and =Gray, and with -dBlackText or -dBlackVector, the \
+         built-in profiles serve where -sDefault*Profile gives none; no effect elsewhere",
     ),
     key(
         &["UsePDFX3Profile"],
         ANY,
         State::With("ColorConversionStrategy", "CMYK"),
         S152,
-        "with -sColorConversionStrategy=CMYK the target is the CMYK profile of the output intent \
-         number N, from 0, of the first input (no value or true: the first; an intent without a \
-         profile: the built-in one); \
-         refused with -sOutputICCProfile, with a definition that sets /OutputIntents and for a \
-         profile that is not CMYK; refused without that strategy, where DeviceCMYK and the output \
-         intent both stay and there is nothing to convert",
+        "the target of the conversion is the CMYK profile of the output intent number N, from 0, \
+         of the first input (no value or true: the first; an intent without a profile: the \
+         built-in one); refused with -sOutputICCProfile, with a definition that sets \
+         /OutputIntents and for a profile that is not CMYK; refused without \
+         -sColorConversionStrategy=CMYK, where a file that claims PDF/X is read by its own output \
+         intent and with DeviceCMYK kept there is nothing to convert",
     ),
     key(
         &["UseOutputIntent"],
@@ -1152,8 +1180,8 @@ pub const KEYS: &[Key] = &[
         S188,
         "the output version is N: a higher input version is lowered (transparency flattened \
          below 1.4, to DeviceRGB without a CMYK profile or a colour strategy, optional content \
-         resolved below 1.5, newer images, font programs and text strings converted); what cannot \
-         be converted is refused (version.lower)",
+         resolved below 1.5, newer images, font programs, CMaps and UTF-8 text converted); what \
+         cannot be converted is refused (version.lower)",
     ),
     key(
         &["CompatibilityLevel"],
@@ -1356,7 +1384,7 @@ pub const KEYS: &[Key] = &[
         ANY,
         NoAction,
         S147,
-        "no new dates, /ID or XMP are written; the input ones stay",
+        "no date or /ID comes from the clock or at random; the dates of the input stay, but for a PDF/X claim, -dPDFX=4 and -dPDFA=1 (see Differences)",
     ),
     key(
         &[

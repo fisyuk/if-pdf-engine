@@ -690,11 +690,11 @@ fn copies_along_references() {
     );
 }
 
-/// The Device space of a group under a convertible `/Default*` of its family, and the `/CS`
-/// written by `Replace` under a `/Default*` of the model ≠ P, — a refusal; the same group under
-/// the model's entry = P (T2: the entry stays) — not. The group's `/CS` is itself a use of the
-/// entry: `ifpdf-content` reads it through `/Default*`, and T2 converts the entry.
-///
+/// The Device space of a group under a convertible `/Default*` of its family is a refusal under
+/// `Keep`; the same group under the model's entry = P (T2: the entry stays) — not. The group's
+/// `/CS` is itself a use of the entry: `ifpdf-content` reads it through `/Default*`, and T2
+/// converts the entry. Under `Replace` the group converts, and the entry ≠ P goes with it; one
+/// that a soft mask sees too cannot, a refusal.
 #[test]
 fn group_space_under_default() {
     let keep = plan(Model::Cmyk, Some(Blend::Keep));
@@ -725,25 +725,60 @@ fn group_space_under_default() {
     );
     passed("DefaultCMYK = P kept", under("CMYK", P, 4), &keep);
     let replace = plan(Model::Cmyk, Some(Blend::Replace));
-    let under = |profile_rel: &str| {
+    let under_entry = |family: &str, profile_rel: &str, n: u8| {
         one(
-            "/Group << /S /Transparency /CS /DeviceRGB >> /Resources << /ColorSpace << /DefaultCMYK [/ICCBased 5 0 R] >> >>",
+            &format!(
+                "/Group << /S /Transparency /CS /DeviceRGB >> /Resources << /ColorSpace << /Default{family} [/ICCBased 5 0 R] >> >>"
+            ),
             b"0 0 1 1 re f",
-            vec![icc(profile_rel, 4)],
+            vec![icc(profile_rel, n)],
         )
     };
+    let under = |profile_rel: &str| under_entry("CMYK", profile_rel, 4);
+    let defaults = |doc: &Document| {
+        let page = doc.page(1).expect("page").expect("page");
+        let spaces = page
+            .dict()
+            .get(b"Resources")
+            .and_then(ifpdf_model::Object::as_dict);
+        let spaces = spaces.and_then(|d| d.get(b"ColorSpace")?.as_dict().cloned());
+        spaces.map_or(0, |spaces| spaces.len())
+    };
+    let mut doc = under(PSO);
+    run(&mut doc, &replace, &Limits::default()).expect("Replace under DefaultCMYK PSO");
+    assert_eq!(page_group(&doc), ("DeviceCMYK".to_string(), false));
+    assert_eq!(defaults(&doc), 0, "the entry is gone");
+    let mut doc = under_entry("RGB", SRGB, 3);
+    run(&mut doc, &replace, &Limits::default()).expect("Replace under DefaultRGB");
+    assert_eq!(page_group(&doc), ("DeviceCMYK".to_string(), false));
+    let masked = one(
+        "/Group << /S /Transparency /CS /DeviceRGB >> /Resources 6 0 R",
+        b"/G0 gs 0 0 1 1 re f",
+        vec![
+            icc(PSO, 4),
+            b"<< /ColorSpace << /DefaultCMYK [/ICCBased 5 0 R] >> /ExtGState << /G0 << /SMask << \
+              /S /Luminosity /G 7 0 R >> >> >> >>"
+                .to_vec(),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources 6 0 R \
+                 /Group << /S /Transparency /CS /DeviceGray >>",
+                b"0 0 0 0.5 k 0 0 1 1 re f",
+            ),
+        ],
+    );
     refused(
-        "Replace under DefaultCMYK PSO",
-        under(PSO),
+        "the entry seen by a soft mask",
+        masked,
         &replace,
-        code::NOT_READY,
-        "group /CS under /Default*",
-        "page 1",
+        code::CONTEXT,
+        "in a partly converted area",
+        "obj 6 0",
     );
     let mut doc = under(P);
     run(&mut doc, &replace, &Limits::default()).expect("DefaultCMYK = P");
     assert_eq!(page_group(&doc), ("DeviceCMYK".to_string(), false));
-    // Gray: `/DeviceGray` written by `Replace` under `/DefaultGray` ≠ P — a refusal; = P — not.
+    assert_eq!(defaults(&doc), 1, "the entry stays");
+    // Gray: the same with `/DefaultGray`.
     let gray = plan(Model::Gray, Some(Blend::Replace));
     let under = |profile_rel: &str| {
         one(
@@ -752,14 +787,10 @@ fn group_space_under_default() {
             vec![icc(profile_rel, 1)],
         )
     };
-    refused(
-        "Replace under DefaultGray ≠ P",
-        under(GRAY_G18),
-        &gray,
-        code::NOT_READY,
-        "group /CS under /Default*",
-        "page 1",
-    );
+    let mut doc = under(GRAY_G18);
+    run(&mut doc, &gray, &Limits::default()).expect("Replace under DefaultGray ≠ P");
+    assert_eq!(page_group(&doc), ("DeviceGray".to_string(), false));
+    assert_eq!(defaults(&doc), 0, "the entry is gone");
     let mut doc = under(SGREY);
     run(&mut doc, &gray, &Limits::default()).expect("DefaultGray = P");
     assert_eq!(page_group(&doc), ("DeviceGray".to_string(), false));

@@ -1363,6 +1363,111 @@ fn mask_default_gray_kept() {
     assert!(text.contains("0.3 scn"), "{text}");
 }
 
+/// A default space in the resources of a mask form, with plain colours and with a replaced ink over
+/// the Device space, the ink also in an image, a shading, a pattern and set in a form the mask
+/// calls. The plain colours stay, those a nested mask inherits too. An ink that stays in the Device
+/// space has the numbers of its tint function, for the same default space to read; one that leaves
+/// it is converted from the default space, as one that names the profile as its alternate.
+///
+#[test]
+fn defaults_of_a_mask_form_with_inks() {
+    const SGREY: &str = "ifpdf-color/profiles/sGrey-v4.icc";
+    const SRGB: &str = "ifpdf-color/profiles/sRGB.icc";
+    let gray = ("DeviceGray", "g", "DefaultGray", "0.6", "0.3 scn");
+    let rgb = (
+        "DeviceRGB",
+        "rg",
+        "DefaultRGB",
+        "0.4 0.3 0.7",
+        "0.2 0.15 0.35 scn",
+    );
+    let cmyk = (
+        "DeviceCMYK",
+        "k",
+        "DefaultCMYK",
+        "0.2 0.4 0.1 0.3",
+        "0.1 0.2 0.05 0.15 scn",
+    );
+    for ((family, op, key, tone, half), rel, model, group, stays) in [
+        (gray, SGREY, Model::Cmyk, "DeviceGray", true),
+        (rgb, SRGB, Model::Rgb, "DeviceRGB", true),
+        (cmyk, P, Model::Cmyk, "DeviceGray", true),
+        (rgb, SRGB, Model::Gray, "DeviceGray", false),
+        (cmyk, PSO, Model::Gray, "DeviceGray", false),
+    ] {
+        let what = format!("/{key} {rel} to {model:?}");
+        let plain = format!("{tone} {op}");
+        let written = |alternate: &str| {
+            let ink = sep(alternate, &format!("[{tone}]"));
+            let form = "/Type /XObject /Subtype /Form /BBox [0 0 8 8]";
+            let mask = format!("{form} /Group << /S /Transparency /CS /{group} >>");
+            let shading = format!(
+                "<< /ShadingType 2 /ColorSpace {ink} /Coords [0 0 8 0] /Function \
+                 << /FunctionType 2 /Domain [0 1] /C0 [0.2] /C1 [0.9] /N 1 >> >>"
+            );
+            let d = doc(
+                "/Resources << /ExtGState << /GS1 << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>",
+                b"/GS1 gs 0 0 0 1 k 0 0 8 8 re f",
+                vec![
+                    stream(
+                        &format!("{mask} /Resources 7 0 R"),
+                        format!(
+                            "{plain} 0 0 8 8 re f /CS1 cs 0.5 scn 0 0 4 4 re f /F1 Do /Im1 Do \
+                             /Sh1 sh /Pattern cs /P1 scn 0 0 2 2 re f {plain} /GS2 gs 0 0 1 1 re f"
+                        )
+                        .as_bytes(),
+                    ),
+                    icc(rel, tone.split(' ').count() as u8),
+                    format!(
+                        "<< /ColorSpace << /{key} [/ICCBased 6 0 R] /CS1 {ink} >> /ExtGState \
+                         << /GS2 << /SMask << /S /Luminosity /G 9 0 R >> >> >> /XObject << /F1 8 0 \
+                         R /Im1 10 0 R >> /Shading << /Sh1 11 0 R >> /Pattern << /P1 \
+                         << /PatternType 2 /Shading 11 0 R >> >> >>"
+                    )
+                    .into_bytes(),
+                    stream(form, b"0.5 scn 4 4 4 4 re f"),
+                    stream(&mask, b"0 0 8 8 re f"),
+                    stream(
+                        &format!(
+                            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 \
+                             /ColorSpace {ink}"
+                        ),
+                        &[60, 180],
+                    ),
+                    shading.into_bytes(),
+                ],
+            );
+            let before = space_entry(&saved(&d), 7, key);
+            let colors = match model {
+                Model::Cmyk => target(P, P),
+                _ => model_target(model),
+            };
+            let (result, bytes) = ran(d, &plan(Some(colors)));
+            result.unwrap_or_else(|e| panic!("{what}, {alternate}: {e:?}"));
+            assert_eq!(space_entry(&bytes, 7, key), before, "{what}");
+            let space = space_entry(&bytes, 7, "CS1");
+            let out = Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open");
+            let [mask, form, nested] =
+                [5, 8, 9].map(|num| stream_text(&out, ObjId { num, r#gen: 0 }));
+            assert_eq!(mask.matches(&plain).count(), 2, "{what}: {mask}");
+            assert_eq!(nested.trim(), "0 0 8 8 re f", "{what}");
+            (space, mask, form)
+        };
+        let (space, mask, form) = written(&format!("/{family}"));
+        if stays {
+            let name = Object::Name(ifpdf_model::Name::new(family));
+            assert_eq!(space, Some(name), "{what}");
+            assert!(
+                mask.contains(half) && form.contains(half),
+                "{what}: {mask}, {form}"
+            );
+        } else {
+            let named = written("[/ICCBased 6 0 R]");
+            assert_eq!((space, mask, form), named, "{what}");
+        }
+    }
+}
+
 /// An ICC alternate = P under a PSO `/DefaultCMYK` in the same region: a refusal — by the alternate
 /// after substitution, not by the region: conversion with no refusal, `/DefaultCMYK` is removed by
 /// the colour step, the spot colourant — f(t) in DeviceCMYK.

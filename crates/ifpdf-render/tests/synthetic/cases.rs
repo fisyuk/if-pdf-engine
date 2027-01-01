@@ -34,6 +34,89 @@ pub struct Case {
     /// The cases of one group give the same planes (for gs and for us): the BBox of a form, `re W
     /// n`, `m l l l h W n`; `/Matrix` and `cm`.
     pub group: Option<String>,
+    /// The resolutions of [`GS_MODE`] with the page of its replacement.
+    pub gs_mode: Vec<(u32, Option<Vec<u8>>)>,
+}
+
+/// A case that is 'matched' in the gs mode alone: by default the engine paints what ISO 32000-2
+/// 10.7.4 and 10.7.5 ask and gs does not. Its name, resolution and, where there is one, the
+/// replacement in the page or in the content that gives a page on which gs draws the picture of the
+/// standard, a case of its own ([`by_gs_mode`] names it).
+type GsMode = (&'static str, u32, Option<(&'static str, &'static str)>);
+
+const GS_MODE: &[GsMode] = &[
+    // The row that the page covers by half at its top: a page that covers more of it.
+    ("A02", 72, Some(("100.5", "100.6"))),
+    ("A04", 600, Some(("65.94", "65.99"))),
+    ("A05", 150, Some(("60.24", "60.36"))),
+    ("A06", 300, Some(("60.36", "60.48"))),
+    ("Г-half-72", 72, Some(("100.5", "101"))),
+    ("Г-half-150", 150, Some(("60.24", "60.48"))),
+    ("Г-userunit-2.5", 300, Some(("0 0 40 30", "0 0 40 30.048"))),
+    // A part without an area on a whole pixel: the same part inside its pixels.
+    ("D03", 72, Some(("10 50.5 m", "10.5 50.5 m"))),
+    ("D07", 72, Some(("10 50 m 20 50 l", "10 49.5 m 20 49.5 l"))),
+    ("D09", 72, Some(("10 10 m 10 50 l", "10.5 10 m 10.5 50 l"))),
+    ("D12", 72, Some(("10 10 0 20 re", "10.5 10 0 20 re"))),
+    // After `h` the line is a subpath of its own (8.5.2.1).
+    ("D14", 72, Some(("h 10 30 l", "h 10.5 10 m 10.5 30 l"))),
+    (
+        "E23",
+        72,
+        Some(("30 30 m 30 30 30 30 30 30 c", "30.5 29.5 m")),
+    ),
+    (
+        "E23",
+        300,
+        Some(("30 30 m 30 30 30 30 30 30 c", "30.1 30 m")),
+    ),
+    ("G11", 72, Some(("10 10 m 10 60 l", "10.5 10 m 10.5 60 l"))),
+    // A line or a dot of an adjusted stroke: as thick as its width asks.
+    ("S-Б53", 300, None),
+    ("S-Б54", 600, None),
+    ("S-Б76", 72, None),
+    ("S-Е12", 72, None),
+    ("S-Е13", 72, None),
+];
+
+/// The rows of [`GS_MODE`] whose picture is that of gs all the same: the rule is taken and counted,
+/// and moves no pixel.
+const GS_MODE_SAME: &[(&str, u32)] = &[("S-Б76", 72)];
+
+/// Whether the case is in [`GS_MODE_SAME`] at the resolution.
+pub fn gs_mode_same(name: &str, ppi: u32) -> bool {
+    GS_MODE_SAME.contains(&(name, ppi))
+}
+
+/// Whether the case is in [`GS_MODE`] at the resolution.
+pub fn gs_mode(name: &str, ppi: u32) -> bool {
+    GS_MODE.iter().any(|(n, d, _)| (*n, *d) == (name, ppi))
+}
+
+/// `case` of the page `pdf` with its rows of [`GS_MODE`], and the cases of their replacements.
+fn by_gs_mode(mut case: Case, pdf: &Pdf) -> Vec<Case> {
+    let mut cases = Vec::new();
+    for (_, ppi, change) in GS_MODE.iter().filter(|(n, ..)| *n == case.name) {
+        let other = change.map(|(from, to)| {
+            let mut other = pdf.clone();
+            let content = String::from_utf8(pdf.content.clone()).expect("content");
+            other.content = content.replace(from, to).into_bytes();
+            other.page = pdf.page.replace(from, to);
+            assert_ne!(other.bytes(), pdf.bytes(), "{}: no '{from}'", case.name);
+            let mut equal = self::case(
+                format!("{}-равн-{ppi}", case.name),
+                &other,
+                vec![*ppi],
+                Expect::Match,
+            );
+            equal.page_box = case.page_box;
+            cases.push(equal);
+            other.bytes()
+        });
+        case.gs_mode.push((*ppi, other));
+    }
+    cases.insert(0, case);
+    cases
 }
 
 /// Four resolutions only for pages of at most 100 × 100 pt.
@@ -57,6 +140,7 @@ fn case(name: impl Into<String>, pdf: &Pdf, ppis: Vec<u32>, expect: Expect) -> C
         page_box: BoxKind::Media,
         expect,
         group: None,
+        gs_mode: Vec::new(),
     }
 }
 
@@ -164,7 +248,7 @@ fn research21() -> Vec<Case> {
                         ));
                     }
                 } else {
-                    cases.push(case(name, &pdf, list, Expect::Match));
+                    cases.extend(by_gs_mode(case(name, &pdf, list, Expect::Match), &pdf));
                 }
             }
         }
@@ -331,7 +415,8 @@ fn research22() -> Vec<Case> {
         } else {
             Expect::Match
         };
-        cases.push(case(format!("S-{name}"), &pdf, vec![ppi], expect));
+        let case = case(format!("S-{name}"), &pdf, vec![ppi], expect);
+        cases.extend(by_gs_mode(case, &pdf));
     }
     cases
 }
@@ -563,7 +648,7 @@ fn geometry() -> Vec<Case> {
         }
         let mut c = case(format!("Г-{name}"), &pdf, ppis(72, true), Expect::Match);
         c.page_box = b;
-        cases.push(c);
+        cases.extend(by_gs_mode(c, &pdf));
     }
     let a4 = Pdf::new("0 0 841.89 595.28", &markers());
     cases.push(case("Г-a4-fraction", &a4, vec![150], Expect::Match));

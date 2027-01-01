@@ -2432,21 +2432,20 @@ fn ink_values_of_repeats() {
     assert_eq!(values::told(&report.data), "C+* M+* Y+* K+*");
 }
 
-/// `ink_values` changes no other list.
-///
-///
+/// `ink_values` changes no other list, but for the `matrix` of a form in its last digits: a region
+/// run again meets its forms with another sum of the same matrices.
 #[test]
 fn ink_values_leave_the_rest() {
     let (output, other) = (
         Icc::v4().bytes(&[]),
         Icc::v4().bytes(&[(b"desc", desc_tag(b"Z"))]),
     );
-    let mut rows: Vec<(String, Vec<u8>, &[&str])> = Vec::new();
+    let mut rows: Vec<(String, Vec<u8>)> = Vec::new();
     for row in values::rule_rows(&output, &other)
         .into_iter()
         .chain(values::repeat_rows(&output, &other))
     {
-        rows.push((row.name, row.bytes, row.gains));
+        rows.push((row.name, row.bytes));
     }
     for (name, bytes) in [
         ("budget", values::budget_file(&output)),
@@ -2457,26 +2456,9 @@ fn ink_values_leave_the_rest() {
         ("layer", layer_file()),
         ("hidden", hidden_file()),
     ] {
-        rows.push((name.to_string(), bytes, &[]));
+        rows.push((name.to_string(), bytes));
     }
-    // The names of the inks each list has.
-    let names = |data: &Data| -> [std::collections::BTreeSet<String>; 3] {
-        let painted = (data.inks.iter()).filter(|ink| ink.painted.is_some());
-        let layers = data.layer_inks.iter().flatten().flat_map(|set| &set.inks);
-        let screens = data
-            .screening
-            .iter()
-            .flatten()
-            .flat_map(|screen| &screen.pages);
-        [
-            painted.map(|ink| ink.name.clone()).collect(),
-            layers.map(|ink| ink.name.clone()).collect(),
-            screens
-                .flat_map(|page| page.inks.iter().map(|ink| ink.name.clone()))
-                .collect(),
-        ]
-    };
-    for (name, bytes, gains) in rows {
+    for (name, bytes) in rows {
         let mut request = Request::default();
         request.layer_inks = true;
         request.screening = Screening::Pages;
@@ -2500,17 +2482,6 @@ fn ink_values_leave_the_rest() {
                 assert!(near, "{name}: {:?} {:?}", placed.matrix, plain.matrix);
                 placed.matrix = plain.matrix;
             }
-        }
-        if !gains.is_empty() {
-            for (mut plain, found) in names(&off.data).into_iter().zip(names(&on.data)) {
-                for gain in gains {
-                    assert!(plain.insert(gain.to_string()), "{name}: {gain} is not lost");
-                }
-                assert_eq!(plain, found, "{name}");
-            }
-            on.data.inks.clone_from(&off.data.inks);
-            on.data.layer_inks.clone_from(&off.data.layer_inks);
-            on.data.screening.clone_from(&off.data.screening);
         }
         assert_eq!(on, off, "{name}");
     }

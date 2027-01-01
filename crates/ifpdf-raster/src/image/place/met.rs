@@ -165,6 +165,7 @@ impl Placement {
             height: height as u32,
             along: super::Edge::Low,
             over: (false, false),
+            far: false,
             rules: Rules::default(),
             context: Context::Centres,
         }
@@ -302,8 +303,8 @@ impl Placement {
     /// The pixels `[x0, x1)` of each device row in `visible` that the samples of image row `j` of a
     /// `Skew` placement meet, `paint(y, x0, x1, i)`, by samples: those of the centre rule where every
     /// sample holds a centre, else the pixels the area of the sample has in the row, from the least
-    /// to the greatest x. The result is the work: the samples and rows looked at; over `left` it is
-    /// `Limit work`.
+    /// to the greatest x. The result is the work: a quarter of the samples and rows looked at, all of
+    /// which paint, rounded up for the row; over `left` it is `Limit work`.
     pub fn met_row(
         &self,
         j: u32,
@@ -323,13 +324,13 @@ impl Placement {
         let y = (i64::from(visible.y0), i64::from(visible.y1));
         let by_x = meeting(self.width, self.row.0 < 0, x, |i| box_of(&quad(i)).0);
         let by_y = meeting(self.width, self.row.1 < 0, y, |i| box_of(&quad(i)).1);
-        let mut work = 0u64;
+        let mut looked = 0u64;
         for i in by_x.0.max(by_y.0)..by_x.1.min(by_y.1) {
             let quad = quad(i);
             let (_, rows) = box_of(&quad);
             let (ya, yb) = clip_range(rows, visible.y0, visible.y1);
-            work = work.saturating_add(1 + yb.saturating_sub(ya).max(0) as u64);
-            check("work", work, left)?;
+            looked = looked.saturating_add(1 + yb.saturating_sub(ya).max(0) as u64);
+            check("work", looked.div_ceil(4), left)?;
             for y in ya..yb {
                 let Some(cells) = strip_cells(&quad, y) else {
                     continue;
@@ -340,7 +341,7 @@ impl Placement {
                 }
             }
         }
-        Ok(work)
+        Ok(looked.div_ceil(4))
     }
 
     /// Whether the image covers the pixel (x, y) whole: by the centre rule every pixel it paints.

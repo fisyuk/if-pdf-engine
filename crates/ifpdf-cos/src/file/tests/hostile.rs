@@ -304,3 +304,41 @@ fn value_items_at_open_are_shared_by_all_trailers() {
         "{error}"
     );
 }
+
+/// Five dictionaries of 1,100 pairs in a `/Filter` array push each other out of the cache, and 20
+/// questions read each once; the unknown name behind them is found.
+#[test]
+fn heavy_values_of_a_filter_are_read_once() {
+    let heavy = format!(
+        "<< {} >>",
+        (0..1100).map(|at| format!("/K{at} 0 ")).collect::<String>()
+    );
+    let stream = |last: &str| {
+        let filter = format!("/Length 0 /Filter [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R {last}]");
+        format!("<< {filter} >>\nstream\n\nendstream").into_bytes()
+    };
+    let (known, unknown) = (stream(""), stream("/Foo"));
+    let mut objects = vec![
+        (1, 0, CATALOG),
+        (2, 0, PAGES),
+        (3, 0, &known),
+        (4, 0, &unknown),
+    ];
+    objects.extend((5..10).map(|number| (number, 0, heavy.as_bytes())));
+    let limits = Limits {
+        cache_items: 3000,
+        ..Limits::default()
+    };
+    let file = File::open(Bytes::from(flat("1.7", &objects)), &limits).unwrap();
+    let dict = |number| match &get(&file, number, 0).body {
+        Body::Stream(stream) => stream.dict.clone(),
+        body => panic!("no stream: {body:?}"),
+    };
+    let (known, unknown) = (dict(3), dict(4));
+    let before = file.parse_count();
+    for _ in 0..20 {
+        assert_eq!(file.unreadable_filter(&known), None);
+    }
+    assert_eq!(file.parse_count() - before, 5);
+    assert_eq!(file.unreadable_filter(&unknown).as_deref(), Some("/Foo"));
+}

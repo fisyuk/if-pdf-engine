@@ -599,7 +599,7 @@ impl Device<'_> {
     /// H, where nobody reads what is painted, all glyphs share H's part, and otherwise the whole
     /// clip.
     pub(super) fn frame_clip(&mut self, node: &Arc<Clip>) -> Result<Arc<Area>, Error> {
-        let (Some(frame), &Area::Rect(page)) = (self.frame_rect(), &*self.base) else {
+        let (Some(frame), Some(page)) = (self.frame_rect(), self.page_rect()) else {
             return self.area(node);
         };
         if self.image_cut.rough || self.in_tile() || self.offset != (0, 0) {
@@ -707,9 +707,7 @@ impl Device<'_> {
 
     /// H's rows on the page where clips are cut to them.
     fn clip_rows(&self) -> Option<(i32, i32)> {
-        let Area::Rect(page) = *self.base else {
-            return None;
-        };
+        let page = self.page_rect()?;
         // The box of a clip in the frame of a `d1` glyph is not known without its pixels.
         let cut = self.image_cut.rows_cut()
             && !self.in_glyph_frame()
@@ -818,7 +816,7 @@ impl Device<'_> {
                 ..
             } => {
                 let path = raster_path(&path.segments, ctm.gs, self.offset);
-                (path, raster_rule(*rule), Coverage::AnyPart, *flatness)
+                (path, raster_rule(*rule), self.path_coverage(), *flatness)
             }
             Clip::Text {
                 glyphs,
@@ -973,17 +971,14 @@ impl Device<'_> {
                 None => None,
             };
             // A node of the same paths walked before in this render.
-            let place = match *self.base {
-                Area::Rect(page) => Some(Place {
-                    page,
-                    offset: self.offset,
-                    frame: self.frame,
-                    held: rows,
-                    rows: (top, end),
-                    nest,
-                }),
-                _ => None,
-            };
+            let place = self.page_rect().map(|page| Place {
+                page,
+                offset: self.offset,
+                frame: self.frame,
+                held: rows,
+                rows: (top, end),
+                nest,
+            });
             let served = match (served, &place) {
                 (None, Some(place)) => match self.walks.find(&node, place) {
                     Some(found) => {

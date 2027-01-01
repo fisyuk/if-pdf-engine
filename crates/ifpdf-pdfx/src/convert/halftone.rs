@@ -80,7 +80,7 @@ pub fn halftone_incomplete(doc: &Document, dict: &Dict) -> Option<&'static str> 
 enum Change {
     Remove(&'static [u8]),
     /// The colourant refers to the copy of this number.
-    Point(Vec<u8>, usize),
+    Point(Name, usize),
 }
 
 /// The edits by object, each with the way to the dictionary.
@@ -108,6 +108,9 @@ fn places(doc: &Document, screens: &BTreeMap<(ObjId, String), Screen>) -> Places
     out
 }
 
+/// Halftones the walk did not list.
+const OVER: &str = "halftones past the cap of bytes of their key paths";
+
 /// The step over the halftones the judged parts report, by object and key path. Copies follow
 /// that order.
 pub(super) fn run(
@@ -116,15 +119,18 @@ pub(super) fn run(
     limits: &Limits,
 ) -> Result<Done, Error> {
     let mut screens: BTreeMap<(ObjId, String), Screen> = BTreeMap::new();
+    let mut done = Done::default();
     for part in parts {
         let facts = Facts::read(doc, part, limits);
+        if facts.objects().screens_over {
+            done.left.add(None, OVER);
+        }
         for screen in &facts.objects().screens {
             screens.insert((screen.object, screen.key.clone()), screen.clone());
         }
     }
     let mut places = places(doc, &screens);
     let way = |id: ObjId, key: &str| Some(places.get(&id)?.1.get(key)?.clone());
-    let mut done = Done::default();
     let mut changes = Changes::new();
     let mut copies: Vec<Dict> = Vec::new();
     let (mut names, mut transfers) = (0, 0);
@@ -215,7 +221,7 @@ pub(super) fn run(
                         }
                         Change::Point(ink, copy) => {
                             if let Some(copy) = copies.get(copy) {
-                                dict.insert(Name::new(ink), Object::Ref(*copy));
+                                dict.insert(ink, Object::Ref(*copy));
                             }
                         }
                     }
@@ -239,4 +245,39 @@ pub(super) fn run(
         parts.join(", ")
     );
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tally::{open, pages};
+
+    #[test]
+    fn a_long_name_reaches_its_halftone() {
+        let name = "N".repeat(200);
+        let one = "<< /HalftoneType 1 /Frequency 60 /Angle 0 /SpotFunction /Round >>";
+        let screen = format!("<< /HalftoneType 5 /HalftoneName (x) /Default {one} >>");
+        let mut bodies = pages("", 4, 1, "");
+        bodies[2] = format!("<< /{name} << /Type /ExtGState /HT {screen} >> >>");
+        let mut doc = open(&bodies);
+        let done = run(&mut doc, &[&crate::X4], &Limits::default()).expect("the step");
+        assert_eq!(done.objects, 1);
+        let object = steps::body(&doc, ObjId::new(3, 0)).expect("the holder");
+        let way = [
+            Hop::Key(Name::new(name.as_str())),
+            Hop::Key(Name::new(b"HT")),
+        ];
+        let left = reach(&object, &way)
+            .and_then(Object::as_dict)
+            .expect("the halftone");
+        assert!(left.get(NAME).is_none() && left.get(b"Default").is_some());
+
+        // The key paths have no room: the step says what it did not look at.
+        let mut doc = open(&bodies);
+        crate::walk::SCREENS_OFF.set(true);
+        let done = run(&mut doc, &[&crate::X4], &Limits::default()).expect("the step");
+        crate::walk::SCREENS_OFF.set(false);
+        assert_eq!(done.objects, 0);
+        assert!(done.left.reasons.iter().any(|(reason, ..)| reason == OVER));
+    }
 }

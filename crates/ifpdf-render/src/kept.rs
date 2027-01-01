@@ -1341,11 +1341,14 @@ struct PreparedKey(PageKey);
 /// The key of a census record: the page key in memory with the values of a level set to one: `ppi`
 /// and the limits [`crate::Limits::for_ppi`] and [`ColorLimits::for_ppi`] scale. The census reads
 /// none of them; a census that read a device value is not kept. [`Options::output_pixel`] is one
-/// too: the census draws no pixel, so one serves every k of a preview. `resolution` with equal
-/// axes is one as `ppi` is: only the scale differs, so `ppi = n` and `[n, n]` share a record.
-/// Unequal axes stay: a ratio of the axes other than 1 is not checked there. The paints left out
-/// by name ([`Options::left_out`]) are reset too: the census takes no set, so it is equal for
-/// every one.
+/// too: the census draws no pixel, so one serves every k of a preview. `resolution` with equal axes
+/// is one as `ppi` is: only the scale differs, so `ppi = n` and `[n, n]` share a record. Unequal
+/// axes stay: a ratio of the axes other than 1 is not checked there. The paints left out by name
+/// ([`Options::left_out`]) are reset too: the census takes no set, so it is equal for every one.
+/// [`Options::turn`] is set to 0: the census decides on the exact half of a matrix alone, which
+/// starts from the identity (`Matrix::start`), so no turn reaches it; the one census that reads the
+/// device, that of a printed watermark with a valid `/FixedPrint`, is not kept.
+///
 ///
 #[derive(Clone, PartialEq)]
 pub(crate) struct CensusKey(PageKey);
@@ -1354,6 +1357,7 @@ impl CensusKey {
     pub(crate) fn of(page: &ifpdf_model::Page<'_>, options: &Options) -> CensusKey {
         let mut key = PageKey::of(page, options, false);
         key.options.ppi = 0;
+        key.options.turn = 0.0;
         key.options.limits = crate::Limits::default();
         key.options.color.function_ops = 0;
         key.options.output_pixel = 1;

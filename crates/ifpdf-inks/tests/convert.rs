@@ -46,16 +46,6 @@ fn b1_twin(op: bool) -> Page {
     )
 }
 
-fn b2() -> Page {
-    page(
-        "/La cs 1 scn 5 5 25 25 re f /Rg cs 0.5 scn 35 5 25 25 re f /Gy cs 1 scn 65 5 25 25 re f",
-        "<</ColorSpace <</La [/Separation /X [/Lab <</WhitePoint [0.9505 1 1.089]>>] \
-         <</FunctionType 2 /Domain [0 1] /C0 [100 0 0] /C1 [50 60 -30] /N 1>>] \
-         /Rg [/Separation /X /DeviceRGB <</FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0.2 0.6 0.4] /N 1>>] \
-         /Gy [/Separation /X /DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0.3] /N 1>>]>>>>",
-    )
-}
-
 fn b3() -> Page {
     page(
         "/D cs 0.5 0.7 scn 10 10 30 30 re f /C cs 0.6 0.3 scn 60 60 30 30 re f",
@@ -172,21 +162,19 @@ fn b1_overprint_keeps_zeros() {
     assert_eq!(plates(&edited.bytes), plates(&twin));
 }
 
-/// V2: alternates Lab, DeviceRGB, DeviceGray — the alternate itself, `inks.convert_not_cmyk` with
-/// the number of definitions.
+/// The pass that looks for the state of the paints ends at a limit of the interpreter, where the
+/// conversion needs no pass. The definition then stays in Lab, with the warning.
 #[test]
-fn b2_alternates_not_cmyk() {
-    let input = doc(vec![b2()]);
+fn past_a_limit_of_the_interpreter() {
+    let marks = ifpdf_content::Limits::default().marks + 1;
+    let body = format!("/X cs 1 scn 10 10 30 30 re f {}", "/P BMC ".repeat(marks));
+    let lab = "[/Separation /X [/Lab <</WhitePoint [0.9642 1 0.8249]>>] \
+               <</FunctionType 2 /Domain [0 1] /C0 [100 0 0] /C1 [50 60 40] /N 1>>]";
+    let input = doc(vec![page(&body, &format!("<</ColorSpace <</X {lab}>>>>"))]);
     let edited = edit(&input, &convert(&["X"])).unwrap();
-    dump("b2", &[("in", &input), ("out", &edited.bytes)]);
-    assert_eq!(plates(&edited.bytes), plates_device(&input, &["X"]));
-    let warning = edited
-        .applied
-        .warnings
-        .iter()
-        .find(|w| w.code == "inks.convert_not_cmyk")
-        .expect("convert_not_cmyk");
-    assert!(warning.text.ends_with(": 3"), "{}", warning.text);
+    assert_eq!(codes(&edited.applied), ["inks.convert_not_cmyk"]);
+    assert!(find(&edited.bytes, b"Separation", &[]).hits == 0);
+    assert!(find(&edited.bytes, b"Lab", &[]).hits > 0);
 }
 
 /// V3: DeviceN `[/X /Y]` — as a whole, `inks.convert_devicen` names Y.
@@ -408,8 +396,8 @@ fn inline(cs: &str, extra: &str, data: &str) -> String {
 }
 
 /// V6: `/CS` — resource X with the alternate DeviceCMYK → Indexed in `BI` (`/D` folded), ±1; a
-/// resource Indexed over X → `BI` without an edit; the alternate Lab and a DeviceN resource —
-/// refusal.
+/// resource Indexed over X → `BI` without an edit; the alternate Lab, where it stays (painted under
+/// two intents), and a DeviceN resource — refusal.
 #[test]
 fn b6_inline_images() {
     let lab = "[/Separation /X [/Lab <</WhitePoint [0.9505 1 1.089]>>] \
@@ -443,7 +431,8 @@ fn b6_inline_images() {
         ("/L", "/BPC 8", "0040A0FF"),
         ("/D", "/BPC 8", "0040A0FF0040A0FF"),
     ] {
-        let input = doc(vec![page(&inline(cs, extra, data), &res)]);
+        let body = inline(cs, extra, data);
+        let input = doc(vec![page(&format!("{body} /Perceptual ri {body}"), &res)]);
         assert_eq!(
             refused(&input, &convert(&["X"])),
             "inks.convert_unsupported",
@@ -780,6 +769,8 @@ fn ra6_appearance_starts_gray() {
         (0, "31 0 R"),
         (4, "31 0 R"),
         (4, "<</On 31 0 R /Off 32 0 R>>"),
+        // The dictionary of states by reference (ISO 32000-2, 12.5.5, Table 170; 7.3.10).
+        (4, "33 0 R"),
     ] {
         let p = Page::new(
             format!("{BACK}/X cs 1 scn 10 10 30 30 re f").as_bytes(),
@@ -795,6 +786,7 @@ fn ra6_appearance_starts_gray() {
                     &format!("<</ColorSpace <</X {X}>>>>"),
                 ),
             )
+            .obj(33, b"<</On 31 0 R /Off 32 0 R>>")
             .bytes();
         let output = same_as_unavailable("ra6", &input);
         let data = |bytes: &[u8]| match open(bytes).get(ifpdf_model::ObjId::new(31, 0)) {
@@ -987,7 +979,8 @@ fn opm1_named_process_painted() {
 /// 127]`), the table — bytes (ISO 32000-1 §8.6.6.3), the record — the nearest byte round(255·(v −
 /// min)/(max − min)) of the tint transform value. Output = the twin with such a table; the
 /// difference of the twin from the reference (Lab without quantization) is a property of the
-/// format.
+/// format. The image is painted under two intents, so that the definition stays in Lab.
+///
 fn indexed_lab(twin: bool) -> Vec<u8> {
     let (c0, c1) = ([97.3f32, 0.3, -0.4], [3.1f32, 10.7, -20.3]);
     let lab = "[/Lab <</WhitePoint [0.9505 1 1.089]>>]";
@@ -1017,7 +1010,7 @@ fn indexed_lab(twin: bool) -> Vec<u8> {
     };
     let data: Vec<u8> = (0..=255u8).collect();
     Doc::new(vec![page(
-        "q 96 0 0 96 2 2 cm /Im Do Q",
+        "q 96 0 0 48 2 2 cm /Im Do Q /Perceptual ri 96 0 0 48 2 50 cm /Im Do",
         "<</XObject <</Im 103 0 R>>>>",
     )])
     .obj(
@@ -1043,6 +1036,7 @@ fn indexed_lab_table_nearest_byte() {
         &[("in", &input), ("out", &edited.bytes), ("twin", &twin)],
     );
     assert_eq!(plates(&edited.bytes), plates(&twin));
+    assert!(find(&edited.bytes, b"Lab", &[]).hits > 0);
 }
 
 /// The operands of `sc`/`scn` of a convertible space — numbers by the number of its inputs, for a
@@ -1558,4 +1552,149 @@ fn inline_image_ink_is_a_target() {
     }
     let lab = image("[/Lab <</WhitePoint [0.9505 1 1.089]>>]", "[50 60 -30]");
     assert_eq!(refused(&lab, &convert(&["*"])), "inks.convert_unsupported");
+}
+
+/// The plan's edits of streams and its warnings.
+fn planned(bytes: &[u8], ticket: &Ticket) -> (Vec<(u32, Vec<u8>)>, Vec<ifpdf_inks::Warning>) {
+    let plan = ifpdf_inks::plan(&open(bytes), ticket).expect("plan");
+    let edits = plan.stream_edits();
+    let edits = edits.map(|(_, span, new)| (span.from.stream.id().num, new.to_vec()));
+    (edits.collect(), plan.warnings)
+}
+
+/// A glyph of two fonts with one `/CharProcs` and one `/Resources` is converted, and its
+/// painting with a zero under overprint counted, as that of one font.
+#[test]
+fn a_glyph_of_two_like_fonts_is_one() {
+    let font =
+        b"<</Type /Font /Subtype /Type3 /FontBBox [0 0 10 10] /FontMatrix [0.1 0 0 0.1 0 0] \
+        /CharProcs 122 0 R /Encoding <</Type /Encoding /Differences [97 /a]>> /FirstChar 97 \
+        /LastChar 97 /Widths [10] /Resources 123 0 R>>";
+    let build = |second: bool| {
+        let doc = Doc::new(vec![page(
+            "/OP gs BT /F 30 Tf 10 10 Td (a) Tj ET",
+            "<</ExtGState <</OP <</OP true /op true>>>> /Font <</F 120 0 R>>>>",
+        )])
+        .obj(120, font)
+        .obj(122, b"<</a 126 0 R>>")
+        .obj(123, format!("<</ColorSpace <</X {X}>>>>").as_bytes())
+        .obj(126, &stream("", b"10 0 d0 /X cs 0 scn 0 0 8 8 re f"));
+        match second {
+            true => doc.obj(121, font).bytes(),
+            false => doc.bytes(),
+        }
+    };
+    let ticket = convert(&["X"]);
+    let one = planned(&build(false), &ticket);
+    assert!(!one.0.is_empty());
+    let zeros = |w: &ifpdf_inks::Warning| w.code == "inks.convert_overprint_zero";
+    assert!(one.1.iter().any(zeros), "{:?}", one.1);
+    assert_eq!(planned(&build(true), &ticket), one);
+}
+
+/// Resources given through a reference to a reference (ISO 32000-2, 7.3.10): the space and the
+/// colours that use it are converted together.
+#[test]
+fn resources_through_two_references() {
+    let bytes = Doc::new(vec![page("/F Do", "<</XObject <</F 120 0 R>>>>")])
+        .obj(
+            120,
+            &common::form(b"/CS0 cs 0.5 scn 10 10 30 30 re f", "121 0 R", ""),
+        )
+        .obj(121, b"122 0 R")
+        .obj(122, format!("<</ColorSpace <</CS0 {X}>>>>").as_bytes())
+        .bytes();
+    let out = same_as_unavailable("two_references", &bytes);
+    assert_eq!(find(&out, b"X", &[]).hits, 0, "X in the output objects");
+    let spaces = object(&out, 122);
+    let spaces = spaces
+        .as_dict()
+        .and_then(|d| d.get(b"ColorSpace")?.as_dict());
+    let space = spaces.and_then(|spaces| spaces.get(b"CS0")?.as_name());
+    assert_eq!(space, Some(&b"DeviceCMYK"[..]));
+}
+
+/// A definition that two references lead to counts once in the warnings. The marks keep it in Lab,
+/// as in `past_a_limit_of_the_interpreter`.
+#[test]
+fn a_definition_of_two_references_is_one() {
+    let marks = "/P BMC ".repeat(ifpdf_content::Limits::default().marks + 1);
+    let body = format!("/A cs 1 scn 0 0 9 9 re f /B cs 1 scn 9 9 9 9 re f {marks}");
+    let bytes = Doc::new(vec![page(
+        &body,
+        "<</ColorSpace <</A 120 0 R /B 121 0 R>>>>",
+    )])
+    .obj(
+        120,
+        b"[/DeviceN [/X] [/Lab <</WhitePoint [0.9642 1 0.8249]>>] \
+              <</FunctionType 2 /Domain [0 1] /C0 [100 0 0] /C1 [50 60 40] /N 1>> \
+              <</Subtype /NChannel>>]",
+    )
+    .obj(121, b"120 0 R")
+    .bytes();
+    let (_, warnings) = planned(&bytes, &convert(&["X"]));
+    for code in ["inks.convert_nchannel", "inks.convert_not_cmyk"] {
+        let warning = warnings.iter().find(|w| w.code == code).expect(code);
+        assert!(warning.text.ends_with(": 1"), "{}", warning.text);
+    }
+}
+
+/// An NChannel of 64 names, as many as a function has inputs (more than the 32 of ISO 32000-1
+/// Annex C; ISO 32000-2, 8.6.6.5, gives no limit), is converted, each ink by its own
+/// function: the colour of one ink at 1 is the `/C1` of its entry.
+#[test]
+fn nchannel_of_64_names() {
+    let list = |piece: &dyn Fn(usize) -> String| (0..64).map(piece).collect::<String>();
+    let names = list(&|k| format!("/N{k} "));
+    let colorants = list(&|k| {
+        format!(
+            "/N{k} [/Separation /N{k} /DeviceCMYK <</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
+             /C1 [0.{k:02}5 0.25 0.5 1] /N 1>>] "
+        )
+    });
+    let content = list(&|k| {
+        let tints = list(&|other| if other == k { "1 ".into() } else { "0 ".into() });
+        format!("/D cs {tints}scn 0 0 9 9 re f ")
+    });
+    let program = format!("{{{}}}", "pop ".repeat(60));
+    let bytes = Doc::new(vec![page(
+        &format!("/OP gs {content}"),
+        "<</ColorSpace <</D 120 0 R>> /ExtGState <</OP <</OP true /op true>>>>>>",
+    )])
+    .obj(
+        120,
+        format!(
+            "[/DeviceN [{names}] /DeviceCMYK 121 0 R \
+             <</Subtype /NChannel /Colorants <<{colorants}>>>>]"
+        )
+        .as_bytes(),
+    )
+    .obj(
+        121,
+        &stream(
+            &format!(
+                "/FunctionType 4 /Domain [{}] /Range [0 1 0 1 0 1 0 1]",
+                "0 1 ".repeat(64)
+            ),
+            program.as_bytes(),
+        ),
+    )
+    .bytes();
+    let names: Vec<String> = (0..64).map(|k| format!("N{k}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (edits, _) = planned(&bytes, &convert(&names));
+    let colours: Vec<String> = edits
+        .into_iter()
+        .map(|(_, new)| String::from_utf8(new).expect("text"))
+        .filter(|new| new.ends_with("scn"))
+        .collect();
+    let want: Vec<String> = (0..64)
+        .map(|k| {
+            format!(
+                "{} 0.25 0.5 1 scn",
+                format!("0.{k:02}5").parse::<f32>().expect("number")
+            )
+        })
+        .collect();
+    assert_eq!(colours, want);
 }

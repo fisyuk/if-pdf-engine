@@ -9,11 +9,14 @@
 //! file (`/F`) or a stream that does not decode within the budget stays class `Cannot`, as
 //! does LZW of an inline image.
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use ifpdf_conform::{Error, Limits};
 use ifpdf_cos::filter::Work;
-use ifpdf_cos::{Body, Bytes, Dict, ObjId, Object, Put, Store, Stream, StreamData};
-use ifpdf_model::{Batch, Document};
+use ifpdf_cos::{Body, Bytes, ObjId, Object, Put, Store, Stream, StreamData};
+use ifpdf_model::{Batch, Document, Parsed};
+
+use crate::facts::named;
 
 /// Codecs this step decodes (ISO 32000-1, 7.4, Table 6: the general, lossless ones).
 const GENERAL: [&[u8]; 5] = [
@@ -24,49 +27,54 @@ const GENERAL: [&[u8]; 5] = [
     b"RunLengthDecode",
 ];
 
-/// Names of the `/Filter` chain of `dict`, references resolved through `get`; a value
-/// that is not a name or an array of names — `None`.
-fn chain(get: &dyn Fn(ObjId) -> Option<Object>, dict: &Dict) -> Option<Vec<Vec<u8>>> {
-    let resolve = |value: &Object| match value {
-        Object::Ref(id) => get(*id),
-        other => Some(other.clone()),
-    };
-    let filter = resolve(dict.get(b"Filter")?)?;
-    let items = match filter {
-        Object::Array(items) => items,
-        name @ Object::Name(_) => vec![name],
-        _ => return None,
-    };
-    items
-        .iter()
-        .map(|item| resolve(item)?.as_name().map(<[u8]>::to_vec))
-        .collect()
+/// `value`, or the object it refers to, held by `held`.
+fn resolved<'o>(value: &'o Object, held: &'o Option<Arc<Parsed>>) -> Option<&'o Object> {
+    match (value, held) {
+        (Object::Ref(_), Some(parsed)) => match &parsed.body {
+            Body::Object(object) => Some(object),
+            Body::Stream(_) => None,
+        },
+        (Object::Ref(_), None) => None,
+        _ => Some(value),
+    }
 }
 
-/// Why the stream `id` cannot be decoded by this step; `None` — it can.
+/// Why the stream `id` cannot be decoded by this step; `None` — it can. The names of the filters
+/// are looked at where they lie: many streams may share one long `/Filter`.
 fn refusal(store: &Store, stream: &Stream) -> Option<String> {
-    let get = |id: ObjId| match store.get(id).ok()??.body.clone() {
-        Body::Object(object) => Some(object),
-        Body::Stream(_) => None,
-    };
     if stream.dict.get(b"F").is_some() {
         return Some("the stream data is in an external file (/F)".into());
     }
-    let Some(names) = chain(&get, &stream.dict) else {
-        return Some("the /Filter chain cannot be read".into());
+    let unread = || Some("the /Filter chain cannot be read".into());
+    let parsed = |value: &Object| match value {
+        Object::Ref(id) => store.get(*id).ok().flatten(),
+        _ => None,
     };
-    if !names.iter().any(|name| name == b"LZWDecode") {
+    let Some(filter) = stream.dict.get(b"Filter") else {
+        return unread();
+    };
+    let held = parsed(filter);
+    let items = match resolved(filter, &held) {
+        Some(Object::Array(items)) => items.as_slice(),
+        Some(name @ Object::Name(_)) => std::slice::from_ref(name),
+        _ => return unread(),
+    };
+    let mut lzw = false;
+    let mut foreign = None;
+    for item in items {
+        let held = parsed(item);
+        let Some(name) = resolved(item, &held).and_then(Object::as_name) else {
+            return unread();
+        };
+        lzw |= name == b"LZWDecode";
+        if foreign.is_none() && !GENERAL.contains(&name) {
+            foreign = Some(named(name));
+        }
+    }
+    if !lzw {
         return Some("the stream has no LZWDecode filter".into());
     }
-    names
-        .iter()
-        .find(|name| !GENERAL.contains(&name.as_slice()))
-        .map(|name| {
-            format!(
-                "the /Filter chain holds {}: only general codecs are decoded",
-                String::from_utf8_lossy(name)
-            )
-        })
+    foreign.map(|name| format!("the /Filter chain holds {name}: only general codecs are decoded"))
 }
 
 /// The decoded data of `stream` within the budgets of `limits`.

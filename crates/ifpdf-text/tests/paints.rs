@@ -507,6 +507,114 @@ fn a_first_run_that_does_not_tell() {
     unknown(run(&text(&file(page, &content, &rest)), "p"));
 }
 
+/// A cell whose font name comes from the form that paints it shows the text of each: it runs
+/// once for each chain of forms, an outer cell around such a one too. The inks of a coloured
+/// cell that ran under two chains, or was met again, are not known.
+#[test]
+fn a_cell_runs_for_each_stream_it_takes_a_name_from() {
+    let form = |base: &str| {
+        let font = format!("/Font << /G << /Type /Font /Subtype /Type1 /BaseFont /{base} >> >>");
+        let spaces = format!("/ColorSpace << /UA [/Pattern {}] >>", separation("SpotA"));
+        let own = "/Pattern << /P 22 0 R /O 23 0 R /U 24 0 R >>";
+        let dict = format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << {font} {spaces} {own} >>"
+        );
+        move |paint: &str| stream(&dict, format!("{paint} 0 0 90 90 re f").as_bytes())
+    };
+    let shows = "BT /G 9 Tf (k) Tj ET";
+    for (paint, page, bases, inks) in [
+        (
+            "/Pattern cs /P scn",
+            "/X Do /Y Do",
+            &["Helvetica", "Courier"][..],
+            false,
+        ),
+        ("/Pattern cs /P scn", "/X Do /X Do", &["Helvetica"], false),
+        ("/Pattern cs /P scn", "/X Do", &["Helvetica"], true),
+        (
+            "/UA cs 1 /U scn",
+            "/X Do /Y Do /X Do",
+            &["Helvetica", "Courier"],
+            true,
+        ),
+        (
+            "/Pattern cs /O scn",
+            "/X Do /Y Do",
+            &["Helvetica", "Courier"],
+            false,
+        ),
+    ] {
+        let rest = [
+            form("Helvetica")(paint),
+            form("Courier")(paint),
+            bare(1, "", shows),
+            bare(
+                1,
+                "/Pattern << /P 22 0 R >>",
+                "/Pattern cs /P scn 0 0 9 9 re f",
+            ),
+            bare(2, "", shows),
+        ];
+        let text = text(&self::page(
+            "/XObject << /X 20 0 R /Y 21 0 R >>",
+            page,
+            &rest,
+        ));
+        let found: Vec<_> = (runs(&text, "k").iter())
+            .map(|run| (text.fonts[run.font].name.as_str(), run.paints_known))
+            .collect();
+        let expected: Vec<_> = bases.iter().map(|base| (*base, inks)).collect();
+        assert_eq!(found, expected, "{paint} {page}");
+    }
+}
+
+/// Forms that call the next two make a chain for each way down, and the cell at the end runs for
+/// each: what these runs keep is bounded by `content.held`.
+#[test]
+fn runs_of_a_cell_under_many_chains_are_bounded() {
+    let list = |levels: usize| {
+        let form = |level: usize| {
+            let (names, content) = match level + 1 == levels {
+                true => (
+                    format!("{FONT} /Pattern << /P 20 0 R >>"),
+                    "/Pattern cs /P scn 0 0 9 9 re f",
+                ),
+                false => {
+                    let next = 23 + 2 * level;
+                    let forms = format!("/XObject << /X {next} 0 R /Y {} 0 R >>", next + 1);
+                    (forms, "/X Do /Y Do")
+                }
+            };
+            let dict = "/Type /XObject /Subtype /Form /BBox [0 0 300 300]";
+            stream(
+                &format!("{dict} /Resources << {names} >>"),
+                content.as_bytes(),
+            )
+        };
+        // The font of the cell is that of the form, the page has none of this name.
+        let mut rest = vec![bare(1, "", "BT /G 9 Tf (k) Tj ET")];
+        rest.extend((0..levels).flat_map(|level| [form(level), form(level)]));
+        for form in &mut rest {
+            let named = String::from_utf8_lossy(form).replace("<< /F <<", "<< /G <<");
+            *form = named.into_bytes();
+        }
+        let doc = page("/XObject << /X 21 0 R /Y 22 0 R >>", "/X Do /Y Do", &rest);
+        let mut options = Options::default();
+        options.limits.content.held = 1 << 17;
+        let page = doc.page(1).expect("page 1").expect("a page");
+        page_text(&doc, &page, &options)
+    };
+    let few = list(5).expect("32 chains");
+    assert_eq!(runs(&few, "k").len(), 32);
+    let many = list(9).expect_err("512 chains");
+    assert_eq!(many.code(), "text.limit");
+    let text = many.to_string();
+    assert!(
+        text.starts_with("bytes held for repeated runs of pattern cells: "),
+        "{text}"
+    );
+}
+
 /// The list of a page under `points`: `shows` runs and one `text.paints`.
 fn bounded(doc: &Document, points: u64, shows: usize) -> PageText {
     let free = list(doc, None);
@@ -730,4 +838,21 @@ fn work_is_bounded() {
     assert_eq!(text.warnings, []);
     let both = [("SpotA", None), ("SpotB", None)];
     known(run(&text, "a"), Some((&both, false, coloured)), None);
+
+    // Names of 60,000 bytes, 3,750 units each, are read once and not at each colour. The limit
+    // holds what is kept: two lists, or two inks, their visit and their list (each about two
+    // lists).
+    let long = ["a", "b"].map(|letter| separation(&letter.repeat(60_000)));
+    let spaces = format!("/ColorSpace << /A {} /B {} >>", long[0], long[1]);
+    let shows: String = (0..200)
+        .map(|at| self::show(&format!("{} cs 1 scn", turn(at)), "a"))
+        .collect();
+    let text = list(&page(&spaces, &shows, &[]), Some(2 * 3754));
+    assert_eq!(text.warnings, []);
+    assert!(text.runs.len() == 200 && text.runs.iter().all(|run| run.paints_known));
+    let cells = [bare(1, &spaces, &in_turn(200))];
+    let doc = page("/Pattern << /P 20 0 R >>", &show, &cells);
+    let text = list(&doc, Some(4 * 2 * 3754));
+    assert_eq!(text.warnings, []);
+    assert!(run(&text, "a").paints_known);
 }

@@ -1283,3 +1283,45 @@ fn null_font_file_is_no_program() {
         assert_eq!(count(99, b"null"), 1, "{tail}: undefined");
     }
 }
+
+/// A page cut before its first font proves nothing about fonts, so the rules that rest on the
+/// census are `unchecked`, not done. Without the cut they are done.
+#[test]
+fn a_page_cut_before_its_first_font_leaves_the_rules_unchecked() {
+    let mut content = "q Q ".repeat(5_000).into_bytes();
+    content.extend_from_slice(b"BT /F1 12 Tf (A) Tj ET");
+    let bytes = page(
+        "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+        &content,
+        Vec::new(),
+    );
+    let unchecked = |items: Option<u64>| {
+        let mut options = ifpdf_conform::Options {
+            part: Some(&ifpdf_pdfa::A2U),
+            ..Default::default()
+        };
+        if let Some(items) = items {
+            options.limits.ceiling.items = items;
+        }
+        let bytes = ifpdf_cos::Bytes::from(bytes.clone());
+        let report = ifpdf_pdfa::check_bytes(bytes, &options).expect("check");
+        let rules = report.unchecked.iter().map(|item| item.rule);
+        rules.collect::<BTreeSet<_>>()
+    };
+    let (whole, cut) = (unchecked(None), unchecked(Some(3_000)));
+    // Fonts (dictionary, encoding, program, glyph), Unicode, colour.
+    for tail in [
+        "6.2.11.2-1",
+        "6.2.11.6-2",
+        "6.2.11.4.1-1",
+        "6.2.11.4.2-1",
+        "6.2.11.8-1",
+        "6.2.11.7.2-1",
+        "6.2.4.3-4",
+    ] {
+        let rule = format!("pdfa2:{tail}");
+        assert!(RULES.iter().any(|known| known.rule.id == rule), "{rule}");
+        assert!(!whole.contains(rule.as_str()), "{rule}");
+        assert!(cut.contains(rule.as_str()), "{rule}: {cut:?}");
+    }
+}

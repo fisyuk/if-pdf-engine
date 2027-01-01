@@ -6,7 +6,7 @@
 //! (the Win32 API documentation).
 
 use std::fs::{File, OpenOptions};
-use std::io::{Error, ErrorKind, Result, Write as _};
+use std::io::{Error, ErrorKind, Read, Result, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,6 +42,8 @@ mod sys {
 
 /// Pieces are gathered up to this length before they go to the file.
 const BUFFER: usize = 1 << 20;
+/// The same for the pieces of [`Write`]: a run holds many such files open at once.
+const PIECE: usize = 64 << 10;
 /// So many names of the new file are tried: the file of another run under a name is not touched.
 const NAMES: u32 = 1000;
 /// So many symbolic links are followed from a target (Linux and macOS allow 40 and 32).
@@ -135,6 +137,9 @@ fn descriptor(_path: &Path) -> bool {
 ///
 /// Dropped without [`OutputFile::commit`], it is removed and the target is untouched. The mapping
 /// of [`OutputFile::map`] is dropped first: Windows removes and renames no mapped file.
+///
+/// It is `Read`, `Write` and `Seek` too, for a writer that goes back to patch what it wrote; a read
+/// and a seek write the gathered bytes out first.
 #[derive(Debug)]
 pub struct OutputFile {
     /// The target past its symbolic links.
@@ -143,6 +148,8 @@ pub struct OutputFile {
     /// Open while pieces are taken.
     file: Option<File>,
     buffer: Vec<u8>,
+    /// The volume is known to be local.
+    local: bool,
     committed: bool,
 }
 
@@ -165,6 +172,7 @@ impl OutputFile {
         };
         let (file, path) = beside(&target)?;
         let new = OutputFile {
+            local: target.parent().is_some_and(sys::local_volume),
             target,
             path,
             file: Some(file),
@@ -179,12 +187,17 @@ impl OutputFile {
 
     /// Takes all of `bytes`, or fails.
     pub fn append(&mut self, bytes: &[u8]) -> Result<()> {
-        if self.buffer.len() + bytes.len() <= BUFFER {
+        self.gather(bytes, BUFFER)
+    }
+
+    /// Keeps `bytes`, or writes them out once there are more than `most` of them.
+    fn gather(&mut self, bytes: &[u8], most: usize) -> Result<()> {
+        if self.buffer.len() + bytes.len() <= most {
             self.buffer.extend_from_slice(bytes);
             return Ok(());
         }
-        self.flush()?;
-        if bytes.len() < BUFFER {
+        self.write_out()?;
+        if bytes.len() < most {
             self.buffer.extend_from_slice(bytes);
             return Ok(());
         }
@@ -197,7 +210,7 @@ impl OutputFile {
             .ok_or_else(|| Error::other("the output file is already finished"))
     }
 
-    fn flush(&mut self) -> Result<()> {
+    fn write_out(&mut self) -> Result<()> {
         let buffer = std::mem::take(&mut self.buffer);
         if buffer.is_empty() {
             return Ok(());
@@ -205,13 +218,16 @@ impl OutputFile {
         self.open()?.write_all(&buffer)
     }
 
-    /// Everything is appended: the file is written out and closed, only its path is kept. The
-    /// system is asked to write it out first: a network volume or a quota may tell of a full disk
-    /// only then, and an error of the close itself is lost (close(2) of Linux, "Dealing with error
-    /// returns from close()").
+    /// Everything is written: the file is closed, only its path is kept. On a volume not known to be
+    /// local the system is asked to write the file out first: a network volume may tell of a full
+    /// disk only then, and an error of the close itself is lost (close(2) of Linux, "Dealing with
+    /// error returns from close()"). On a local one it is not asked: a run may write hundreds of
+    /// files, and each would wait for the disk.
     pub fn finish(&mut self) -> Result<()> {
-        self.flush()?;
-        if let Some(file) = self.file.take() {
+        self.write_out()?;
+        if let Some(file) = self.file.take()
+            && !self.local
+        {
             sys::sync(&file)?;
         }
         Ok(())
@@ -220,7 +236,7 @@ impl OutputFile {
     /// As [`OutputFile::finish`], with the file mapped for reading; only for a target of
     /// [`Placement::Mapped`]. The mapping holds no descriptor.
     pub fn map(&mut self) -> Result<Arc<dyn AsRef<[u8]> + Send + Sync>> {
-        self.flush()?;
+        self.write_out()?;
         let file = self.open()?;
         let length = usize::try_from(file.metadata()?.len())
             .map_err(|_| Error::from(ErrorKind::FileTooLarge))?;
@@ -239,6 +255,31 @@ impl OutputFile {
         std::fs::rename(&self.path, &self.target)?;
         self.committed = true;
         Ok(())
+    }
+}
+
+impl Write for OutputFile {
+    fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+        self.gather(bytes, PIECE)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.write_out()
+    }
+}
+
+impl Read for OutputFile {
+    fn read(&mut self, into: &mut [u8]) -> Result<usize> {
+        self.write_out()?;
+        self.open()?.read(into)
+    }
+}
+
+impl Seek for OutputFile {
+    fn seek(&mut self, to: SeekFrom) -> Result<u64> {
+        self.write_out()?;
+        self.open()?.seek(to)
     }
 }
 
@@ -326,6 +367,36 @@ mod tests {
             let mode = std::fs::metadata(&target).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o604);
         }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A writer that goes back: the file holds what a `Cursor` holds after the same calls, with a
+    /// patch across the end of the first piece, a read across the patch, and more at the end.
+    ///
+    #[test]
+    fn a_patch_lands_where_it_was_sought() {
+        fn write(to: &mut (impl Read + Write + Seek)) -> [u8; 24] {
+            let long: Vec<u8> = (0..PIECE + 99).map(|i| (i % 251) as u8).collect();
+            to.write_all(b"head").unwrap();
+            to.write_all(&long).unwrap();
+            to.write_all(b"still gathered").unwrap();
+            let patch = SeekFrom::Start(PIECE as u64 - 3);
+            to.seek(patch).unwrap();
+            to.write_all(b"a patch").unwrap();
+            to.seek(SeekFrom::Current(-12)).unwrap();
+            let mut read = [0; 24];
+            to.read_exact(&mut read).unwrap();
+            assert_eq!(to.seek(SeekFrom::End(0)).unwrap(), (long.len() + 18) as u64);
+            to.write_all(b"tail").unwrap();
+            read
+        }
+        let folder = folder("seek");
+        let target = folder.join("x.tif");
+        let mut file = OutputFile::create(&target).unwrap();
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        assert_eq!(write(&mut file), write(&mut cursor));
+        file.commit().unwrap();
+        assert!(std::fs::read(&target).unwrap() == cursor.into_inner());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -455,9 +455,9 @@ fn mib_a(options: &mut ifpdf_render::Options) {
 /// pt page at 72 ppi (four 26 Mpx plates, 105 MB: at least three passes): the live peak of the
 /// call is within `memory` and the outcome is `Ok`. (a) the `tiffsep` settings (LZW plates and
 /// the TIFF composite) catch the held first pass and the writer outside the budget; (b) the
-/// `tiffsep1` settings with G4, the device default, catch the 1-bit page planes outside the
-/// budget beside the render (decision 4) and a 1-bit file held whole in memory at the close of
-/// the page.
+/// `tiffsep1` settings with G4, the device default, catch the strips of the 1-bit files outside
+/// the budget beside the render (decision 4) and a 1-bit file or plane held whole in memory.
+///
 #[test]
 #[ignore]
 fn separate_peak_within_memory() {

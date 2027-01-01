@@ -17,10 +17,10 @@ use ifpdf_model::{
 use crate::annots::Stage;
 use crate::black::{Black, Both};
 use crate::error::{Error, code};
-use crate::lexical;
+use crate::lexical::{self, DEVICEN};
 use crate::pass::{
-    Collected, Colors, DnPath, Edit, EntryDict, GroupAt, Pass, Place, PosKey, ResDict, ResEntry,
-    SetKey, Unconverted, Unit, contains_ref, place_of,
+    Collected, Colors, DnPath, DnUse, Edit, EntryDict, GroupAt, Pass, Place, PosKey, ResDict,
+    ResEntry, SetKey, Unconverted, Unit, Whole, Wholes, Written, contains_ref, place_of,
 };
 use crate::plan::{ColorTarget, Model, OutputIntentRule, Plan};
 use crate::report::{Report, Warning};
@@ -182,7 +182,8 @@ struct DeviceN {
     array: ObjId,
     name: Name,
     dicts: BTreeSet<ResDict>,
-    settings: BTreeMap<SetKey, Vec<u8>>,
+    /// The settings written whole: in place, and `k` after one of those.
+    settings: Wholes,
     /// Insertions in place: returns, then settings.
     inserts: BTreeMap<PosKey, (Vec<u8>, Vec<u8>)>,
 }
@@ -490,7 +491,7 @@ fn run_with(
 }
 
 /// The steps after the removal of `Plan::settings`; `held`: the caller is in
-/// `all_or_nothing` already, which does not nest.
+/// `all_or_nothing` already, so that one of its own is not needed.
 fn steps(
     doc: &mut Document,
     plan: &Plan,
@@ -1002,7 +1003,8 @@ fn prepare(
     let inks = inks.as_deref();
     let black_inserts = match black.as_mut() {
         Some(black) => {
-            let inserts = crate::black::inserts(doc, &mut black.out, Some(&out.places));
+            let wholes = prepared.devicen.as_ref().map(|dn| &dn.settings);
+            let inserts = crate::black::inserts(doc, &mut black.out, Some(&out.places), wholes);
             crate::black::refusal(&black.out)?;
             report.black = black.out.report;
             inserts
@@ -1042,19 +1044,16 @@ fn prepare(
     let mut writes: Vec<crate::inks::Write> = Vec::new();
     for (key, place) in &out.places {
         let span = &key.0;
-        // Before the edit: a colour that keeps its numbers has none, and may have a DeviceN.
-        if let Some(bytes) = prepared
-            .devicen
-            .as_ref()
-            .and_then(|dn| dn.settings.get(key))
-        {
-            report.operators += 1;
-            writes.push(crate::inks::Write::Stream(*span));
-            push_edit(&mut rewrite, &mut copies, *span, bytes.clone());
-            continue;
-        }
-        let Some(Some(edit)) = place.results().iter().next() else {
-            continue;
+        let wholes = prepared.devicen.as_ref().map(|dn| &dn.settings);
+        let edit = match place.written(key, wholes) {
+            Written::Whole(whole) => {
+                report.operators += 1;
+                writes.push(crate::inks::Write::Stream(*span));
+                push_edit(&mut rewrite, &mut copies, *span, whole.text.clone());
+                continue;
+            }
+            Written::Edit(edit) => edit,
+            Written::Kept | Written::Several => continue,
         };
         let initial = matches!(place.name.as_slice(), b"cs" | b"CS");
         if initial {
@@ -1223,7 +1222,7 @@ fn black_alone(
     inks: Option<&crate::inks::Prepared>,
 ) -> Result<Prepared, Error> {
     let mut out = crate::black::pass_alone(doc, options, limits)?;
-    let inserts = crate::black::inserts(doc, &mut out, None);
+    let inserts = crate::black::inserts(doc, &mut out, None, None);
     crate::black::refusal(&out)?;
     let mut rewrite = Rewrite::new();
     // Inks without colors (decision 5, T1): checked against the black paint insertions,
@@ -1279,9 +1278,19 @@ fn decide(
     let memory = limits.memory;
     let mut edited_streams: BTreeSet<ObjId> = BTreeSet::new();
     let mut conflicts: Vec<(String, Unit)> = Vec::new();
-    for (key, place) in &out.places {
+    for (key, place) in &mut out.places {
+        if let Some((stays, foreign)) = out.taken.get(key) {
+            place.stays |= stays;
+            place.foreign |= foreign;
+        }
+        // A call where the numbers stay is a result too, painted with or not.
+        if place.stays && !place.painted.is_empty() {
+            place.painted.insert(None);
+        }
+        let place = &*place;
         let results = place.results();
-        if results.len() > 1 {
+        let written = results.iter().any(Option::is_some);
+        if results.len() > 1 || place.foreign && written {
             conflicts.extend(
                 std::iter::once(&key.0)
                     .chain(&place.also)
@@ -1292,7 +1301,7 @@ fn decide(
         }
     }
     for (place, unit) in conflicts {
-        out.refuse(code::CONTEXT, "different results across calls", place, unit);
+        out.refuse(code::CONTEXT, CALLS_DIFFER, place, unit);
     }
     // An operator cut for an alpha mask is right only where the colour is ignored.
     let conflicts: Vec<SetKey> = out
@@ -1403,6 +1412,12 @@ fn decide(
     order.sort_by_key(|(entry, (id, _, _))| (id.unwrap_or(entry.0.holder), (*entry).clone()));
     for (entry, (id, value, space)) in order {
         let object = id.map_or_else(|| value.as_ref().clone(), Object::Ref);
+        let holder = entry.0.holder;
+        let name = String::from_utf8_lossy(entry.1.as_bytes());
+        rewrite.at = Some(format!(
+            "obj {} {} /ColorSpace /{name}",
+            holder.num, holder.r#gen
+        ));
         match rewrite.value(colors, &object, space) {
             Ok(new) => {
                 if id.is_none() {
@@ -1422,6 +1437,7 @@ fn decide(
             ),
         }
     }
+    rewrite.at = None;
     rewrite.count(&mut out.work, limits.work)?;
     let mut versions =
         crate::spaces::Versions::build(colors, &mut rewrite, out, wanted, &spaces, &edits, limits)?;
@@ -1455,6 +1471,16 @@ fn decide(
             code: code::CONTENT.to_string(),
             message: text,
             places: vec![format!("obj {} {}", mask.num, mask.r#gen)],
+        });
+    }
+    let readings = std::mem::take(&mut rewrite.notes).into_iter();
+    let readings = readings.map(|(message, places)| ((code::GS_READING, message), places));
+    let decoded = std::mem::take(&mut images.decoded);
+    for ((code, message), places) in decoded.into_iter().chain(readings) {
+        report.warnings.push(Warning {
+            code: code.to_string(),
+            message,
+            places: places.into_iter().collect(),
         });
     }
     report.removed_refs += images.removed_refs;
@@ -1512,7 +1538,7 @@ fn decide(
     }
     let devicen_bytes: usize = prepared.devicen.as_ref().map_or(0, |dn| {
         let inserts: usize = dn.inserts.values().map(|(a, b)| a.len() + b.len()).sum();
-        let settings: usize = dn.settings.values().map(Vec::len).sum();
+        let settings: usize = dn.settings.values().map(|whole| whole.text.len()).sum();
         inserts + settings + 256 * (1 + dn.dicts.len())
     });
     prepared.bytes = prepared
@@ -1683,11 +1709,8 @@ fn inline_places(out: &mut Collected, inline: Vec<(Span, Option<Vec<u8>>, String
         out.places.insert(
             key,
             Place {
-                name: b"BI".to_vec(),
-                operands: Vec::new(),
                 painted: BTreeSet::from([Some(Edit::Replace(text))]),
-                unpainted: BTreeSet::new(),
-                also: BTreeSet::new(),
+                ..Place::new(b"BI", &[])
             },
         );
     }
@@ -1704,6 +1727,8 @@ pub(crate) fn default_is_p(doc: &Document, colors: &mut Colors<'_>, value: &Obje
             .and_then(Object::as_ref_id)
             .is_some_and(|id| colors.icc_is_p(id))
 }
+
+const CALLS_DIFFER: &str = "different results across calls";
 
 /// A refusal by the seniority of codes; places — in ascending order.
 /// The refusing codes by seniority: first what the caller's confirmation does not lift.
@@ -1819,7 +1844,7 @@ fn uncalled<'d>(
     let relative = Name::new(&b"RelativeColorimetric"[..]);
     let mut done: BTreeSet<ObjId> = BTreeSet::new();
     // One set of walks for all roots: a form shared by many roots is walked once.
-    let mut seen = lexical::Seen::new();
+    let mut seen = lexical::Seen::default();
     // Streams without calls by pages with a signature of the page's `/Default*`: a stream reachable
     // from two pages with different `/Default*` — `transform.context` (T9).
     let mut by_page: Vec<PageStreams> = Vec::new();
@@ -1890,7 +1915,7 @@ fn uncalled<'d>(
                 out,
                 id,
                 relative.clone(),
-                lexical::Caller::default(),
+                lexical::Caller::initial(colors.target.model),
                 // The T6 (a) chain — of the walk groups.
                 None,
                 defaults,
@@ -2448,33 +2473,110 @@ fn own_numbers(operands: &[Object]) -> Option<String> {
     numbers.filter(|n| n.len() == 4).map(|n| n.join(" "))
 }
 
+/// Whether the setting `key`, painted with under the rule, is written in DeviceN itself.
+pub(crate) fn in_place(out: &Collected, key: &SetKey, use_: &DnUse) -> bool {
+    let Some(fill) = out.places.get(key).map(Place::fill) else {
+        return false;
+    };
+    let mut under = use_.wraps.iter().map(|(_, _, dict)| dict);
+    let first = under.next();
+    let one_dict = first.is_some() && under.all(|dict| Some(dict) == first);
+    // The wrapper's position was reached by another path too (another setting of the caller, a
+    // painting without a wrapper): the wrapper in a shared stream would give it these numbers.
+    // A wrapper inside gives the source colour back before the path is painted.
+    //
+    let shared = |(before, _, _): &(PosKey, PosKey, Option<ResDict>)| {
+        let stream = before.0.stream.id();
+        out.dn_paths.get(&(*before, fill)) == Some(&DnPath::Many)
+            || out.dn_nested.contains(&(*before, fill))
+            || stream != key.stream() && out.walk_streams.contains(&stream)
+    };
+    out.dn_marks.contains(key)
+        || one_dict && !out.dn_plain.contains(key) && !out.dn_blocked.contains(key)
+        || use_.wraps.iter().any(shared)
+}
+
+/// The four numbers of the written DeviceCMYK of a setting.
+fn written_numbers(out: &Collected, key: &SetKey) -> Option<String> {
+    let place = out.places.get(key)?;
+    match place.results().iter().next()? {
+        Some(edit) => edit_numbers(edit),
+        // The operator keeps its numbers: an ICCBased that is P only by `override_embedded`.
+        None => own_numbers(&place.operands),
+    }
+}
+
+/// Whether [`devicen`] refuses nothing that the walk of a try marked: a try that it would refuse
+/// is left as written, not the file stopped. `masks`: the dictionaries of soft masks.
+pub(crate) fn devicen_fits(own: &Collected, masks: &BTreeSet<ResDict>) -> bool {
+    let fits = |key: &SetKey| {
+        written_numbers(own, key).is_some() && own.places.get(key).is_some_and(|p| !p.foreign)
+    };
+    let covers = |key: &SetKey| {
+        // Its zeros cover for every caller.
+        !own.dn_own.contains(key)
+    };
+    let named = |key: &SetKey| {
+        let dicts = own.places.get(key).map(|place| place.dicts.as_slice());
+        dicts.is_some_and(|dicts| {
+            let shared = |dict: &Option<ResDict>| dict.is_none_or(|dict| masks.contains(&dict));
+            !dicts.is_empty() && !dicts.iter().any(shared)
+        })
+    };
+    own.dn_marks
+        .iter()
+        .all(|key| fits(key) && covers(key) && named(key))
+        && (own.dn_pairs.iter()).all(|(key, before)| !own.dn_marks.contains(before) || fits(key))
+}
+
 /// DeviceN under `OPM 1` at `Visible`: the name is the smallest `/DN<n>` that is not looked up by
-/// the interpreter and is free in all the dictionaries of the paintings; a setting is edited in
-/// place if all its paintings are under the rule and after it, until the next setting of the
-/// channel's space, there is no channel `sc`/`scn`, no `Do` of a form and no Type 3 text;
-/// otherwise — wrappers.
+/// the interpreter and is free in all the dictionaries that get it. A setting is written in DeviceN
+/// itself, in place, if all its paintings are under the rule and after it, until the next setting
+/// of the channel's space, there is no channel `sc`/`scn`, no `Do` of a form and no Type 3 text; or
+/// if a wrapper cannot carry its colour: the walk of a stream without calls marked it, another
+/// colour reaches a wrapper's position, or a walk read the stream of a wrapper. Otherwise —
+/// wrappers. An `sc` after a setting in place is written with `k` (D2).
 fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) -> Option<DeviceN> {
-    let uses = std::mem::take(&mut out.dn);
+    let mut uses = std::mem::take(&mut out.dn);
+    for key in std::mem::take(&mut out.dn_marks) {
+        uses.entry(key).or_default().whole = true;
+    }
     if uses.is_empty() {
         return None;
     }
+    for (key, use_) in &mut uses {
+        use_.whole |= in_place(out, key, use_);
+    }
+    // The dictionaries that get the name: those in force at a setting in place, else at the
+    // paintings; and the streams that look it up.
     let mut dicts: BTreeSet<ResDict> = BTreeSet::new();
     let mut streams: BTreeSet<ObjId> = BTreeSet::new();
-    for (SetKey(span), use_) in &uses {
-        for (before, after, dict) in &use_.wraps {
-            match dict {
-                Some(dict) => {
-                    dicts.insert(*dict);
+    let mut refused: BTreeSet<SetKey> = BTreeSet::new();
+    let mut foreign: Vec<SetKey> = Vec::new();
+    for (key, use_) in &uses {
+        let place = out.places.get(key);
+        let mut named: Vec<Option<ResDict>> = Vec::new();
+        if use_.whole {
+            named.extend(place.into_iter().flat_map(|place| &place.dicts));
+            streams.insert(key.stream());
+        } else {
+            for (before, after, dict) in &use_.wraps {
+                named.push(*dict);
+                if before.0.stream.id() == key.stream() {
+                    let none = place.is_some_and(|place| place.dicts.contains(&None));
+                    named.extend(none.then_some(None));
                 }
-                None => out.refuse(
-                    code::NOT_READY,
-                    "overprint mode 1 with zero tone (DeviceN)",
-                    place_of(span),
-                    Unit::Stream(span.from.stream.id()),
-                ),
+                streams.insert(before.0.stream.id());
+                streams.insert(after.0.stream.id());
             }
-            streams.insert(before.0.stream.id());
-            streams.insert(after.0.stream.id());
+        }
+        if named.contains(&None) || named.is_empty() {
+            refused.insert(*key);
+        }
+        dicts.extend(named.into_iter().flatten());
+        // Nor does DeviceN serve a call in DeviceCMYK whose zeros leave what lies beneath.
+        if place.is_some_and(|place| place.foreign) || out.dn_own.contains(key) {
+            foreign.push(*key);
         }
     }
     for dict in &dicts {
@@ -2483,7 +2585,7 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
             // T4: the streams of the wrappers.
             out.refuse_all(
                 code::NOT_READY,
-                "overprint mode 1 with zero tone (DeviceN)",
+                DEVICEN,
                 [place],
                 streams.iter().map(|id| Unit::Stream(*id)),
             );
@@ -2506,66 +2608,27 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
         settings: BTreeMap::new(),
         inserts: BTreeMap::new(),
     };
-    for (key, use_) in uses {
-        let span = key.0;
-        let Some(place) = out.places.get(&key) else {
+    for (key, use_) in &uses {
+        let Some(fill) = out.places.get(key).map(Place::fill) else {
             continue;
         };
-        let Some(edit) = place.results().iter().next() else {
+        let Some(numbers) = written_numbers(out, key) else {
+            refused.insert(*key);
             continue;
         };
-        let numbers = match edit {
-            Some(edit) => edit_numbers(edit),
-            // The operator keeps its numbers: an ICCBased that is P only by `override_embedded`.
-            None => own_numbers(&place.operands),
-        };
-        let Some(numbers) = numbers else {
-            out.refuse(
-                code::NOT_READY,
-                "overprint mode 1 with zero tone (DeviceN)",
-                place_of(&span),
-                Unit::Stream(span.from.stream.id()),
-            );
-            continue;
-        };
-        let fill = matches!(
-            place.name.as_slice(),
-            b"rg" | b"g" | b"k" | b"cs" | b"sc" | b"scn"
-        );
         let (cs, scn, k) = if fill {
             ("cs", "scn", "k")
         } else {
             ("CS", "SCN", "K")
         };
         let set = format!("/{token} {cs} {numbers} {scn}");
-        let one_dict = use_
-            .wraps
-            .iter()
-            .map(|(_, _, d)| d)
-            .collect::<BTreeSet<_>>()
-            .len()
-            == 1;
-        if one_dict && !out.dn_plain.contains(&key) && !out.dn_blocked.contains(&key) {
-            dn.settings.insert(key, set.into_bytes());
+        if use_.whole {
+            let text = set.into_bytes();
+            dn.settings.insert(*key, Whole { text, named: true });
             report.devicen_settings += 1;
             continue;
         }
         for (before, after, _) in &use_.wraps {
-            // The wrapper's position was reached by another path too (another setting of the
-            // caller, a painting without a wrapper): the wrapper in a shared stream would give it
-            // these numbers.
-            if out.dn_paths.get(&(*before, fill)) == Some(&DnPath::Many) {
-                out.refuse(
-                    code::NOT_READY,
-                    "overprint mode 1 with zero tone (DeviceN)",
-                    place_of(&Span {
-                        from: before.0,
-                        to: after.0,
-                    }),
-                    Unit::Stream(before.0.stream.id()),
-                );
-                continue;
-            }
             let back = format!(" {numbers} {k} ");
             dn.inserts.entry(*after).or_default().0.extend(back.bytes());
             let wrap = format!(" {set} ");
@@ -2576,6 +2639,46 @@ fn devicen(doc: &Document, out: &mut Collected, report: &mut Report, next: u32) 
                 .extend(wrap.bytes());
             report.devicen += 1;
         }
+    }
+    // `sc` and `scn` that can follow a setting in place in its space (Table 73): `k` leaves DeviceN,
+    // and what follows is in DeviceCMYK again.
+    for (key, before) in std::mem::take(&mut out.dn_pairs) {
+        let whole = |key: &SetKey| uses.get(key).is_some_and(|use_| use_.whole);
+        if !whole(&before) || dn.settings.contains_key(&key) {
+            continue;
+        }
+        let Some(numbers) = written_numbers(out, &key) else {
+            refused.insert(key);
+            continue;
+        };
+        let place = out.places.get(&key);
+        let k = if place.is_some_and(Place::fill) {
+            "k"
+        } else {
+            "K"
+        };
+        let text = format!("{numbers} {k}").into_bytes();
+        dn.settings.insert(key, Whole { text, named: false });
+        if place.is_some_and(|place| place.foreign) {
+            foreign.push(key);
+        }
+    }
+    for key in refused {
+        out.refuse(
+            code::NOT_READY,
+            DEVICEN,
+            place_of(&key.0),
+            Unit::Stream(key.stream()),
+        );
+    }
+    // A call in a space that stays has numbers of its own there.
+    for key in foreign {
+        out.refuse(
+            code::CONTEXT,
+            CALLS_DIFFER,
+            place_of(&key.0),
+            Unit::Stream(key.stream()),
+        );
     }
     report.devicen_dicts = dn.dicts.len();
     Some(dn)

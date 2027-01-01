@@ -584,7 +584,17 @@ fn cases() -> Vec<Case> {
             t(&["6.4-4"], &[]),
         ),
         case("bm_compatible", gs("/BM /Compatible", vec![]), none()),
-        case("bm_empty_array", gs("/BM []", vec![]), none()),
+        case(
+            "bm_array_normal",
+            gs("/BM [/Normal]", vec![]),
+            t(&["6.4-4"], &[]),
+        ),
+        case("bm_empty_array", gs("/BM []", vec![]), t(&["6.4-4"], &[])),
+        case(
+            "bm_null_array",
+            gs("/BM [99 0 R]", vec![]),
+            t(&["6.4-4"], &[]),
+        ),
         case("ca_stroke_half", gs("/CA 0.5", vec![]), t(&["6.4-5"], &[])),
         case("ca_fill_half", gs("/ca 0.5", vec![]), t(&["6.4-6"], &[])),
         case("ca_one", gs("/CA 1 /ca 1.0", vec![]), none()),
@@ -783,8 +793,6 @@ fn exceptions() -> Vec<(&'static str, u8, &'static str, &'static str)> {
     add("ht_tf_shared_default", &[], &["6.2.5-6"], "Т58");
     // T57: `/CA`, `/ca` of part 1 — exactly 1; veraPDF 1.30.4 allows |CA − 1| < 10⁻⁶.
     add("ca_almost_one", &["6.4-5"], &[], "Т57");
-    // T51: an empty `/BM []` names no mode; veraPDF 1.30.4 gives 6.4-4 in part 1.
-    add("bm_empty_array", &["6.4-4"], &[], "Т51");
     // T59: JPXDecode of an inline image is a violation of ISO 32000-1 outside 6.1.10; veraPDF
     // 1.30.4 gives 6.1.10-1.
     add("inline_jpx", &[], &["6.1.10-1"], "Т59");

@@ -1,15 +1,16 @@
 //! Synthetics of `run`: the drawings pass (T1), write in place, freeing the unreachable (T18).
 //!
 //!
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
 use ifpdf_downsample::{
-    ClassEncode, ClassRule, Downsample, ImagePlan, Kind, Limits, MonoEncode, MonoRule, Reason,
-    Recompress, Reencode, Target, run,
+    ClassEncode, ClassReport, ClassRule, Downsample, ImagePlan, Kind, Limits, MonoDownsample,
+    MonoEncode, MonoRule, Outcome, Place, Reason, Recompress, Reencode, RunOptions, RunReport,
+    Selection, Target, run, run_with,
 };
 use ifpdf_model::{Body, Bytes, Dict, Document, Limits as DocLimits, ObjId, SaveOptions};
 
@@ -174,6 +175,40 @@ fn hidden_bdc_painting_counts() {
     assert_eq!(int(&d, b"Width"), Some(150));
 }
 
+/// The elements of the optional content arrays read for the annotations have a count of their own
+/// against `reachable`: one group named more often than the limit allows.
+#[test]
+fn a_membership_dictionary_longer_than_the_limit_is_refused() {
+    let limits = Limits {
+        reachable: 1000,
+        ..Limits::default()
+    };
+    let annot = format!(
+        "[<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /F 4 /AP << /N 6 0 R >> /OC << /Type /OCMD /OCGs [{}] >> >>]",
+        "7 0 R ".repeat(limits.reachable + 1)
+    );
+    let objs = [
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> /Annots 8 0 R >>".to_vec(),
+        ),
+        (4, stream("", b"q 100 0 0 100 0 0 cm /Im0 Do Q")),
+        image5(),
+        (6, stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", b"0 0 9 9 re f")),
+        (7, b"<< /Type /OCG /Name (a) >>".to_vec()),
+        (8, annot.into_bytes()),
+    ];
+    let mut doc = Document::open(Bytes::from(pdf(&objs)), &DocLimits::default()).unwrap();
+    let error = run(&mut doc, &plan(36.0), &limits).unwrap_err();
+    assert_eq!(error.code, ifpdf_downsample::codes::LIMIT);
+    assert!(
+        error.to_string().contains("of membership dictionaries"),
+        "{error}"
+    );
+}
+
 /// T1: a page with an incomplete run (operator limit after a drawing) — the image of its resources
 /// is not touched, the reason is in `Report`.
 #[test]
@@ -192,11 +227,8 @@ fn incomplete_run_keeps_images() {
     );
 }
 
-/// T18: the indirect `/DecodeParms` of the rewritten image is freed (became unreachable), an object
-/// unreachable in the input too; without changes — nothing.
-#[test]
-fn frees_unreachable_after_change() {
-    let content = "q 100 0 0 100 0 0 cm /Im0 Do Q";
+/// Image 5 with an indirect `/DecodeParms` 6, and an object 7 that nothing refers to.
+fn parms_and_orphan() -> [(u32, Vec<u8>); 3] {
     let mut z = ZlibEncoder::new(Vec::new(), Compression::new(6));
     z.write_all(&gray(300, 300)).unwrap();
     let img = (
@@ -206,11 +238,19 @@ fn frees_unreachable_after_change() {
             &z.finish().unwrap(),
         ),
     );
-    let extra = [
+    [
         img,
         (6, b"<< /Predictor 1 >>".to_vec()),
         (7, b"(orphan)".to_vec()),
-    ];
+    ]
+}
+
+/// T18: the indirect `/DecodeParms` of the rewritten image is freed (became unreachable), an object
+/// unreachable in the input too; without changes — nothing.
+#[test]
+fn frees_unreachable_after_change() {
+    let content = "q 100 0 0 100 0 0 cm /Im0 Do Q";
+    let extra = parms_and_orphan();
     // Without changes (target above ppi): the document is not touched, the write is the same.
     let mut same = page(content, "<< /XObject << /Im0 5 0 R >> >>", &extra);
     let plain = saved(&same);
@@ -223,6 +263,24 @@ fn frees_unreachable_after_change() {
     assert!(doc.get(ObjId::new(6, 0)).unwrap().is_none());
     assert!(doc.get(ObjId::new(7, 0)).unwrap().is_none());
     assert_eq!((report.freed_became, report.freed_input), (1, 1));
+}
+
+/// With `keep_unreachable` only what the run made unreachable is freed.
+#[test]
+fn keeps_what_the_input_did_not_reach() {
+    let mut doc = page(
+        "q 100 0 0 100 0 0 cm /Im0 Do Q",
+        "<< /XObject << /Im0 5 0 R >> >>",
+        &parms_and_orphan(),
+    );
+    let mut options = RunOptions::default();
+    options.keep_unreachable = true;
+    let report = run_with(&mut doc, &plan(72.0), &options, &Limits::default())
+        .unwrap()
+        .report;
+    assert!(doc.get(ObjId::new(6, 0)).unwrap().is_none());
+    assert!(doc.get(ObjId::new(7, 0)).unwrap().is_some());
+    assert_eq!((report.freed_became, report.freed_input), (1, 0));
 }
 
 /// Principle 5: the same input and plan — the same bytes.
@@ -505,6 +563,34 @@ fn inline_replaced_by_one_span() {
         let len = (x.tail.len() - b"ID ".len() - b"\nEI".len()) as i64;
         assert_eq!(int(d, b"L"), if i == 1 { Some(len) } else { None });
     }
+}
+
+/// Three images, the first ended by `EIQ`, the second by `EI/G0 gs`, the third by a whole `EI`.
+/// The write puts a space after the first alone; the check of the places of `BI` reckons with it.
+///
+#[test]
+fn inline_ended_by_a_glued_operator_is_replaced() {
+    let data = gray(300, 300);
+    let content: Vec<u8> = ["Q\n", "/G0 gs Q\n", "\nQ\n"]
+        .iter()
+        .flat_map(|end| {
+            inline_content(
+                "q 100 0 0 100 0 0 cm\n",
+                "/W 300 /H 300 /CS /G /BPC 8",
+                &data,
+                end,
+            )
+        })
+        .collect();
+    let mut doc = page_bytes(&content, "<< /ExtGState << /G0 << /LW 1 >> >> >>", &[]);
+    let names = |doc: &Document| ops(doc, 4).into_iter().map(|o| o.name).collect::<Vec<_>>();
+    let before = names(&doc);
+    let report = run(&mut doc, &plan(72.0), &Limits::default()).unwrap();
+    assert_eq!(report.inline, 3, "{report:?}");
+    assert_eq!(names(&doc), before);
+    let written = decoded(&doc, 4);
+    let has = |text: &[u8]| written.windows(text.len()).any(|bytes| bytes == text);
+    assert!(has(b"\nEI Q") && has(b"\nEI/G0 gs") && !has(b"EIQ"));
 }
 
 /// T1, T10: an inline image in a form drawn twice (100 pt and 300 pt: 216 and 72 ppi) — one
@@ -1048,24 +1134,94 @@ fn dct_from_16_bits() {
 }
 
 /// T9: JPX CMYK without `/ColorSpace` with `reencode_jpx` — `/DeviceCMYK`, `/BitsPerComponent`
-/// present, the input's `/Decode` removed.
+/// present, the input's `/Decode` removed; a null `/ColorSpace` is an absent one (7.3.7).
 #[test]
 fn jpx_gets_space_bits_and_loses_decode() {
     let jp2 = include_bytes!("../../ifpdf-image/tests/fixtures/prec3_cmyk.jp2");
     let mut p = plan(1.0);
     p.color.downsample = None;
     p.reencode_jpx = true;
-    let mut doc = image_page(
-        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Decode [1 0 1 0 1 0 1 0]",
-        jp2,
-        &[],
-    );
-    let report = run(&mut doc, &p, &Limits::default()).unwrap();
-    let d = dict(&doc, 5).unwrap();
-    assert_eq!(report.jpx_new_space, 1, "{report:?}");
-    assert_eq!(name(&d, b"ColorSpace").as_deref(), Some(&b"DeviceCMYK"[..]));
-    assert!(int(&d, b"BitsPerComponent").is_some());
-    assert!(d.get(b"Decode").is_none());
+    for null in ["", "/ColorSpace null"] {
+        let mut doc = image_page(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Decode [1 0 1 0 1 0 1 0] {null}"
+            ),
+            jp2,
+            &[],
+        );
+        let report = run(&mut doc, &p, &Limits::default()).unwrap();
+        let d = dict(&doc, 5).unwrap();
+        assert_eq!(report.jpx_new_space, 1, "{report:?}");
+        assert_eq!(name(&d, b"ColorSpace").as_deref(), Some(&b"DeviceCMYK"[..]));
+        assert!(int(&d, b"BitsPerComponent").is_some());
+        assert!(d.get(b"Decode").is_none());
+    }
+}
+
+/// A re-encoded JPX with its space under `/CS` alone has it under `/ColorSpace`, the abbreviation
+/// in full, and keeps `/Decode`, which counts beside a space. The scan of an image does not read
+/// an abbreviation there; a soft mask, whose space is DeviceGray, gets one through.
+#[test]
+fn jpx_space_of_cs_goes_to_color_space() {
+    let color = include_bytes!("../../ifpdf-jpx/tests/fixtures/rgb8_97_ict.jp2");
+    let gray = include_bytes!("../../ifpdf-jpx/tests/fixtures/gray8_53.jp2");
+    let mut p = plan(1.0);
+    p.color.downsample = None;
+    p.reencode_jpx = true;
+    let image = "/Type /XObject /Subtype /Image /Filter /JPXDecode";
+    // The entries written of the image 5 or of its soft mask 6, whose dictionary has `keys`.
+    let written = |mask: bool, keys: &str| {
+        let (num, mut doc) = if mask {
+            let mask = stream(&format!("{image} /Width 37 /Height 23 {keys}"), gray);
+            let dict = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                        /BitsPerComponent 8 /SMask 6 0 R";
+            (6, image_page(dict, &[0], &[(6, mask)]))
+        } else {
+            let dict = format!("{image} /Width 96 /Height 64 {keys}");
+            (5, image_page(&dict, color, &[]))
+        };
+        let report = run(&mut doc, &p, &Limits::default()).unwrap();
+        let d = dict(&doc, num).unwrap();
+        let filter = name(&d, b"Filter");
+        assert!(
+            filter.as_deref() != Some(b"JPXDecode"),
+            "{keys}: {report:?}"
+        );
+        let entries = d.iter().map(|(key, value)| (key.clone(), value.clone()));
+        entries.collect::<BTreeMap<_, _>>()
+    };
+    let lab = "[/Lab << /WhitePoint [0.9642 1 0.8249] /Range [-100 100 -100 100] >>]";
+    let turned = "/DeviceRGB /Decode [1 0 1 0 1 0]";
+    for (mask, short, full) in [
+        (false, lab, lab),
+        (false, turned, turned),
+        (true, "/G /Decode [1 0]", "/DeviceGray /Decode [1 0]"),
+    ] {
+        let of_cs = written(mask, &format!("/CS {short}"));
+        assert_eq!(
+            of_cs,
+            written(mask, &format!("/ColorSpace {full}")),
+            "{short}"
+        );
+    }
+}
+
+/// An Indexed space whose base is that space again, or is Indexed at all, is broken (ISO 32000-2,
+/// 8.6.6.3): the run ends and the base is not followed further.
+#[test]
+fn jpx_space_of_cs_over_itself_ends() {
+    let gray = include_bytes!("../../ifpdf-jpx/tests/fixtures/gray8_53.jp2");
+    let mut p = plan(1.0);
+    p.color.downsample = None;
+    p.reencode_jpx = true;
+    let keys = "/Type /XObject /Subtype /Image /Filter /JPXDecode /Width 37 /Height 23 /CS 7 0 R";
+    let dict = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                /BitsPerComponent 8 /SMask 6 0 R";
+    for space in ["[/I 7 0 R 0 <00>]", "[/Indexed [/I 7 0 R 0 <00>] 0 <00>]"] {
+        let extra = [(6, stream(keys, gray)), (7, space.as_bytes().to_vec())];
+        let mut doc = image_page(dict, &[0], &extra);
+        run(&mut doc, &p, &Limits::default()).unwrap();
+    }
 }
 
 /// Bomb: 2³¹ samples with short data — a limit error or 'kept', not a panic; the document is not
@@ -1924,4 +2080,524 @@ fn jpx_kept_space_kept_and_bomb() {
         Err(e) => assert_eq!(e.code, ifpdf_downsample::codes::LIMIT),
     }
     assert_eq!(saved(&doc), plain);
+}
+
+/// A gray image of 300 × 300: 216 ppi at 100 pt.
+const G300: &str = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ColorSpace /DeviceGray /BitsPerComponent 8";
+/// The names of the images 5 to 8.
+const NAMES: &str = "<< /XObject << /A 5 0 R /M 6 0 R /B 7 0 R /D 8 0 R >> >>";
+const A100: &str = "q 100 0 0 100 0 0 cm /A Do Q";
+
+/// The image `n` with the entries `more`.
+fn image(n: u32, more: &str) -> (u32, Vec<u8>) {
+    (n, stream(&format!("{G300} {more}"), &gray(300, 300)))
+}
+
+/// The image `n` with a wrong Flate checksum.
+fn damaged(n: u32, more: &str) -> (u32, Vec<u8>) {
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+    z.write_all(&gray(300, 300)).unwrap();
+    let mut bad = z.finish().unwrap();
+    *bad.last_mut().unwrap() ^= 0xff;
+    let dict = format!("{G300} {more} /Filter /FlateDecode");
+    (n, stream(&dict, &bad))
+}
+
+fn object(n: u32) -> Target {
+    Target::Object(ObjId::new(n, 0))
+}
+
+fn inline(n: u32, offset: usize) -> Target {
+    Target::Inline {
+        stream: ObjId::new(n, 0),
+        offset: offset as u64,
+    }
+}
+
+/// The options with a list of these.
+fn only(targets: &[Target]) -> RunOptions {
+    let mut list = Selection::default();
+    for target in targets {
+        match *target {
+            Target::Object(id) => list.add_object(id),
+            Target::Inline { stream, offset } => {
+                let at = ifpdf_content::Pos {
+                    stream: ifpdf_content::StreamRef::Object(stream),
+                    offset,
+                };
+                list.add_operator(ifpdf_content::Span { from: at, to: at });
+            }
+        }
+    }
+    let mut options = RunOptions::default();
+    options.only = Some(list);
+    options
+}
+
+/// The dictionary and the stored bytes of the streams among the first objects.
+fn streams(doc: &Document) -> BTreeMap<u32, (Dict, Vec<u8>)> {
+    (1..40)
+        .filter_map(|n| match &doc.get(ObjId::new(n, 0)).ok()??.body {
+            Body::Stream(s) => {
+                let bytes = s.data.bytes().as_ref()[s.data.range()].to_vec();
+                Some((n, (s.dict.clone(), bytes)))
+            }
+            Body::Object(_) => None,
+        })
+        .collect()
+}
+
+/// A run over a list. `Changed` stands at exactly the items whose bytes changed; what is freed is
+/// no item.
+fn choose(doc: &mut Document, plan: &ImagePlan, targets: &[Target]) -> RunReport {
+    let before = streams(doc);
+    let run = run_with(doc, plan, &only(targets), &Limits::default()).unwrap();
+    let after = streams(doc);
+    let changed: BTreeSet<u32> = before
+        .keys()
+        .copied()
+        .filter(|n| after.get(n).is_some_and(|now| Some(now) != before.get(n)))
+        .collect();
+    let said: BTreeSet<u32> = run
+        .items
+        .iter()
+        .filter(|item| item.outcome == Outcome::Changed)
+        .map(|item| match item.target {
+            Target::Object(id) | Target::Inline { stream: id, .. } => id.num,
+        })
+        .collect();
+    assert_eq!(changed, said, "{run:?}");
+    run
+}
+
+/// The items of a run by the number of their object or stream.
+fn outcomes(run: &RunReport) -> Vec<(u32, Outcome)> {
+    run.items
+        .iter()
+        .map(|item| match item.target {
+            Target::Object(id) | Target::Inline { stream: id, .. } => {
+                (id.num, item.outcome.clone())
+            }
+        })
+        .collect()
+}
+
+fn shared(n: u32) -> Outcome {
+    Outcome::Shared(ObjId::new(n, 0))
+}
+
+/// Image 5 and the second of two inline images change. Of the rest nothing is read: neither the
+/// damaged 7, nor the mask 8 of 6, whose `/Matte` would give a note.
+#[test]
+fn changes_the_named_alone() {
+    let data = gray(300, 300);
+    let keys = "/W 300 /H 300 /CS /G /BPC 8";
+    let head = format!(
+        "{A100} q 100 0 0 100 200 0 cm /M Do Q q 100 0 0 100 400 0 cm /B Do Q q 100 0 0 100 0 200 cm\n"
+    );
+    let mut content = inline_content(&head, keys, &data, "\nQ q 100 0 0 100 0 400 cm\n");
+    let second = content.len();
+    content.extend(inline_content("", keys, &data, "\nQ\n"));
+    let extra = [
+        image(5, ""),
+        image(6, "/SMask 8 0 R"),
+        damaged(7, ""),
+        image(8, "/Matte 1"),
+    ];
+    let mut doc = page_bytes(&content, NAMES, &extra);
+    let run = choose(&mut doc, &plan(72.0), &[object(5), inline(4, second)]);
+    assert_eq!(outcomes(&run), [5, 4].map(|n| (n, Outcome::Changed)));
+    let after = decoded(&doc, 4);
+    assert_eq!(after[..second], content[..second]);
+    assert!(after.ends_with(b"\nQ\n"));
+    let report = &run.report;
+    let gray = ClassReport {
+        downsampled: 2,
+        ..ClassReport::default()
+    };
+    assert_eq!(
+        (&report.gray, &report.color, &report.mono, report.inline),
+        (&gray, &ClassReport::default(), &ClassReport::default(), 1)
+    );
+    assert_eq!(
+        (report.kept.len(), report.notes.len()),
+        (0, 0),
+        "{report:?}"
+    );
+}
+
+/// Mono images too, the class of a `/Mask` stream.
+fn all_classes() -> ImagePlan {
+    let mut p = plan(72.0);
+    p.mono.downsample = Some(MonoDownsample {
+        target: 72.0,
+        threshold: 1.5,
+    });
+    p
+}
+
+/// A mask is decided with its images, and left when something that is not named uses it too; the
+/// rest changes, without an error.
+#[test]
+fn a_mask_goes_with_all_its_images() {
+    let soft = |more: &str| {
+        vec![
+            image(5, "/SMask 6 0 R"),
+            image(6, ""),
+            image(7, more),
+            (9, b"/Image".to_vec()),
+        ]
+    };
+    let by_reference = {
+        let dict = G300.replace("/Subtype /Image", "/Subtype 9 0 R /SMask 6 0 R");
+        let mut objects = soft("");
+        objects[2] = (7, stream(&dict, &gray(300, 300)));
+        objects
+    };
+    let stencil = {
+        let mask = "/Type /XObject /Subtype /Image /Width 300 /Height 300 /ImageMask true /BitsPerComponent 1";
+        vec![
+            image(5, "/Mask 6 0 R"),
+            (6, stream(mask, &[0x55; 38 * 300])),
+            image(7, "/Mask 6 0 R"),
+        ]
+    };
+    let own = format!("{A100} q 100 0 0 100 200 0 cm /M Do Q");
+    let pair = soft("/SMask 6 0 R");
+    let changed = Outcome::Changed;
+    for (content, objects, named, expected) in [
+        // (a)
+        (
+            AB,
+            &pair,
+            &[5][..],
+            vec![(5, changed.clone()), (6, shared(7))],
+        ),
+        (
+            A100,
+            &pair,
+            &[5],
+            vec![(5, changed.clone()), (6, shared(7))],
+        ),
+        (
+            A100,
+            &by_reference,
+            &[5],
+            vec![(5, changed.clone()), (6, shared(7))],
+        ),
+        (
+            AB,
+            &stencil,
+            &[5],
+            vec![(5, changed.clone()), (6, shared(7))],
+        ),
+        // (b)
+        (
+            AB,
+            &pair,
+            &[5, 7],
+            [5, 6, 7].map(|n| (n, changed.clone())).to_vec(),
+        ),
+        // (c)
+        (
+            AB,
+            &pair,
+            &[5, 6],
+            vec![(5, changed.clone()), (6, shared(7))],
+        ),
+        // (d)
+        (AB, &pair, &[6], vec![(6, shared(5))]),
+        // (e)
+        (
+            &own,
+            &soft(""),
+            &[5],
+            vec![(5, changed.clone()), (6, shared(6))],
+        ),
+    ] {
+        let mut doc = page(content, NAMES, objects);
+        let targets: Vec<Target> = named.iter().map(|n| object(*n)).collect();
+        let run = choose(&mut doc, &all_classes(), &targets);
+        assert_eq!(outcomes(&run), expected, "{content} {named:?}");
+        // What is shared is counted nowhere.
+        let count = expected.iter().filter(|(_, o)| *o == changed).count() as u64;
+        let gray = ClassReport {
+            downsampled: count,
+            ..ClassReport::default()
+        };
+        let report = &run.report;
+        assert_eq!(
+            (&report.gray, &report.color, &report.mono),
+            (&gray, &ClassReport::default(), &ClassReport::default()),
+            "{content} {named:?}"
+        );
+        assert_eq!(report.kept, []);
+    }
+}
+
+/// The image and its mask have one size (Table 143), so both change or both stay, also where a `Do`
+/// draws the mask.
+#[test]
+fn a_matte_mask_keeps_the_size_of_its_images() {
+    let objects = |seven: &str| {
+        vec![
+            image(5, "/SMask 6 0 R"),
+            image(6, "/Matte [0]"),
+            image(7, seven),
+            image(8, "/Mask 5 0 R"),
+        ]
+    };
+    let run = |content: &str, objects: &[(u32, Vec<u8>)], named: &[u32], plan: &ImagePlan| {
+        // The image 8 is there in (g) alone.
+        let mut doc = page(content, NAMES, objects);
+        let targets: Vec<Target> = named.iter().map(|n| object(*n)).collect();
+        let run = choose(&mut doc, plan, &targets);
+        (doc, run)
+    };
+    let pair = objects("/SMask 6 0 R");
+    // (f)
+    let (_, found) = run(AB, &pair[..3], &[5], &all_classes());
+    assert_eq!(outcomes(&found), [(5, shared(7)), (6, shared(7))]);
+    assert_eq!(found.report, ifpdf_downsample::Report::default());
+    // (g)
+    let (_, found) = run(AB, &pair, &[5, 7], &all_classes());
+    assert_eq!(outcomes(&found), [5, 6, 7].map(|n| (n, shared(8))));
+    assert_eq!(found.report, ifpdf_downsample::Report::default());
+    // (h)
+    let content = format!("{A100} q 50 0 0 50 200 0 cm /M Do Q");
+    let (doc, found) = run(&content, &objects("")[..3], &[5, 6], &all_classes());
+    assert_eq!(outcomes(&found), [5, 6].map(|n| (n, Outcome::Changed)));
+    for n in [5, 6] {
+        assert_eq!(int(&dict(&doc, n).unwrap(), b"Width"), Some(100), "{n}");
+    }
+    // (i)
+    let content = format!("{A100} q 50 0 0 50 200 0 cm /B Do Q q 100 0 0 100 400 0 cm /M Do Q");
+    let (_, found) = run(&content, &pair[..3], &[5, 6, 7], &keeping(all_classes()));
+    let left = Outcome::Left(Reason::Matte);
+    assert_eq!(outcomes(&found), [5, 6, 7].map(|n| (n, left.clone())));
+}
+
+/// What stays says why.
+#[test]
+fn each_item_has_its_outcome() {
+    let left = Outcome::Left;
+    let same = Outcome::Unchanged;
+    // Below the threshold: 216 ppi under a target of 300; the mask 6 has an unnamed user too.
+    for matte in ["", "/Matte [0]"] {
+        let objects = [
+            image(5, "/SMask 6 0 R"),
+            image(6, matte),
+            image(7, "/SMask 6 0 R"),
+        ];
+        let mut doc = page(AB, NAMES, &objects);
+        let run = choose(&mut doc, &plan(300.0), &[object(5)]);
+        assert_eq!(outcomes(&run), [(5, same.clone()), (6, same.clone())]);
+    }
+    let mut doc = page(A100, NAMES, &[image(5, ""), image(7, "")]);
+    let run = choose(&mut doc, &plan(300.0), &[object(5), object(7)]);
+    assert_eq!(
+        outcomes(&run),
+        [(5, same.clone()), (7, Outcome::NotPainted)]
+    );
+    assert_eq!(run.items[1].pages, [0; 0]);
+
+    // In the plan's `skip`: 5 is drawn, 7 is not, 6 is the mask of 8, which is not named.
+    let objects = [
+        image(5, ""),
+        image(6, ""),
+        image(7, ""),
+        image(8, "/SMask 6 0 R"),
+    ];
+    let content = format!("{A100} q 100 0 0 100 200 0 cm /D Do Q");
+    let mut doc = page(&content, NAMES, &objects);
+    let mut p = plan(72.0);
+    p.skip = [5, 6, 7].map(|n| ObjId::new(n, 0)).into();
+    let run = choose(&mut doc, &p, &[5, 6, 7].map(object));
+    let skip = left(Reason::Skip);
+    assert_eq!(outcomes(&run), [5, 6, 7].map(|n| (n, skip.clone())));
+    // The report says the same of what is drawn, and counts only 7.
+    let kept = [5, 6].map(|n| (object(n), Reason::Skip));
+    assert_eq!(run.report.kept, kept);
+    let gray = ClassReport {
+        unpainted: 1,
+        ..ClassReport::default()
+    };
+    assert_eq!(run.report.gray, gray);
+
+    // A `/Matte` mask follows its image: a damaged one, and one that no page draws.
+    let mask = image(6, "/Matte [0]");
+    let mut doc = page(A100, NAMES, &[damaged(5, "/SMask 6 0 R"), mask.clone()]);
+    let run = choose(&mut doc, &keeping(plan(72.0)), &[object(5)]);
+    let found = outcomes(&run);
+    assert!(
+        matches!(&found[..], [(5, Outcome::Left(Reason::Damaged(_))), (6, o)] if *o == left(Reason::Matte)),
+        "{found:?}"
+    );
+    let content = "q 100 0 0 100 0 0 cm /M Do Q";
+    let mut doc = page(content, NAMES, &[image(5, "/SMask 6 0 R"), mask]);
+    let run = choose(&mut doc, &plan(72.0), &[object(5), object(6)]);
+    let expected = [(5, Outcome::NotPainted), (6, left(Reason::Matte))];
+    assert_eq!(outcomes(&run), expected);
+
+    // A mask without `/Matte` that a `Do` draws too is decided twice; the outcome is what was
+    // written, which `choose` asserts.
+    let objects = [image(5, "/SMask 6 0 R"), image(6, "")];
+    let wide = format!("{A100} q 300 0 0 300 200 0 cm /M Do Q");
+    let mut doc = page(&wide, NAMES, &objects);
+    choose(&mut doc, &plan(72.0), &[object(5), object(6)]);
+    let own = format!("{A100} q 100 0 0 100 200 0 cm /M Do Q");
+    let mut doc = page(&own, NAMES, &objects);
+    let mut p = plan(72.0);
+    p.skip = [ObjId::new(5, 0)].into();
+    choose(&mut doc, &p, &[object(5), object(6)]);
+}
+
+/// A layer that is off, on the image itself and on the form that has an image and an inline image.
+///
+#[test]
+fn hidden_items_say_so() {
+    let form = inline_content(
+        "q 100 0 0 100 0 0 cm /A Do Q q 100 0 0 100 0 200 cm\n",
+        "/W 300 /H 300 /CS /G /BPC 8",
+        &gray(300, 300),
+        "\nQ",
+    );
+    let at = form.windows(2).position(|w| w == b"BI").unwrap();
+    let dict =
+        format!("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /OC 9 0 R /Resources {NAMES}");
+    let objs = [
+        (
+            1,
+            b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [9 0 R] /D << /OFF [9 0 R] >> >> >>".to_vec(),
+        ),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (
+            3,
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /B 7 0 R /F 10 0 R >> >> >>".to_vec(),
+        ),
+        (4, stream("", b"q 100 0 0 100 0 0 cm /B Do Q /F Do")),
+        image(5, ""),
+        image(7, "/OC 9 0 R"),
+        (9, b"<< /Type /OCG /Name (L) >>".to_vec()),
+        (10, stream(&dict, &form)),
+    ];
+    let mut doc = Document::open(Bytes::from(pdf(&objs)), &DocLimits::default()).unwrap();
+    let run = choose(
+        &mut doc,
+        &plan(72.0),
+        &[object(5), object(7), inline(10, at)],
+    );
+    let hidden = Outcome::Left(Reason::HiddenLayer);
+    assert_eq!(outcomes(&run), [5, 7, 10].map(|n| (n, hidden.clone())));
+}
+
+/// The run draws an inline image without `EI` at the end of the stream, though the scanner of
+/// operators finds no image there: it is an item like another. One whose `EI` is glued to the
+/// next operator the scanner gives, and it is changed.
+#[test]
+fn an_inline_image_the_scanner_does_not_give() {
+    let head = "q 100 0 0 100 0 0 cm\n";
+    let glued = inline_content(head, "/W 300 /H 300 /CS /G /BPC 8", &gray(300, 300), "Q");
+    let target = inline(4, head.len());
+    let content = glued.strip_suffix(b"\nEIQ").expect("the end of the image");
+    let mut doc = page_bytes(content, "<< >>", &[]);
+    let run = choose(&mut doc, &plan(300.0), &[target]);
+    assert_eq!(outcomes(&run), [(4, Outcome::Unchanged)]);
+    let run = choose(&mut doc, &keeping(plan(72.0)), &[target]);
+    let found = &run.items[0].outcome;
+    assert!(
+        matches!(found, Outcome::Left(Reason::Damaged(_))),
+        "{found:?}"
+    );
+    let mut doc = page_bytes(&glued, "<< >>", &[]);
+    let run = choose(&mut doc, &keeping(plan(72.0)), &[target]);
+    assert_eq!(outcomes(&run), [(4, Outcome::Changed)]);
+}
+
+/// A bad item is an error with the item as its place, before anything is changed; an empty list
+/// changes nothing and frees nothing.
+#[test]
+fn a_bad_item_and_an_empty_list_change_nothing() {
+    let mut extra = parms_and_orphan().to_vec();
+    extra.push((
+        8,
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", b"q Q"),
+    ));
+    extra.push((
+        9,
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ));
+    let mut doc = page(A100, NAMES, &extra);
+    let plain = saved(&doc);
+    let at = A100.find("/A Do").unwrap();
+    for bad in [object(99), object(8), object(9), inline(4, at)] {
+        let options = only(&[object(5), bad]);
+        let error = run_with(&mut doc, &plan(72.0), &options, &Limits::default()).unwrap_err();
+        assert_eq!(
+            (error.code, &error.places[..]),
+            (
+                ifpdf_downsample::codes::IMAGE_PLAN,
+                &[Place::Image(bad)][..]
+            ),
+            "{error}"
+        );
+        assert_eq!(saved(&doc), plain, "{bad}");
+    }
+    let run = choose(&mut doc, &plan(72.0), &[]);
+    assert_eq!(run.items, []);
+    assert_eq!(saved(&doc), plain);
+}
+
+/// The pages that draw an item, each once: 5 is drawn twice on page 1, in a form on page 2, once
+/// on page 3. Its mask has the same; with an unnamed 7 on page 4 also that one.
+#[test]
+fn items_have_their_pages() {
+    let twice = format!("{A100} q 100 0 0 100 200 0 cm /A Do Q");
+    let form = format!("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources {NAMES}");
+    let mut objs = vec![
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        image(5, "/SMask 6 0 R"),
+        image(6, ""),
+        image(7, "/SMask 6 0 R"),
+        (9, stream(&form, A100.as_bytes())),
+    ];
+    let contents = [&twice, "/F Do", A100, "q 100 0 0 100 0 0 cm /B Do Q"];
+    let mut kids = String::new();
+    for (n, content) in (20..).zip(contents) {
+        kids += &format!("{} 0 R ", n + 10);
+        objs.push((n, stream("", content.as_bytes())));
+        // Image 7 is in the resources of page 4 alone.
+        let names = if n == 23 {
+            "/B 7 0 R"
+        } else {
+            "/A 5 0 R /F 9 0 R"
+        };
+        objs.push((
+            n + 10,
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {n} 0 R /Resources << /XObject << {names} >> >> >>").into_bytes(),
+        ));
+    }
+    for (count, five, six) in [
+        (3, vec![1, 2, 3], vec![1, 2, 3]),
+        (4, vec![1, 2, 3], vec![1, 2, 3, 4]),
+    ] {
+        let kids: String = kids.split_inclusive("R ").take(count).collect();
+        let tree = format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>");
+        let mut objs = objs.clone();
+        objs.push((2, tree.into_bytes()));
+        if count == 3 {
+            // The form names 7 too.
+            objs[4] = (9, stream(&form.replace("/B 7 0 R", ""), A100.as_bytes()));
+        }
+        let mut doc = Document::open(Bytes::from(pdf(&objs)), &DocLimits::default()).unwrap();
+        let run = choose(&mut doc, &plan(72.0), &[object(5)]);
+        let pages: Vec<_> = run.items.iter().map(|item| item.pages.clone()).collect();
+        assert_eq!(pages, [five, six], "{run:?}");
+        let mask = if count == 3 {
+            Outcome::Changed
+        } else {
+            shared(7)
+        };
+        assert_eq!(run.items[1].outcome, mask);
+    }
 }

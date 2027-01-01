@@ -12,6 +12,8 @@ use ifpdf_cos::{Body, Bytes, Dict, Name, ObjId, Object, Put, StreamData, Version
 use ifpdf_model::{Batch, Document, OutputIntent};
 use sha2::{Digest, Sha256};
 
+use crate::facts::{Got, got_past};
+
 /// The spec: `/S`, the strings, an empty `/OutputConditionIdentifier`.
 const SPEC: &str = "intents.spec";
 /// The profile: refused by the ICC parser, its class or space, or missing where Table 365 needs it.
@@ -106,7 +108,7 @@ pub enum ProfileUse {
 /// Information for the warnings of the operation (R4).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct IntentFacts {
-    /// The `/OutputIntents` key was in the catalog of the input.
+    /// The catalog of the input had an `/OutputIntents` array.
     pub had_intents: bool,
     /// After the call ≥ 2 elements with `/DestOutputProfile`, and they are different objects
     /// (veraPDF 6.2.2-2, 6.2.3-2). The state of the set after the call, also without
@@ -117,7 +119,7 @@ pub struct IntentFacts {
     /// The size field (bytes 0–3, u32 BE) is not equal to the length of the new profile.
     pub size_mismatch: bool,
     /// The version that the document lacks for the new intent (Table 28 and `of_icc`);
-    /// only if the input had no `/OutputIntents`. The version is not raised (R3).
+    /// only if the input had no `/OutputIntents` array. The version is not raised (R3).
     pub version_low: Option<Version>,
 }
 
@@ -293,21 +295,19 @@ fn equal(
 }
 
 /// The items of the previous array as in the file: a reference by reference, a direct dictionary by
-/// value.
-fn raw_items(doc: &Document) -> Result<Vec<Object>, Error> {
-    let items = match doc.catalog().get(b"OutputIntents") {
-        None => return Ok(Vec::new()),
-        Some(Object::Array(items)) => items.clone(),
-        Some(Object::Ref(id)) => match doc.get(*id).map_err(core)? {
-            Some(parsed) => match &parsed.body {
-                Body::Object(Object::Array(items)) => items.clone(),
-                _ => return Err(Error::new(INTERNAL, "/OutputIntents is not an array")),
-            },
-            None => return Err(Error::new(INTERNAL, "/OutputIntents is missing")),
-        },
-        Some(_) => return Err(Error::new(INTERNAL, "/OutputIntents is not an array")),
+/// value. `None`: there is no array (none, `null`, a missing object, a loop, a value of another
+/// kind), so no intents, as the document model reads it.
+fn raw_items(doc: &Document) -> Result<Option<Vec<Object>>, Error> {
+    let Ok(found) = got_past(doc, doc.catalog().get(b"OutputIntents")) else {
+        return Ok(None);
     };
-    Ok(items)
+    if let Got::Broken(reason) = found {
+        return Err(Error::new(INTERNAL, format!("/OutputIntents: {reason}")));
+    }
+    Ok(match found.object() {
+        Some(Object::Array(items)) => Some(items.clone()),
+        _ => None,
+    })
 }
 
 /// A new item: a direct dictionary, keys in the order of Table 365 (ISO 32000-1, §14.11.5).
@@ -644,6 +644,9 @@ pub fn check_profile(bytes: &Arc<[u8]>, limits: &IntentLimits) -> Result<(), Err
 /// or a new `<< /N n >>`. If nothing changes (`Kept`, `NoMatch`), the document is not touched.
 /// The version is not raised (R3).
 ///
+///
+/// An `/OutputIntents` that is no array counts as none: `Replace` and `IfMissing` add the new
+/// element, `Remove` gives `NoMatch`.
 pub fn edit(
     doc: &mut Document,
     edit: &IntentEdit,
@@ -667,10 +670,11 @@ pub fn edit(
     }
     let intents = doc.output_intents().map_err(core)?.value;
     let raw = raw_items(doc)?;
+    let had_intents = raw.is_some();
+    let raw = raw.unwrap_or_default();
     if raw.len() != intents.len() {
         return Err(Error::new(INTERNAL, "/OutputIntents: item count"));
     }
-    let had_intents = doc.catalog().get(b"OutputIntents").is_some();
     let mut keys = Keys {
         doc: &*doc,
         max: new.as_ref().map_or(0, |new| new.key.0.saturating_add(1)),

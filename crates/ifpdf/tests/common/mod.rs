@@ -851,7 +851,13 @@ pub mod slots {
         }
         let d = dir(&format!("{test}_{}_{device}", case.name));
         std::fs::write(d.join("in.pdf"), case_pdf(case)).unwrap();
-        ok(&d, false, device, &[], "ob");
+        // `over` overprints a spot ink: ours is drawn as in print without the key, gs through the
+        // alternate colour.
+        let own: &[&str] = match (case.name, device) {
+            ("over", "tiff32nc") => &["-difPDFProof=false"],
+            _ => &[],
+        };
+        ok(&d, false, device, own, "ob");
         ok(&d, true, device, &[], "gb");
         let (ours, gs) = (probes(&d, device, "ob"), probes(&d, device, "gb"));
         let slots: Vec<usize> = (0..8).filter(|&slot| near(&ours, &gs, slot)).collect();

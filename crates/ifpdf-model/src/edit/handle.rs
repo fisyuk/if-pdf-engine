@@ -47,9 +47,11 @@ impl Drop for Rollback<'_> {
 
 impl Batch<'_> {
     /// `source` is transferred here: its strings, names and keys have room for one copy of all of
-    /// them ([`ifpdf_cos::Store::add_text_room`]).
+    /// them ([`ifpdf_cos::Store::add_text_room`]), and its file counts among those the document
+    /// comes from.
     pub(crate) fn add_text_room(&mut self, source: &Document) {
         self.store.add_text_room(source.store.text_room());
+        self.store.add_source_bytes(source.store.source_bytes());
     }
 }
 
@@ -759,10 +761,11 @@ impl<'a> PageEdit<'a> {
         let store = self.batch.store();
         let ends = self.batch.ends();
         let dict = dict_in(store, ends, annot).unwrap_or_default();
+        // By reference too (§7.3.10); one that does not read is none, and the annotation goes.
         let subtype = dict
             .get(b"Subtype")
-            .and_then(Object::as_name)
-            .map(<[u8]>::to_vec);
+            .and_then(|kind| resolve(store, ends, kind, "/Subtype").ok().flatten())
+            .and_then(|kind| kind.as_name().map(<[u8]>::to_vec));
         let mut gone = vec![Object::Ref(annot)];
         let mut warnings = Vec::new();
         match subtype.as_deref() {

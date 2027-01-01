@@ -340,7 +340,8 @@ fn huge_and_zero_ctm() {
     let huge = format!("0 g {c}{c}{c}{c}-1 -1 m 1 -1 l 0 1 l h f");
     let r = run(&page("0 0 100 100", &huge), &Options::new(72));
     let rendered = r.result.as_ref().unwrap();
-    assert_eq!(rendered.spent.pixels, 100 * 100);
+    // A row is one span: its samples and 8 for the span.
+    assert_eq!(rendered.spent.pixels, 100 * (100 + 8));
     assert!(rendered.warnings.iter().any(|w| w.code == "pdf.gs_limit"));
     check_peak("CTM 10^36", &r, true);
     let zero = run(
@@ -353,7 +354,7 @@ fn huge_and_zero_ctm() {
         &Options::new(72),
     );
     let point = point.result.unwrap();
-    assert_eq!(point.spent.pixels, 1);
+    assert_eq!(point.spent.pixels, 1 + 8);
     let ifpdf_render::Samples::U8(k) = &point.plates.planes[3].samples else {
         panic!("8 bits")
     };
@@ -361,19 +362,29 @@ fn huge_and_zero_ctm() {
 }
 
 /// A `NotReady` refusal on a page whose planes would take ≈ 10 GB: a refusal before allocation, the
-/// peak is in the formula without planes.
+/// peak is in the formula without planes. No object of a page is refused so any more: what is left
+/// is a proof profile on an RGB device.
 #[test]
 #[ignore]
 fn not_ready_before_planes() {
     let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut proof = ifpdf_color::Overrides::default();
+    proof.proof = Some(PSO.into());
+    let mut options = Options::new(600);
+    options.process = ifpdf_render::Process::Rgb;
+    let builtin = ifpdf_render::Profiles::default();
+    let b = builtin.bytes();
+    options.profiles =
+        ifpdf_render::Profiles::new(b.gray.into(), b.rgb.into(), b.cmyk.into(), SRGB.into());
+    options.keys.color = Some(std::sync::Arc::new(proof));
     let r = run(
         &page("0 0 6000 6000", "1 0 0 rg 0 0 10 10 re f 2 w 0 0 m 9 9 l S"),
-        &Options::new(600),
+        &options,
     );
     let Err(Error::NotReady(missing)) = &r.result else {
-        panic!("expected NotReady")
+        panic!("expected NotReady, got {:?}", r.result.as_ref().err())
     };
-    assert!(!missing.is_empty());
+    assert_eq!(missing[0].kinds, [ifpdf_render::PROOF_ON_DEVICE]);
     before_planes("NotReady, 6000 pt, 600 ppi", &r);
 }
 
@@ -505,7 +516,7 @@ fn distinct_profiles_hit_links() {
 }
 
 /// An ICCBased profile of exactly `profile_bytes` (64 MiB) is not over the limit (zeros are a
-/// broken profile: a gs complaint, a refusal); at 64 MiB + 1 byte — `Limit profile_bytes` before
+/// broken profile: the page draws by the space's alternate, with a note); at 64 MiB + 1 byte — `Limit profile_bytes` before
 /// lcms.
 #[test]
 #[ignore]
@@ -526,13 +537,16 @@ fn profile_beyond_profile_bytes() {
                 ("profile_bytes", size as u64, limit_bytes as u64)
             );
         } else {
-            let Err(Error::NotReady(missing)) = &r.result else {
-                panic!(
-                    "expected a refusal on a gs complaint, got {:?}",
-                    r.result.as_ref().err()
-                )
+            let Ok(rendered) = &r.result else {
+                panic!("expected a page, got {:?}", r.result.as_ref().err())
             };
-            assert!(!missing.is_empty());
+            let mut notes = rendered.warnings.iter().chain(&rendered.repairs);
+            assert!(
+                notes.any(|w| w.text.contains("profile")),
+                "{:?}, {:?}",
+                rendered.warnings,
+                rendered.repairs
+            );
         }
         assert!(r.spent.color.decoded <= limit_bytes as u64 + 1);
         check_color_peak(&format!("профиль {size} байт"), &r);
@@ -1312,8 +1326,8 @@ fn type3_chain_and_huge_d1() {
 }
 
 /// A CFF with a `CharStrings` INDEX of 65 535 elements and the last offset beyond the end —
-/// `Broken` before FreeType: under the stop variant of the gs reading the page 'we cannot' 'the
-/// maintainer: broken font program', FreeType was not called (the RSS peak — outside, < 64 MB).
+/// `Broken` before FreeType: under the stop variant of the gs reading the show is left out with the
+/// record `font` (ISO 32000-2, 9.9), FreeType was not called (the RSS peak — outside, < 64 MB).
 /// Without it the font is read as not embedded, as gs does: the page is drawn with the D1 note in
 /// `repairs`, within the same peak bound.
 #[test]
@@ -1329,17 +1343,15 @@ fn cff_index_beyond_end_is_broken() {
     )
     .expect("the file opens");
     let r = run_doc(&stop, &Options::new(72));
-    match &r.result {
-        Err(Error::NotReady(missing)) => {
-            assert!(
-                missing
-                    .iter()
-                    .any(|m| m.task == "gs-repair" && m.kinds.iter().any(|k| k.contains("broken"))),
-                "{missing:?}"
-            );
-        }
-        other => panic!("expected NotReady 'broken program', got {other:?}"),
-    }
+    let Ok(rendered) = &r.result else {
+        panic!("{:?}", r.result.as_ref().err())
+    };
+    let left_out = |o: &ifpdf_render::Omitted| o.reason == "font" && o.text.contains("broken");
+    assert!(
+        rendered.omitted.list.iter().any(left_out),
+        "{:?}",
+        rendered.omitted.list
+    );
     assert_eq!((r.spent.fonts.opcodes, r.spent.fonts.runs), (0, 0));
     eprintln!("CFF beyond the end: peak {} MiB", r.peak >> 20);
     check_text_peak("CFF beyond the end", &r);

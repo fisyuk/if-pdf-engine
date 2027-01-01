@@ -26,9 +26,6 @@ pub struct Row {
     /// Asked with `Request::white`.
     pub white: bool,
     pub told: &'static str,
-    /// The inks the plain census loses and this one finds.
-    ///
-    pub gains: &'static [&'static str],
 }
 
 impl Row {
@@ -121,7 +118,7 @@ pub fn whites(
 }
 
 /// A one-page file: the resources named in it are put into object 10, which every stream has.
-struct File<'a> {
+pub(super) struct File<'a> {
     content: &'a str,
     page: &'a str,
     catalog: &'a str,
@@ -129,14 +126,14 @@ struct File<'a> {
     streams: Vec<(&'a str, &'a str, &'a str)>,
 }
 
-const CELL: &str = "/PaintType 1";
-const BARE: &str = "/PaintType 2";
-const ISO_GRAY: &str = "/Group <</S /Transparency /I true /CS /DeviceGray>>";
-const ISO_RGB: &str = "/Group <</S /Transparency /I true /CS /DeviceRGB>>";
-const ISO_CMYK: &str = "/Group <</S /Transparency /I true /CS /DeviceCMYK>>";
-const PLAIN: &str = "/Group <</S /Transparency>>";
+pub(super) const CELL: &str = "/PaintType 1";
+pub(super) const BARE: &str = "/PaintType 2";
+pub(super) const ISO_GRAY: &str = "/Group <</S /Transparency /I true /CS /DeviceGray>>";
+pub(super) const ISO_RGB: &str = "/Group <</S /Transparency /I true /CS /DeviceRGB>>";
+pub(super) const ISO_CMYK: &str = "/Group <</S /Transparency /I true /CS /DeviceCMYK>>";
+pub(super) const PLAIN: &str = "/Group <</S /Transparency>>";
 
-fn file(content: &str) -> File<'_> {
+pub(super) fn file(content: &str) -> File<'_> {
     File {
         content,
         page: "",
@@ -173,6 +170,14 @@ fn resources() -> Vec<(&'static str, &'static str, String)> {
         ("NO", sep("None")),
         ("NC", sep("None#00X")),
         ("DN", "[/DeviceN [/Cyan /Spot] /DeviceCMYK 104 0 R]".into()),
+        (
+            "XN",
+            "[/Indexed [/DeviceN [/Cyan /Spot] /DeviceCMYK 104 0 R] 1 <0000FFFF>]".into(),
+        ),
+        (
+            "PD",
+            "[/Pattern [/DeviceN [/Cyan /Spot] /DeviceCMYK 104 0 R]]".into(),
+        ),
         ("DA", "[/DeviceN [/All /SpotB] /DeviceCMYK 104 0 R]".into()),
         ("DX", format!("[/DeviceN [{many}] /DeviceCMYK 105 0 R]")),
         ("CC", format!("[/CalCMYK <<{white}>>]")),
@@ -207,7 +212,11 @@ fn resources() -> Vec<(&'static str, &'static str, String)> {
     }
     for (name, state) in [
         ("OP", "/OP true /op true /OPM 1"),
+        ("OF", "/OP true /op false"),
+        ("OS", "/OP false /op true"),
+        ("OM", "/OPM 0"),
         ("ND", "/BM /Normal"),
+        ("MU", "/BM /Multiply"),
         ("DF", "/BM /Difference"),
         ("EX", "/BM /Exclusion"),
         ("HU", "/BM /Hue"),
@@ -228,6 +237,16 @@ fn resources() -> Vec<(&'static str, &'static str, String)> {
             axial("/DeviceCMYK", "0 0 0 0", "0 0 0 0", " /Background [0 0 0]"),
         ),
         ("HS", "QS", axial(&spot, "0", "1", "")),
+        (
+            "HD",
+            "QD",
+            axial(
+                "[/DeviceN [/Cyan /Spot] /DeviceCMYK 104 0 R]",
+                "0 0",
+                "1 1",
+                "",
+            ),
+        ),
         ("H2", "Q2", axial(&sep("SpotB"), "0", "0", "")),
         (
             "HO",
@@ -268,24 +287,32 @@ fn names(text: &str) -> impl Iterator<Item = &str> {
 }
 
 impl<'a> File<'a> {
-    fn page(mut self, extra: &'a str) -> Self {
+    pub(super) fn page(mut self, extra: &'a str) -> Self {
         self.page = extra;
         self
     }
 
-    fn catalog(mut self, extra: &'a str) -> Self {
+    pub(super) fn catalog(mut self, extra: &'a str) -> Self {
         self.catalog = extra;
         self
     }
 
     /// A stream; the first letter of the name is its kind: `F` a form, `C` a pattern cell, `I` an
     /// image, `H` a mesh, `G` a glyph.
-    fn with(mut self, name: &'a str, dict: &'a str, body: &'a str) -> Self {
+    pub(super) fn with(mut self, name: &'a str, dict: &'a str, body: &'a str) -> Self {
         self.streams.push((name, dict, body));
         self
     }
 
-    fn bytes(&self, output: &[u8], other: &[u8]) -> Vec<u8> {
+    /// What tells the file from the others.
+    pub(super) fn name(&self) -> String {
+        format!(
+            "{} | {} {} {:?}",
+            self.content, self.page, self.catalog, self.streams
+        )
+    }
+
+    pub(super) fn bytes(&self, output: &[u8], other: &[u8]) -> Vec<u8> {
         let mut text = self.content.to_string();
         for (_, dict, body) in &self.streams {
             text.push_str(&format!(" {dict} {body}"));
@@ -383,16 +410,12 @@ impl<'a> File<'a> {
 
     fn row(self, told: &'static str, output: &[u8], other: &[u8]) -> Row {
         Row {
-            name: format!(
-                "{} | {} {} {:?}",
-                self.content, self.page, self.catalog, self.streams
-            ),
+            name: self.name(),
             bytes: self.bytes(output, other),
             output: true,
             hook: true,
             white: false,
             told,
-            gains: &[],
         }
     }
 }
@@ -414,7 +437,7 @@ pub fn rule_rows(output: &[u8], other: &[u8]) -> Vec<Row> {
     plain("/S cs 0 scn ~", "Spot0");
     plain("/CY cs 0 scn ~", "C0*");
     plain("/NO cs 1 scn ~", "");
-    plain("/NC cs 1 scn ~", "C? M? Y? K?");
+    plain("/NC cs 1 scn ~", FOUR);
     plain("/AL cs 1 scn ~", "All+");
     plain("/AL cs 0 scn ~", "All0");
     plain("/DN cs 1 0 scn ~", "C+* Spot0");
@@ -468,10 +491,10 @@ pub fn rule_rows(output: &[u8], other: &[u8]) -> Vec<Row> {
     plain("/OP gs 0 0 0 0 k ~", "C* M* Y* K*");
 
     // D3.1, the modes that do not keep white.
-    plain("/DF gs /S cs 0 scn ~", "C? M? Y? K? Spot0");
-    plain("/EX gs /S cs 0 scn ~", "C? M? Y? K? Spot0");
-    plain("/HU gs /S cs 0 scn ~", "C? M? Y? K? Spot0");
-    plain("/AR gs /S cs 0 scn ~", "C? M? Y? K? Spot0");
+    plain("/DF gs /S cs 0 scn ~", "C?* M?* Y?* K?* Spot0");
+    plain("/EX gs /S cs 0 scn ~", "C?* M?* Y?* K?* Spot0");
+    plain("/HU gs /S cs 0 scn ~", "C?* M?* Y?* K?* Spot0");
+    plain("/AR gs /S cs 0 scn ~", "C?* M?* Y?* K?* Spot0");
     plain("/DF gs 1 0 0 0 k ~", "C+* M?* Y?* K?*");
     plain("/EX gs 1 0 0 0 k ~", "C+* M?* Y?* K?*");
     plain("/HU gs 1 0 0 0 k ~", "C+* M?* Y?* K?*");
@@ -591,25 +614,20 @@ pub fn rule_rows(output: &[u8], other: &[u8]) -> Vec<Row> {
         (
             "/Group <</S /Transparency /CS /DeviceGray>>",
             "C0* M0* Y0* K?*",
-            "C0* K?",
+            "C0* K?*",
             "K? Spot+",
         ),
         (
             "/Group <</S /Transparency /CS /DeviceRGB>>",
             FOUR,
-            "C?* M? Y? K?",
-            "C? M? Y? K? Spot+",
-        ),
-        (
-            "/Group <</CS /DeviceRGB>>",
             FOUR,
-            "C?* M? Y? K?",
             "C? M? Y? K? Spot+",
         ),
+        ("/Group <</CS /DeviceRGB>>", FOUR, FOUR, "C? M? Y? K? Spot+"),
         (
             "/Group <</S /Transparency /ColorSpace /DeviceRGB>>",
             FOUR,
-            "C?* M? Y? K?",
+            FOUR,
             "C? M? Y? K? Spot+",
         ),
     ] {
@@ -641,6 +659,11 @@ pub fn rule_rows(output: &[u8], other: &[u8]) -> Vec<Row> {
     ] {
         push(file("/FX Do").with("FX", group, own), told);
     }
+    // Overprint mode 1 holds in a group that is not isolated.
+    push(
+        file("/FX Do").with("FX", not_isolated, "/OP gs 0 0 0 1 k ~"),
+        "C* M* Y* K+*",
+    );
     for (outer, inner, told) in [
         (ISO_RGB, ISO_GRAY, FOUR),
         (ISO_GRAY, ISO_RGB, "C0* M0* Y0* K?*"),
@@ -867,14 +890,9 @@ pub fn repeat_rows(output: &[u8], other: &[u8]) -> Vec<Row> {
     let mut rows: Vec<Row> = (files.into_iter())
         .map(|(file, told)| file.row(told, output, other))
         .collect();
-    // The two files where the plain census loses an ink.
-    let mut links = links_row(output, other);
-    links.gains = &["SpotB"];
-    let mut under = file("/OP gs 0 0 0 1 k /FX Do 1 0 0 0 k /FX Do")
-        .with("FX", "", inherit)
-        .row("C+* M* Y* K+*", output, other);
-    under.gains = &["Cyan"];
-    rows.extend([links, under]);
+    rows.push(links_row(output, other));
+    let under = file("/OP gs 0 0 0 1 k /FX Do 1 0 0 0 k /FX Do").with("FX", "", inherit);
+    rows.push(under.row("C+* M* Y* K+*", output, other));
     // G1: what a white depends on is in the word of a state too.
     for (content, form) in [
         ("1 1 1 rg /FX Do 1 0 0 rg /FX Do", inherit),
@@ -957,11 +975,23 @@ pub fn wide_file(count: usize, painting: &str) -> Vec<u8> {
         .bytes()
 }
 
-/// `count` forms that paint in one space of 2,000 names, whose alternate `/X` is another object in
-/// every second form, so that each has the space parsed anew. `indexed`: the names are the
+/// `count` forms that paint in one space of 2,000 names, each with an alternate `/X` of its own,
+/// so that each has the space parsed anew. `indexed`: the names are the
 /// `/Colorants` of the base of an Indexed space, all of whose entries are 0; else those of a DeviceN.
 /// `tail`: the end of every name.
 pub fn alternating_file(count: usize, indexed: bool, tail: &str) -> Vec<u8> {
+    alternating_then(count, indexed, tail, "", "")
+}
+
+/// [`alternating_file`] whose page goes on with the content `then`; `/LN` is a DeviceN of LastA and
+/// LastB, `/LS` a Separation LastC, and `spaces` are further colour spaces of the page.
+pub fn alternating_then(
+    count: usize,
+    indexed: bool,
+    tail: &str,
+    then: &str,
+    spaces: &str,
+) -> Vec<u8> {
     const NAMES: usize = 2000;
     let (space, body) = match indexed {
         true => {
@@ -986,20 +1016,25 @@ pub fn alternating_file(count: usize, indexed: bool, tail: &str) -> Vec<u8> {
         .map(|at| format!("/F{at} {} 0 R ", 200 + at))
         .collect();
     let content: String = (0..count).map(|at| format!("/F{at} Do ")).collect();
+    let content = content + then;
+    let resources = format!(
+        "<</XObject <<{names}>> /ColorSpace <</LN [/DeviceN [/LastA /LastB] /DeviceCMYK 102 0 R] /LS [/Separation /LastC /DeviceCMYK 102 0 R] {spaces}>>>>"
+    );
     let tint = "<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1>>";
-    let mut doc = Doc::one(content.as_bytes(), &format!("<</XObject <<{names}>>>>"))
+    let mut doc = Doc::one(content.as_bytes(), &resources)
         .obj(100, space.as_bytes())
         .obj(101, b"[/Separation /Z /DeviceCMYK 102 0 R]")
-        .obj(102, tint.as_bytes())
-        .obj(103, b"[/DeviceCMYK]")
-        .obj(104, b"[/DeviceCMYK]");
+        .obj(102, tint.as_bytes());
+    let number = |at: usize| u32::try_from(200 + at).expect("a number");
     for at in 0..count {
+        // The alternates stand above the forms.
+        let alternate = number(count + at);
         let dict = format!(
-            "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources <</ColorSpace <</W 100 0 R /X {} 0 R>>>>",
-            103 + at % 2
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources <</ColorSpace <</W 100 0 R /X {alternate} 0 R>>>>"
         );
-        let number = 200 + u32::try_from(at).expect("a number");
-        doc = doc.obj(number, &stream(&dict, body.as_bytes()));
+        doc = doc
+            .obj(number(at), &stream(&dict, body.as_bytes()))
+            .obj(alternate, b"[/DeviceCMYK]");
     }
     doc.bytes()
 }

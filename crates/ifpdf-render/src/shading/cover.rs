@@ -1,13 +1,13 @@
-//! The pixels of a mesh element: the geometry of a triangle of types 4 and 5 with a constant
-//! colour, whose writers record their segments in one flat list instead of writing them. Nothing
-//! here knows a colour.
+//! The pixels of a mesh element: the geometry of a triangle of types 4 and 5 or of a patch of types
+//! 6 and 7 (§6, §12) with a constant colour, whose writers record their segments in one flat list
+//! instead of writing them. Nothing here knows a colour.
 
 use ifpdf_raster::PixelRect;
 
 use super::color::{Args, Col};
 use super::func::{near, strips};
 use super::num::P;
-use super::patch::Filler;
+use super::patch::{Filler, Patch};
 
 /// The segments of the element in hand, device `(row, x0, x1)`. One list for all elements, emptied
 /// for each: no allocation per element or per row.
@@ -95,11 +95,29 @@ impl Cover {
     /// Walks the triangle `p`, its three strips and itself. `true`: it has pixels, for
     /// [`Cover::take`]. In the probe the first segment outside the frame stops the draw.
     pub(super) fn triangle(&self, f: &mut Filler<'_, '_, '_>, p: [P; 3]) -> bool {
+        self.walk(f, |f| f.grid_triangle(p, &self.col))
+    }
+
+    /// [`Cover::triangle`] of the patch with the poles `p`.
+    pub(super) fn patch(&self, f: &mut Filler<'_, '_, '_>, p: &[[P; 4]; 4]) -> bool {
+        let col = || self.col.clone();
+        let patch = Patch {
+            p: *p,
+            c: [[col(), col()], [col(), col()]],
+        };
+        self.walk(f, |f| f.patch(&patch))
+    }
+
+    fn walk<'c, 'a, 'd>(
+        &self,
+        f: &mut Filler<'c, 'a, 'd>,
+        mut draw: impl FnMut(&mut Filler<'c, 'a, 'd>),
+    ) -> bool {
         for &(r, cull) in &self.aims {
             f.canvas.r = r;
             f.canvas.uncut = r;
             f.cull = cull;
-            f.grid_triangle(p, &self.col);
+            draw(f);
         }
         (f.canvas.flat.as_ref()).is_some_and(|spans| !spans.list.is_empty())
     }

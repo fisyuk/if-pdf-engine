@@ -52,19 +52,6 @@ impl Funcs {
     pub(crate) fn some(&self) -> bool {
         !matches!(self, Funcs::None)
     }
-
-    /// The domain of the first function by input 0 (§11.2: for meshes `t` is clamped into it).
-    pub(crate) fn domain(&self) -> Option<(f32, f32)> {
-        let f = match self {
-            Funcs::One(f) => f,
-            Funcs::Many(list) => list.first()?,
-            Funcs::None => return None,
-        };
-        match f.domain() {
-            [d0, d1, ..] => Some((*d0, *d1)),
-            _ => None,
-        }
-    }
 }
 
 /// How many numbers a [`Few`] keeps inline.
@@ -231,23 +218,37 @@ impl Hasher for KeyHash {
     }
 }
 
-/// The clamp of the components `c` into `ranges` ([`Colors::restrict`]); whether it diverged from
-/// the clamp into `standard`.
-pub(super) fn adjust(c: &mut [f32], ranges: &[(f32, f32)], standard: &[(f32, f32)]) -> bool {
-    let clamp = |x: f32, (lo, hi): (f32, f32)| {
-        if x.is_nan() || x < lo {
-            lo
-        } else if x > hi {
-            hi
-        } else {
-            x
-        }
-    };
+/// `x` into a pair in order: below the first number (or not a number) the first, else above the
+/// second the second.
+pub(super) fn clamp(x: f32, (lo, hi): (f32, f32)) -> f32 {
+    if x.is_nan() || x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+/// The clamp of the components `c` in two stages ([`Colors::restrict`]): the pair of the space as a
+/// fill takes it, then the bound of the encoding; whether the second stage changed a value.
+pub(super) fn adjust(c: &mut [f32], pair: &[(f32, f32)], bound: &[(f32, f32)]) -> bool {
     let mut limited = false;
-    for ((v, &range), &standard) in c.iter_mut().zip(ranges).zip(standard) {
-        let x = *v;
-        *v = clamp(x, range);
-        limited |= !x.is_nan() && *v != clamp(x, standard);
+    for ((v, &pair), &bound) in c.iter_mut().zip(pair).zip(bound) {
+        let (x, own) = (*v, clamp(*v, pair));
+        *v = clamp(own, bound);
+        limited |= !x.is_nan() && *v != own;
+    }
+    limited
+}
+
+/// The second stage of [`adjust`] alone.
+pub(super) fn confine(c: &mut [f32], bound: &[(f32, f32)]) -> bool {
+    let mut limited = false;
+    for (v, &bound) in c.iter_mut().zip(bound) {
+        let own = *v;
+        *v = clamp(own, bound);
+        limited |= *v != own;
     }
     limited
 }
@@ -256,15 +257,16 @@ pub(super) fn adjust(c: &mut [f32], ranges: &[(f32, f32)], standard: &[(f32, f32
 pub(crate) struct Colors<'a, 'd> {
     pub(crate) conv: &'a mut Converter<'d>,
     pub(crate) space: Arc<ColorSpace>,
+    /// [`super::Target::default_in_mask`].
+    pub(crate) default_in_mask: bool,
     pub(crate) shade: ShadeSpace,
     pub(crate) funcs: Funcs,
     pub(crate) n: usize,
-    /// The component domain after the clamp (§4.1 item 1, §22.2 item 1).
-    pub(crate) ranges: Vec<(f32, f32)>,
-    /// The domain by the standard (`Range` of the space): the Indexed table; a clamp narrower than
-    /// it — `pdf.gs_limit`.
-    pub(crate) standard: Vec<(f32, f32)>,
-    /// The clamp diverged from the standard: the `pdf.gs_limit` text.
+    /// The two stages of the clamp and the ranges of an Indexed entry ([`Limits`]).
+    pub(crate) pair: Vec<(f32, f32)>,
+    pub(crate) bound: Vec<(f32, f32)>,
+    pub(crate) entry: Vec<(f32, f32)>,
+    /// The second stage changed a value: the `pdf.gs_limit` text.
     pub(crate) limited: Option<&'static str>,
     limit_text: &'static str,
     /// The width of the colour domain for normalization, no less than 1 (§6.2, §22.2 item 1).
@@ -313,7 +315,7 @@ impl<'a, 'd> Colors<'a, 'd> {
         mono_shift: u32,
         full_level: f64,
     ) -> Colors<'a, 'd> {
-        let n = limits.clamp.len();
+        let n = limits.pair.len();
         let args = match &funcs {
             Funcs::None => Args::None,
             Funcs::One(f) if f.inputs() == 2 => Args::Two,
@@ -321,18 +323,20 @@ impl<'a, 'd> Colors<'a, 'd> {
             _ => Args::One,
         };
         let domain = limits
-            .norm
+            .pair
             .iter()
             .map(|&(lo, hi)| f64::from(hi - lo).max(1.0))
             .collect();
         Colors {
             conv,
             space,
+            default_in_mask: false,
             shade,
             funcs,
             n,
-            ranges: limits.clamp,
-            standard: limits.standard,
+            pair: limits.pair,
+            bound: limits.bound,
+            entry: limits.entry,
             limited: None,
             limit_text: limits.text,
             domain,
@@ -455,16 +459,15 @@ impl<'a, 'd> Colors<'a, 'd> {
         Col { t, s, c }
     }
 
-    /// The clamp to the space (§4.1 item 1, §22.2 item 1): into the component domain. Where it is
-    /// already the `Range` by the standard and the value noticed it — `pdf.gs_limit`.
-    ///
+    /// The clamp to the space (§4.1 item 1, §22.2 item 1), as a fill's ([`Limits`]). Where the bound
+    /// of the encoding changed the value — `pdf.gs_limit`.
     pub(crate) fn restrict(&mut self, c: &mut [f32]) {
-        if adjust(c, &self.ranges, &self.standard) {
+        if adjust(c, &self.pair, &self.bound) {
             self.limit();
         }
     }
 
-    /// The note of a clamp that diverged from the standard.
+    /// The note of a value the bound of the encoding changed.
     pub(crate) fn limit(&mut self) {
         self.limited = self.limited.or(Some(self.limit_text));
     }
@@ -588,14 +591,17 @@ impl<'a, 'd> Colors<'a, 'd> {
             log.lose();
         }
         let colors: Vec<&[f32]> = cols.iter().map(|c| &*c.c).collect();
-        match self.conv.shade_linear(
-            &mut self.shade,
-            &self.space,
-            &colors,
-            self.s - s,
-            self.intent,
-            self.full_level,
-        ) {
+        let linear = self.conv.with_default_mark(self.default_in_mask, |conv| {
+            conv.shade_linear(
+                &mut self.shade,
+                &self.space,
+                &colors,
+                self.s - s,
+                self.intent,
+                self.full_level,
+            )
+        });
+        match linear {
             Ok(linear) => linear,
             Err(error) => {
                 self.error = Some(error.into());
@@ -684,10 +690,10 @@ impl<'a, 'd> Colors<'a, 'd> {
             if let Some(log) = &mut self.log {
                 log.color(&col.c);
             }
-            match self
-                .conv
-                .convert_shade(&self.space, &col.c, self.intent, &mut out)
-            {
+            let shaded = self.conv.with_default_mark(self.default_in_mask, |conv| {
+                conv.convert_shade(&self.space, &col.c, self.intent, &mut out)
+            });
+            match shaded {
                 Ok(Painted::Ink) => {}
                 Ok(other) => self.painted = Some(other),
                 Err(error) => self.error = Some(error.into()),
@@ -723,10 +729,10 @@ impl<'a, 'd> Colors<'a, 'd> {
         if self.stopped() {
             return;
         }
-        match self
-            .conv
-            .convert_shade_row(&self.space, c, self.intent, out)
-        {
+        let shaded = self.conv.with_default_mark(self.default_in_mask, |conv| {
+            conv.convert_shade_row(&self.space, c, self.intent, out)
+        });
+        match shaded {
             Ok(Painted::Ink) => {}
             Ok(other) => self.painted = Some(other),
             Err(error) => self.error = Some(error.into()),
@@ -837,9 +843,9 @@ mod tests {
         let shade = conv.shade_space(&space).unwrap();
         let range = vec![(0.0, 1.0); 3];
         let limits = Limits {
-            clamp: range.clone(),
-            norm: range.clone(),
-            standard: range,
+            pair: range.clone(),
+            bound: range.clone(),
+            entry: range,
             text: "",
         };
         let mut colors = Colors::new(

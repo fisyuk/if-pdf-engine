@@ -21,8 +21,8 @@
 //! and finds `rdf:parseType` as the model does, refusing an element with both
 //! spellings; the writer indents at most [`INDENT`] spaces, so its output grows linearly
 //! with the model, and stops at [`XMP_BUDGET`](crate::XMP_BUDGET).
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use roxmltree::Node;
 
@@ -113,6 +113,11 @@ impl Packet {
         before - self.properties.len()
     }
 
+    /// Keep the top properties `keep` holds for, in one pass over the packet.
+    pub fn retain(&mut self, keep: impl FnMut(&Property) -> bool) {
+        self.properties.retain(keep);
+    }
+
     /// Keep the first of equal repeats of a property, a field or a qualifier (one name, one value,
     /// one form), at every level; repeats that differ — `Unsupported`: nothing says which is right.
     /// Top properties of the namespace `free` that differ stay as they are. After an error the packet
@@ -121,19 +126,42 @@ impl Packet {
         single(&mut self.properties, free)
     }
 
-    /// Declare `prefix` for `uri`: the writer gives `uri` this prefix. The prefix bound
-    /// to another URI — `Unsupported`; the same pair again — nothing.
+    /// Declare `prefix` for `uri`: the writer gives `uri` this prefix, whatever other prefixes the
+    /// packet binds to it. A binding of the prefix to another URI is taken out where the writer does
+    /// not need it: no property or field uses that URI, or it has another named prefix too. Where the
+    /// URI is in use under this prefix alone — `Unsupported`, and the packet stays as it was.
     pub fn declare(&mut self, prefix: &str, uri: &str) -> Result<(), Error> {
-        if let Some((_, known)) = self.namespaces.iter().find(|(known, _)| known == prefix) {
-            return if known == uri {
-                Ok(())
-            } else {
-                Err(unsupported(format!(
-                    "prefix {prefix} is bound to {known}, not {uri}"
-                )))
-            };
+        let before = self.namespaces.clone();
+        let refusal =
+            |other: &str| unsupported(format!("prefix {prefix} is bound to {other}, not {uri}"));
+        let bound = before.iter().filter(|(known, _)| known == prefix);
+        let freed: BTreeSet<&str> = bound.map(|(_, known)| known.as_str()).collect();
+        let others = before.iter();
+        let others = others.filter(|(known, _)| known != prefix && !known.is_empty());
+        let named: BTreeSet<&str> = others.map(|(_, known)| known.as_str()).collect();
+        let mut used = Vec::new();
+        collect(&self.properties, &mut used);
+        let mut used = used.iter().map(|(used, _)| used.as_str());
+        let needs = |used: &&str| *used != uri && freed.contains(used) && !named.contains(used);
+        if let Some(other) = used.find(needs) {
+            return Err(refusal(other));
         }
-        self.namespaces.push((prefix.to_owned(), uri.to_owned()));
+        // The writer takes the first pair of a URI, so one that loses the prefix keeps a named one.
+        self.namespaces.retain(|(known, of)| {
+            known != prefix && !(known.is_empty() && freed.contains(of.as_str()))
+        });
+        let first = self.namespaces.iter().position(|(_, known)| known == uri);
+        self.namespaces.insert(
+            first.unwrap_or(self.namespaces.len()),
+            (prefix.to_owned(), uri.to_owned()),
+        );
+        let given = Prefixes::of(self);
+        let mut taken = given.pairs.iter();
+        if let Some((_, other)) = taken.find(|(known, of)| known == prefix && of != uri) {
+            let error = refusal(other);
+            self.namespaces = before;
+            return Err(error);
+        }
         Ok(())
     }
 }

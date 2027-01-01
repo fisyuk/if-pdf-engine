@@ -1416,7 +1416,14 @@ pub(crate) mod tests {
             "<</Type /Pages /Kids [3 0 R] /Count 1>>",
             "<</Type /Page /Parent 2 0 R /MediaBox [0 0 9 9]>>",
         ];
-        let bodies = fixed.into_iter().chain(bodies.iter().map(String::as_str));
+        file(
+            fixed.into_iter().chain(bodies.iter().map(String::as_str)),
+            limits,
+        )
+    }
+
+    /// A document of the objects `bodies`, from number 1 on; the first is the catalog.
+    pub(crate) fn file<'a>(bodies: impl Iterator<Item = &'a str>, limits: &Limits) -> Document {
         let (mut out, mut table) = ("%PDF-1.7\n".to_string(), String::new());
         let mut size = 1;
         for body in bodies {

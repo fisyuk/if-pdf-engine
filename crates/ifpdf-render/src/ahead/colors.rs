@@ -32,6 +32,12 @@ const BLOCK_ROWS: u32 = 512;
 const COLOR_WINDOW: u64 = 32 << 20;
 /// The pieces of a mesh batch made and in work, at most.
 pub(crate) const MESH_WINDOW: u64 = 6 << 20;
+/// The least samples of a batch of the `/Interpolate` filter that goes to the workers: one costs
+/// under half a nanosecond there.
+const FILTER_FLOOR: u64 = 1 << 18;
+/// The rows of a filter batch made and in work, at most, and the bytes of a batch.
+const FILTER_WINDOW: u64 = 6 << 20;
+const FILTER_BATCH: u64 = 4 << 20;
 /// The rows of a draw that go ahead, at most: the list of their numbers holds 4 MiB. The later
 /// ones are the calling thread's.
 const ROWS: usize = 1 << 20;
@@ -58,6 +64,12 @@ impl Params {
     ///
     const MESH: Params = Params {
         window: MESH_WINDOW,
+        ..Params::COLOR
+    };
+    /// The values of a batch of rows of the `/Interpolate` filter.
+    const FILTER: Params = Params {
+        floor: FILTER_FLOOR,
+        window: FILTER_WINDOW,
         ..Params::COLOR
     };
 }
@@ -177,9 +189,17 @@ pub(crate) struct Hands<'c> {
 /// The workers for the batches of a mesh: those of the target, on the one-band one without a window
 /// too, where `limits.memory` has the room of [`start`] for them; else 0.
 pub(crate) fn hands(dev: &mut Device<'_>, measure: Measure) -> usize {
+    roomy(dev, Params::MESH, measure, 0)
+}
+
+/// The workers of the target where `limits.memory` has the room of a draw with the values `params`
+/// and of `more` bytes, which the draw holds and the live bytes do not count; else 0.
+fn roomy(dev: &mut Device<'_>, params: Params, measure: Measure, more: u64) -> usize {
     let workers = dev.ahead_workers();
-    let params = dev.ahead.over(Params::MESH);
-    let need = (params.window).saturating_add((workers as u64).saturating_mul(measure.worker));
+    let params = dev.ahead.over(params);
+    let need = (params.window)
+        .saturating_add((workers as u64).saturating_mul(measure.worker))
+        .saturating_add(more);
     if workers == 0 || measure.row > params.window || !room(dev, need) {
         return 0;
     }
@@ -216,6 +236,66 @@ impl Hands<'_> {
             return (batch, batch / 10);
         }
         (bytes, pixels)
+    }
+}
+
+/// The batches of rows of one `/Interpolate` filter: on every target with workers, as those of a
+/// mesh ([`hands`]).
+pub(crate) struct Batches {
+    workers: usize,
+    measure: Measure,
+    /// The samples of a row that the filter reads.
+    samples: u64,
+    /// The rows of a batch, at most.
+    pub(crate) rows: u32,
+}
+
+impl Batches {
+    /// The rows of a batch, at most.
+    const ROWS: u64 = 1024;
+
+    /// The batches of `rows` rows of `bytes` bytes and `samples` samples each. `None`, the rows go
+    /// one by one: no workers, a full batch under the floor or of one row, or no room for the
+    /// workers, a batch and the `held` bytes of the filter.
+    pub(crate) fn new(
+        dev: &mut Device<'_>,
+        rows: u32,
+        (bytes, samples): (u64, u64),
+        measure: Measure,
+        held: u64,
+    ) -> Option<Batches> {
+        let params = dev.ahead.over(Params::FILTER);
+        #[cfg(test)]
+        let most = params.batch.unwrap_or(FILTER_BATCH);
+        #[cfg(not(test))]
+        let most = FILTER_BATCH;
+        let rows = u64::from(rows).min(Self::ROWS).min(most / bytes.max(1));
+        if rows < 2 || rows * samples < params.floor {
+            return None;
+        }
+        let batch = rows * bytes;
+        let workers = roomy(dev, Params::FILTER, measure, held.saturating_add(batch));
+        (workers > 0).then_some(Batches {
+            workers,
+            measure,
+            samples,
+            rows: rows as u32,
+        })
+    }
+
+    /// The rows `0..rows` of a batch sent to the workers, where it has the floor.
+    pub(crate) fn start<M: Make>(
+        &self,
+        dev: &mut Device<'_>,
+        rows: u32,
+        make: M,
+    ) -> Option<Ahead<M>> {
+        let params = dev.ahead.over(Params::FILTER);
+        if u64::from(rows) * self.samples < params.floor {
+            return None;
+        }
+        let job = (params, self.measure, (0..rows).collect(), make);
+        Some(send(&mut dev.ahead, self.workers, dev.cancel.clone(), job))
     }
 }
 

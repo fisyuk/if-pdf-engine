@@ -569,6 +569,7 @@ fn page_rule_cases() {
             ("x".to_owned(), "1024 (2^10)".to_owned(), String::new()),
             ("y".to_owned(), "none".to_owned(), String::new()),
         ],
+        after: String::new(),
     }];
     let block = |rows: &str| {
         format!(
@@ -630,7 +631,7 @@ type DebugText = fn() -> String;
 /// The types of the page: path, source file, `Debug` of `Default`; sorted by path.
 /// `ifpdf_flatten::Limits` has no `Default`: its values are those of `for_ppi` at up to 600 ppi,
 /// where they do not depend on the resolution.
-const LIMITS: [(&str, &str, DebugText); 27] = [
+const LIMITS: [(&str, &str, DebugText); 28] = [
     (
         "ifpdf_color::Limits",
         "crates/ifpdf-color/src/lib.rs",
@@ -733,6 +734,11 @@ const LIMITS: [(&str, &str, DebugText); 27] = [
         "ifpdf_render::Limits",
         "crates/ifpdf-render/src/lib.rs",
         || format!("{:?}", ifpdf_render::Limits::default()),
+    ),
+    (
+        "ifpdf_render::SetLimits",
+        "crates/ifpdf-render/src/lib.rs",
+        || format!("{:?}", ifpdf_render::SetLimits::default()),
     ),
     (
         "ifpdf_separate::Limits",
@@ -873,9 +879,12 @@ fn default_cell(value: &Value) -> String {
 #[derive(Debug, Clone, PartialEq, Default)]
 struct LimitsSection {
     path: String,
+    /// The text between the heading and the table.
     paragraph: String,
     /// (field, default, meaning)
     rows: Vec<(String, String, String)>,
+    /// The text below the table.
+    after: String,
 }
 
 /// Rows of the fields `fields`, dotted under `prefix`.
@@ -920,11 +929,13 @@ fn limits_expected() -> Result<Vec<LimitsSection>, String> {
     Ok(out)
 }
 
-/// The sections of a generated block.
+/// The sections of a generated block; the text on each side of a table keeps its blank lines.
 fn limits_parse(block: &str) -> Vec<LimitsSection> {
     let mut out: Vec<LimitsSection> = Vec::new();
+    let mut below = false;
     for line in block.lines() {
         if let Some(rest) = line.strip_prefix("## ") {
+            below = false;
             out.push(LimitsSection {
                 path: rest.trim().trim_matches('`').to_owned(),
                 ..Default::default()
@@ -934,6 +945,7 @@ fn limits_parse(block: &str) -> Vec<LimitsSection> {
         let Some(section) = out.last_mut() else {
             continue;
         };
+        below |= line.starts_with('|');
         if let Some(row) = line.strip_prefix("| ") {
             let cells: Vec<&str> = row
                 .trim_end_matches('|')
@@ -951,17 +963,25 @@ fn limits_parse(block: &str) -> Vec<LimitsSection> {
             section
                 .rows
                 .push((cell(0).trim_matches('`').to_owned(), cell(1), cell(2)));
-        } else if !line.starts_with('|') && !line.trim().is_empty() {
-            if !section.paragraph.is_empty() {
-                section.paragraph.push('\n');
-            }
-            section.paragraph.push_str(line);
+        } else if !line.starts_with('|') {
+            let text = if below {
+                &mut section.after
+            } else {
+                &mut section.paragraph
+            };
+            text.push_str(line);
+            text.push('\n');
         }
+    }
+    for section in &mut out {
+        section.paragraph = section.paragraph.trim().to_owned();
+        section.after = section.after.trim().to_owned();
     }
     out
 }
 
-/// The block text of `expected`, with paragraphs and meanings kept from `page`.
+/// The block text of `expected`, with the texts around the tables and the meanings kept from
+/// `page`.
 fn limits_render(expected: &[LimitsSection], page: &[LimitsSection]) -> String {
     let mut out = String::new();
     for section in expected {
@@ -976,6 +996,9 @@ fn limits_render(expected: &[LimitsSection], page: &[LimitsSection]) -> String {
                 .and_then(|o| o.rows.iter().find(|r| &r.0 == field))
                 .map_or("", |r| r.2.as_str());
             out += &format!("| `{field}` | {default} | {meaning} |\n");
+        }
+        if let Some(old) = old.filter(|o| !o.after.is_empty()) {
+            out += &format!("\n{}\n", old.after);
         }
     }
     out + "\n"
@@ -1085,7 +1108,8 @@ fn limits_scan() -> BTreeSet<(String, String)> {
 }
 
 /// D8: the limits page lists every `Limits` type with its fields and defaults from code;
-/// with `PDFE_DOCS_BLESS=1` the block is rewritten first (meanings and paragraphs kept).
+/// with `PDFE_DOCS_BLESS=1` the block is rewritten first (meanings and paragraphs kept). A page
+/// without other errors is what the rewriting gives, so a blessing moves no text.
 #[test]
 fn limits_page() {
     let mut errors = Vec::new();
@@ -1117,7 +1141,11 @@ fn limits_page() {
         std::fs::write(&path, &text).expect(LIMITS_FILE);
     }
     let end = text.find(LIMITS_END).expect(LIMITS_END);
-    errors.extend(limits_errors(&limits_parse(&text[from..end]), &expected));
+    let page = limits_parse(&text[from..end]);
+    errors.extend(limits_errors(&page, &expected));
+    if errors.is_empty() && limits_render(&expected, &page) != text[from..end] {
+        errors.push("a blessing would change the layout of the block".to_owned());
+    }
     assert!(
         errors.is_empty(),
         "{LIMITS_FILE}:\n{}\n(fields and defaults: `PDFE_DOCS_BLESS=1 cargo test -p ifpdf \

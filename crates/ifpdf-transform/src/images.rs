@@ -57,7 +57,12 @@ pub(crate) struct Images {
     /// The notes of the `/SMask` reading the render shares: the mask and the render's
     /// `pdf.content` text, once each.
     pub notes: Vec<(ObjId, String)>,
+    /// The notes of the decoders: code and text, the places of the images.
+    pub decoded: BTreeMap<Note, BTreeSet<String>>,
 }
+
+/// A warning of a decoder: code and text.
+type Note = (&'static str, String);
 
 /// Converted image: encoded data and, for a colour key in force, the 1-bit mask: width,
 /// height, rows (1: not painted).
@@ -67,6 +72,8 @@ pub(crate) struct Converted {
     mask: Option<(u32, u32, Vec<u8>)>,
     /// m′: the converted matte colour written into the soft mask (T12).
     matte: Option<Vec<f64>>,
+    /// What the decoder repaired or read its own way.
+    notes: Vec<Note>,
 }
 
 impl Converted {
@@ -88,6 +95,7 @@ struct Matte {
     dict: Dict,
     m: Vec<f64>,
     alpha: Vec<f32>,
+    notes: Vec<Note>,
 }
 
 /// Refusal of one image: code and kind.
@@ -258,7 +266,18 @@ pub(crate) fn decide(
                         encoded,
                         mask,
                         matte: m2,
+                        notes,
                     }) => {
+                        let place = |id: ObjId| format!("obj {} {}", id.num, id.r#gen);
+                        for note in notes {
+                            images.decoded.entry(note).or_default().insert(place(*id));
+                        }
+                        for (note, matte) in (matte.iter())
+                            .flat_map(|matte| matte.notes.iter().map(move |note| (note, matte)))
+                        {
+                            let places = images.decoded.entry(note.clone()).or_default();
+                            places.insert(place(matte.mask));
+                        }
                         if let (Some(matte), Some(m2)) = (&matte, m2) {
                             match mattes.get(&matte.mask) {
                                 Some(written) if *written != m2 => {
@@ -391,7 +410,8 @@ fn matte_of(
     let ifpdf_image::smask::Soft::Image(mut soft, matte, read_notes) = soft else {
         return Ok(Ok(None));
     };
-    for text in read_notes {
+    let read_notes = read_notes.into_iter();
+    for (_, text) in read_notes.filter(|(code, _)| *code == "pdf.content") {
         let note = (mask, text);
         if !notes.contains(&note) {
             notes.push(note);
@@ -469,11 +489,14 @@ fn matte_of(
         bytes.extend_from_slice(row);
         Flow::Continue
     });
-    match rows.map_err(ifpdf_image::Error::undrawn) {
-        Ok(_) => {}
+    let notes = match rows.map_err(ifpdf_image::Error::undrawn) {
+        Ok(notes) => match decoder_notes(notes) {
+            Ok(notes) => notes,
+            Err(refusal) => return Ok(Err(refusal)),
+        },
         Err(ifpdf_image::Error::Limit { need, limit, .. }) => return limit_error(need, limit),
         Err(_) => return refusal("soft mask /Matte unreadable"),
-    }
+    };
     let max = ((1u32 << bits) - 1) as f64;
     let mut alpha = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
@@ -501,7 +524,27 @@ fn matte_of(
         dict: stream.dict.clone(),
         m,
         alpha,
+        notes,
     })))
+}
+
+/// The warnings of a decoder's notes: the data violate the standard or are read by it where gs
+/// differs, and the image is written as it is drawn. An entry of `not_ready` that no drawn kind
+/// stands for refuses the image, as in the render.
+fn decoder_notes(notes: ifpdf_image::Notes) -> Result<Vec<Note>, Refusal> {
+    let stands = |kind: &String| {
+        let drawn = notes.drawn.iter().filter_map(|note| note.was.as_ref());
+        drawn.into_iter().any(|was| was == kind)
+    };
+    if let Some(kind) = notes.not_ready.iter().find(|kind| !stands(kind)) {
+        return Err((code::NOT_READY, kind.clone()));
+    }
+    let drawn = notes.drawn.into_iter().map(|note| note.text);
+    let repaired = drawn.chain(notes.repairs);
+    Ok((repaired.map(|text| (code::GS_REPAIR, text)))
+        .chain(notes.warnings.into_iter().map(|text| (code::IMAGE, text)))
+        .chain((notes.standard.into_iter()).map(|text| (code::BY_STANDARD, text)))
+        .collect())
 }
 
 fn object_number(object: &Object) -> Option<f64> {
@@ -630,7 +673,13 @@ fn inline_text(
                 left,
                 None,
             )? {
-                Ok(converted) => converted.encoded,
+                Ok(converted) => {
+                    for note in converted.notes {
+                        let places = images.decoded.entry(note).or_default();
+                        places.insert(used.place.clone());
+                    }
+                    converted.encoded
+                }
                 Err(refusal) => return Ok(Err(refusal)),
             };
             if holds_ei(&encoded.data) {
@@ -1038,6 +1087,10 @@ fn convert(
     // which can bring short data to its full size. A drawn kind that stands for a `not_ready`
     // entry keeps the reading it had before.
     let completed = notes.drawn.iter().any(|note| note.was.is_none());
+    let notes = match decoder_notes(notes) {
+        Ok(notes) => notes,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
     if data.len() as u64 != need || completed {
         return Ok(Err((
             code::NOT_READY,
@@ -1049,6 +1102,7 @@ fn convert(
             encoded,
             mask: key.map(|_| (layout.width, layout.height, mask)),
             matte: matte_out.map(|(m2, ..)| m2),
+            notes,
         })),
         Err(_) => Ok(Err((
             code::IMAGE_ENCODE,

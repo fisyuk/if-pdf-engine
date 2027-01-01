@@ -214,7 +214,7 @@ fn k2_own_relation() {
                 if sixteen {
                     o.bits = sep::Bits::Sixteen;
                     o.composite_format = sep::CompositeFormat::Tiff;
-                    // A 16-bit composite is only of process plates and without plates.
+                    // A 16-bit composite goes without plate files.
                     o.plates = label == "spot";
                     o.composite = label == "image";
                 }
@@ -246,6 +246,77 @@ fn k2_own_relation() {
                     };
                     assert!(ours == composite(&want, sixteen), "{what}: composite");
                 }
+            }
+        }
+    }
+}
+
+/// `own` with every ink added into the four channels and cut at 100 %, counted pixel by pixel.
+fn folded(own: &Own, top: u64) -> Own {
+    let planes = (0..4)
+        .map(|c| {
+            let sum = |x: usize| {
+                let part = |(plane, e): &(Vec<u32>, Option<[u16; 4]>)| {
+                    u64::from(plane[x]) * e.map_or(0, |e| u64::from(e[c]))
+                };
+                (own.planes.iter().map(part).sum::<u64>() / 32760).min(top) as u32
+            };
+            let mut process = [0; 4];
+            process[c] = 32760;
+            let size = (own.width * own.height) as usize;
+            ((0..size).map(sum).collect(), Some(process))
+        })
+        .collect();
+    Own { planes, ..*own }
+}
+
+/// Without plate files the spot inks are added and cut at 100 % at the resolution of the render,
+/// then come the device link (`link_swap.icc`: C and M exchanged) and the mean; the same bytes
+/// on 1 and 4 threads. The page: a spot ink of K .7 over K .6, its edges at odd rows.
+#[test]
+fn a_composite_adds_its_spot_inks_first() {
+    let pdf = util::pdf(&[util::PageSpec {
+        media: "0 0 20 1100",
+        resources: "/ColorSpace << /CS0 [/Separation /Spot1 /DeviceCMYK << /FunctionType 2 \
+                    /Domain [0 1] /C0 [0 0 0 0] /C1 [0.1 0.9 0.3 0.7] /N 1 >>] >> \
+                    /ExtGState << /O << /op true >> >>",
+        content: "0.6 0.1 0 0.6 k 0 0 20 1095 re f /O gs /CS0 cs 1 scn 3 7 11 1080 re f",
+    }]);
+    let swap = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/link_swap.icc");
+    let swap: std::sync::Arc<[u8]> = std::fs::read(swap).unwrap().into();
+    for sixteen in [false, true] {
+        let full = own(&pdf, sixteen);
+        let sums = folded(&full, if sixteen { 65535 } else { 255 });
+        let late = reduced(&full, 2);
+        assert!(
+            composite(&reduced(&sums, 2), sixteen) != composite(&late, sixteen),
+            "the page tells the two orders apart"
+        );
+        for (link, n) in [(false, 2), (true, 1), (true, 2)] {
+            let mut want = reduced(&sums, n);
+            if link {
+                let (left, right) = want.planes.split_at_mut(1);
+                std::mem::swap(&mut left[0].0, &mut right[0].0);
+            }
+            let mut o = options(n);
+            o.plates = false;
+            o.device_link = link.then(|| swap.clone());
+            o.composite_format = sep::CompositeFormat::Pam;
+            if sixteen {
+                o.bits = sep::Bits::Sixteen;
+                o.composite_format = sep::CompositeFormat::Tiff;
+            }
+            for threads in [1, 4] {
+                let sink = Memory::default();
+                let resources = Resources {
+                    threads,
+                    ..Resources::default()
+                };
+                let what = format!("16 bit {sixteen}, link {link}, N {n}, threads {threads}");
+                ok(&run_with(&engine(), &o, &pdf, &sink, resources), &what);
+                let file = sink.files().remove(0).bytes;
+                let ours = if sixteen { tiff_raw(&file) } else { file };
+                assert!(ours == composite(&want, sixteen), "{what}");
             }
         }
     }

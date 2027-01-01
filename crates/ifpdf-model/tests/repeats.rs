@@ -5,8 +5,8 @@
 //! additionally.
 use ifpdf_cos::testing::{Builder, Row};
 use ifpdf_model::{
-    Annotation, Appearance, Bytes, Category, Document, ErrorKind, Limits, ObjId, Object, Read,
-    Warning,
+    Annotation, Appearance, Bytes, Category, Chain, Document, ErrorKind, Limits, ObjId, Object,
+    Put, Read, Warning,
 };
 
 const M: u32 = 3;
@@ -400,9 +400,9 @@ fn place_6_ocgs() {
 
 /// Places 7 and 11: `/OCGs [M]`, `/D << /BaseState /OFF /ON [M × R] /OFF [M × R] >>`. `/ON` and
 /// `/OFF` take the numbers read by `read_groups`: parses M. Without place 11 (a set per array) —
-/// 3M, without places 7 and 11 — M + 2·M·R. The result: `is_on` is false (`/OFF` after `/ON`, as
-/// gs), `is_on_default` is true (§8.11.4.5 b) for all M; the warning `/BaseState /OFF` and M
-/// `pdf.gs_reading`.
+/// 3M, without places 7 and 11 — M + 2·M·R. The result: `is_on` and
+/// `is_on_default` are true (§8.11.4.5 b: `/OFF` changes nothing) for all M; the warning
+/// `/BaseState /OFF` alone.
 #[test]
 fn places_7_and_11_on_and_off() {
     let objects: Vec<(u32, String)> = (10..10 + M).map(|number| ocg(number, "")).collect();
@@ -416,26 +416,17 @@ fn places_7_and_11_on_and_off() {
     let (summary, warnings, parses) = layers_both(&pdf);
     assert_eq!(parses, M as usize);
     let states: Vec<(ObjId, bool, bool)> = (10..10 + M)
-        .map(|number| (id(number), false, true))
+        .map(|number| (id(number), true, true))
         .collect();
     assert_eq!(
         summary,
         format!("{:?} {states:?}", [id(10), id(11), id(12)])
     );
-    let mut expected = vec![(
+    let expected = vec![(
         "pdf.oc",
         "/BaseState /OFF in /D (Table 99: ON in /D): all OCGs are OFF, then /ON".to_string(),
         Some(id(1)),
     )];
-    expected.extend((10..10 + M).map(|number| {
-        (
-            "pdf.gs_reading",
-            "standard: with /BaseState /OFF only /ON is applied (§8.11.4.5 b), OCG ON; \
-             taken: /OFF is applied after /ON, OCG OFF"
-                .to_string(),
-            Some(id(number)),
-        )
-    }));
     assert_eq!(warnings, expected);
 }
 
@@ -649,4 +640,37 @@ fn usage_pairs_count_repeats() {
     let pairs = (2 * M * R) as usize;
     assert!(J < pairs - 1);
     assert_pairs(&pdf, &[(pairs, false), (pairs - 1, true)]);
+}
+
+/// Five dictionaries of 1,100 pairs push each other out of the cache, and 40 links to them read
+/// each once; an edit of a dictionary is seen.
+#[test]
+fn a_heavy_end_of_a_chain_is_read_once() {
+    let heavy = format!(
+        "<< {} >>",
+        (0..1100).map(|at| format!("/K{at} 0 ")).collect::<String>()
+    );
+    let mut objects: Vec<_> = (10..15).map(|number| (number, heavy.clone())).collect();
+    let links = |link: u32| id(10 + link % 5);
+    objects.extend((0..40).map(|link| (100 + link, format!("{} 0 R", 10 + link % 5))));
+    let limits = Limits {
+        cache_items: 3000,
+        ..Limits::default()
+    };
+    let mut doc = open(&pdf("", "4 0 R", "<< >>", "", &objects), &limits);
+    let all = |doc: &Document| {
+        counted(doc, || {
+            for link in 0..40 {
+                assert_eq!(doc.follow(id(100 + link)).unwrap(), Chain::End(links(link)));
+            }
+        })
+        .1
+    };
+    assert_eq!(all(&doc), 40 + 5, "each link and each dictionary");
+    // The first links may have left the cache with the dictionaries read after them.
+    assert!(all(&doc) <= 5);
+    doc.batch(|batch| batch.put(id(10), Put::Object(Object::Ref(id(4)))))
+        .unwrap();
+    assert_eq!(doc.follow(id(10)).unwrap(), Chain::End(id(4)));
+    assert_eq!(doc.follow(id(100)).unwrap(), Chain::End(id(4)));
 }

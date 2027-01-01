@@ -168,7 +168,7 @@ pub const REASONS: &[(&str, &str)] = &[
     (
         "misplaced",
         "The operator stands where the content syntax does not allow it: a show outside a text \
-         object, an object inside path construction, a path segment without a current point.",
+         object, a path segment without a current point.",
     ),
     ("font", "The text has no usable font."),
     (
@@ -259,7 +259,7 @@ pub const REASONS: &[(&str, &str)] = &[
     (
         "truncated",
         "The content stream ends early: inside an operand, an operator, a path or an inline \
-         image; what followed is lost.",
+         image, or its compressed data ends before its last block; what followed is lost.",
     ),
     (
         "pattern",

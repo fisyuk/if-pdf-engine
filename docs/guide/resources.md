@@ -48,7 +48,9 @@ The [help text](cli-help.txt) gives every profile switch with what it does on ea
 A file that claims PDF/X goes through the profile of its own output intent on the CMYK devices
 and in the print proof ([Ghostscript compatibility](compatibility.md)); `-dUsePDFX3Profile` takes
 the output intent of any file, and `-dUsePDFX3Profile=false` the built-in profile. So does `pdfwrite`
-with `-sColorConversionStrategy=CMYK`, which also takes the output intent of a definition file.
+with `-sColorConversionStrategy=CMYK`, which also takes the output intent of a definition file. With
+`=RGB` and `=Gray` the profile of the output intent is the source of the device colour of such a file,
+and `-dBlackText` and `-dBlackVector` judge by it.
 
 ## Other data
 

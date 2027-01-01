@@ -329,6 +329,108 @@ pub fn decode_predicted_repair(
     )
 }
 
+/// The end of the coded data of one filter: the byte after its end-of-data code (ISO 32000-2, 7.4:
+/// 128, `>`, `~>`, code 257 up to its whole byte, the last block and the checksum), whatever follows
+/// it. `None`: no such code, or before it a byte or a code the decoder refuses, so that data without
+/// it are not read on into what stands behind them. No data are given out.
+///
+/// `work` bounds the walk and pays it: the bytes read, and those inflated; where it does not reach the
+/// end-of-data code it ends at 0, with `None`.
+pub fn coded_end(filter: Filter, params: Params, data: &[u8], work: &mut usize) -> Option<usize> {
+    if filter == Filter::Flate {
+        return flate::coded_end(data, work);
+    }
+    let data = data.get(..(*work).min(data.len())).unwrap_or(data);
+    let mut read = 0;
+    let end = match filter {
+        Filter::RunLength => run_length_end(data, &mut read),
+        Filter::AsciiHex => ascii_hex_end(data, &mut read),
+        Filter::Ascii85 => ascii85_end(data, &mut read),
+        Filter::Lzw => lzw_end(data, params.early_change, &mut read),
+        Filter::Flate => None,
+    };
+    *work -= read.min(data.len());
+    end
+}
+
+fn run_length_end(data: &[u8], read: &mut usize) -> Option<usize> {
+    loop {
+        let length = usize::from(*data.get(*read)?);
+        *read += match length {
+            128 => return Some(*read + 1),
+            0..=127 => length + 2,
+            _ => 2,
+        };
+    }
+}
+
+fn ascii_hex_end(data: &[u8], read: &mut usize) -> Option<usize> {
+    let end = data
+        .iter()
+        .position(|byte| !byte.is_ascii_hexdigit() && !whitespace(*byte));
+    *read = end.map_or(data.len(), |end| end + 1);
+    end.filter(|end| data.get(*end) == Some(&b'>'))
+        .map(|end| end + 1)
+}
+
+/// Whether `groups` are four groups of ASCII85Decode without white-space, `z` or a value that needs
+/// the count: a first digit under `s` keeps the group within four bytes. The bytes are looked at
+/// together, so that the walk costs a small part of the decoder.
+fn plain_groups(groups: &[u8; 20]) -> bool {
+    let most = b"ruuuuruuuuruuuuruuuu";
+    groups.iter().zip(most).fold(true, |plain, (byte, most)| {
+        plain & (*byte >= b'!') & (byte <= most)
+    })
+}
+
+fn ascii85_end(data: &[u8], read: &mut usize) -> Option<usize> {
+    let mut group = [0u8; 5];
+    let mut count = 0;
+    loop {
+        while count == 0
+            && let Some(groups) = data.get(*read..)?.first_chunk()
+            && plain_groups(groups)
+        {
+            *read += groups.len();
+        }
+        let byte = *data.get(*read)?;
+        *read += 1;
+        match byte {
+            b'!'..=b'u' => {
+                *group.get_mut(count)? = byte - b'!';
+                count += 1;
+                if count == group.len() {
+                    group_value(&group).ok()?;
+                    count = 0;
+                }
+            }
+            b'z' if count == 0 => {}
+            b'~' => {
+                let at = *read;
+                return skip_whitespace(data, at, read)
+                    .filter(|end| data.get(*end) == Some(&b'>'))
+                    .map(|end| end + 1);
+            }
+            _ if whitespace(byte) => {}
+            _ => return None,
+        }
+    }
+}
+
+fn lzw_end(data: &[u8], early_change: bool, read: &mut usize) -> Option<usize> {
+    let mut codes = Codes::new(data, early_change);
+    let end = loop {
+        codes.pass_entries();
+        match codes.next() {
+            Code::End => break Some(codes.bits.place()),
+            Code::Cut | Code::Invalid => break None,
+            Code::Clear | Code::Entry { .. } => {}
+        }
+    };
+    *read = end.unwrap_or(codes.bits.next);
+    end
+}
+
 /// A zlib stream exactly to the end of `data`: any tail after the end of zlib is `pdf.flate_tail`.
 /// Only for the old reading of xref streams in `pdfe-doc`.
 pub fn inflate(
@@ -817,10 +919,119 @@ struct Entry {
     length: u16,
 }
 
-/// LZWDecode, §7.4.4.2. The first code need not be Clear. A code greater than the table size and a
-/// code equal to the size, without a previous code, is an error. After 4096 entries the codes up to
-/// Clear are read as 12 bits without new entries. EOD is required; after it only zero bits up to
-/// the end of the byte.
+/// A code of LZW data ([`Codes`]).
+enum Code {
+    Clear,
+    End,
+    /// A table entry, or the one its code makes (`code` equal to the number of entries): `previous`
+    /// is the entry before it, `grows` whether the two add an entry.
+    Entry {
+        code: usize,
+        previous: Option<usize>,
+        grows: bool,
+    },
+    /// The data end before a whole code.
+    Cut,
+    /// A code greater than the number of entries, or equal to it without a previous code.
+    Invalid,
+}
+
+/// The codes of LZW data and the size of the table they build, which gives their width (§7.4.4.2):
+/// the one reading of the decoder and of [`coded_end`]. The first code need not be Clear. A code
+/// greater than the table size and a code equal to the size, without a previous code, is an error.
+/// After 4096 entries the codes up to Clear are read as 12 bits without new entries.
+struct Codes<'a> {
+    bits: Bits<'a>,
+    early_change: bool,
+    entries: usize,
+    previous: Option<usize>,
+}
+
+impl<'a> Codes<'a> {
+    fn new(data: &'a [u8], early_change: bool) -> Self {
+        Self {
+            bits: Bits {
+                data,
+                next: 0,
+                value: 0,
+                count: 0,
+            },
+            early_change,
+            entries: FIRST_FREE,
+            previous: None,
+        }
+    }
+
+    #[inline]
+    fn next(&mut self) -> Code {
+        let width = code_width(self.entries, self.early_change);
+        let Some(code) = self.bits.read(width) else {
+            return Code::Cut;
+        };
+        match code {
+            CLEAR => {
+                self.entries = FIRST_FREE;
+                self.previous = None;
+                Code::Clear
+            }
+            EOD => Code::End,
+            _ => {
+                let previous = self.previous.replace(code);
+                if code > self.entries || (code == self.entries && previous.is_none()) {
+                    return Code::Invalid;
+                }
+                let grows = previous.is_some() && self.entries < FULL_TABLE;
+                self.entries += usize::from(grows);
+                Code::Entry {
+                    code,
+                    previous,
+                    grows,
+                }
+            }
+        }
+    }
+}
+
+impl Codes<'_> {
+    /// Passes the codes for which [`Self::next`] gives an entry, four at a time, as long as all four
+    /// have one width: a walk that wants no entries reads the data in a small part of the decoder's
+    /// time. `next` goes on at the first group that holds another code.
+    fn pass_entries(&mut self) {
+        let width = code_width(self.entries, self.early_change);
+        let mut bit = self.bits.next * 8 - self.bits.count as usize;
+        let start = bit;
+        while self.previous.is_some() && code_width(self.entries + 3, self.early_change) == width {
+            // The table grows by an entry a code until it is full.
+            let grows = usize::from(self.entries + 4 <= FULL_TABLE);
+            if grows == 0 && self.entries < FULL_TABLE {
+                break;
+            }
+            let ahead = self.bits.data.get(bit / 8..);
+            let Some(ahead) = ahead.and_then(|ahead| ahead.first_chunk()) else {
+                break;
+            };
+            // At least 57 bits, and four codes have at most 48.
+            let word = u64::from_be_bytes(*ahead) << (bit % 8);
+            let code = |index: usize| (word << (width as usize * index) >> (64 - width)) as usize;
+            let entries = (0..4).fold(true, |entries, index| {
+                let code = code(index);
+                entries & (code | 1 != EOD) & (code <= self.entries + grows * index)
+            });
+            if !entries {
+                break;
+            }
+            self.previous = Some(code(3));
+            self.entries += grows * 4;
+            bit += width as usize * 4;
+        }
+        if bit != start {
+            self.bits.go_to(bit);
+        }
+    }
+}
+
+/// LZWDecode, §7.4.4.2, by [`Codes`]. EOD is required; after it only zero bits up to the end of the
+/// byte.
 fn lzw<F: FnMut(&[u8])>(
     data: &[u8],
     early_change: bool,
@@ -840,40 +1051,32 @@ fn lzw<F: FnMut(&[u8])>(
         })
         .collect();
     table.reserve(FULL_TABLE - FIRST_FREE);
-    let mut bits = Bits {
-        data,
-        next: 0,
-        value: 0,
-        count: 0,
-    };
-    let mut previous: Option<usize> = None;
+    let mut codes = Codes::new(data, early_change);
     let mut scratch = Vec::with_capacity(FULL_TABLE);
     loop {
-        let width = code_width(table.len(), early_change);
-        let code = bits.read(width);
-        *read = bits.next;
-        let code = code.ok_or_else(|| malformed("LZWDecode without EOD"))?;
+        let code = codes.next();
+        *read = codes.bits.next;
         match code {
-            CLEAR => {
-                table.truncate(FIRST_FREE);
-                previous = None;
-            }
-            EOD => return bits.finish(),
-            _ => {
+            Code::Clear => table.truncate(FIRST_FREE),
+            Code::End => return codes.bits.finish(),
+            Code::Cut => return Err(malformed("LZWDecode without EOD")),
+            Code::Invalid => return Err(malformed("invalid LZWDecode code")),
+            Code::Entry {
+                code,
+                previous,
+                grows,
+            } => {
                 let (source, extra) = match previous {
-                    _ if code < table.len() => (code, None),
                     Some(previous) if code == table.len() => (
                         previous,
                         Some(table.get(previous).ok_or_else(broken)?.first),
                     ),
-                    _ => return Err(malformed("invalid LZWDecode code")),
+                    _ => (code, None),
                 };
                 entry_bytes(&table, source, &mut scratch).ok_or_else(broken)?;
                 scratch.extend(extra);
                 out.extend(&scratch)?;
-                if let Some(previous) = previous
-                    && table.len() < FULL_TABLE
-                {
+                if grows && let Some(previous) = previous {
                     let base = *table.get(previous).ok_or_else(broken)?;
                     let first = *scratch.first().ok_or_else(broken)?;
                     table.push(Entry {
@@ -883,7 +1086,6 @@ fn lzw<F: FnMut(&[u8])>(
                         length: base.length + 1,
                     });
                 }
-                previous = Some(code);
             }
         }
     }
@@ -918,18 +1120,28 @@ fn entry_bytes(table: &[Entry], code: usize, scratch: &mut Vec<u8>) -> Option<()
 /// LZW codes from the most significant bit to the least.
 struct Bits<'a> {
     data: &'a [u8],
+    /// The byte after those in `value`.
     next: usize,
-    value: u32,
+    /// The `count` bits read ahead.
+    value: u64,
     count: u32,
 }
 
 impl Bits<'_> {
     fn read(&mut self, width: u32) -> Option<usize> {
-        while self.count < width {
-            let byte = *self.data.get(self.next)?;
-            self.next += 1;
-            self.value = self.value << 8 | u32::from(byte);
-            self.count += 8;
+        if self.count < width {
+            let ahead = self.data.get(self.next..)?.first_chunk();
+            if let Some(ahead) = ahead {
+                self.next += ahead.len();
+                self.value = self.value << 32 | u64::from(u32::from_be_bytes(*ahead));
+                self.count += 32;
+            }
+            while self.count < width {
+                let byte = *self.data.get(self.next)?;
+                self.next += 1;
+                self.value = self.value << 8 | u64::from(byte);
+                self.count += 8;
+            }
         }
         self.count -= width;
         let code = self.value >> self.count;
@@ -937,8 +1149,27 @@ impl Bits<'_> {
         Some(code as usize)
     }
 
+    /// Reads on at the bit `bit` of the data.
+    fn go_to(&mut self, bit: usize) {
+        self.next = bit / 8;
+        self.value = 0;
+        self.count = 0;
+        if let Some(byte) = self.data.get(self.next)
+            && !bit.is_multiple_of(8)
+        {
+            self.next += 1;
+            self.count = 8 - (bit % 8) as u32;
+            self.value = u64::from(*byte) & ((1 << self.count) - 1);
+        }
+    }
+
+    /// The first byte of which no bit is read.
+    fn place(&self) -> usize {
+        self.next - (self.count / 8) as usize
+    }
+
     fn finish(&self) -> Result<(), Error> {
-        if self.value != 0 || self.next != self.data.len() {
+        if self.value != 0 || self.place() != self.data.len() {
             return Err(malformed("data after EOD in LZWDecode"));
         }
         Ok(())

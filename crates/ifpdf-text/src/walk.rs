@@ -9,7 +9,7 @@ use ifpdf_font::{Fonts, Refusal};
 use ifpdf_geometry::paints::pattern_key;
 use ifpdf_model::{Document, ErrorKind, ObjId, Object, Value};
 
-use crate::inks::{Inks, Painting};
+use crate::inks::{self, Inks, Painting};
 use crate::place::{Node, Step};
 use crate::shape::{Shape, extent, then};
 use crate::{Error, Glyph, Limits, Place, Run, Tiling, limit_error};
@@ -79,6 +79,11 @@ struct Frame {
     painted: Option<Box<[Option<Painting>; 2]>>,
     /// Inside a `Watermark` with `/FixedPrint`.
     fixed: bool,
+    /// The form or the pattern of this frame.
+    stream: Option<ObjId>,
+    /// The number of the chain of streams from the page to this one, once asked for
+    /// ([`Walk::chain`]).
+    chain: Option<u32>,
 }
 
 impl Frame {
@@ -110,6 +115,17 @@ enum FontKey {
     Direct(usize),
 }
 
+/// What an entry of a hash table takes, in its own sizes: a full table, 7/8 of its places, doubles,
+/// and the old and the new one are held together then.
+const HASHED: usize = 4;
+/// The same for an element of a list.
+const LISTED: usize = 3;
+/// The bytes of a chain in [`Walk::chains`].
+const CHAIN: usize = HASHED * size_of::<((u32, ObjId), u32)>();
+/// The bytes one more run of a cell keeps in [`Walk::painted_by`], [`Walk::borrowed`] and [`Inks`].
+const RERUN: usize =
+    HASHED * size_of::<((usize, u32), usize)>() + LISTED * (size_of::<bool>() + inks::CELL);
+
 pub(crate) struct Walk<'d, 'l> {
     pub(crate) fonts: Fonts<'d, 'l>,
     pub(crate) runs: Vec<Run>,
@@ -127,9 +143,20 @@ pub(crate) struct Walk<'d, 'l> {
     /// The program widths by the address of the font, which [`Fonts`] holds, and the code.
     widths: HashMap<(usize, u32), Option<f64>>,
     frames: Vec<Frame>,
-    /// The pattern cells that ran: the object, the matrix, inside a `/FixedPrint`; their index in
-    /// [`Inks`].
+    /// The pattern cells that ran: the object, the matrix, inside a `/FixedPrint`; the index of
+    /// their first run in [`Inks`].
     cells: HashMap<(ObjId, [u64; 6], bool), usize>,
+    /// All their runs, by the first one and the chain of the streams that paint the cell. A cell that
+    /// takes a name from these streams shows other text under another chain and runs once for each.
+    ///
+    painted_by: HashMap<(usize, u32), usize>,
+    /// By the index of the run: it asked for a name that neither the cell nor the page has.
+    borrowed: Vec<bool>,
+    /// The chains of streams that painted a cell: the chain of the caller and the stream.
+    chains: HashMap<(u32, ObjId), u32>,
+    /// The bytes of the chains and of the runs of cells after the first ones, against
+    /// `Limits::content.held`: forms that call each other twice give a short file 2^24 of them.
+    held: usize,
     /// The cell that may be entered next: its steps, uncoloured, of a stroke.
     tiling: Option<(Tiling, bool, bool)>,
     /// The text paints the interpreter sent, hidden and empty ones included.
@@ -145,6 +172,50 @@ pub(crate) struct Walk<'d, 'l> {
 }
 
 impl<'d, 'l> Walk<'d, 'l> {
+    /// The number of the chain of streams from the page (0) to the last frame. A new one gets a number
+    /// where `add` asks, for a cell that runs: so what is kept is bounded by the runs of cells, not by
+    /// the forms a page enters.
+    fn chain(&mut self, add: bool) -> Option<u32> {
+        let known = self.frames.iter().rposition(|frame| frame.chain.is_some());
+        let mut chain = known
+            .and_then(|at| self.frames.get(at))
+            .and_then(|frame| frame.chain)
+            .unwrap_or(0);
+        for frame in self.frames.iter_mut().skip(known.map_or(0, |at| at + 1)) {
+            if let Some(stream) = frame.stream {
+                let next = u32::try_from(self.chains.len() + 1).unwrap_or(u32::MAX);
+                chain = match add {
+                    true => *self.chains.entry((chain, stream)).or_insert(next),
+                    false => *self.chains.get(&(chain, stream))?,
+                };
+            }
+            frame.chain = Some(chain);
+        }
+        Some(chain)
+    }
+
+    /// Marks the open cells that the name of `lookup` passed over: it was found in a stream around
+    /// them that is not the page, or nowhere. An uncoloured cell and one around another count too.
+    fn pass_over(&mut self, lookup: &Lookup<'_>) {
+        let found = match lookup.found {
+            // The page's own resources come before those of the calling streams.
+            Some(_) if lookup.frame == 0 => return,
+            Some(_) => lookup.frame,
+            // These three are looked up in one dictionary, never in the calling streams.
+            None if matches!(lookup.name, b"DefaultGray" | b"DefaultRGB" | b"DefaultCMYK") => {
+                return;
+            }
+            None => 0,
+        };
+        let mut frame = self.frames.last();
+        while let Some(inner) = frame.filter(|frame| frame.depth > found) {
+            if let Some(mark) = inner.cell.and_then(|at| self.borrowed.get_mut(at)) {
+                *mark = true;
+            }
+            frame = self.frames.get(inner.depth - 1);
+        }
+    }
+
     pub(crate) fn new(
         fonts: Fonts<'d, 'l>,
         limits: Limits,
@@ -164,6 +235,10 @@ impl<'d, 'l> Walk<'d, 'l> {
             widths: HashMap::new(),
             frames: vec![Frame::default()],
             cells: HashMap::new(),
+            painted_by: HashMap::new(),
+            borrowed: Vec::new(),
+            chains: HashMap::new(),
+            held: 0,
             tiling: None,
             text_paints: 0,
             ordinals: false,
@@ -569,6 +644,7 @@ impl Sink for Walk<'_, '_> {
             return Flow::Continue;
         };
         let at = parent.last;
+        let show = parent.before(at);
         let mut frame = Frame {
             pattern: parent.pattern,
             cell: parent.cell,
@@ -581,12 +657,13 @@ impl Sink for Walk<'_, '_> {
         let mut cell = 0;
         match scope {
             Scope::Page { .. } => return Flow::Continue,
-            Scope::Form { .. } => {}
+            Scope::Form { form, .. } => {
+                frame.stream = Some(form.id().unwrap_or_else(|| form.holder()));
+            }
             Scope::SoftMask { .. } | Scope::Glyph { .. } => flow = Flow::Skip,
             Scope::Pattern {
                 pattern, matrix, ..
             } => {
-                let show = parent.before(at);
                 cell = match parent.cells {
                     Some((pos, before, count)) if (pos, before) == (at, show) => {
                         count.saturating_add(1)
@@ -601,8 +678,8 @@ impl Sink for Walk<'_, '_> {
                     }
                     None => (false, false),
                 };
-                let painting = parent
-                    .painted
+                let painted = parent.painted.take();
+                let painting = painted
                     .as_ref()
                     .and_then(|sides| sides.get(usize::from(stroke)))
                     .and_then(Option::as_ref);
@@ -611,28 +688,59 @@ impl Sink for Walk<'_, '_> {
                     matrix.exact.map(f64::to_bits),
                     frame.fixed,
                 );
-                if let Some(at) = self.cells.get(&key) {
-                    self.inks.again(*at, painting);
+                let first = self.cells.get(&key).copied();
+                let same = match first {
+                    Some(first) if self.borrowed.get(first) == Some(&true) => self
+                        .chain(false)
+                        .and_then(|callers| self.painted_by.get(&(first, callers)).copied()),
+                    first => first,
+                };
+                if let Some(at) = same {
+                    self.inks.again(at, painting);
                     flow = Flow::Skip;
                 } else {
-                    if !uncoloured && parent.cell.is_some() && parent.record.is_none() {
+                    if first.is_some() {
+                        self.inks.rerun();
+                    }
+                    if !uncoloured && frame.cell.is_some() && frame.record.is_none() {
                         // In an uncoloured cell the colour operators of this one are ignored.
                         self.inks.doubt();
                     }
+                    let chains = self.chains.len();
+                    let callers = self.chain(true).unwrap_or(0);
+                    let added = self.chains.len().saturating_sub(chains);
+                    let rerun = if first.is_some() { RERUN } else { 0 };
+                    self.held = (self.held)
+                        .saturating_add(added.saturating_mul(CHAIN))
+                        .saturating_add(rerun);
                     let at = self.inks.cell(painting);
                     frame.cell = Some(at);
                     frame.depth = depth;
                     frame.record = (!uncoloured).then(|| pattern_key(pattern));
-                    self.cells.insert(key, at);
-                    if self.cells.len() as u64 > self.limits.content.tiles {
+                    frame.stream = Some(pattern_key(pattern));
+                    let first = *self.cells.entry(key).or_insert(at);
+                    self.painted_by.insert((first, callers), at);
+                    self.borrowed.resize(at + 1, false);
+                    if self.painted_by.len() as u64 > self.limits.content.tiles {
                         // The interpreter counts the tiles a sink names; this one names none.
                         let error = Error::Limit {
                             what: String::from("pattern cells"),
-                            need: self.cells.len() as u64,
+                            need: self.painted_by.len() as u64,
                             limit: self.limits.content.tiles,
                         };
                         return self.stop(error);
                     }
+                    if self.held > self.limits.content.held {
+                        let error = Error::Limit {
+                            what: String::from("bytes held for repeated runs of pattern cells"),
+                            need: self.held as u64,
+                            limit: self.limits.content.held as u64,
+                        };
+                        return self.stop(error);
+                    }
+                }
+                if let Some(parent) = self.frames.last_mut() {
+                    parent.painted = painted;
                 }
             }
             Scope::Annotation { annotation, .. } => {
@@ -647,7 +755,6 @@ impl Sink for Walk<'_, '_> {
             }
         }
         if frame.step.is_none() {
-            let show = parent.before(at);
             frame.step = Some(Step::Operator { at, show, cell });
         }
         self.frames.push(frame);
@@ -660,8 +767,9 @@ impl Sink for Walk<'_, '_> {
         }
     }
 
-    /// Whether the names of a coloured cell are the same whatever stream paints it.
+    /// Whether the names of a cell are the same whatever stream paints it.
     fn lookup(&mut self, lookup: &Lookup<'_>) {
+        self.pass_over(lookup);
         let Some(frame) = self.frames.last().filter(|frame| frame.record.is_some()) else {
             return;
         };

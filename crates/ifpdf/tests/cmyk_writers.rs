@@ -614,7 +614,7 @@ fn memory_limit_exact() {
     assert_eq!(attempt(&jpeg, estimate), Ok(()));
 }
 
-/// Option combinations (item 3) and a 16-bit composite with a spot ink plate — `separate.ticket`.
+/// Option combinations (item 3) — `separate.ticket`; a 16-bit composite takes a spot ink.
 #[test]
 fn options_check() {
     let ticket = |o: Options| assert_eq!(o.check().unwrap_err().code, "separate.ticket");
@@ -654,20 +654,15 @@ fn options_check() {
         });
     }
     let doc = common::open(&gold_pdf());
-    let error = Separate::default()
+    let done = Separate::default()
         .run(
             &doc,
             &Options { ppi: 72, ..c16 },
             &MemorySink::new(),
             ifpdf_host::Resources::default(),
         )
-        .expect_err("refusal");
-    assert_eq!(error.code, "separate.ticket");
-    assert!(
-        error.text.contains("page 1") && error.text.contains("Gold"),
-        "{}",
-        error.text
-    );
+        .expect("a composite with Gold");
+    assert!(done.data.pages[0].composite.is_some());
 }
 
 /// Several pages and stdout; determinism of the streams.

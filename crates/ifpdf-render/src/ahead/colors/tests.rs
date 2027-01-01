@@ -1,14 +1,16 @@
 //! A window call whose row colours come from workers equals the fresh render of that window on one
 //! thread. So does one whose blocks of turned rows come from workers.
 //!
+//!
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ifpdf_model::Document;
+use ifpdf_raster::image::{Depth, Filter, FilterRules, FilterSpec, Target};
 
 use super::super::{Counts, Params};
-use super::COLOR_WINDOW;
+use super::{COLOR_WINDOW, FILTER_WINDOW};
 use crate::{KeptDocument, Options, Window};
 
 /// The side of the test images; 63 rows follow the first one, which the calling thread converts.
@@ -504,8 +506,9 @@ fn given_up_chunk_wakes_the_caller() {
 /// from the marks of the workers alone; its short `/Range` is noted once. The fifth is an NChannel
 /// whose spot goes by the alternate of its own entry. The sixth is a lattice whose function leaves
 /// the range of its space; the seventh, on its lower half, one whose type 3 function has a fault of
-/// its own, an infinity of the type 4 in it. The calling thread computes again only the pieces with
-/// a fault.
+/// its own, an infinity of the type 4 in it. The eighth has type 7: a folded patch larger than two
+/// pieces, a tiny one, and one over both, cut by the end of a batch, whose function faults in a
+/// part. The calling thread computes again only the pieces with a fault.
 #[test]
 fn mesh_batches_by_threads() {
     // The vertices and the `t` of a triangle; the function faults for 0.45 < t < 0.5.
@@ -566,6 +569,51 @@ fn mesh_batches_by_threads() {
         );
         stream(&dict, &lattice)
     };
+    // Tensor patches from their poles by rows and the `t` of (u, v) = (0, 0), (0, 1), (1, 1), (1, 0).
+    let patches: Vec<u8> = {
+        let grid = |x: f64, y: f64, w: f64, h: f64| -> [[(f64, f64); 4]; 4] {
+            [0.0, 1.0, 2.0, 3.0]
+                .map(|v| [0.0, 1.0, 2.0, 3.0].map(|u| (x + w * u / 3.0, y + h * v / 3.0)))
+        };
+        // Its map folds along v: y = 4 · 200 · v(1 − v).
+        let mut fold = grid(10.0, 10.0, 180.0, 200.0);
+        for (row, y) in fold.iter_mut().zip([10.0, 276.0, 276.0, 10.0]) {
+            for (u, p) in row.iter_mut().enumerate() {
+                p.1 = y + 4.0 * u as f64;
+            }
+        }
+        [
+            (fold, [0.1, 0.3, 0.6, 0.42]),
+            (grid(60.0, 100.0, 5.0, 4.0), [0.7, 0.8, 0.9, 1.0]),
+            (grid(20.0, 20.0, 270.0, 270.0), [0.42, 0.6, 0.9, 0.3]),
+        ]
+        .into_iter()
+        .flat_map(|(p, t)| {
+            let order = [
+                (0, 0),
+                (1, 0),
+                (2, 0),
+                (3, 0),
+                (3, 1),
+                (3, 2),
+                (3, 3),
+                (2, 3),
+                (1, 3),
+                (0, 3),
+                (0, 2),
+                (0, 1),
+                (1, 1),
+                (2, 1),
+                (2, 2),
+                (1, 2),
+            ];
+            let points = order.map(|(v, u)| [p[v][u].0 / 300.0, p[v][u].1 / 300.0]);
+            let numbers = points.into_iter().flatten().chain(t);
+            let numbers = numbers.flat_map(|v| ((v * 65535.0) as u16).to_be_bytes());
+            std::iter::once(0).chain(numbers).collect::<Vec<u8>>()
+        })
+        .collect()
+    };
     let objects = [
         mesh("/DeviceRGB", "/Function 6 0 R", corners),
         stream(
@@ -621,17 +669,24 @@ fn mesh_batches_by_threads() {
             "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1]",
             b"{ pop 0 ln 0 0 0 }",
         ),
+        stream(
+            "/ShadingType 7 /ColorSpace /DeviceRGB /BitsPerCoordinate 16 /BitsPerComponent 16 \
+             /BitsPerFlag 8 /Decode [0 300 0 300 0 1] /Function 6 0 R",
+            &patches,
+        ),
     ];
-    let content = "/A cs 0 scn 0 0 1 1 re f /S3 sh /S1 sh /S2 sh /S4 sh /S5 sh /S6 sh /S7 sh";
-    let shadings =
-        "/Shading << /S1 5 0 R /S2 7 0 R /S3 9 0 R /S4 12 0 R /S5 14 0 R /S6 17 0 R /S7 18 0 R >>";
+    let content =
+        "/A cs 0 scn 0 0 1 1 re f /S3 sh /S1 sh /S2 sh /S4 sh /S5 sh /S6 sh /S7 sh /S8 sh";
+    let shadings = "/Shading << /S1 5 0 R /S2 7 0 R /S3 9 0 R /S4 12 0 R /S5 14 0 R /S6 17 0 R /S7 18 0 R \
+         /S8 20 0 R >>";
     let doc = sheet(content, shadings, &objects);
-    // Batches of some 100,000 pixels, in pieces of 8,192.
+    // Of four threads: batches of some 100,000 pixels, in pieces of 8,192. That of one is larger than
+    // a mesh, so what the end of a batch does to the element it cuts is a difference too.
     let test = Params {
         batch: Some(1 << 20),
         ..TEST
     };
-    let render = |threads| {
+    let render = |threads, test| {
         let options = Options {
             threads,
             // Without a plate: its colours go through its tint function.
@@ -640,14 +695,15 @@ fn mesh_batches_by_threads() {
         };
         measured(&doc, &options, test)
     };
-    let ((one, alone), (four, counts)) = (render(1), render(4));
+    let ((one, alone), (four, counts)) = (render(1, TEST), render(4, test));
     assert!(one.starts_with("(Ok("), "{}", &one[..300]);
     assert!(four == one, "not the render of one thread");
     assert_eq!(alone.pieces, [0; 2]);
-    // Five meshes of 4 × 45,000 pixels, 22 pieces each, one of 90,000, 11, and one of 45,000, 6; a
-    // triangle with a fault spans 7 at most.
+    // Five meshes of 4 × 45,000 pixels, 22 pieces each, one of 90,000, 11, one of 45,000, 6, and
+    // the patches of some 110,000, 14; a triangle with a fault spans 7 at most, and of the patches
+    // each piece may have one.
     let [made, again] = counts.pieces;
-    assert!(made > 99 && (2..=14).contains(&again), "{made}, {again}");
+    assert!(made > 99 && (2..=24).contains(&again), "{made}, {again}");
     for note in [
         "function evaluation error",
         "error evaluating the tint function",
@@ -684,5 +740,111 @@ fn colors_ahead_need_room() {
         let kept = filled(&doc, &options);
         options.limits.memory = memory;
         assert_eq!(equal("room", &doc, &options, &kept, TEST), rows, "{memory}");
+    }
+}
+
+/// Images and a stencil through the `/Interpolate` filter, whose rows go to workers in batches of
+/// 500 bytes, equal the render of one thread: so does a refusal inside a batch, and without the
+/// room of a batch no row goes.
+#[test]
+fn filtered_rows_by_threads() {
+    const ROWS: usize = 90;
+    let test = Params {
+        batch: Some(500),
+        ..TEST
+    };
+    // `row` bytes a row, `length` of them in all.
+    let filtered = |width: usize, row: usize, length: usize, dict: &str| {
+        let data: Vec<u8> = (0..length).map(|k| varied(k / row, k % row)).collect();
+        let dict = format!(
+            "/Type /XObject /Subtype /Image /Width {width} /Height {ROWS} /Interpolate true {dict}"
+        );
+        stream(&dict, &data)
+    };
+    let one_bit = |dict: &str| filtered(203, 26, 26 * ROWS, dict);
+    let objects = [
+        one_bit("/BitsPerComponent 1 /ColorSpace [/Separation /SpotA /DeviceCMYK 10 0 R]"),
+        one_bit("/BitsPerComponent 1 /ColorSpace [/Indexed /DeviceCMYK 1 <10E03050C0208000>]"),
+        filtered(
+            37,
+            4 * 37,
+            4 * 37 * ROWS,
+            "/BitsPerComponent 8 /ColorSpace /DeviceCMYK",
+        ),
+        one_bit("/ImageMask true"),
+        // Its data end inside row 45, in its fourth batch of 13 rows; the filter gets whole rows.
+        filtered(
+            37,
+            37,
+            37 * 45 + 11,
+            "/BitsPerComponent 8 /ColorSpace /DeviceGray",
+        ),
+        b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>".to_vec(),
+    ];
+    // The window cuts the first four, so that the columns read begin inside the rows; the first is
+    // mirrored along both axes.
+    let content = "q -90 0 0 -60 290 110 cm /S Do Q q 90 0 0 60 20 120 cm /I Do Q \
+                   q 30 0 0 60 25 190 cm /C Do Q /A cs 1 scn q 90 0 0 60 20 50 cm /M Do Q \
+                   q 60 0 0 60 130 120 cm /G Do Q";
+    let more = "/XObject << /S 5 0 R /I 6 0 R /C 7 0 R /M 8 0 R /G 9 0 R >>";
+    let doc = sheet(content, more, &objects);
+    let options = sixteen();
+    let render = |doc: &Document, options: &Options| {
+        let (one, alone) = measured(doc, &over(options, 1), test);
+        let (four, counts) = measured(doc, &over(options, 4), test);
+        assert!(four == one, "not the render of one thread");
+        assert_eq!(alone.colors, 0);
+        (one, counts)
+    };
+    let (text, counts) = render(&doc, &options);
+    assert!(text.starts_with("(Ok("), "{}", &text[..300]);
+    assert_eq!(counts.colors, 4 * ROWS as u64 + 45);
+
+    // One image alone, whole in the window: 90 rows of 37 bytes, 13 a batch.
+    let gray = "/BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let doc = page(
+        "60 0 0 60 130 120 cm /Im Do",
+        &[filtered(37, 37, 37 * ROWS, gray)],
+    );
+    let (text, counts) = render(&doc, &options);
+    assert!(text.starts_with("(Ok("), "{}", &text[..300]);
+    assert_eq!(counts.colors, ROWS as u64);
+    let live = counts.live;
+
+    let mut short = options.clone();
+    let page = doc.page(1).unwrap().unwrap();
+    short.limits.work = crate::render(&doc, &page, &over(&options, 1))
+        .unwrap()
+        .spent
+        .work
+        / 2;
+    let (text, counts) = render(&doc, &short);
+    assert!(text.starts_with("(Err("), "{}", &text[..300]);
+    let rows = counts.colors;
+    assert!(rows > 0 && rows % 13 != 0, "{rows}");
+
+    let axis = |n, m| ifpdf_raster::image::Axis { n, m };
+    let filter = Filter::new(
+        &FilterSpec {
+            x: axis(37, 60),
+            y: axis(ROWS as u32, 60),
+            components: 1,
+            depth: Depth::Byte,
+            target: Target::Image,
+            reverse_row: false,
+        },
+        0..60,
+        0..60,
+        &FilterRules::default(),
+        &ifpdf_raster::Limits::default(),
+    );
+    // The window, a batch, the samples of a row for each worker, the filter.
+    let room = live + FILTER_WINDOW + 13 * 37 + 3 * 37 * 2 + filter.unwrap().memory();
+    for (memory, rows) in [(room - 1, 0), (room, ROWS as u64)] {
+        let mut options = options.clone();
+        options.limits.memory = memory;
+        let (text, counts) = render(&doc, &options);
+        assert!(text.starts_with("(Ok("), "{}", &text[..300]);
+        assert_eq!(counts.colors, rows, "{memory}");
     }
 }

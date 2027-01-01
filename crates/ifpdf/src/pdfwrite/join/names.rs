@@ -27,6 +27,15 @@ pub(crate) mod steps {
         });
     }
 
+    /// The bytes of the name or the string `value` are cloned or looked up.
+    pub(crate) fn bytes(value: &super::Object) {
+        add(match value {
+            super::Object::Name(name) => name.as_bytes().len(),
+            super::Object::Str(string) => string.len(),
+            _ => 0,
+        });
+    }
+
     /// The count since the last call.
     pub(crate) fn take() -> usize {
         COUNT.replace(0)

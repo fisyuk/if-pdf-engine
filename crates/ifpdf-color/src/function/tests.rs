@@ -179,8 +179,8 @@ mod fault_free {
     use ifpdf_model::filter::Work;
     use ifpdf_model::{Bytes, Document, ObjId};
 
-    use super::super::{Function, Node, Quirks, Reader};
-    use crate::{Limits, Reading};
+    use super::super::{Broken, Function, Node, Quirks, Reader};
+    use crate::{Error, Limits, Reading};
 
     pub(super) fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
         let mut out = format!("<<{dict} /Length {}>>stream\n", data.len()).into_bytes();
@@ -190,6 +190,15 @@ mod fault_free {
     }
 
     pub(super) fn parse_objects(objects: BTreeMap<u32, Vec<u8>>) -> Function {
+        parse_within(objects, &Limits::default())
+            .expect("parse result")
+            .expect("valid function")
+    }
+
+    fn parse_within(
+        objects: BTreeMap<u32, Vec<u8>>,
+        limits: &Limits,
+    ) -> Result<Result<Function, Broken>, Error> {
         let mut all = objects;
         all.insert(1, b"<</Type /Catalog /Pages 2 0 R>>".to_vec());
         all.insert(2, b"<</Type /Pages /Kids [3 0 R] /Count 1>>".to_vec());
@@ -221,18 +230,58 @@ mod fault_free {
             format!("trailer\n<</Size {size} /Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
         );
         let doc = Document::open(Bytes::from(pdf), &ifpdf_model::Limits::default()).expect("doc");
-        let limits = Limits::default();
         let mut work = Work::new(limits.decoded);
         let value = doc.value(ObjId::new(10, 0)).expect("read").expect("obj 10");
         let mut reader = Reader {
             doc: &doc,
-            limits: &limits,
+            limits,
             work: &mut work,
             reading: Reading::Gs,
         };
         Function::parse(&mut reader, Node::Value(value))
-            .expect("parse result")
-            .expect("valid function")
+    }
+
+    /// The type 4 function of the text `program` within `cache` bytes.
+    fn program_within(program: &str, cache: usize) -> Result<Result<Function, Broken>, Error> {
+        let dict = "/FunctionType 4 /Domain [0 1] /Range [0 1]";
+        let objects = BTreeMap::from([(10, stream(dict, program.as_bytes()))]);
+        let limits = Limits {
+            cache,
+            ..Limits::default()
+        };
+        parse_within(objects, &limits)
+    }
+
+    /// What one entry of a program takes.
+    fn entry() -> usize {
+        let of = |program| program_within(program, 1 << 20).unwrap().unwrap().memory;
+        of("{ 1 1 }") - of("{ 1 }")
+    }
+
+    /// The parse of a program stops at the entry over the limit `cache`, operators and
+    /// procedures counted alike.
+    #[test]
+    fn a_program_stops_at_the_limit() {
+        for body in ["1 ", "{}"] {
+            let program = format!("{{ {} }}", body.repeat(10_000));
+            let result = program_within(&program, 4096);
+            let Err(Error::Limit { what, need, limit }) = result else {
+                panic!("{body}: {:?}", result.map(|_| ()));
+            };
+            assert_eq!((what, limit), ("cache", 4096), "{body}");
+            assert!(
+                need > limit && need <= limit + entry() as u64,
+                "{body}: {need}"
+            );
+        }
+    }
+
+    /// T9, guard: a program whose function takes all of the limit parses.
+    #[test]
+    fn a_program_of_the_limit_parses() {
+        let program = format!("{{ {} }}", "1 ".repeat(100));
+        let memory = program_within(&program, 1 << 20).unwrap().unwrap().memory;
+        assert!(program_within(&program, memory).unwrap().is_ok());
     }
 
     pub(super) fn parse_one(body: Vec<u8>) -> Function {
@@ -684,5 +733,52 @@ mod extent {
             spent(&parse_one(format!("<<{dict}>>").into_bytes()), [0.0, 1.0])
         };
         assert_eq!(outputs(64) - outputs(1), 63);
+    }
+}
+
+/// The position in a table is Interpolate(x, Domain, Encode) (ISO 32000-2 7.10.2), and no
+/// `/Domain` is too wide for it: over an axis whose product with the size overflows, and one whose
+/// width does, a function is that over [0 1], at `/Order` 1 and 3.
+#[test]
+fn wide_domain_equals_the_unit_one() {
+    use fault_free::{parse_one, stream};
+    let huge = format!("3{}.0", "0".repeat(38));
+    let table = |order: u8, domain: &str| {
+        let dict = format!(
+            "/FunctionType 0 /Order {order} /Domain [{domain}] /Range [0 1] /Size [5] \
+             /BitsPerSample 8"
+        );
+        parse_one(stream(&dict, &[0, 200, 100, 180, 255]))
+    };
+    for order in [1, 3] {
+        let twin = table(order, "0 1");
+        for (domain, from) in [
+            (format!("0 {huge}"), 0.0),
+            (format!("-{huge} {huge}"), -3e38),
+        ] {
+            let wide = table(order, &domain);
+            let at = |t: f64| (from + t * (3e38 - from)) as f32;
+            let value = |f: &super::Function, x: f32| {
+                let mut out = [0f32; 1];
+                f.eval(&[x], &mut out, crate::Reading::Gs)
+                    .expect("evaluation");
+                out[0]
+            };
+            for t in [0.0, 0.1, 0.3, 0.5, 0.8, 1.0] {
+                let (got, want) = (value(&wide, at(t)), value(&twin, t as f32));
+                assert!(
+                    (got - want).abs() <= 1e-5,
+                    "/Order {order} /Domain [{domain}] at {t}: {got}, {want}"
+                );
+            }
+            // Over the sample of .25, where the values turn, and inside one cell.
+            let answers = [(0.1, 0.4), (0.3, 0.45)].map(|(a, b)| {
+                let answer = twin.monotonic(&[a as f32], &[b as f32]).expect("answer");
+                let got = wide.monotonic(&[at(a)], &[at(b)]).expect("answer");
+                assert_eq!(got, answer, "/Order {order} /Domain [{domain}] {a} to {b}");
+                answer
+            });
+            assert_ne!(answers[0], answers[1]);
+        }
     }
 }

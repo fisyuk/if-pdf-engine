@@ -4,9 +4,10 @@
 //! [`draw`].
 
 use super::batch::{Painter, Points};
-use super::color::{Col, adjust};
+use super::cells::{Point, Poles};
+use super::color::{adjust, confine};
 use super::num::{self, P};
-use super::patch::{Filler, Patch, coons};
+use super::patch::{Filler, coons};
 
 /// The vertex layout: bit depths and the `Decode` pairs (x, y, then the components).
 #[derive(Clone, Debug)]
@@ -365,9 +366,9 @@ impl<'a> Patches<'a> {
         }
     }
 
-    /// The next patch. Flag 0 — all points and 4 colours; 1, 2, 3 — an edge of the previous patch
+    /// The next patch, by the two lowest bits of its flag (ISO 32000-2 Table 83; gs too). Flag 0 — all points and 4 colours; 1, 2, 3 — an edge of the previous patch
     /// (ISO 32000-1 §8.7.4.5.7): its points 3…6, 6…9, 9…11 and 0 with the colours 1–2, 2–3, 3–0
-    /// become the points 0…3 and the colours 0–1. A first patch with a flag ≠ 0 — `Broken`.
+    /// become the points 0…3 and the colours 0–1. A first patch with these bits not 0 — `Broken`.
     pub(crate) fn next(&mut self) -> Next<RawPatch> {
         let l = self.layout;
         self.bits.align();
@@ -380,21 +381,20 @@ impl<'a> Patches<'a> {
         const CUT: &str = "mesh stream is cut in the middle of a patch";
         let mut points = [(0f32, 0f32); 12];
         let mut colors: [Vec<f32>; 4] = Default::default();
-        let first = match (flag, &self.last) {
+        let first = match (flag & 3, &self.last) {
             (0, _) => 0,
-            (1..=3, None) => return Next::Broken("the first patch has a flag other than 0"),
-            (1..=3, Some(prev)) => {
-                let k = flag as usize * 3;
+            (_, None) => return Next::Broken("the first patch has a flag other than 0"),
+            (_, Some(prev)) => {
+                let k = (flag & 3) as usize * 3;
                 for (j, slot) in points.iter_mut().take(4).enumerate() {
                     *slot = prev.points.get((k + j) % 12).copied().unwrap_or_default();
                 }
-                let c = flag as usize;
+                let c = (flag & 3) as usize;
                 for (j, slot) in colors.iter_mut().take(2).enumerate() {
                     *slot = prev.colors.get((c + j) % 4).cloned().unwrap_or_default();
                 }
                 4
             }
-            _ => return Next::Broken("patch flag is above 3"),
         };
         for slot in points.iter_mut().skip(first) {
             let Some(p) = l.point(&mut self.bits) else {
@@ -478,23 +478,16 @@ pub(crate) struct Palette {
     pub(crate) table: Vec<u8>,
     pub(crate) width: usize,
     pub(crate) hival: u8,
-    /// A record — b/255 without clamping to the space, as gs (an ICCBased base with `/Range` not
-    /// [0, 1]).
-    pub(crate) raw: bool,
 }
 
 /// The base components of the table record `index`: `lo + byte·(hi − lo)/255` (ISO 32000-1
-/// §8.6.6.3); `ranges` — the domains of the base components; for `raw` — b/255.
+/// §8.6.6.3); `ranges` — what the bytes 0 and 255 stand for ([`super::Limits::entry`]).
 fn palette_comps(p: &Palette, index: usize, ranges: &[(f32, f32)]) -> Vec<f32> {
     let at = index * p.width;
     (0..p.width)
         .map(|j| {
             let byte = f32::from(p.table.get(at + j).copied().unwrap_or(0));
-            let (lo, hi) = if p.raw {
-                (0.0, 1.0)
-            } else {
-                ranges.get(j).copied().unwrap_or((0.0, 1.0))
-            };
+            let (lo, hi) = ranges.get(j).copied().unwrap_or((0.0, 1.0));
             lo + byte * (hi - lo) / 255.0
         })
         .collect()
@@ -512,7 +505,7 @@ pub(crate) fn palette_entry(p: &Palette, value: f32, ranges: &[(f32, f32)]) -> (
 pub(crate) const INDEX_BY_STANDARD: &str = "shading: by the standard (ISO 32000-2 8.6.6.3, 8.7.4.4): an Indexed index is rounded to the nearest integer and adjusted to the nearest one in the range 0 to hival";
 
 /// The `pdf.by_standard` text: `t` of a vertex outside the domain of a function.
-const DOMAIN_BY_STANDARD: &str = "shading: by the standard (ISO 32000-2 7.10.1, 8.7.4.5.5): t of a mesh vertex outside the function domain is interpolated as it is, and the function clips each interpolated value";
+const DOMAIN_BY_STANDARD: &str = "shading: by the standard (ISO 32000-2 7.10.1, 8.7.4.5.5, 8.7.4.5.7): t of a mesh vertex outside the function domain is interpolated as it is, and the function clips each interpolated value";
 
 /// The `pdf.by_standard` text: a flag of type 4 with more than its two lowest bits.
 const FLAG_BY_STANDARD: &str = "shading: by the standard (ISO 32000-2 Table 81): only the two lowest bits of an edge flag of type 4 are used";
@@ -523,7 +516,7 @@ const FLAG_BY_STANDARD: &str = "shading: by the standard (ISO 32000-2 Table 81):
 pub(crate) struct Read {
     /// An Indexed index of a vertex is not the truncated number of gs.
     index: bool,
-    /// `t` of a vertex of types 4 and 5 is outside the domain of a function.
+    /// `t` of a vertex is outside the domain of a function.
     domain: bool,
     /// A flag that starts a triangle has bits above the two lowest.
     flag: bool,
@@ -554,28 +547,10 @@ fn palette_index(p: &Palette, value: f32) -> (usize, bool) {
     (usize::from(index), f32::from(index) != value.trunc())
 }
 
-/// The vertex colour of a patch (§11.2, §10.2): with `Function` — `t` clamped into the function
-/// domain, and the colour by the function; otherwise [`components`].
-fn vertex_col(f: &mut Filler<'_, '_, '_>, c: &[f32], palette: Option<&Palette>) -> Col {
-    if f.colors.funcs.some() {
-        let first = c.first().copied().unwrap_or(0.0);
-        let t = match f.colors.funcs.domain() {
-            Some((d0, d1)) => first.max(d0).min(d1),
-            None => first,
-        };
-        return f.colors.at(t);
-    }
-    note_index(f, c, palette);
-    let mut comps = Vec::new();
-    if components(f, c, palette, &mut comps) {
-        f.colors.limit();
-    }
-    Col::direct(comps)
-}
-
 /// The components of a vertex without a function, after the last ones of `out`: of Indexed the
-/// entry of the index by the standard, else those of the data, both clamped to the space. Whether
-/// the clamp diverged from the standard ([`adjust`]).
+/// entry of the index by the standard, inside its ranges already and so past the pair of the
+/// space, else those of the data, clamped to the space. Whether the bound of the encoding changed
+/// a value ([`adjust`]).
 fn components(
     f: &Filler<'_, '_, '_>,
     c: &[f32],
@@ -583,19 +558,19 @@ fn components(
     out: &mut Vec<f32>,
 ) -> bool {
     let from = out.len();
-    let raw = match palette {
+    match palette {
         Some(p) => {
             let (index, _) = palette_index(p, c.first().copied().unwrap_or(0.0));
-            out.extend(palette_comps(p, index, &f.colors.standard));
-            p.raw
+            out.extend(palette_comps(p, index, &f.colors.entry));
+            let own = out.get_mut(from..).unwrap_or_default();
+            confine(own, &f.colors.bound)
         }
         None => {
             out.extend_from_slice(c);
-            false
+            let own = out.get_mut(from..).unwrap_or_default();
+            adjust(own, &f.colors.pair, &f.colors.bound)
         }
-    };
-    let own = out.get_mut(from..).unwrap_or_default();
-    !raw && adjust(own, &f.colors.ranges, &f.colors.standard)
+    }
 }
 
 /// Whether the index of a vertex of Indexed is the truncated number, for the note.
@@ -605,16 +580,28 @@ fn note_index(f: &mut Filler<'_, '_, '_>, c: &[f32], palette: Option<&Palette>) 
     }
 }
 
-/// A mesh point in `fixed` (§11.2, §1.1); outside `fixed` — saturated, outside the reference (R13).
-fn point(f: &mut Filler<'_, '_, '_>, m: &[f32; 6], x: f32, y: f32) -> P {
+/// A mesh point in `fixed` (§11.2, §1.1); outside `fixed` — saturated, outside the reference (R13),
+/// and `true`.
+fn fixed(m: &[f32; 6], x: f32, y: f32) -> (P, bool) {
     let (x, y) = (f64::from(x), f64::from(y));
     match num::to_fixed(m, x, y) {
-        Some(p) => p,
-        None => {
-            f.far = true;
-            num::to_fixed_saturated(m, x, y)
-        }
+        Some(p) => (p, false),
+        None => (num::to_fixed_saturated(m, x, y), true),
     }
+}
+
+/// [`fixed`] of a triangle's vertex.
+fn point(f: &mut Filler<'_, '_, '_>, m: &[f32; 6], x: f32, y: f32) -> P {
+    let (p, saturated) = fixed(m, x, y);
+    f.far |= saturated;
+    p
+}
+
+/// The exact device point (D1) by the chain `to_raster`.
+fn exact(to_raster: &[f64; 6], x: f32, y: f32) -> Point {
+    let [a, b, c, d, e, g] = *to_raster;
+    let (x, y) = (f64::from(x), f64::from(y));
+    [a * x + c * y + e, b * x + d * y + g]
 }
 
 /// Drawing a mesh (§11.3, §11.4, §12): the elements in stream order, later — on top. `Some(kind)` —
@@ -628,69 +615,108 @@ pub(crate) fn draw(
     to_raster: &[f64; 6],
     palette: Option<&Palette>,
 ) -> Option<&'static str> {
-    match mesh.kind {
-        4 | 5 => {
-            let mut triangles = Triangles::begin(f, mesh, to_raster, palette);
-            let broken = match mesh.kind {
-                4 => triangles.free_form(f, mesh, m),
-                _ => triangles.lattice(f, mesh, m),
-            };
-            triangles.painter.end(f);
-            broken
+    let mut elements = Elements::begin(f, mesh, to_raster, palette);
+    let broken = match mesh.kind {
+        4 => elements.free_form(f, mesh, m),
+        5 => elements.lattice(f, mesh, m),
+        _ => elements.patches(f, mesh, m),
+    };
+    elements.painter.end(f);
+    broken
+}
+
+/// The poles `P[v][u]` of a patch in the raster of the geometry.
+pub(super) struct Shape {
+    /// In `fixed`, for the coverage; the interior ones of type 6 by [`coons`].
+    pub(super) fixed: [[P; 4]; 4],
+    /// Exact, for the colour. Where a point does not fit into `fixed`, all of them are the saturated
+    /// ones of the coverage: pixels and colours belong to one patch, and its grid has an end.
+    pub(super) exact: Poles,
+    pub(super) far: bool,
+}
+
+impl Shape {
+    pub(super) fn new(raw: &RawPatch, m: &[f32; 6], to_raster: &[f64; 6]) -> Shape {
+        let mut far = false;
+        let mut place = |(x, y): (f32, f32)| {
+            let (p, saturated) = fixed(m, x, y);
+            far |= saturated;
+            (p, exact(to_raster, x, y))
+        };
+        let points = raw.points.map(&mut place);
+        let inner = raw.inner.map(|inner| inner.map(&mut place));
+        let (all, given) = poles(&points, inner.as_ref());
+        let mut fixed = all.map(|row| row.map(|(p, _)| p));
+        if !given {
+            coons(&mut fixed);
         }
-        kind => {
-            let mut reader = Patches::new(&mesh.layout, &mesh.data, kind == 7);
-            loop {
-                if f.stopped() {
-                    return None;
-                }
-                let raw = match reader.next() {
-                    Next::Item(raw) => raw,
-                    Next::End => return None,
-                    Next::Broken(kind) => return Some(kind),
-                };
-                let points = raw.points.map(|(x, y)| point(f, m, x, y));
-                let inner = raw.inner.map(|inner| inner.map(|(x, y)| point(f, m, x, y)));
-                let (mut p, given) = poles(&points, inner.as_ref());
-                if !given {
-                    coons(&mut p);
-                }
-                let [c0, c1, c2, c3] = raw.colors.each_ref().map(|c| vertex_col(f, c, palette));
-                // The vertex colours 0…3 (§6.1): C[0][0], C[1][0], C[1][1], C[0][1].
-                f.patch(&Patch {
-                    p,
-                    c: [[c0, c3], [c1, c2]],
-                });
-            }
+        let mut exact = all.map(|row| {
+            row.map(|(p, exact)| match far {
+                true => [p.x, p.y].map(|v| v as f64 / 256.0),
+                false => exact,
+            })
+        });
+        if !given {
+            exact = interior(&exact);
         }
+        Shape { fixed, exact, far }
     }
 }
 
-/// Types 4 and 5: each pixel of a triangle has the colour of the standard, by the
-/// [`Painter`]; here the numbers of the vertices and the notes of the reading.
-struct Triangles<'m> {
+/// The patch with the interior poles of type 6 by its border (ISO 32000-2, 8.7.4.5.8).
+fn interior(p: &Poles) -> Poles {
+    let [
+        [p00, p01, p02, p03],
+        [p10, _, _, p13],
+        [p20, _, _, p23],
+        [p30, p31, p32, p33],
+    ] = *p;
+    // The corner beside the pole, the two points of the border beside it, the ends of these two
+    // sides, the points across from the pole, the corner across.
+    let pole =
+        |near: Point, beside: [Point; 2], ends: [Point; 2], across: [Point; 2], far: Point| {
+            let of = |k: usize| {
+                let of = |p: Point| p.get(k).copied().unwrap_or_default();
+                let sum = |[a, b]: [Point; 2]| of(a) + of(b);
+                (-4.0 * of(near) + 6.0 * sum(beside) - 2.0 * sum(ends) + 3.0 * sum(across)
+                    - of(far))
+                    / 9.0
+            };
+            [of(0), of(1)]
+        };
+    let mut out = *p;
+    out[1][1] = pole(p00, [p01, p10], [p03, p30], [p31, p13], p33);
+    out[1][2] = pole(p03, [p02, p13], [p00, p33], [p32, p10], p30);
+    out[2][1] = pole(p30, [p31, p20], [p33, p00], [p01, p23], p03);
+    out[2][2] = pole(p33, [p32, p23], [p30, p03], [p02, p20], p00);
+    out
+}
+
+/// The elements of a mesh: each pixel of a triangle or a patch has the colour of the standard,
+/// by the [`Painter`]; here the numbers of the vertices and the notes of the reading.
+struct Elements<'m> {
     painter: Painter,
     to_raster: &'m [f64; 6],
     palette: Option<&'m Palette>,
     /// The common part of the domains of the functions.
     domain: Option<(f32, f32)>,
-    /// The numbers of the vertices of the triangle in hand.
+    /// The numbers of the vertices of the element in hand.
     values: Vec<f32>,
 }
 
-impl<'m> Triangles<'m> {
+impl<'m> Elements<'m> {
     fn begin(
         f: &mut Filler<'_, '_, '_>,
         mesh: &Mesh,
         to_raster: &'m [f64; 6],
         palette: Option<&'m Palette>,
-    ) -> Triangles<'m> {
+    ) -> Elements<'m> {
         let numbers = if f.colors.funcs.some() { 1 } else { f.colors.n };
         let domain = (f.colors.funcs.list().iter())
             .filter_map(|function| function.domain().first_chunk::<2>())
             .copied()
             .reduce(|a, b| [a[0].max(b[0]), a[1].min(b[1])]);
-        Triangles {
+        Elements {
             painter: Painter::begin(f, numbers, mesh.kind),
             to_raster,
             palette,
@@ -709,15 +735,11 @@ impl<'m> Triangles<'m> {
         }
     }
 
-    /// The exact device point (D1).
-    fn exact(&self, x: f32, y: f32) -> [f64; 2] {
-        let [a, b, c, d, e, g] = *self.to_raster;
-        let (x, y) = (f64::from(x), f64::from(y));
-        [a * x + c * y + e, b * x + d * y + g]
+    fn exact(&self, x: f32, y: f32) -> Point {
+        exact(self.to_raster, x, y)
     }
 
-    /// A triangle with the numbers `c` of its vertices: `t` as decoded (each function clips it to
-    /// its own domain at its call, ISO 32000-2 7.10.1), or the components.
+    /// A triangle with the numbers `c` of its vertices.
     fn triangle(
         &mut self,
         f: &mut Filler<'_, '_, '_>,
@@ -725,10 +747,21 @@ impl<'m> Triangles<'m> {
         exact: impl FnOnce(&Self) -> Points,
         c: [&[f32]; 3],
     ) {
-        if !self.painter.covers(f, p) {
-            return;
+        if self.painter.covers(f, p) {
+            let points = exact(self);
+            self.add(f, &points, c);
         }
-        let points = exact(self);
+    }
+
+    /// The covered element with its exact points and the numbers `c` of its corners: `t` as decoded
+    /// (each function clips it to its own domain at its call, ISO 32000-2 7.10.1), or the
+    /// components.
+    fn add<const N: usize>(
+        &mut self,
+        f: &mut Filler<'_, '_, '_>,
+        points: &[Point],
+        c: [&[f32]; N],
+    ) {
         self.values.clear();
         let mut limited = false;
         for c in c {
@@ -738,7 +771,36 @@ impl<'m> Triangles<'m> {
                 limited |= components(f, c, self.palette, &mut self.values);
             }
         }
-        self.painter.add(f, &points, &self.values, limited);
+        self.painter.add(f, points, &self.values, limited);
+    }
+
+    fn patches(
+        &mut self,
+        f: &mut Filler<'_, '_, '_>,
+        mesh: &Mesh,
+        m: &[f32; 6],
+    ) -> Option<&'static str> {
+        let mut reader = Patches::new(&mesh.layout, &mesh.data, mesh.kind == 7);
+        loop {
+            if f.stopped() {
+                return None;
+            }
+            let raw = match reader.next() {
+                Next::Item(raw) => raw,
+                Next::End => return None,
+                Next::Broken(kind) => return Some(kind),
+            };
+            for c in &raw.colors {
+                self.read(f, c);
+            }
+            let shape = Shape::new(&raw, m, self.to_raster);
+            f.far |= shape.far;
+            if self.painter.covers_patch(f, &shape.fixed, &shape.exact) {
+                // The vertex colours 0…3 stand at (u, v) = (0, 0), (0, 1), (1, 1), (1, 0) (§6.1).
+                let [c00, c01, c11, c10] = raw.colors.each_ref().map(|c| &**c);
+                self.add(f, shape.exact.as_flattened(), [c00, c10, c01, c11]);
+            }
+        }
     }
 
     fn free_form(
@@ -966,12 +1028,9 @@ mod tests {
         }
     }
 
-    /// Flags 1–3 of a patch: the points 0…3 and the colours 0–1 — an edge of the previous one (ISO
-    /// 32000-1 §8.7.4.5.7).
-    #[test]
-    fn patch_flags_share_edges() {
-        let l = layout(8, 8, 8, 1);
-        let mut items = vec![Some((0u32, 8u8))];
+    /// Four patches of type 6 with the flags 0 to 3, `high` added to each.
+    fn flagged_patches(high: u32) -> Vec<u8> {
+        let mut items = vec![Some((high, 8u8))];
         for k in 0..12 {
             items.extend([Some((k, 8)), Some((100 + k, 8))]);
         }
@@ -979,13 +1038,32 @@ mod tests {
             items.push(Some((c * 60, 8)));
         }
         for flag in 1..=3u32 {
-            items.extend([None, Some((flag, 8))]);
+            items.extend([None, Some((flag + high, 8))]);
             for k in 0..8 {
                 items.extend([Some((20 * flag + k, 8)), Some((0, 8))]);
             }
             items.extend([Some((10, 8)), Some((20, 8))]);
         }
-        let data = pack(&items);
+        pack(&items)
+    }
+
+    /// Flags 1–3 of a patch: the points 0…3 and the colours 0–1 — an edge of the previous one (ISO
+    /// 32000-1 §8.7.4.5.7). Of a flag, the first one too, the two lowest bits alone count (ISO
+    /// 32000-2 Table 83): the bits above them give equal patches.
+    #[test]
+    fn patch_flags_share_edges() {
+        let l = layout(8, 8, 8, 1);
+        let data = flagged_patches(0);
+        let high = flagged_patches(0xfc);
+        let (mut p, mut own) = (
+            Patches::new(&l, &data, false),
+            Patches::new(&l, &high, false),
+        );
+        for k in 0..5 {
+            let next = p.next();
+            assert_eq!(matches!(next, Next::Item(_)), k < 4);
+            assert_eq!(own.next(), next, "patch {k}");
+        }
         let mut p = Patches::new(&l, &data, false);
         let Next::Item(first) = p.next() else {
             panic!()

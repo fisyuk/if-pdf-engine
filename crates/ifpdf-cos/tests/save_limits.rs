@@ -250,6 +250,7 @@ fn long_reference_chain_is_stripped_without_recursion() {
             verify: false,
             compress: false,
             linearized: false,
+            dense: false,
         })
         .unwrap();
     assert_eq!(saved.summary.dropped.unreachable, 1);

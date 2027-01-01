@@ -34,17 +34,6 @@ pub enum Expect {
         twin: Vec<u8>,
         blank: Vec<u8>,
     },
-    /// Types 1, 4–7: like [`Expect::Smooth`], but where the own render writes `pdf.by_standard` (gs
-    /// colour errors at the ends of the lists), the size in the file is `std`, and a difference
-    /// from gs is allowed only in the jobs `allowed` (device, ppi) from the measurement; in the
-    /// others it is a stand error.
-    ///
-    ///
-    SmoothOrStandard {
-        twin: Vec<u8>,
-        blank: Vec<u8>,
-        allowed: Vec<(&'static str, u32)>,
-    },
     /// The file holds the own hash; the render keeps a record, and the gs reference differs.
     ///
     ///
@@ -63,9 +52,7 @@ impl Expect {
     /// The twin and the page without shading, if the job is compared by 'smooth colour'.
     pub fn smooth(&self, draft: bool) -> Option<(&[u8], &[u8])> {
         match self {
-            Expect::Smooth { twin, blank }
-            | Expect::SmoothStandard { twin, blank, .. }
-            | Expect::SmoothOrStandard { twin, blank, .. }
+            Expect::Smooth { twin, blank } | Expect::SmoothStandard { twin, blank, .. }
                 if !draft =>
             {
                 Some((twin, blank))

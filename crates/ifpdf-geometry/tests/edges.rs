@@ -646,19 +646,30 @@ fn merged_lines_within_t_8() {
     }
 }
 
+/// The rectangle of [`chosen`]: some objects of the pages meet it, some do not.
+const WINDOW: [f64; 4] = [15.0, 12.0, 345.0, 280.0];
+
+/// Object, part, edges.
+type Given = Vec<(u32, Part, Vec<Edge>)>;
+
 /// The hits of a query with the parts chosen, in order, and its work.
 fn chosen(
     geometry: &PageGeometry,
     strokes: StrokeAs,
     [fill, stroke, bounds]: [bool; 3],
-) -> (Vec<(u32, Part, Vec<Edge>)>, u64) {
+) -> (Given, u64) {
     let mut query = Query::default();
-    query.region = Region::Rect([15.0, 12.0, 345.0, 280.0]);
     query.strokes = strokes;
-    query.budget = None;
     query.parts.fill = fill;
     query.parts.stroke = stroke;
     query.parts.bounds = bounds;
+    in_window(geometry, query)
+}
+
+/// The hits of `query` over [`WINDOW`] without a budget, in order, and its work.
+fn in_window(geometry: &PageGeometry, mut query: Query) -> (Given, u64) {
+    query.region = Region::Rect(WINDOW);
+    query.budget = None;
     let mut found = Vec::new();
     let answer = geometry
         .edges(&query, &mut |hit: Hit<'_>| {
@@ -670,10 +681,8 @@ fn chosen(
     (found, answer.work())
 }
 
-/// A query with some parts gives the hits of the whole query in those parts, bit for bit and in
-/// the same order, and takes less work.
-#[test]
-fn parts_leave_the_others_as_they_are() {
+/// The objects of S1 and S2, a path and a text show filled and stroked.
+fn both_pages() -> PageGeometry {
     // Fill and stroke of one path and of one text show, beside the objects of S1 and S2.
     let both = "q /CX cs 1 scn /CY CS 1 SCN 2 w 100 100 60 60 re B \
                 BT 2 Tr /F 24 Tf 200 150 Td (Ab) Tj ET Q";
@@ -684,7 +693,14 @@ fn parts_leave_the_others_as_they_are() {
     );
     let doc = support::with_content(&content);
     let page = doc.page(1).expect("page 1").expect("page");
-    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    PageGeometry::new(&doc, &page, &Options::default()).expect("a walk")
+}
+
+/// A query with some parts gives the hits of the whole query in those parts, bit for bit and in
+/// the same order, and takes less work.
+#[test]
+fn parts_leave_the_others_as_they_are() {
+    let geometry = both_pages();
     for strokes in [StrokeAs::Outline, StrokeAs::Path] {
         let (all, work) = chosen(&geometry, strokes, [true; 3]);
         for part in [Part::Fill, Part::Stroke, Part::Bounds] {
@@ -705,6 +721,42 @@ fn parts_leave_the_others_as_they_are() {
             assert!(some == kept, "{strokes:?} {parts:?}: other hits");
             assert!(less < work, "{strokes:?} {parts:?}: {less} of {work}");
         }
+    }
+}
+
+/// A query for some objects gives the hits of the whole query for them, bit for bit and in paint
+/// order, each once, and takes less work, whatever the order and the repeats of the list.
+#[test]
+fn objects_leave_the_others_as_they_are() {
+    let geometry = both_pages();
+    let (all, work) = in_window(&geometry, Query::default());
+    let objects = geometry.objects();
+    let outside = objects
+        .iter()
+        .position(|o| {
+            let ([x0, y0, x1, y1], [l, b, r, t]) = (o.bounds, WINDOW);
+            x1 < l || x0 > r || y1 < b || y0 > t
+        })
+        .expect("an object outside the rectangle");
+    let first = all.first().expect("a hit").0 as usize;
+    let last = all.last().expect("a hit").0 as usize;
+    assert!(
+        first < outside && outside < last,
+        "{first} {outside} {last}"
+    );
+    let mut lists: Vec<Vec<usize>> = (0..objects.len()).map(|at| vec![at]).collect();
+    lists.push(vec![last, outside, first, last]);
+    for list in lists {
+        let mut query = Query::default();
+        query.objects = Some(list.clone());
+        let (some, less) = in_window(&geometry, query);
+        let kept: Vec<_> = all
+            .iter()
+            .filter(|h| list.contains(&(h.0 as usize)))
+            .cloned()
+            .collect();
+        assert!(some == kept, "{list:?}: other hits");
+        assert!(less < work, "{list:?}: {less} of {work}");
     }
 }
 

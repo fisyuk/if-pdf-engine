@@ -1518,6 +1518,55 @@ fn stopped_record_is_not_charged() {
     assert!(runs[0] == runs[1], "files differ from today's plan's");
 }
 
+/// The page operator limit of [`passes_over_the_page_limit_are_refused_before_the_raster`].
+static BAND_OPERATORS: AtomicU64 = AtomicU64::new(0);
+
+fn band_tune(options: &mut Options) {
+    low_ceilings(options);
+    options.content.operators = BAND_OPERATORS.load(Ordering::Relaxed);
+    options.pass_bytes = 0;
+}
+
+/// A page whose passes each interpret it, their sum between one and two page limits: the limit of
+/// the call holds it, so it is the page's own limit that refuses it, before a file is begun. In one
+/// pass the same page under the same limit is drawn.
+#[test]
+fn passes_over_the_page_limit_are_refused_before_the_raster() {
+    let pdf = passes_page("");
+    let memory = 40 << 20;
+    let resources = ifpdf_host::Resources {
+        threads: 4,
+        memory,
+        ..ifpdf_host::Resources::default()
+    };
+    let (ops, passes) = planned(&pdf, 288, &resources, low_ceilings);
+    assert!(passes > 1, "{passes}");
+    let limit = passes * ops * 2 / 3;
+    assert!(limit > ops, "one interpretation is over the limit");
+    BAND_OPERATORS.store(limit, Ordering::Relaxed);
+    let engine = sep::Separate {
+        render_tune: Some(band_tune),
+        ..engine()
+    };
+    let (refused, files) = on_memory(&engine, 288, memory, &pdf);
+    let text = error_text(&refused);
+    assert_eq!(
+        error_code(&refused).as_deref(),
+        Some("render.limit"),
+        "{text}"
+    );
+    for part in [
+        format!("operators: need {}, limit {limit}", passes * ops),
+        format!("before the raster, {passes} passes"),
+    ] {
+        assert!(text.contains(&part), "{text}");
+    }
+    assert!(files.is_empty(), "{} files begun", files.len());
+    let (one, files) = on_memory(&engine, 288, 4 << 30, &pdf);
+    assert_eq!(one.outcome.status, Status::Ok, "{}", error_text(&one));
+    assert_eq!(files.len(), 6, "five plates and the composite");
+}
+
 /// It writes to disk and takes minutes: outside the ordinary run.
 ///
 ///
@@ -1786,37 +1835,40 @@ fn streamed_outputs_and_disk_limit() {
     );
 }
 
-/// The render's operator limit of [`first_partial_pass_is_written_at_once`], set before the run:
-/// `render_tune` is a function pointer.
-static OPERATORS: AtomicU64 = AtomicU64::new(0);
+/// The render's stroke segment limit of [`first_partial_pass_is_written_at_once`], set before the
+/// run: `render_tune` is a function pointer.
+static SEGMENTS: AtomicU64 = AtomicU64::new(0);
 
-fn operators_of_test(options: &mut ifpdf_render::Options) {
-    options.content.operators = OPERATORS.load(Ordering::Relaxed);
+fn segments_of_test(options: &mut ifpdf_render::Options) {
+    options.limits.stroke_segments = SEGMENTS.load(Ordering::Relaxed);
 }
 
 /// The first pass of a page in several passes reaches the page files before the second pass is
-/// rendered. The render's operator limit lies between one pass and two (before every pass after
-/// the first the render checks the sum with the largest pass), and `pass_rows` gives the page two
-/// passes: the page is refused before its second pass, so its files exist only if the first pass
-/// was written at once, none if it waited for the second. Here, not in the `probes` binary
-/// `bombs`, so the workspace test run builds it.
+/// rendered. The render's stroke segment limit, which nothing knows before the raster (that of the
+/// operators would refuse there), lies between one pass and two (before every pass after the first
+/// the render checks the sum with the largest pass), and `pass_rows` gives the page two passes: the
+/// page is refused before its second pass, so its files exist only if the first pass was written at
+/// once, none if it waited for the second. Here, not in the `probes` binary `bombs`, so the workspace test run builds it.
 #[test]
 fn first_partial_pass_is_written_at_once() {
-    let pdf = pdf(&[page("0 0 200 200", "0 0 0 1 k 0 0 200 200 re f")]);
-    // The operators of one pass: the page rendered whole.
+    let pdf = pdf(&[page(
+        "0 0 200 200",
+        "0 0 0 1 K 9 w 20 0 m 20 200 l 60 0 l 60 200 l S",
+    )]);
+    // The segments of one pass: the page rendered whole.
     let doc =
         ifpdf_model::Document::open(ifpdf_model::Bytes::from(pdf.clone()), &Default::default())
             .unwrap();
     let page = doc.page(1).unwrap().unwrap();
-    let (result, _, content) =
+    let (result, spent, _) =
         ifpdf_render::render_measured(&doc, &page, &ifpdf_render::Options::new(72));
     result.unwrap();
-    let pass = content.operators;
-    assert!(pass >= 2, "operators of one pass: {pass}");
-    OPERATORS.store(pass + pass / 2, Ordering::Relaxed);
+    let pass = spent.stroke_segments;
+    assert!(pass >= 2, "segments of one pass: {pass}");
+    SEGMENTS.store(pass + pass / 2, Ordering::Relaxed);
     let engine = sep::Separate {
         pass_rows: 100,
-        render_tune: Some(operators_of_test),
+        render_tune: Some(segments_of_test),
         ..engine()
     };
     let options = sep::Options {
@@ -1836,7 +1888,7 @@ fn first_partial_pass_is_written_at_once() {
     );
     let text = error_text(&done);
     assert_eq!(error_code(&done).as_deref(), Some("render.limit"), "{text}");
-    assert!(text.contains("operators"), "{text}");
+    assert!(text.contains("stroke_segments"), "{text}");
     assert!(
         !sink.files().is_empty(),
         "no page file before the second pass: the first pass waited for it"
@@ -1897,9 +1949,8 @@ fn glyph_bitmap_follows_plates() {
 }
 
 /// The page reserve is counted before the render, and a reserve that reaches `memory` is a
-/// `separate.limit` refusal naming it. `tiffsep1` plates hold one 1-bit plane per plate beside the
-/// render, ⌈width / 8⌉ bytes per row: four process plates of a 1000 × 1000 pt page at 72 ppi
-/// against 256 KiB.
+/// `separate.limit` refusal naming it: that of the page writer for four `tiffsep1` files of a 1000
+/// × 1000 pt page at 72 ppi against 256 KiB.
 #[test]
 fn page_reserve_over_memory_is_separate_limit() {
     let pdf = pdf(&[page("0 0 1000 1000", "0 0 0 1 k 0 0 1000 1000 re f")]);
@@ -1916,8 +1967,12 @@ fn page_reserve_over_memory_is_separate_limit() {
         ..Default::default()
     };
     let memory: u64 = 256 << 10;
-    let planes = 4 * 1000u64.div_ceil(8) * 1000;
-    assert!(planes > memory, "{planes}");
+    let file = (
+        ifpdf_plates::FileFormat::Bilevel(sep::OneBitCompression::None),
+        1000u64.div_ceil(8),
+    );
+    let files = ifpdf_plates::PageWriter::<std::io::Cursor<Vec<u8>>>::reserve(&[file; 4], 1000, 1);
+    assert!(files > memory, "{files}");
     let sink = Memory::default();
     let resources = ifpdf_host::Resources {
         threads: 1,
@@ -1931,17 +1986,27 @@ fn page_reserve_over_memory_is_separate_limit() {
         Some("separate.limit"),
         "{text}"
     );
-    let needs =
-        format!("page 1: the page writer needs {planes} bytes of the memory limit {memory}");
+    let needs = format!("page 1: the page writer needs {files} bytes of the memory limit {memory}");
     assert!(text.contains(&needs), "{text}");
 }
 
-/// A sink file that refuses every write.
-struct Refusing;
+/// A sink file that refuses every write, or takes them and refuses the commit.
+struct Refusing {
+    commit: bool,
+}
+
+impl Refusing {
+    fn refuse<T>(&self, commit: bool, value: T) -> std::io::Result<T> {
+        if self.commit == commit {
+            return Err(std::io::Error::other("the volume is gone"));
+        }
+        Ok(value)
+    }
+}
 
 impl std::io::Write for Refusing {
-    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-        Err(std::io::Error::other("the volume is gone"))
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.refuse(false, data.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
@@ -1956,15 +2021,19 @@ impl std::io::Seek for Refusing {
 
 impl ifpdf_host::HostFile for Refusing {
     fn commit(self: Box<Self>) -> std::io::Result<()> {
-        Ok(())
+        self.refuse(true, ())
     }
 }
 
-struct RefusingSink;
+struct RefusingSink {
+    commit: bool,
+}
 
 impl ifpdf_host::OutputSink for RefusingSink {
     fn create(&self, _: &str) -> Result<Box<dyn ifpdf_host::HostFile>, ifpdf_host::Error> {
-        Ok(Box::new(Refusing))
+        Ok(Box::new(Refusing {
+            commit: self.commit,
+        }))
     }
 
     fn kind(&self) -> ifpdf_host::SinkKind {
@@ -1972,9 +2041,10 @@ impl ifpdf_host::OutputSink for RefusingSink {
     }
 }
 
-/// A 1-bit file is encoded into the sink file, and a write the sink refuses is still the error of
-/// the sink: `output.write` with the file name and the flag `sink_write`, by which a caller adds
-/// the folder.
+/// A write or a commit the sink refuses is the error of the sink on every way to a file:
+/// `output.write` with the file name, once, and the flag `sink_write`, by which a caller adds the
+/// folder. The ways: a TIFF strip task (the 1-bit plates of `tiffsep1` go the same way), a serial
+/// encoder, the 1-bit composite and the end of the page.
 #[test]
 fn refused_write_of_a_onebit_file_names_the_file() {
     let bytes = pdf(&[page("0 0 20 20", "1 0 0 0 k 0 0 20 20 re f")]);
@@ -1983,21 +2053,65 @@ fn refused_write_of_a_onebit_file_names_the_file() {
         &ifpdf_model::Limits::default(),
     )
     .unwrap();
-    let options = sep::Options {
+    let plates = |format| sep::Options {
         ppi: 72,
         composite: false,
-        onebit: Some(sep::OneBit::Plates {
-            compression: sep::OneBitCompression::G4,
-            screens: sep::Screens::new([72.0; 2]).unwrap(),
+        format,
+        ..Default::default()
+    };
+    let composite = sep::Options {
+        ppi: 72,
+        plates: false,
+        composite: true,
+        onebit: Some(sep::OneBit::Composite {
+            compression: sep::OneBitCompression::Lzw,
+            feature: false,
         }),
         ..Default::default()
     };
-    let resources = ifpdf_host::Resources::default();
-    let error = engine()
-        .run(&doc, &options, &RefusingSink, resources)
-        .map(|_| ())
-        .expect_err("the write is refused");
-    assert_eq!(error.code, "output.write");
-    assert_eq!(error.text, "\"p1(Cyan).tif\": the volume is gone");
-    assert!(error.sink_write);
+    for (options, commit, name) in [
+        (plates(sep::Format::Tiff), false, "p1(Cyan).tif"),
+        (plates(sep::Format::Png), false, "p1(Cyan).png"),
+        (composite, false, "p1.tif"),
+        (plates(sep::Format::Tiff), true, "p1(Cyan).tif"),
+    ] {
+        let resources = ifpdf_host::Resources::default();
+        let error = engine()
+            .run(&doc, &options, &RefusingSink { commit }, resources)
+            .map(|_| ())
+            .expect_err("the sink refuses");
+        assert_eq!(error.code, "output.write", "{name}, commit {commit}");
+        assert_eq!(error.text, format!("{name:?}: the volume is gone"));
+        assert!(error.sink_write, "{name}, commit {commit}");
+    }
+}
+
+/// The pass budget the render sees, stored by [`pass_bytes_of_test`].
+static PASS_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn pass_bytes_of_test(options: &mut ifpdf_render::Options) {
+    PASS_BYTES.store(options.pass_bytes, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// [`sep::Separate::pass_bytes`] is the pass budget of the render, and 0 is no budget: 0 there
+/// would also turn off the passes served from the record.
+#[test]
+fn pass_bytes_reach_the_render() {
+    let pdf = pdf(&[page("0 0 20 20", "1 0 0 0 k 0 0 20 20 re f")]);
+    let options = sep::Options {
+        ppi: 72,
+        ..Default::default()
+    };
+    for (pass_bytes, want) in [(0, u64::MAX), (1 << 30, 1 << 30)] {
+        let engine = sep::Separate {
+            pass_bytes,
+            render_tune: Some(pass_bytes_of_test),
+            ..engine()
+        };
+        let resources = ifpdf_host::Resources::default();
+        let done = run_with(&engine, &options, &pdf, &Memory::default(), resources);
+        assert_eq!(done.outcome.status, Status::Ok, "{}", error_text(&done));
+        let seen = PASS_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(seen, want, "pass_bytes {pass_bytes}");
+    }
 }

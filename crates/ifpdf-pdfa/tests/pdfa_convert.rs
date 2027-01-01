@@ -1610,6 +1610,62 @@ fn unknown_actions_are_removed() {
     );
 }
 
+/// A list of actions doubles at each `/Next` level where every action names the next twice and a
+/// remembered one hands its list to each caller: the copies count into the steps of the walk. A
+/// short chain converts in full, the shared action in every place; a chain of 39 actions of an
+/// unknown type before a URI action ends, with no list over the 2²⁰ steps. A long real is copied
+/// with its token, so it takes more steps than one: 13 doubled copies of a direct action that
+/// holds one of 10,000 digits are over the steps, and the chain stays.
+#[test]
+fn doubled_action_lists_are_bounded() {
+    use ifpdf_cos::{ObjId, Object};
+    // `/OpenAction`: a URI action, then `count` objects from 5, the last one `leaf`.
+    let next_of_open_action = |count: u32, leaf: &str| -> Object {
+        let actions = (5..5 + count)
+            .map(|num| {
+                let next = num + 1;
+                if next < 5 + count {
+                    format!("<< /S /Foo /Next [{next} 0 R {next} 0 R] >>").into_bytes()
+                } else {
+                    leaf.as_bytes().to_vec()
+                }
+            })
+            .collect();
+        let input = common::content::catalogued(
+            "/OpenAction << /S /URI /URI (x) /Next 5 0 R >>",
+            "",
+            "",
+            b"",
+            actions,
+        );
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut doc = open(&input);
+            convert(&mut doc, &A2B, Policy::Keep).expect("converts");
+            let Some(Object::Dict(action)) = doc.catalog().get(b"OpenAction") else {
+                panic!("no /OpenAction");
+            };
+            send.send(action.get(b"Next").expect("/Next").clone())
+        });
+        done.recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the conversion ends")
+    };
+    let last = Object::Ref(ObjId { num: 8, r#gen: 0 });
+    let uri = "<< /S /URI /URI (y) >>";
+    assert_eq!(next_of_open_action(4, uri), Object::Array(vec![last; 8]));
+    let kept = Object::Ref(ObjId { num: 5, r#gen: 0 });
+    match next_of_open_action(40, uri) {
+        Object::Array(items) => assert!(items.len() <= 1 << 20, "{}", items.len()),
+        other => assert_eq!(other, kept),
+    }
+    let long = format!(
+        "<< /S /Foo /Next << /S /URI /URI (y) /X 0.{} >> >>",
+        "1".repeat(10_000)
+    );
+    // Not `assert_eq!`: a failure would print every copy of the real.
+    assert!(next_of_open_action(14, &long) == kept, "the chain stays");
+}
+
 /// sRGB, ICC v2.3, class `mntr` (`ifpdf-color` profiles, README beside it).
 const SRGB: &[u8] = include_bytes!("../../ifpdf-color/profiles/sRGB.icc");
 /// sGrey, ICC v4, class `mntr`.
@@ -2385,21 +2441,21 @@ fn transfer_functions_of_halftones_leave_where_none_needs_them() {
     }
 }
 
-/// A key that refers to null, which 6.5.2-1 counts as present, is absent (ISO 32000-1, 7.3.7, 7.3.10):
-/// null itself, a null object and a missing object leave as a fix, at the policies that keep and that
-/// refuse; a real `/AA` stays under `Keep` and refuses under `Fail`. Catches a null key counted as a
-/// loss, and a real one dropped as null.
+/// A key that refers to null is absent (ISO 32000-1, 7.3.7, 7.3.10): no finding of 6.5.2-1. The
+/// references to a null object and to a missing one leave as a fix, at the policies that keep and that
+/// refuse, a direct null stays; a real `/AA` stays under `Keep` and refuses under `Fail`. Catches a null
+/// key counted as a loss, and a real one dropped as null.
 #[test]
 fn keys_that_refer_to_null_are_dropped_as_a_fix() {
     let input = |aa: &str, more: Vec<Vec<u8>>| {
         common::content::catalogued(&format!("/AA {aa}"), "", "/Resources << >>", b"n", more)
     };
     let action = "<< /WC << /S /JavaScript /JS (a) >> >>";
-    for (aa, null) in [
-        ("null", true),
-        ("5 0 R", true),
-        ("60 0 R", true),
-        (action, false),
+    for (aa, null, leaves) in [
+        ("null", true, false),
+        ("5 0 R", true, true),
+        ("60 0 R", true, true),
+        (action, false, false),
     ] {
         let input = input(aa, vec![b"null".to_vec()]);
         for policy in [Policy::Keep, Policy::Fail] {
@@ -2411,17 +2467,12 @@ fn keys_that_refer_to_null_are_dropped_as_a_fix() {
                 continue;
             }
             let converted = result.expect("converts");
-            assert!(
-                converted
-                    .before
-                    .findings
-                    .iter()
-                    .any(|f| f.rule == "pdfa2:6.5.2-1")
-            );
+            let mut found = converted.before.findings.iter();
+            assert_eq!(found.any(|f| f.rule == "pdfa2:6.5.2-1"), !null, "{aa}");
             assert_eq!(converted.claimable, null, "{aa}: {:?}", converted.kept);
-            assert_eq!(dict_at(&doc, 1).contains_key(b"AA"), !null, "{aa}");
+            assert_eq!(dict_at(&doc, 1).contains_key(b"AA"), !leaves, "{aa}");
             let fixed: Vec<_> = changed_keys(&converted);
-            assert_eq!(fixed, vec!["null_keys"; usize::from(null)], "{aa}");
+            assert_eq!(fixed, vec!["null_keys"; usize::from(leaves)], "{aa}");
         }
     }
 }
@@ -3252,8 +3303,9 @@ fn flattening(policy: Policy) -> PdfaTarget {
 
 /// A transparency key of a state or an image is judged at the end of its references, as
 /// `ifpdf-flatten` reads it: 1, `/Normal`, `/None`, a null behind two and a ring are no violation
-/// of part 1, and the claim holds. A transparent value behind two is one, and flattening removes
-/// it. Catches a claim lost for a neutral value that flattening leaves as it is written.
+/// of part 1, and the claim holds; an array of `/Normal` is one (T51) that needs no flattening. A
+/// transparent value behind two is one, and flattening removes it. Catches a claim lost for a
+/// neutral value that flattening leaves as it is written.
 #[test]
 fn transparency_keys_behind_two_references() {
     let input = |alpha: &str| {
@@ -4281,11 +4333,11 @@ fn a_shared_array_that_empties_does_not_block() {
 ///
 #[test]
 fn removed_fields_and_form_are_noted() {
-    // `/XFA` as an array of packets: `unlink` gives no warning for `/XFA` written as one
-    // stream.
+    // `/XFA` as an array of packets and as one stream (ISO 32000-2, Table 224).
     for (case, form, xfa) in [
         ("plain", "", false),
         ("xfa", " /XFA [(template) 7 0 R]", true),
+        ("xfa stream", " /XFA 7 0 R", true),
     ] {
         let mut extras = vec![
             b"<< /Type /Annot /Subtype /Widget /Rect [30 30 60 40] /F 4 /Parent 6 0 R >>".to_vec(),
@@ -5207,4 +5259,994 @@ fn pdfx_claims_with_a_direct_info() {
         assert!(info.contains_key(b"Title") && info.contains_key(b"ModDate"));
         assert!(!info.contains_key(b"GTS_PDFXVersion"));
     }
+}
+
+const CAL_GRAY: &str = "/ColorSpace << /DefaultGray [/CalGray << /WhitePoint [0.95 1 1.09] >>] >>";
+const HELVETICA: &str = "/Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >>";
+/// Layer 5, off by default.
+const OFF_LAYER: &str =
+    "/OCProperties << /OCGs [5 0 R] /D << /Name (d) /Order [5 0 R] /OFF [5 0 R] >> >>";
+
+/// `policy` with an order to embed the fonts.
+fn embedding(part: &'static Part, policy: Policy) -> PdfaTarget {
+    PdfaTarget {
+        fonts: Some(ifpdf_font::embed::Embed::new(
+            Vec::new(),
+            ifpdf_font::embed::Unavailable::Keep,
+        )),
+        ..target(part, policy)
+    }
+}
+
+/// The number of fonts the conversion embedded.
+fn embedded(converted: &Converted) -> usize {
+    let steps = converted.fixed.iter();
+    steps
+        .filter(|step| step.kind == "fonts")
+        .map(|step| step.objects)
+        .sum()
+}
+
+/// The font of a state the button does not show, and of a form under a layer that is off, is
+/// embedded, so the file is written with its claim.
+#[test]
+fn the_font_of_content_not_shown_is_embedded() {
+    let text = format!("/Resources << {CAL_GRAY} {HELVETICA} >>");
+    let show = b"BT /H 9 Tf (a) Tj ET";
+    let state = common::content::catalogued(
+        "/AcroForm << /Fields [5 0 R] >>",
+        "",
+        "/Resources << >> /Annots [5 0 R]",
+        b"n",
+        vec![
+            b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [10 10 30 30] /F 4 /AS /Off \
+              /AP << /N << /On 6 0 R /Off 7 0 R >> >> >>"
+                .to_vec(),
+            common::content::form(&text, show),
+            common::content::form("/Resources << >>", b"n"),
+        ],
+    );
+    let layer = common::content::catalogued(
+        OFF_LAYER,
+        "",
+        &format!("/Resources << {CAL_GRAY} /XObject << /F 6 0 R >> >>"),
+        b"/F Do",
+        vec![
+            b"<< /Type /OCG /Name (l) >>".to_vec(),
+            common::content::form(&format!("{text} /OC 5 0 R"), show),
+        ],
+    );
+    // Part 1 forbids layers.
+    for (part, input) in [(&A1B, &state), (&A2B, &state), (&A2B, &layer)] {
+        let target = embedding(part, Policy::Remove);
+        let converted = ifpdf_pdfa::convert(&mut open(input), &target, &Limits::default())
+            .unwrap_or_else(|error| panic!("{}: {}", part.name, error.message));
+        assert_eq!(embedded(&converted), 1, "{}", part.name);
+        assert!(converted.claimable, "{}: {:?}", part.name, converted.kept);
+    }
+}
+
+/// An item of `/Annots` that is null or refers to no object, beside a state or a hidden layer whose
+/// font is not embedded, takes neither the file nor the claim.
+#[test]
+fn a_null_annotation_beside_content_not_shown_keeps_the_claim() {
+    let text = format!("/Resources << {CAL_GRAY} {HELVETICA} >>");
+    let show = b"BT /H 9 Tf (a) Tj ET";
+    for null in ["null", "99 0 R"] {
+        let state = common::content::catalogued(
+            "/AcroForm << /Fields [5 0 R] >>",
+            "",
+            &format!("/Resources << >> /Annots [{null} 5 0 R]"),
+            b"n",
+            vec![
+                b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [10 10 30 30] /F 4 \
+                  /AS /Off /AP << /N << /On 6 0 R /Off 7 0 R >> >> >>"
+                    .to_vec(),
+                common::content::form(&text, show),
+                common::content::form("/Resources << >>", b"n"),
+            ],
+        );
+        let layer = common::content::catalogued(
+            OFF_LAYER,
+            "",
+            &format!("/Resources << /XObject << /F 6 0 R >> >> /Annots [{null}]"),
+            b"/F Do",
+            vec![
+                b"<< /Type /OCG /Name (l) >>".to_vec(),
+                common::content::form(&format!("{text} /OC 5 0 R"), show),
+            ],
+        );
+        for (name, input) in [("state", state), ("layer", layer)] {
+            for policy in [Policy::Keep, Policy::Remove] {
+                let target = embedding(&A2B, policy);
+                let mut doc = open(&input);
+                let converted = ifpdf_pdfa::convert(&mut doc, &target, &Limits::default())
+                    .unwrap_or_else(|error| panic!("{name}, {null}: {}", error.message));
+                assert_eq!(embedded(&converted), 1, "{name}, {null}");
+                assert!(converted.claimable, "{name}, {null}: {:?}", converted.kept);
+            }
+        }
+    }
+}
+
+/// The note names the first 20 keys taken out of an object and counts the rest.
+#[test]
+fn the_note_of_keys_without_effect_is_bounded() {
+    let states = (0..25).map(|at| format!("/G{at} << /TR /Identity >> "));
+    let states = states.collect::<String>();
+    let resources = format!("/ExtGState << {states} >>");
+    let content = (0..25).map(|at| format!("/G{at} gs ")).collect::<String>();
+    let input = common::content::page(&resources, content.as_bytes(), Vec::new());
+    let converted = convert(&mut open(&input), &A2B, Policy::Keep).expect("converts");
+    assert!(converted.claimable, "{:?}", converted.kept);
+    let mut notes = converted.warnings.iter().map(|note| &note.text);
+    let note = notes.find(|text| text.starts_with("without effect"));
+    let note = note.expect("a note");
+    assert_eq!(note.matches("/TR").count(), 20, "{note}");
+    assert!(note.ends_with(" and 5 more"), "{note}");
+}
+
+/// A hidden form that paints in the DeviceCMYK of the page has the findings of its shown twin:
+/// nothing but this paint uses its `/DefaultCMYK`, a DeviceN over DeviceRGB.
+#[test]
+fn a_space_only_hidden_content_uses_is_judged_as_shown() {
+    let cmyk = "/DefaultCMYK 7 0 R";
+    let input = |layer: &str| {
+        common::content::catalogued(
+            OFF_LAYER,
+            "",
+            "/Resources << /XObject << /F 6 0 R >> >>",
+            b"0 0 0 1 k /F Do",
+            vec![
+                b"<< /Type /OCG /Name (l) >>".to_vec(),
+                common::content::form(
+                    &format!("/Resources << /ColorSpace << {cmyk} >> >> {layer}"),
+                    b"0 0 5 5 re f",
+                ),
+                b"[/DeviceN [/A /B /C /D] /DeviceRGB 8 0 R]".to_vec(),
+                common::content::stream(
+                    "/FunctionType 4 /Domain [0 1 0 1 0 1 0 1] /Range [0 1 0 1 0 1]",
+                    b"{ pop }",
+                ),
+            ],
+        )
+    };
+    let rules = |input: &[u8]| {
+        let findings = common::content::report(input, &A2B).findings;
+        let rules = findings.iter().map(|finding| finding.rule);
+        rules.collect::<std::collections::BTreeSet<_>>()
+    };
+    let shown = rules(&input(""));
+    assert!(shown.contains("pdfa2:6.2.4.3-2"), "{shown:?}");
+    assert_eq!(rules(&input("/OC 5 0 R")), shown);
+}
+
+/// A form nobody sees that cannot be read takes neither the file nor the font of the shown text;
+/// it takes the claim.
+#[test]
+fn a_broken_hidden_form_takes_the_claim_alone() {
+    let resources = format!("{CAL_GRAY} {HELVETICA}");
+    let input = common::content::catalogued(
+        OFF_LAYER,
+        "",
+        &format!("/Resources << {resources} /XObject << /F 6 0 R >> >>"),
+        b"BT /H 9 Tf (a) Tj ET /F Do",
+        vec![
+            b"<< /Type /OCG /Name (l) >>".to_vec(),
+            common::content::form(
+                &format!("/Resources << {resources} >> /OC 5 0 R /Filter /Foo"),
+                b"n",
+            ),
+        ],
+    );
+    let target = embedding(&A2B, Policy::Keep);
+    let mut doc = open(&input);
+    let converted = ifpdf_pdfa::convert(&mut doc, &target, &Limits::default()).expect("converts");
+    assert_eq!((embedded(&converted), converted.claimable), (1, false));
+    ifpdf_pdfa::write(&mut doc, &converted, &Limits::default()).expect("writes");
+}
+
+/// A key that leads to null is no key to the check, and its twin with a value is one.
+#[test]
+fn a_key_without_a_value_is_no_key_to_the_check() {
+    use common::content::{annotated, catalogued, form, page, report};
+    let square = |value: &str| {
+        let normal = format!("6 0 R /D {value}");
+        annotated(
+            "/Subtype /Square /F 4",
+            &normal,
+            vec![form("/Resources << >>", b"n")],
+        )
+    };
+    let layers = |value: &str| {
+        let catalog = OFF_LAYER.replace("/OFF [5 0 R]", &format!("/AS {value}"));
+        let layer = b"<< /Type /OCG /Name (l) >>".to_vec();
+        catalogued(&catalog, "", "/Resources << >>", b"n", vec![layer])
+    };
+    let filter = |value: &str| {
+        let form = form(&format!("/Resources << >> /FFilter {value}"), b"n");
+        page("/XObject << /F 5 0 R >>", b"/F Do", vec![form])
+    };
+    let content = |value: &str| {
+        let catalog = format!("/OCProperties {value}");
+        catalogued(&catalog, "", "/Resources << >>", b"n", Vec::new())
+    };
+    let catalog = |entries: String, more: Vec<Vec<u8>>| {
+        catalogued(&entries, "", "/Resources << >>", b"n", more)
+    };
+    let plain = |key: &'static str| move |value: &str| catalog(format!("/{key} {value}"), vec![]);
+    let names = |key: &'static str| {
+        move |value: &str| catalog(format!("/Names << /{key} {value} >>"), vec![])
+    };
+    let perms = |value: &str| catalog(format!("/Perms << /X {value} >>"), vec![]);
+    let digest = |value: &str| {
+        let signature = format!(
+            "<< /Type /Sig /Reference [<< /TransformMethod /DocMDP /DigestMethod {value} >>] >>"
+        );
+        let perms = "/Perms << /DocMDP 5 0 R >>".to_owned();
+        catalog(perms, vec![signature.into_bytes()])
+    };
+    let intent = |value: &str| {
+        let intent = "/Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (x)";
+        let entries = format!("/OutputIntents [<< {intent} /DestOutputProfileRef {value} >>]");
+        catalog(entries, vec![])
+    };
+    let xfa = |value: &str| catalog(format!("/AcroForm << /Fields [] /XFA {value} >>"), vec![]);
+    let fields = |field: String| {
+        let parent = b"<< /FT /Sig /T (s) /Kids [6 0 R] >>".to_vec();
+        let entries = "/AcroForm << /Fields [5 0 R] >>".to_owned();
+        catalog(entries, vec![parent, field.into_bytes()])
+    };
+    let field = |value: &str| fields(format!("<< /Parent 5 0 R /T (k) /AA {value} >>"));
+    // A child without `/FT` and `/T` is a widget of the field: its `/V` is no signature.
+    let widget = |value: &str| {
+        fields(format!(
+            "<< /Parent 5 0 R /T {value} /V << /Type /Sig /ByteRange [0 1] >> >>"
+        ))
+    };
+    let paged = |key: &'static str| {
+        move |value: &str| {
+            let page = format!("/Resources << >> /{key} {value}");
+            catalogued("", "", &page, b"n", vec![])
+        }
+    };
+    let noted = |entries: &'static str| {
+        move |value: &str| {
+            let form = form("/Resources << >>", b"n");
+            annotated(&format!("{entries} {value}"), "6 0 R", vec![form])
+        }
+    };
+    let color = noted("/Subtype /Square /F 4 /C");
+    let interior = noted("/Subtype /Square /F 4 /IC");
+    let action = noted("/Subtype /Widget /FT /Tx /T (t) /F 4 /A");
+    let more = noted("/Subtype /Widget /FT /Tx /T (t) /F 4 /AA");
+    let flags = noted("/Subtype /Square /F");
+    let embedded = |entries: String| {
+        let stream = common::content::stream("/Type /EmbeddedFile", b"hello");
+        catalog(format!("/PieceInfo << /X << {entries} >> >>"), vec![stream])
+    };
+    let files = |value: &str| embedded(format!("/Type /Filespec /F (a) /EF {value}"));
+    let unicode = |value: &str| {
+        embedded(format!(
+            "/Type /Filespec /F (a) /UF {value} /EF << /F 5 0 R >>"
+        ))
+    };
+    let name = |value: &str| {
+        embedded(format!(
+            "/Type /Filespec /UF (a) /F {value} /EF << /F 5 0 R >>"
+        ))
+    };
+    let shown = |font: String, content: &[u8], properties: &str| {
+        let resources = format!("/Font << /H 5 0 R >> /Properties << {properties} >>");
+        let map = "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <E000> \
+                   endbfchar";
+        let map = format!("/CIDInit /ProcSet findresource begin begincmap {map} endcmap end");
+        let map = common::content::stream("", map.as_bytes());
+        page(&resources, content, vec![font.into_bytes(), map])
+    };
+    let differences = |value: &str| {
+        let encoding = "/Type /Encoding /BaseEncoding /WinAnsiEncoding";
+        let font = format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+             /Encoding << {encoding} /Differences {value} >> >>"
+        );
+        shown(font, b"BT /H 9 Tf (A) Tj ET", "")
+    };
+    let cover = |value: &str| {
+        let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>";
+        let properties = format!("/L << /ActualText {value} >>");
+        let content = b"/Span /L BDC BT /H 9 Tf (A) Tj ET EMC";
+        shown(font.to_owned(), content, &properties)
+    };
+    let script = "<< /WC << /S /JavaScript /JS (a) >> >>";
+    let file = "<< /F 5 0 R >>";
+    type Input<'a> = &'a dyn Fn(&str) -> Vec<u8>;
+    // The last: whether the rule is violated without the key, or with it.
+    let cases: [(_, _, Input, _, bool); 28] = [
+        (&A2B, "pdfa2:6.3.3-2", &square, "6 0 R", false),
+        (&A2B, "pdfa2:6.9-4", &layers, "[]", false),
+        (&A2B, "pdfa2:6.1.7.1-3", &filter, "/FlateDecode", false),
+        (
+            &A1B,
+            "pdfa1:6.1.13-1",
+            &content,
+            "<< /OCGs [] /D << >> >>",
+            false,
+        ),
+        (&A2B, "pdfa2:6.5.2-1", &plain("AA"), script, false),
+        (
+            &A2B,
+            "pdfa2:6.4.2-2",
+            &plain("NeedsRendering"),
+            "true",
+            false,
+        ),
+        (&A2B, "pdfa2:6.11-1", &plain("Requirements"), "[]", false),
+        (
+            &A2B,
+            "pdfa2:6.10-1",
+            &names("AlternatePresentations"),
+            "<< >>",
+            false,
+        ),
+        (&A2B, "pdfa2:6.1.12-1", &perms, "<< >>", false),
+        (&A2B, "pdfa2:6.1.12-2", &digest, "/MD5", false),
+        (&A2B, "pdfa2:6.2.3-3", &intent, "<< >>", false),
+        (&A2B, "pdfa2:6.4.2-1", &xfa, "(x)", false),
+        (&A2B, "pdfa2:6.4.1-2", &field, script, false),
+        (&A2B, "pdfa2:6.4.3-1", &widget, "(k)", false),
+        (&A2B, "pdfa2:6.5.2-2", &paged("AA"), "<< >>", false),
+        (&A2B, "pdfa2:6.10-2", &paged("PresSteps"), "<< >>", false),
+        (&A1B, "pdfa1:6.5.3-3", &color, "[1 0 0]", false),
+        (&A1B, "pdfa1:6.5.3-3", &interior, "[1 0 0]", false),
+        (
+            &A2B,
+            "pdfa2:6.4.1-1",
+            &action,
+            "<< /S /GoTo /D [3 0 R /Fit] >>",
+            false,
+        ),
+        (&A2B, "pdfa2:6.4.1-1", &more, script, false),
+        (&A1B, "pdfa1:6.1.11-1", &files, file, false),
+        (&A2B, "pdfa2:6.8-2", &files, file, false),
+        (
+            &A1B,
+            "pdfa1:6.1.11-2",
+            &names("EmbeddedFiles"),
+            "<< /Names [] >>",
+            false,
+        ),
+        (&A2U, "pdfa2:6.2.11.7.2-1", &differences, "[65 /g65]", false),
+        (&A2B, "pdfa2:6.3.2-1", &flags, "4", true),
+        (&A2B, "pdfa2:6.8-2", &unicode, "(a)", true),
+        (&A2B, "pdfa2:6.8-2", &name, "(a)", true),
+        (&A2A, "pdfa2:6.2.11.7.3-1", &cover, "(x)", true),
+    ];
+    for (part, rule, input, real, wanted) in cases {
+        for (value, given) in [("null", false), ("99 0 R", false), (real, true)] {
+            let report = report(&input(value), part);
+            let named = report.findings.iter().any(|f| f.rule == rule);
+            assert_eq!(named, given != wanted, "{rule}: {value}");
+        }
+    }
+}
+
+/// Whether an object of `doc` refers to object `num`.
+fn named(doc: &Document, num: u32) -> bool {
+    fn within(value: &ifpdf_cos::Object, num: u32) -> bool {
+        match value {
+            ifpdf_cos::Object::Ref(id) => id.num == num,
+            ifpdf_cos::Object::Array(items) => items.iter().any(|item| within(item, num)),
+            ifpdf_cos::Object::Dict(dict) => dict.iter().any(|(_, item)| within(item, num)),
+            _ => false,
+        }
+    }
+    (1..doc.store().next_id().num).any(|at| {
+        let held = doc.get(ifpdf_cos::ObjId { num: at, r#gen: 0 });
+        held.ok().flatten().is_some_and(|held| match &held.body {
+            ifpdf_cos::Body::Object(value) => within(value, num),
+            ifpdf_cos::Body::Stream(stream) => {
+                stream.dict.iter().any(|(_, item)| within(item, num))
+            }
+        })
+    })
+}
+
+/// A forbidden key that refers to null (object 99 is not in the file) leaves every type of holder
+/// at the policies `Keep` and `Fail`, and the file gets its claim.
+#[test]
+fn keys_that_refer_to_null_leave_every_holder() {
+    use common::content::{catalogued, form, page, stream};
+    let gone = |keys: &[&str]| {
+        let keys = keys.iter().map(|key| format!("/{key} 99 0 R "));
+        keys.collect::<String>()
+    };
+    let state = |keys: &str| {
+        let resources = format!("/ExtGState << /G << {keys} >> >>");
+        page(&resources, b"/G gs", Vec::new())
+    };
+    let catalog = |keys: &str| catalogued(keys, "", "/Resources << >>", b"n", Vec::new());
+    let embedded = |keys: &str| {
+        catalog(&format!(
+            "/Names << /EmbeddedFiles << /Names [(a) << /Type /Filespec /F (a) {keys} >>] >> >>"
+        ))
+    };
+    let widget = format!(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (t) /Rect [10 10 30 30] /F 4 {} \
+         /AP << /N 6 0 R {} >> >>",
+        gone(&["A", "AA"]),
+        gone(&["D", "R"])
+    );
+    let config = |name: &str| format!("<< /Name ({name}) /Order [5 0 R] {} >>", gone(&["AS"]));
+    let layers = format!(
+        "/OCProperties << /OCGs [5 0 R] /D {} /Configs [{}] >>",
+        config("d"),
+        config("e")
+    );
+    let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1 \
+                 /ImageMask true";
+    let cases = [
+        ("state", &A2B, state(&gone(&["TR", "TR2", "HTP"]))),
+        (
+            "state behind references",
+            &A2B,
+            page(
+                "/ExtGState 5 0 R",
+                b"/G gs",
+                vec![b"<< /G 6 0 R >>".to_vec(), b"<< /TR 99 0 R >>".to_vec()],
+            ),
+        ),
+        (
+            "form",
+            &A2B,
+            page(
+                "/XObject << /F 5 0 R >>",
+                b"/F Do",
+                vec![form(
+                    &format!(
+                        "/Resources << >> {}",
+                        gone(&["OPI", "PS", "Subtype2", "Ref"])
+                    ),
+                    b"n",
+                )],
+            ),
+        ),
+        (
+            "image",
+            &A2B,
+            page(
+                &format!("{CAL_GRAY} /XObject << /I 5 0 R >>"),
+                b"/I Do",
+                vec![stream(
+                    &format!("{image} {}", gone(&["Alternates", "OPI"])),
+                    b"\0",
+                )],
+            ),
+        ),
+        (
+            "widget and its /AP",
+            &A2B,
+            catalogued(
+                "/AcroForm << /Fields [5 0 R] >>",
+                "",
+                "/Resources << >> /Annots [5 0 R]",
+                b"n",
+                vec![widget.clone().into_bytes(), form("/Resources << >>", b"n")],
+            ),
+        ),
+        (
+            "page",
+            &A2B,
+            catalogued(
+                "",
+                "",
+                &format!("/Resources << >> {}", gone(&["AA", "PresSteps"])),
+                b"n",
+                Vec::new(),
+            ),
+        ),
+        (
+            "catalog",
+            &A2B,
+            catalog(&gone(&["AA", "NeedsRendering", "Requirements"])),
+        ),
+        (
+            "output intent",
+            &A2B,
+            catalog(&format!(
+                "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX \
+                 /OutputConditionIdentifier (CGATS TR 001) /RegistryName (http://www.color.org) \
+                 {} >>]",
+                gone(&["DestOutputProfileRef"])
+            )),
+        ),
+        (
+            "fields by reference and in their holder",
+            &A2B,
+            catalogued(
+                "/AcroForm << /Fields [5 0 R] >>",
+                "",
+                "/Resources << >>",
+                b"n",
+                vec![
+                    format!(
+                        "<< /FT /Tx /T (t) /Kids [<< /T (k) /Parent 5 0 R {0} >>] {0} >>",
+                        gone(&["AA"])
+                    )
+                    .into_bytes(),
+                ],
+            ),
+        ),
+        ("file specification", &A2B, embedded(&gone(&["EF"]))),
+        (
+            "names",
+            &A2B,
+            catalog(&format!(
+                "/Names << {} >>",
+                gone(&["AlternatePresentations"])
+            )),
+        ),
+        (
+            "interactive form",
+            &A2B,
+            catalog(&format!(
+                "/AcroForm << /Fields [] {} >>",
+                gone(&["NeedAppearances", "XFA"])
+            )),
+        ),
+        (
+            "layer configurations",
+            &A2B,
+            catalogued(
+                &layers,
+                "",
+                "/Resources << >>",
+                b"n",
+                vec![b"<< /Type /OCG /Name (l) >>".to_vec()],
+            ),
+        ),
+        (
+            "state in part 1",
+            &A1B,
+            state(&gone(&["BM", "CA", "ca", "SMask"])),
+        ),
+        ("catalog in part 1", &A1B, catalog(&gone(&["OCProperties"]))),
+        (
+            "names in part 1",
+            &A1B,
+            catalog(&format!("/Names << {} >>", gone(&["EmbeddedFiles"]))),
+        ),
+        (
+            "annotation in part 1",
+            &A1B,
+            catalogued(
+                "",
+                "",
+                "/Resources << >> /Annots [5 0 R]",
+                b"n",
+                vec![
+                    format!(
+                        "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /F 4 {} \
+                         /AP << /N 6 0 R >> >>",
+                        gone(&["C", "IC"])
+                    )
+                    .into_bytes(),
+                    form("/Resources << >>", b"n"),
+                ],
+            ),
+        ),
+    ];
+    for (name, part, input) in cases {
+        for policy in [Policy::Keep, Policy::Fail] {
+            let mut doc = open(&input);
+            assert!(named(&doc, 99), "{name}");
+            let converted = convert(&mut doc, part, policy)
+                .unwrap_or_else(|error| panic!("{name}: {}", error.message));
+            assert!(converted.claimable, "{name}: {:?}", converted.kept);
+            assert!(!named(&doc, 99), "{name}");
+            assert_eq!(changed_keys(&converted), ["null_keys"], "{name}");
+        }
+    }
+}
+
+/// A file that has its claim stays as it is, but for a key that refers to null: the check
+/// passes over it, and the conversion must not leave it in.
+#[test]
+fn a_claimed_file_loses_a_key_that_refers_to_null() {
+    let claimed = |page: &str, content: &[u8]| {
+        let packet = common::packet(&common::claim_elements("2", "B"));
+        let square = b"<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /F 4 \
+                       /AP << /N 7 0 R /D 99 0 R >> >>";
+        common::content::catalogued(
+            "/Metadata 5 0 R",
+            "",
+            page,
+            content,
+            vec![
+                common::metadata(&packet),
+                square.to_vec(),
+                common::content::form("/Resources << >>", b"n"),
+            ],
+        )
+    };
+    for (name, input, plain) in [
+        ("claimed", claimed("/Resources << >>", b"n"), true),
+        (
+            "claimed_ap",
+            claimed("/Resources << >> /Annots [6 0 R]", b"n"),
+            false,
+        ),
+        (
+            "claimed_tr",
+            claimed(
+                "/Resources << /ExtGState << /G << /TR 99 0 R >> >> >>",
+                b"/G gs",
+            ),
+            false,
+        ),
+    ] {
+        let mut doc = open(&input);
+        let converted = convert(&mut doc, &A2B, Policy::Keep).expect("converts");
+        assert_eq!(converted.before.verdict, Verdict::Conforms, "{name}");
+        assert!(converted.claimable, "{name}: {:?}", converted.kept);
+        assert_eq!(converted.unchanged, plain, "{name}");
+        assert_eq!(changed(&doc).is_empty(), plain, "{name}");
+        // The annotation of the plain file is on no page.
+        let holder = if name == "claimed_ap" { 6 } else { 3 };
+        let text = format!("{:?}", dict_at(&doc, holder));
+        assert!(!text.contains("num: 99"), "{name}: {text}");
+    }
+}
+
+/// References that loop leave before the check, at any key and in an array, their objects are not
+/// written, and a lawful cycle through dictionaries stays.
+#[test]
+fn references_that_loop_are_taken_out() {
+    let ring = || vec![b"6 0 R".to_vec(), b"5 0 R".to_vec(), b"5 0 R".to_vec()];
+    let input = common::content::catalogued(
+        "/Version 5 0 R /Foo 7 0 R /Bar [1 6 0 R (a)]",
+        "",
+        "/Resources << >>",
+        b"n",
+        ring(),
+    );
+    for policy in [Policy::Keep, Policy::Fail] {
+        let mut doc = open(&input);
+        let converted = convert(&mut doc, &A2B, policy).expect("converts");
+        assert!(converted.claimable, "{:?}", converted.kept);
+        assert_eq!(changed_keys(&converted), ["loops"]);
+        let note = converted
+            .warnings
+            .iter()
+            .find(|note| note.text.starts_with("references that loop"));
+        let note = &note.expect("a note").text;
+        for part in ["/Version", "/Foo", "/Bar[1]", "object 1 0"] {
+            assert!(note.contains(part), "{part}: {note}");
+        }
+        let catalog = dict_at(&doc, 1);
+        assert!(!catalog.contains_key(b"Version") && !catalog.contains_key(b"Foo"));
+        match catalog.get(b"Bar") {
+            Some(ifpdf_cos::Object::Array(items)) => {
+                assert_eq!(
+                    (items.len(), &items[1]),
+                    (3, &ifpdf_cos::Object::Null),
+                    "{items:?}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(dict_at(&doc, 3).contains_key(b"Parent"));
+        let written = ifpdf_pdfa::write(&mut doc, &converted, &Limits::default()).expect("writes");
+        let written = open(&written.saved.bytes);
+        assert_eq!(written.page_count(), 1);
+        for num in 1..written.store().next_id().num {
+            let held = written.get(ifpdf_cos::ObjId { num, r#gen: 0 });
+            let link = held.ok().flatten().is_some_and(|held| {
+                matches!(
+                    &held.body,
+                    ifpdf_cos::Body::Object(ifpdf_cos::Object::Ref(_))
+                )
+            });
+            assert!(!link, "object {num}");
+        }
+    }
+    // A ring where the census of the content meets it: nothing is refused or kept.
+    let state = common::content::page(
+        "/ExtGState << /G << /TR2 5 0 R >> >>",
+        b"/G gs",
+        vec![b"5 0 R".to_vec()],
+    );
+    let converted = convert(&mut open(&state), &A2B, Policy::Remove).expect("converts");
+    assert!(
+        converted.claimable && converted.kept.is_empty(),
+        "{:?}",
+        converted.kept
+    );
+}
+
+/// The embedding mends the encoding of a TrueType font, so its finding refuses the file only where
+/// nothing embeds the font.
+#[test]
+fn an_encoding_the_embedding_mends_does_not_refuse() {
+    let input = |program: bool| {
+        let file = if program { "/FontFile2 6 0 R" } else { "" };
+        let name = if program { "PdfeTestSans" } else { "Arial" };
+        let font = format!(
+            "<< /Type /Font /Subtype /TrueType /BaseFont /{name} /FirstChar 65 /LastChar 65 \
+             /Widths [667] /FontDescriptor << /Type /FontDescriptor /FontName /{name} /Flags 32 \
+             /ItalicAngle 0 /Ascent 905 /Descent -212 /FontBBox [-665 -325 2000 1006] \
+             /CapHeight 716 /StemV 80 {file} >> >>"
+        );
+        let sans = common::fonts::SANS;
+        common::content::page(
+            &format!("{CAL_GRAY} /Font << /H 5 0 R >>"),
+            b"BT /H 9 Tf (A) Tj ET",
+            vec![
+                font.into_bytes(),
+                common::content::stream(&format!("/Length1 {}", sans.len()), sans),
+            ],
+        )
+    };
+    for (part, rule) in [(&A1B, "pdfa1:6.3.7-1"), (&A2B, "pdfa2:6.2.11.6-2")] {
+        let run = |program: bool, embeds: bool| {
+            let mut target = embedding(part, Policy::Remove);
+            target.fonts = target.fonts.filter(|_| embeds);
+            ifpdf_pdfa::convert(&mut open(&input(program)), &target, &Limits::default())
+        };
+        let converted = run(false, true).unwrap_or_else(|error| panic!("{}", error.message));
+        assert!(converted.before.findings.iter().any(|f| f.rule == rule));
+        assert!(
+            converted.claimable,
+            "{}: {:?}",
+            part.name, converted.after.findings
+        );
+        assert_eq!(embedded(&converted), 1);
+        for (program, embeds) in [(false, false), (true, true)] {
+            let error = run(program, embeds).expect_err("refuses");
+            assert!(error.message.contains(rule), "{program}: {}", error.message);
+        }
+    }
+}
+
+/// `/TR` and `/TR2` that change nothing are a fix, unless a state of the document has a function in
+/// effect: `/Identity` may switch that off.
+#[test]
+fn a_transfer_function_that_changes_nothing_is_a_fix() {
+    const INVERT: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>";
+    for (first, second, claim, left) in [
+        ("/TR /Identity", "", true, &[][..]),
+        ("/TR2 /Identity", "", true, &[]),
+        (
+            &format!("/TR {INVERT} /TR2 /Default"),
+            "",
+            true,
+            &["TR2"][..],
+        ),
+        (
+            "/TR /Identity",
+            // The /TR2 has no value: the function is in effect.
+            &format!("/TR {INVERT} /TR2 99 0 R"),
+            false,
+            &["TR"][..],
+        ),
+        (
+            &format!("/TR /Identity /TR2 {INVERT}"),
+            "",
+            false,
+            &["TR", "TR2"],
+        ),
+        (&format!("/TR {INVERT} /TR2 99 0 R"), "", false, &["TR"]),
+        // The function of a soft mask is none of a graphics state.
+        (
+            "/TR /Identity",
+            &format!("/SMask << /S /Luminosity /G 5 0 R /TR {INVERT} >>"),
+            true,
+            &[],
+        ),
+    ] {
+        let input = common::content::page(
+            &format!("/ExtGState << /G << {first} >> /H << {second} >> >>"),
+            b"/G gs",
+            vec![common::content::form(
+                "/Resources << >> /Group << /S /Transparency /CS [/CalGray << /WhitePoint [0.95 1 1.09] >>] >>",
+                b"n",
+            )],
+        );
+        let mut doc = open(&input);
+        let converted = convert(&mut doc, &A2B, Policy::Keep).expect("converts");
+        assert_eq!(converted.claimable, claim, "{first}: {:?}", converted.kept);
+        let state = below(&doc, 3, &["Resources", "ExtGState", "G"]);
+        let keys: Vec<_> = state
+            .iter()
+            .map(|(key, _)| String::from_utf8_lossy(key.as_bytes()).into_owned())
+            .collect();
+        assert_eq!(keys, left, "{first}");
+        let told = converted.warnings.iter();
+        let told = told.filter(|note| {
+            note.text
+                .starts_with("without effect, taken out of object 3 0: /")
+        });
+        assert_eq!(told.count(), usize::from(claim), "{first}");
+    }
+}
+
+/// A `/UF` that refers to null is a missing one: part 3 finds it and writes the name of `/F`.
+/// Catches the key taken for a name, which the validator does not accept.
+#[test]
+fn a_unicode_name_that_refers_to_null_is_written() {
+    let input = common::content::catalogued(
+        "/Names << /EmbeddedFiles << /Names [(a.txt) 5 0 R] >> >>",
+        "",
+        "/Resources << >>",
+        b"n",
+        vec![
+            b"<< /Type /Filespec /F (a.txt) /UF 99 0 R /EF << /F 6 0 R >> >>".to_vec(),
+            common::content::stream("/Type /EmbeddedFile", b"hello"),
+        ],
+    );
+    let mut doc = open(&input);
+    let converted = convert(&mut doc, &A3B, Policy::Fail).expect("converts");
+    let found = |report: &ifpdf_conform::Report| {
+        let mut findings = report.findings.iter();
+        findings.any(|finding| finding.rule == "pdfa3:6.8-2")
+    };
+    assert!(found(&converted.before) && !found(&converted.after));
+    let spec = dict_at(&doc, 5);
+    assert_eq!(spec.get(b"UF"), spec.get(b"F"));
+    assert!(converted.claimable, "{:?}", converted.kept);
+}
+
+/// An array is a violation in part 1, whether it names an allowed mode or none (T51), and the state
+/// gets the mode a reader takes of it (ISO 32000-1, 11.6.3). Catches the finding without its fix.
+///
+#[test]
+fn a_blend_array_becomes_its_mode_in_part_one() {
+    for (value, more) in [
+        ("[]", Vec::new()),
+        ("5 0 R", vec![b"[]".to_vec()]),
+        ("[/Normal]", Vec::new()),
+    ] {
+        let state = format!("/ExtGState << /G << /BM {value} >> >>");
+        let input = common::content::page(&state, b"/G gs", more);
+        for policy in [Policy::Keep, Policy::Fail] {
+            let mut doc = open(&input);
+            let converted = convert(&mut doc, &A1B, policy).expect("converts");
+            let mut found = converted.before.findings.iter();
+            assert!(found.any(|f| f.rule == "pdfa1:6.4-4"), "{value}");
+            assert!(converted.claimable, "{value}: {:?}", converted.kept);
+            let state = below(&doc, 3, &["Resources", "ExtGState", "G"]);
+            let mode = state.get(b"BM").and_then(ifpdf_cos::Object::as_name);
+            assert_eq!(mode, Some(&b"Normal"[..]), "{value}");
+        }
+    }
+}
+
+/// What the write of `input` for part 2 gives under `policy`: the file and whether it has the claim, or
+/// the text of the refusal.
+fn written(input: &[u8], policy: Policy) -> Result<(Vec<u8>, bool, Vec<String>), String> {
+    let mut doc = open(input);
+    let converted = convert(&mut doc, &A2B, policy).map_err(|error| {
+        assert_eq!(error.code, ifpdf_pdfa::CANNOT_CONFORM);
+        error.message
+    })?;
+    let limits = Limits::default();
+    let written = ifpdf_pdfa::write(&mut doc, &converted, &limits).expect("writes");
+    let notes = converted.warnings.iter();
+    let kept = notes.filter(|note| note.code == ifpdf_pdfa::KEPT);
+    let kept = kept.map(|note| note.text.clone()).collect();
+    Ok((written.saved.bytes.to_vec(), converted.claimable, kept))
+}
+
+/// A hexadecimal string with an odd digit in the data of a content stream (6.1.6-1): no step
+/// rewrites it. It leaves with the appearance of a pop-up and with a removed annotation; where it
+/// stays there is no claim, and the note names the rule. Catches the claim whose write is refused.
+#[test]
+fn a_string_of_content_data_is_no_byte_fix() {
+    const ODD: &[u8] = b"/Span << /X <48455> >> BDC EMC";
+    let input = |content: &[u8], subtype: &str| {
+        common::content::file(
+            "",
+            "/Resources << >> /Annots [5 0 R]",
+            content,
+            vec![
+                format!("<< /Type /Annot /Rect [1 1 9 9] {subtype} /AP << /N 6 0 R >> >>")
+                    .into_bytes(),
+                common::content::form(
+                    "/Resources << >>",
+                    if content == ODD { &b"n"[..] } else { ODD },
+                ),
+            ],
+        )
+    };
+    let popup = written(&input(b"n", "/Subtype /Popup"), Policy::Fail).expect("a pop-up");
+    assert!(popup.1);
+    let silent = input(b"n", "/Subtype /Square /F 0");
+    assert!(written(&silent, Policy::Remove).expect("not printed").1);
+
+    let content = input(ODD, "/Subtype /Square /F 4");
+    let (_, claim, kept) = written(&content, Policy::Keep).expect("kept");
+    assert!(!claim);
+    assert!(
+        matches!(kept.as_slice(), [note] if note.contains("pdfa2:6.1.6-1")),
+        "{kept:?}"
+    );
+    let refusal = written(&content, Policy::Fail).expect_err("refused");
+    assert!(refusal.contains("pdfa2:6.1.6-1"), "{refusal}");
+}
+
+/// A header with a digit above 7 (ISO 19005-2, 6.1.2) is written as 1.7, after the plan: a refusal
+/// of the plan leaves the document as it was. A step names the edit, also where the version is that
+/// of the catalog. Catches the version kept, one edited early, and one edited without a word.
+#[test]
+fn a_late_minor_version_becomes_the_last() {
+    let input = |catalog: &str| {
+        let file = common::content::catalogued(catalog, "", "/Resources << >>", b"n", Vec::new());
+        // One digit more in the header and one byte less in its comment: the offsets stay.
+        let rest = file
+            .strip_prefix(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")
+            .expect("the header of the builder");
+        [&b"%PDF-1.70\n\xE2\xE3\xCF\xD3\n"[..], rest].concat()
+    };
+    let (bytes, claim, _) = written(&input(""), Policy::Fail).expect("converts");
+    assert!(claim && bytes.starts_with(b"%PDF-1.7\n"));
+
+    let late =
+        common::content::catalogued("/Version /1.9", "", "/Resources << >>", b"n", Vec::new());
+    let mut doc = open(&late);
+    let converted = convert(&mut doc, &A2B, Policy::Fail).expect("converts");
+    assert_eq!(changed_keys(&converted), ["version"]);
+    assert_eq!(doc.version().minor, 7);
+
+    let mut doc = open(&input("/AA << /WC << /S /JavaScript /JS (a) >> >>"));
+    let before = doc.version();
+    convert(&mut doc, &A2B, Policy::Fail).expect_err("refused");
+    assert_eq!((before.minor, doc.version()), (70, before));
+}
+
+/// The claim is written under the prefix `pdfaid` (ISO 19005-2, 6.6.4). The claim of the file under
+/// another prefix and an unused binding of `pdfaid` do not stand in the way; a described property
+/// that needs the prefix does. Catches the claim under a foreign prefix.
+#[test]
+fn the_claim_takes_its_prefix() {
+    const OTHER: &str = "http://example.org/other/";
+    let input = |description: &str| {
+        let metadata = common::metadata(&common::packet(description));
+        let entries = "/Metadata 5 0 R";
+        common::content::catalogued(entries, "", "/Resources << >>", b"n", vec![metadata])
+    };
+    let same = common::claim_elements("2", "B").replace("pdfaid", "pdfa");
+    let unused = format!(
+        "<rdf:Description rdf:about=\"\" xmlns:pdfaid=\"{OTHER}\" \
+         xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:format>application/pdf</dc:format>\
+         </rdf:Description>"
+    );
+    for (name, description) in [("same", same), ("unused", unused)] {
+        let (bytes, claim, _) = written(&input(&description), Policy::Fail).expect(name);
+        assert!(claim, "{name}");
+        let packet = packet_of(&bytes).expect("a packet");
+        let mut properties = packet.properties().iter();
+        let part = properties.find(|property| property.uri == ifpdf_pdfa::PDFAID);
+        assert_eq!(
+            part.map(|part| part.prefix.as_str()),
+            Some("pdfaid"),
+            "{name}"
+        );
+    }
+
+    let schema = described_schema(OTHER, "pdfaid", "thing", "external", "");
+    let taken = format!(
+        "<rdf:Description rdf:about=\"\" \
+         xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" \
+         xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" \
+         xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\" xmlns:pdfaid=\"{OTHER}\">\
+         <pdfaExtension:schemas><rdf:Bag>{schema}</rdf:Bag></pdfaExtension:schemas>\
+         <pdfaid:thing>1</pdfaid:thing></rdf:Description>"
+    );
+    let (_, claim, kept) = written(&input(&taken), Policy::Keep).expect("kept");
+    assert!(
+        !claim && kept.iter().any(|note| note.contains("pdfa2:6.6.4-4")),
+        "{kept:?}"
+    );
+    let refusal = written(&input(&taken), Policy::Fail).expect_err("refused");
+    assert!(refusal.contains("pdfa2:6.6.4-4"), "{refusal}");
 }

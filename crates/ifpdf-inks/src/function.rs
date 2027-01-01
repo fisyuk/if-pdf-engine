@@ -14,6 +14,9 @@
 //!
 use std::rc::Rc;
 
+use crate::Error;
+use crate::plan::Budget;
+
 /// Kind of a function by the file record.
 #[derive(Debug)]
 pub(crate) enum Shape {
@@ -213,6 +216,8 @@ pub(crate) enum Fail {
     /// `pdf.limit`: the reason — a program over 1 MB (the record or the estimate before unfolding),
     /// unfolding links over 2^20.
     Limit(&'static str),
+    /// `pdf.limit`: the compositions of the plan together, by its work budget.
+    Budget(Error),
 }
 
 /// The brace depth limit of gs 10.08.0.
@@ -666,15 +671,25 @@ fn leaf(w: &mut Writer, shape: &Rc<Shape>) -> Result<(), Fail> {
             }
             w.clip_all(range)
         }
-        Shape::Stitch { .. } => one(w, shape),
-        Shape::Sampled { .. } => Err(Fail::Sample),
+        // A junction is unfolded before its leaves are written.
+        Shape::Stitch { .. } | Shape::Sampled { .. } => Err(Fail::Sample),
     }
 }
 
 /// A function with one input: a junction — a list of pieces and an `ifelse` tree, otherwise — a
 /// leaf.
-/// The unfolding estimate — the rest of the program limit after what is already written.
-fn one(w: &mut Writer, shape: &Rc<Shape>) -> Result<(), Fail> {
+/// The unfolding estimate — the rest of the program limit after what is already written. The links
+/// and the bytes are spent from `budget`, a refusal of the record too: it is asked for again by the
+/// next shading.
+fn one(w: &mut Writer, shape: &Rc<Shape>, budget: &mut Budget) -> Result<(), Fail> {
+    let start = w.out.len();
+    let written = pieces(w, shape, budget);
+    let new = w.out.get(start..).unwrap_or_default();
+    budget.name(new).map_err(Fail::Budget)?;
+    written
+}
+
+fn pieces(w: &mut Writer, shape: &Rc<Shape>, budget: &mut Budget) -> Result<(), Fail> {
     let Shape::Stitch { .. } = &**shape else {
         return leaf(w, shape);
     };
@@ -696,6 +711,7 @@ fn one(w: &mut Writer, shape: &Rc<Shape>) -> Result<(), Fail> {
         None,
         &mut flat,
     )?;
+    budget.spend(flat.links).map_err(Fail::Budget)?;
     tree(w, &flat.pieces)
 }
 
@@ -759,7 +775,12 @@ fn tree(w: &mut Writer, pieces: &[Piece]) -> Result<(), Fail> {
 
 /// Body of the composition (without outer braces): t clamped by `domain`, f, g. The output — the
 /// components of the alternate (for NChannel — C, M, Y, K).
-pub(crate) fn compose(f: &FSpec, g: &GSpec, domain: [f32; 2]) -> Result<Writer, Fail> {
+pub(crate) fn compose(
+    f: &FSpec,
+    g: &GSpec,
+    domain: [f32; 2],
+    budget: &mut Budget,
+) -> Result<Writer, Fail> {
     if f.sampled() || g.sampled() {
         return Err(Fail::Sample);
     }
@@ -771,7 +792,7 @@ pub(crate) fn compose(f: &FSpec, g: &GSpec, domain: [f32; 2]) -> Result<Writer, 
     };
     w.clip(domain[0], domain[1])?;
     match f {
-        FSpec::Single(shape) => one(&mut w, shape)?,
+        FSpec::Single(shape) => one(&mut w, shape, budget)?,
         FSpec::Array(list) => {
             let n = list.len();
             for (j, shape) in list.iter().enumerate() {
@@ -781,18 +802,15 @@ pub(crate) fn compose(f: &FSpec, g: &GSpec, domain: [f32; 2]) -> Result<Writer, 
                     w.int(j)?;
                     w.tok(b"index")?;
                 }
-                one(&mut w, shape)?;
+                one(&mut w, shape, budget)?;
             }
             w.remove(n)?;
         }
         FSpec::Identity => {}
     }
     match g {
-        GSpec::Tint(shape) => match &**shape {
-            Shape::Calc { .. } => leaf(&mut w, shape)?,
-            _ => one(&mut w, shape)?,
-        },
-        GSpec::Mix(parts) => mix(&mut w, parts)?,
+        GSpec::Tint(shape) => one(&mut w, shape, budget)?,
+        GSpec::Mix(parts) => mix(&mut w, parts, budget)?,
     }
     if w.depth > DEPTH {
         return Err(Fail::Sample);
@@ -801,7 +819,7 @@ pub(crate) fn compose(f: &FSpec, g: &GSpec, domain: [f32; 2]) -> Result<Writer, 
 }
 
 /// Mixing R9 by components: c_k = 1 − Π(1 − contribution), contributions clamped to [0, 1].
-fn mix(w: &mut Writer, parts: &[MixPart]) -> Result<(), Fail> {
+fn mix(w: &mut Writer, parts: &[MixPart], budget: &mut Budget) -> Result<(), Fail> {
     let n = parts.len();
     for k in 0..4 {
         w.tok(b"1")?;
@@ -815,7 +833,7 @@ fn mix(w: &mut Writer, parts: &[MixPart]) -> Result<(), Fail> {
                 MixPart::Spot(g) => {
                     w.int(at)?;
                     w.tok(b"index")?;
-                    one(w, g)?;
+                    one(w, g, budget)?;
                     if k != 0 {
                         w.tok(b"4")?;
                         w.int(4 - k)?;
@@ -879,6 +897,47 @@ mod tests {
         assert!(tiny.len() <= 16 && tiny.contains('.'), "{tiny}");
         assert_eq!(number(f32::NAN), None);
         assert_eq!(number(1e20), None);
+    }
+
+    /// The bound of one composition does not add up over the shadings of a file, the work budget
+    /// of the plan does: by the links of the junctions, also where the program cannot be written,
+    /// and by the bytes of a program without junctions.
+    #[test]
+    fn compositions_spend_the_budget_of_the_plan() {
+        let exp = |c0: Vec<f32>| {
+            Rc::new(Shape::Exp {
+                domain: [0.0, 1.0],
+                range: None,
+                c1: vec![0.5; c0.len()],
+                c0,
+                n: 1.0,
+            })
+        };
+        let unwritable = 1e20;
+        assert_eq!(number(unwritable), None);
+        let stitched = Rc::new(Shape::stitch(
+            [0.0, 1.0],
+            None,
+            vec![exp(vec![unwritable]); 20],
+            (1..20).map(|k| k as f32 / 20.0).collect(),
+            [0.0, 1.0].repeat(20),
+        ));
+        let most = usize::try_from(crate::plan::RULES_WORK).expect("a size");
+        for (f, g, fits) in [
+            (FSpec::Single(Rc::clone(&stitched)), stitched, false),
+            (FSpec::Identity, exp(vec![0.25; OUTPUTS]), true),
+        ] {
+            let g = GSpec::Tint(g);
+            let mut budget = Budget::default();
+            let alone = compose(&f, &g, [0.0, 1.0], &mut budget);
+            assert_eq!(alone.is_ok(), fits);
+            let mut budget = Budget::default();
+            budget.spend(most - 5).expect("work");
+            match compose(&f, &g, [0.0, 1.0], &mut budget) {
+                Err(Fail::Budget(error)) => assert_eq!(error.code, "pdf.limit"),
+                other => panic!("no limit: {:?}", other.map(|w| w.out.len())),
+            }
+        }
     }
 
     #[test]

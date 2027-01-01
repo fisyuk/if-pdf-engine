@@ -2,8 +2,8 @@
 //! relations on the §10 resources.
 mod common;
 
-use common::cells::{BASE, Cell, cell, cell_of, gray_curve, options, resources};
-use ifpdf_color::{Painted, Profiles, Reading};
+use common::cells::{BASE, Cell, PSO, cell, cell_of, gray_curve, options, resources};
+use ifpdf_color::{IccCmyk, Painted, Profiles, Reading};
 
 const PROCESS: [&str; 4] = ["C", "M", "Y", "K"];
 
@@ -613,7 +613,6 @@ fn icc_alternate_registers_plates_by_reading() {
 /// DeviceCMYK. A render does not tell "not read so" from "refused alike".
 #[test]
 fn cmyk_replaced_takes_processed_cmyk_profiles() {
-    use ifpdf_color::IccCmyk;
     use sha2::{Digest, Sha256};
     let profiles = ifpdf_color::transform_api::cmyk(&Profiles::builtin()).to_vec();
     let plain = profiles.as_slice();
@@ -669,4 +668,95 @@ fn cmyk_replaced_takes_processed_cmyk_profiles() {
         let none = space(ifpdf_content::Src::Inline(ifpdf_model::Object::Null));
         assert!(!converter.cmyk_replaced(&none).unwrap(), "no stream");
     }
+}
+
+/// PSO Uncoated cut after the data of `tag`.
+fn cut_after(tag: &[u8; 4]) -> Vec<u8> {
+    let number = |at: usize| u32::from_be_bytes(PSO[at..at + 4].try_into().unwrap()) as usize;
+    let entry = (0..number(128)).map(|i| 132 + 12 * i);
+    let at = entry
+        .clone()
+        .find(|&at| PSO[at..at + 4] == tag[..])
+        .unwrap();
+    PSO[..number(at + 4) + number(at + 8)].to_vec()
+}
+
+/// A profile cut after A2B0 paints by what is left of it, as gs, with one note; its plates are
+/// neither those of the whole profile nor K 255 of the `/Alternate`. The numbers are gs 10.08.
+/// The whole profile, and the cut one read as DeviceCMYK, through which no colour goes, give no
+/// note.
+#[test]
+fn damaged_iccbased_is_read_with_a_note() {
+    let cell = |profile: &[u8], icc_cmyk| {
+        let objects = [(10, common::stream("/N 4 /Alternate /DeviceCMYK", profile))].into();
+        let page = common::file(
+            format!("/K cs 0 0 0 1 sc{F}").as_bytes(),
+            "<< /ColorSpace << /K [/ICCBased 10 0 R] >> >>",
+            &objects,
+        );
+        let options = ifpdf_color::Options {
+            icc_cmyk,
+            ..options(Profiles::builtin(), false, Reading::Gs)
+        };
+        let cell = cell_of(page, &options).expect("cell without an error");
+        (process(&cell).map(|v| v >> 8), damage_notes(&cell.notes))
+    };
+    let near = |plates: [u16; 4], gs: [u16; 4]| {
+        let far = plates.iter().zip(gs).any(|(a, b)| a.abs_diff(b) > 1);
+        assert!(!far, "{plates:?} against {gs:?}");
+    };
+    let cut = cut_after(b"A2B0");
+    let (plates, notes) = cell(&cut, IccCmyk::Convert);
+    near(plates, [182, 176, 170, 208]);
+    assert_eq!(notes, 1);
+    let (plates, notes) = cell(PSO, IccCmyk::Convert);
+    near(plates, [169, 168, 177, 197]);
+    assert_eq!(notes, 0, "the whole profile");
+    let (plates, notes) = cell(&cut, IccCmyk::Device);
+    assert_eq!((plates, notes), ([0, 0, 0, 255], 0), "read as DeviceCMYK");
+}
+
+/// The notes of a damaged ICCBased profile.
+fn damage_notes(notes: &ifpdf_color::Notes) -> usize {
+    let told = |note: &&ifpdf_model::Warning| {
+        note.code == "pdf.content" && note.text.starts_with("ICCBased: damaged profile, ")
+    };
+    notes.warnings.iter().filter(told).count()
+}
+
+/// The two ways of a colour that read the stream themselves, the space of a group and the
+/// `/Process` space of an NChannel, give the note too.
+#[test]
+fn damaged_group_and_process_profiles_are_noted() {
+    let mut objects = std::collections::BTreeMap::new();
+    let profile = common::stream("/N 4 /Alternate /DeviceCMYK", &cut_after(b"B2A0"));
+    objects.insert(10, profile);
+    let doc = common::open(common::file(b"", "<< >>", &objects));
+    let planes = ifpdf_color::Planes::default();
+    let options = options(Profiles::builtin(), false, Reading::Gs);
+    let mut converter = ifpdf_color::Converter::new(&doc, &planes, &options).unwrap();
+    let stream = doc.value(ifpdf_model::ObjId::new(10, 0)).unwrap().unwrap();
+    let space = ifpdf_content::ColorSpace::IccBased {
+        n: 4,
+        p: None,
+        alternate: None,
+        alternate_dropped: false,
+        profile: ifpdf_content::Src::Value(stream),
+    };
+    assert!(converter.group_space(&space).unwrap().is_ok());
+    assert_eq!(damage_notes(&converter.finish()), 1, "a group space");
+
+    let four = "0 1 0 1 0 1 0 1";
+    let dict = format!("/FunctionType 4 /Domain [{four}] /Range [{four}]");
+    objects.insert(11, common::stream(&dict, b"{ }"));
+    let page = common::file(
+        format!("/N cs 0.2 0.4 0.6 0.8 scn{F}").as_bytes(),
+        "<< /ColorSpace << /N [/DeviceN [/Cyan /Magenta /Yellow /Black] /DeviceCMYK 11 0 R \
+         << /Subtype /NChannel /Process << /ColorSpace [/ICCBased 10 0 R] \
+         /Components [/Cyan /Magenta /Yellow /Black] >> >>] >> >>",
+        &objects,
+    );
+    let cell = cell_of(page, &options).expect("cell without an error");
+    assert_eq!(cell.painted, [Painted::Ink]);
+    assert_eq!(damage_notes(&cell.notes), 1, "a /Process space");
 }

@@ -19,7 +19,7 @@ use super::annots::WIDGET;
 use super::walk::{Rewriter, Session};
 use super::{Report, argument, unsupported};
 use crate::document::{Chain, Document};
-use crate::edit::Batch;
+use crate::edit::{Batch, InsertPlan};
 use crate::page::Page;
 use crate::tree::{ATTRIBUTES, CROP, MEDIA, PageEntry, RESOURCES, ROTATE};
 use crate::value::Step;
@@ -67,7 +67,7 @@ impl AnnotCopy {
         for (key, value) in self.dict.iter() {
             match key.as_bytes() {
                 b"P" | b"StructParent" => {}
-                _ => session.walk_live(batch, value, self.k)?,
+                _ => session.walk_entry(batch, (&self.dict, key), value, self.k)?,
             }
         }
         Ok(())
@@ -184,6 +184,8 @@ type Inherited = (usize, Arc<Object>, Option<usize>);
 pub(super) struct PageSource {
     record: usize,
     pub(super) dict: Arc<Dict>,
+    /// The page is written as a stream.
+    stream: bool,
     /// The attributes whose own entry the page passes: the inherited value replaces it, and a
     /// reference to a missing object is never copied.
     passed: [bool; 4],
@@ -198,12 +200,14 @@ pub(super) struct PageSource {
 }
 
 impl PageSource {
-    /// The entries of the page dictionary that the copy has or replaces.
+    /// The entries of the page dictionary that the copy has or replaces: the copy is no stream, so
+    /// those of the stream stay behind.
     fn entries(&self) -> impl Iterator<Item = (&Name, &Object)> {
         self.dict.iter().filter(|(key, _)| {
-            !(0..ATTRIBUTES.len()).any(|at| {
-                self.passed.get(at) == Some(&true) && attribute(at).as_bytes() == key.as_bytes()
-            })
+            !(self.stream && InsertPlan::STREAM_KEYS.contains(&key.as_bytes()))
+                && !(0..ATTRIBUTES.len()).any(|at| {
+                    self.passed.get(at) == Some(&true) && attribute(at).as_bytes() == key.as_bytes()
+                })
         })
     }
 }
@@ -349,6 +353,7 @@ impl<'s> Sources<'s> {
                 .sum::<usize>();
         let made = Arc::new(PageSource {
             record,
+            stream: page.value().stream().is_some(),
             dict,
             passed,
             list,
@@ -633,7 +638,7 @@ pub(crate) fn place(
                     };
                 }
                 b"DPart" => report.document_refs += 1,
-                _ => session.walk_live(batch, value, k)?,
+                _ => session.walk_entry(batch, (&plan.source.dict, key), value, k)?,
             }
         }
         let mut inherited = Vec::new();

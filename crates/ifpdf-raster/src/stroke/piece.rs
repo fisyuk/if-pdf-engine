@@ -25,6 +25,8 @@ pub(crate) struct Seg {
     pub(crate) nf: bool,
     /// 'From a curve' (§11.1 item 2).
     pub(crate) some: bool,
+    /// The axis across it where it is placed by itself ([`super::grid::Placer`]).
+    pub(crate) across: Option<usize>,
 }
 
 /// The start of a piece (§2).
@@ -594,6 +596,7 @@ mod tests {
                 thin: false,
                 nf: false,
                 some: false,
+                across: None,
             }
         };
         let s = seg((25_600, 0));
@@ -646,6 +649,7 @@ mod tests {
                 thin: false,
                 nf: true,
                 some: true,
+                across: None,
             };
             let n = Seg {
                 o: no,
@@ -656,6 +660,7 @@ mod tests {
                 thin: false,
                 nf: true,
                 some: true,
+                across: None,
             };
             for (start, end, cap) in [
                 (Start::Butt, End::Arc, Cap::Round),

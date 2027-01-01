@@ -5,7 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use ifpdf_render::{Error, KeptDocument, Options};
+use ifpdf_render::{Bits, Error, KeptDocument, Options};
 
 /// The compositor stacks of all bands live through the whole pass, and the compositor memory
 /// budget is for all bands (the sum of peaks), not for each: a page whose buffer does not fit the
@@ -356,8 +356,8 @@ fn passes_by_memory_give_same_rows() {
 /// rows as in the in-memory render; 4 threads. The rollback O3 (the one-pass check lacks the
 /// compositor and A) — one pass, the test fails. The case without the compositor has A caps of its
 /// own (64 KiB): a pass of the plan leaves the fills about A beside the pass plates twice, and 1
-/// KiB caps leave them too little — R / 2 repeats. A page that only the content census composes
-/// (the state after a missing entry) is one that composes to the plan, to
+/// KiB caps leave them too little — R / 2 repeats. A page that only the content census composes (a
+/// state after a missing entry) is one that composes to the plan, to
 /// [`ifpdf_render::compositor_enabled`] and to the render: catches a decider left on its old
 /// condition.
 #[test]
@@ -428,6 +428,63 @@ fn plan_counts_compositor_and_a() {
             got.expect("rows").plates == whole.plates,
             "compositor {composing}: rows ≠ the render in memory"
         );
+    }
+}
+
+/// `passes` is the count of passes the render makes where the options of the page are not the
+/// caller's or its planes not those of the census: a page composed for gs under
+/// [`Options::screen`] is drawn at 8 bits, not 16, and a colourant of [`Options::unavailable`] has
+/// no plane. Catches an estimate with 16 bits or with 14 planes, twice the passes and more.
+#[test]
+fn passes_are_those_of_the_drawn_page() {
+    let body = "0 0 1 0 k 0 0 200 300 re f 0.2 0.5 0 0.1 k 20 20 100 250 re f";
+    let mut composed = Pdf::new("0 0 200 300", &format!("/G gs {body}"));
+    composed.resources = "/ExtGState << /G << /ca 0.5 /BM /Multiply >> >>".into();
+    let names: Vec<String> = (0..10).map(|i| format!("Ink{i}")).collect();
+    let mut inks = String::from(body);
+    let mut spaces = String::new();
+    for (i, name) in names.iter().enumerate() {
+        inks.push_str(&format!(
+            " /{name} cs 0.5 scn {} 40 9 200 re f",
+            10 + 15 * i
+        ));
+        spaces.push_str(&format!(
+            "/{name} [/Separation /{name} /DeviceCMYK << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0] /C1 [0 1 0 0] >>] "
+        ));
+    }
+    let mut spots = Pdf::new("0 0 200 300", &inks);
+    spots.resources = format!("/ColorSpace << {spaces}>>");
+    for (name, pdf, screen, unavailable) in [
+        ("composed for gs with a screen", composed, true, vec![]),
+        (
+            "ten inks without a plate",
+            spots,
+            false,
+            names.iter().map(|name| name.as_bytes().to_vec()).collect(),
+        ),
+    ] {
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).expect("page 1").expect("page");
+        let mut options = Options::new(72);
+        small_a(&mut options);
+        options.threads = 1;
+        options.unavailable = unavailable;
+        if screen {
+            options.bits = Bits::Sixteen;
+            options.screen = true;
+        }
+        // The plates of the drawn page are 200 × 300 × 4 bytes, twice that in a pass: some passes.
+        options.limits.memory = 240_000;
+        let outcome = census(&doc, &page, &options);
+        let plan = ifpdf_render::passes(&doc, &page, &options, &outcome).expect("plan");
+        let mut passes = 0u32;
+        let mut count = |_: u32, _: ifpdf_render::Plates| {
+            passes += 1;
+            Ok(())
+        };
+        ifpdf_render::render_rows(&doc, &page, &options, &mut count).expect("in passes");
+        assert!(passes > 1, "{name}: one pass");
+        assert_eq!(plan, passes, "{name}");
     }
 }
 
@@ -530,6 +587,45 @@ fn pass_bomb_refuses_by_work() {
         assert_eq!(passes, 2, "{name}, passes of {rows}");
         assert!(total.operators <= o.content.operators, "passes of {rows}");
         assert!(total.work <= o.content.work, "passes of {rows}");
+    }
+}
+
+/// The passes of a page together may spend four times `work`, one pass `work` itself. A page whose
+/// one pass spends the limit exactly draws in four passes and is refused before the fifth, with the
+/// need and the limit of the total. Catches the total held to `work` alone: a production sheet that
+/// draws in passes on a small machine would be refused.
+#[test]
+fn passes_spend_four_times_work() {
+    let pdf = Pdf::new("0 0 200 300", &heavy_content(50));
+    let doc = open(&pdf.bytes());
+    let page = doc.page(1).expect("page 1").expect("page");
+    let mut o = Options::new(72);
+    let (_, one, _) = ifpdf_render::render_measured(&doc, &page, &o);
+    o.limits.work = one.work;
+    for (rows, passes, refused) in [(75, 4, None), (60, 4, Some((5 * one.work, 4 * one.work)))] {
+        o.pass_rows = rows;
+        let mut drawn = 0u32;
+        let (result, total, _) = {
+            let mut count = |_: u32, _: ifpdf_render::Plates| {
+                drawn += 1;
+                Ok(())
+            };
+            ifpdf_render::render_rows_measured(&doc, &page, &o, &mut count)
+        };
+        let got = match result {
+            Ok(_) => None,
+            Err(Error::Limit {
+                what: "work",
+                need,
+                limit,
+            }) => Some((need, limit)),
+            Err(other) => panic!("passes of {rows}: {other}"),
+        };
+        assert_eq!(
+            (drawn, total.work, got),
+            (passes, 4 * one.work, refused),
+            "passes of {rows}"
+        );
     }
 }
 
@@ -1529,14 +1625,16 @@ fn image_rows_refuse_as_one_band() {
     assert_eq!(got.skipped, want.skipped, "one slot: skipped");
 }
 
-/// The page of [`image_rows_composed_as_one_band`]: a spot backdrop, the pentagon clip and the form
-/// `/F` with `/Group << /S /Transparency {group}>>` drawing `/B` by the matrix `cm` with the state
+/// The page of [`image_rows_composed_as_one_band`]: a spot backdrop, the pentagon clip with three
+/// slits (a row of the image pays for each piece of the clip beyond the first) and the form `/F`
+/// with `/Group << /S /Transparency {group}>>` drawing `/B` by the matrix `cm` with the state
 /// `state` of its own `gs` right before `Do` (ISO 32000-2 §8.4.1, Table 51: a transparency group
 /// XObject resets the blend mode and the soft mask at its start).
 fn composed_doc(cm: &str, state: &str, group: &str, b: &[u8]) -> ifpdf_model::Document {
     let mut pdf = Pdf::new(
         "0 0 200 300",
-        "/Sp cs 1 scn 0 0 200 300 re f 20 30 m 170 30 l 170 200 l 120 270 l 20 270 l h W n /F Do",
+        "/Sp cs 1 scn 0 0 200 300 re f 20 30 m 170 30 l 170 200 l 120 270 l 20 270 l h \
+         40 20 7 260 re 80 20 7 260 re 125 20 7 260 re W* n /F Do",
     );
     pdf.resources =
         "/ColorSpace << /Sp [/Separation /Spot /DeviceCMYK 8 0 R] >> /XObject << /F 5 0 R >>"

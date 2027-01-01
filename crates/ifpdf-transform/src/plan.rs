@@ -43,8 +43,7 @@ pub struct Plan {
     ///
     /// To make the raster from the source colours, call [`ifpdf_flatten::flatten`] first, then
     /// `run`. With one of those three fields, or with `settings` that remove an entry, `run` uses
-    /// [`all_or_nothing`](ifpdf_model::Document::all_or_nothing), so inside a caller's own it
-    /// gives `Unsupported`.
+    /// [`all_or_nothing`](ifpdf_model::Document::all_or_nothing), also inside a caller's own.
     ///
     /// Refused (`transform.destination`): a target other than the model of `colors`, and profiles
     /// other than theirs. The profile of the target's space is `destination`, the two others are

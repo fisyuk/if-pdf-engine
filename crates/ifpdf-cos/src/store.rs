@@ -122,6 +122,7 @@ struct Journal {
     live: usize,
     weight: Weight,
     rooms: usize,
+    sources: usize,
 }
 
 /// What the transaction touched: numbers with their previous values and the flag of a trailer edit.
@@ -166,7 +167,12 @@ impl Touched<'_> {
 pub struct Store {
     pub(crate) file: Option<File>,
     version: Version,
+    /// `file_bytes` is the value in force: `opening_bytes` and `rooms`, at most `given_bytes`.
     pub(crate) limits: Limits,
+    /// [`Limits::file_bytes`] as given.
+    given_bytes: usize,
+    /// [`Limits::file_bytes`] in force at opening.
+    opening_bytes: usize,
     pub(crate) changes: BTreeMap<u32, Change>,
     pub(crate) trailer: Dict,
     pub(crate) next: u32,
@@ -179,16 +185,21 @@ pub struct Store {
     weight: Weight,
     /// The text rooms of the sources that transfers copied from ([`Store::add_text_room`]).
     rooms: usize,
+    /// The bytes of the files of those sources ([`Store::add_source_bytes`]).
+    sources: usize,
     journal: Option<Journal>,
-    /// The journal held over the transactions between [`Store::hold`] and its end: the first value
-    /// of every number they touch.
-    held: Option<Journal>,
+    /// The journals held over the transactions between [`Store::hold`] and its end, the innermost
+    /// last: each has the first value of every number the transactions inside it committed.
+    held: Vec<Journal>,
     transactions: u64,
     /// One plus the highest number the source refers to, within `next` + [`REACH`]: a model reads
     /// a reference beyond the source's numbers as null, so no new object takes such a number.
     /// Computed once, at the first [`Store::next_id`], [`Store::add`] or compact save; not in the
     /// transaction journal, so a rollback keeps it.
     floor: OnceLock<FloorScan>,
+    /// What every full save asks of the source ([`Store::facts`]). Computed once, at the first save
+    /// that strips; it knows no edit, so neither a rollback nor [`Store::undo`] touches it.
+    facts: OnceLock<Facts>,
 }
 
 /// Keys that only writing produces (R2, R4): of the trailer (ISO 32000-1 Tables 15 and 19), of the
@@ -249,6 +260,8 @@ impl Store {
         Store {
             version: file.header(),
             limits: *file.limits(),
+            given_bytes: file.given_bytes(),
+            opening_bytes: file.limits().file_bytes,
             trailer: file.trailer().clone(),
             next: largest.saturating_add(1),
             file: Some(file),
@@ -259,10 +272,12 @@ impl Store {
             live,
             weight: Weight::default(),
             rooms: 0,
+            sources: 0,
             journal: None,
-            held: None,
+            held: Vec::new(),
             transactions: 0,
             floor: OnceLock::new(),
+            facts: OnceLock::new(),
         }
     }
 
@@ -272,6 +287,8 @@ impl Store {
             file: None,
             version,
             limits: *limits,
+            given_bytes: limits.file_bytes,
+            opening_bytes: limits.file_bytes,
             changes: BTreeMap::new(),
             trailer: Dict::default(),
             next: 1,
@@ -281,10 +298,12 @@ impl Store {
             live: 0,
             weight: Weight::default(),
             rooms: 0,
+            sources: 0,
             journal: None,
-            held: None,
+            held: Vec::new(),
             transactions: 0,
             floor: OnceLock::new(),
+            facts: OnceLock::new(),
         }
     }
 
@@ -355,8 +374,19 @@ impl Store {
         self.cap = Some(version);
     }
 
+    /// The limits in force for this document: `file_bytes` of an opened file follows its length and
+    /// the rooms of transfers ([`Limits::file_bytes`]).
     pub fn limits(&self) -> &Limits {
         &self.limits
+    }
+
+    /// The limits as given: what bounds the length of an output, and what its own opening takes.
+    #[doc(hidden)]
+    pub fn limits_given(&self) -> Limits {
+        Limits {
+            file_bytes: self.given_bytes,
+            ..self.limits
+        }
     }
 
     /// The trailer with the `set_trailer` edits; for a source with a stream section, the stream
@@ -386,6 +416,12 @@ impl Store {
                 None => Ok(None),
             },
         }
+    }
+
+    /// [`File::heavy`] of an object of the source; `false` for a number with a change.
+    #[doc(hidden)]
+    pub fn heavy(&self, id: ObjId) -> bool {
+        !self.changes.contains_key(&id.num) && self.file.as_ref().is_some_and(|file| file.heavy(id))
     }
 
     /// The reference `N G R` that the compressed object `id` of the source holds when its value is
@@ -668,6 +704,12 @@ impl Store {
             .get_or_init(|| floor_scan(self, REACH.min(self.limits.entries)))
     }
 
+    /// The facts of the source; `make` computes them the first time, from the source alone: edits
+    /// may be open then and be taken back later.
+    pub(crate) fn facts(&self, make: impl FnOnce() -> Facts) -> &Facts {
+        self.facts.get_or_init(make)
+    }
+
     /// The number of in-use objects: of the source and new ones, without freed ones and service
     /// streams; [`Store::add`] checks `limits.entries` against it.
     pub fn live(&self) -> usize {
@@ -690,10 +732,35 @@ impl Store {
 
     /// Let the strings, names and keys of the changes take `room` bytes more: for a transfer, once
     /// for each source whose objects it copies ([`Store::text_room`] of the source). Without it they
-    /// take up to `file_bytes` and what the store's own file can hold; more is `Limit`. Rolled back
-    /// with the transaction.
+    /// take up to `file_bytes` and what the store's own file can hold; more is `Limit`. The value of
+    /// `file_bytes` in force rises by the same room, up to the one given. Rolled back with the
+    /// transaction.
     pub fn add_text_room(&mut self, room: usize) {
-        self.rooms = self.rooms.saturating_add(room);
+        self.set_rooms(self.rooms.saturating_add(room));
+    }
+
+    /// The rooms and the value of `file_bytes` that follows them.
+    fn set_rooms(&mut self, rooms: usize) {
+        self.rooms = rooms;
+        self.limits.file_bytes = self
+            .opening_bytes
+            .saturating_add(rooms)
+            .min(self.given_bytes);
+    }
+
+    /// The length of the files that the objects of this store come from: its own and those of the
+    /// sources that transfers copied from.
+    #[doc(hidden)]
+    pub fn source_bytes(&self) -> usize {
+        let own = self.file.as_ref().map_or(0, |file| file.bytes().len());
+        own.saturating_add(self.sources)
+    }
+
+    /// A transfer copies from a source of `bytes` bytes ([`Store::source_bytes`]). Rolled back with the
+    /// transaction.
+    #[doc(hidden)]
+    pub fn add_source_bytes(&mut self, bytes: usize) {
+        self.sources = self.sources.saturating_add(bytes);
     }
 
     /// Edits by number: values and freed ones (the update section of the product).
@@ -721,27 +788,50 @@ impl Store {
     }
 
     /// Hold one journal over the transactions that follow: each of them commits or rolls back
-    /// as usual, and [`Store::undo`] takes back all they committed. `Unsupported` inside a
-    /// transaction or another hold.
+    /// as usual, and [`Store::undo`] takes back all they committed. A hold inside another one
+    /// is undone alone; released, it leaves what it holds to the outer one. `Unsupported`
+    /// inside a transaction.
     pub fn hold(&mut self) -> Result<Txn, Error> {
-        if self.journal.is_some() || self.held.is_some() {
+        if self.journal.is_some() {
             return Err(unsupported("nested transaction"));
         }
         let journal = self.start();
         let id = journal.id;
-        self.held = Some(journal);
+        self.held.push(journal);
         Ok(Txn { id })
     }
 
-    /// End the hold and keep what the transactions inside it committed.
+    /// End the hold and keep what the transactions inside it committed; a hold still open inside
+    /// it ends the same way.
     pub fn release(&mut self, held: Txn) {
-        self.held.take_if(|journal| journal.id == held.id);
+        while self.held.iter().any(|journal| journal.id == held.id) {
+            if let Some(inner) = self.held.pop() {
+                self.pass_on(inner);
+            }
+        }
     }
 
-    /// End the hold and take back all that was committed inside it.
+    /// End the hold and take back all that was committed inside it, by a hold still open there
+    /// too.
     pub fn undo(&mut self, held: Txn) {
-        if let Some(journal) = self.held.take_if(|journal| journal.id == held.id) {
-            self.restore(journal);
+        while self.held.iter().any(|journal| journal.id == held.id) {
+            if let Some(journal) = self.held.pop() {
+                self.restore(journal);
+            }
+        }
+    }
+
+    /// The values `journal` recorded go to the innermost hold, where the first value of a number
+    /// wins: that of the earliest transaction.
+    fn pass_on(&mut self, journal: Journal) {
+        let Some(held) = self.held.last_mut() else {
+            return;
+        };
+        for (number, before) in journal.numbers {
+            held.numbers.entry(number).or_insert(before);
+        }
+        if held.trailer.is_none() {
+            held.trailer = journal.trailer;
         }
     }
 
@@ -759,6 +849,7 @@ impl Store {
             live: self.live,
             weight: self.weight,
             rooms: self.rooms,
+            sources: self.sources,
         }
     }
 
@@ -770,17 +861,8 @@ impl Store {
     }
 
     pub fn commit(&mut self, txn: Txn) {
-        let Some(journal) = self.journal.take_if(|journal| journal.id == txn.id) else {
-            return;
-        };
-        // Under a hold the first value of a number wins: that of the earliest transaction.
-        if let Some(held) = &mut self.held {
-            for (number, before) in journal.numbers {
-                held.numbers.entry(number).or_insert(before);
-            }
-            if held.trailer.is_none() {
-                held.trailer = journal.trailer;
-            }
+        if let Some(journal) = self.journal.take_if(|journal| journal.id == txn.id) {
+            self.pass_on(journal);
         }
     }
 
@@ -812,7 +894,8 @@ impl Store {
         self.cap = journal.cap;
         self.live = journal.live;
         self.weight = journal.weight;
-        self.rooms = journal.rooms;
+        self.set_rooms(journal.rooms);
+        self.sources = journal.sources;
     }
 
     /// Write the document as a full save (R4) with an output check (R14); appending is done by the
@@ -962,9 +1045,9 @@ impl Store {
         if sum.memory > self.limits.file_bytes {
             return Err(limit("edit memory exceeds the file size limit"));
         }
+        // The value at opening: the one in force has the rooms already.
         let bound = self
-            .limits
-            .file_bytes
+            .opening_bytes
             .saturating_add(self.text_base())
             .saturating_add(self.rooms);
         if sum.text > bound {
@@ -1055,6 +1138,26 @@ struct FloorScan {
     /// The bytes the scan read (the test hook of its work).
     #[cfg_attr(not(test), allow(dead_code))]
     read: usize,
+}
+
+/// What a full save asks of the unedited source, the same at every save. The trailer is left out:
+/// an edit changes it, so each save looks at its own.
+#[derive(Debug, Default)]
+pub(crate) struct Facts {
+    /// A save that strips can go by these facts; the other fields count only then.
+    pub(crate) plain: bool,
+    /// The entries that are objects of the output of an unedited save.
+    pub(crate) objects: usize,
+    /// The containers of compressed objects.
+    pub(crate) object_streams: usize,
+    /// The xref stream sections.
+    pub(crate) xref_streams: usize,
+    /// The bodies outside the sections whose number is free or has no entry.
+    pub(crate) not_live: usize,
+    /// The numbers of the linearization dictionary, the hint streams and their `/Length`.
+    pub(crate) candidates: BTreeSet<u32>,
+    /// Those of them that a save drops, ascending.
+    pub(crate) linearization: Vec<ObjId>,
 }
 
 /// The numbers the source refers to: in the trailer dictionary, in the value of every in-use

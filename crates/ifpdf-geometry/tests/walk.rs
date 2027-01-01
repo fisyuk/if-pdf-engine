@@ -21,7 +21,7 @@ fn inks(paint: Option<&Paint>) -> Vec<(String, Option<f32>)> {
 fn groups(oc: &[OcEntry]) -> Vec<String> {
     oc.iter()
         .map(|entry| match entry {
-            OcEntry::Group { name, .. } => name.clone(),
+            OcEntry::Group { name, .. } => name.to_string(),
             other => format!("{other:?}"),
         })
         .collect()
@@ -466,4 +466,36 @@ fn left_out_paints_give_no_object() {
     assert_eq!(walk(&some), all[2..5]);
     // The path inside the second place alone: the form itself stays.
     assert_eq!(walk(&names[6..]), all[..6]);
+}
+
+/// A Type 3 glyph shown in the rendering modes 3 and 7 is not rendered (ISO 32000-2, 9.3.6):
+/// the paints of its procedure are no objects, in the walk of `new` as in any other.
+#[test]
+fn hidden_type_3_glyphs_give_no_object() {
+    let shows: String = [(0, 20), (3, 120), (7, 220)]
+        .map(|(mode, x)| format!("BT {mode} Tr /F 40 Tf {x} 30 Td (b) Tj ET\n"))
+        .concat();
+    let doc = support::open(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 100] /Contents 4 0 R /Resources << \
+          /Font << /F << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+          /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /b 5 0 R >> /Encoding << /Type /Encoding \
+          /Differences [98 /b] >> /FirstChar 98 /LastChar 98 /Widths [1000] /Resources << >> >> \
+          >> >> >>"
+            .to_vec(),
+        support::stream("", shows.as_bytes()),
+        support::stream("", b"1000 0 d0 200 200 300 300 re f"),
+    ]);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    let objects = geometry.objects();
+    assert_eq!(objects.len(), 1, "{objects:?}");
+    // The square of the glyph of mode 0: 200 to 500 thousandths of 40 pt from (20, 30).
+    let near = objects[0]
+        .bounds
+        .iter()
+        .zip([28.0, 38.0, 40.0, 50.0])
+        .all(|(found, wanted)| (found - wanted).abs() < 1e-3);
+    assert!(objects[0].in_glyph && near, "{objects:?}");
 }

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use ifpdf_conform::{
     Error, Finding, Level, Limits, Note, PAGE_TREE_RULE, Place, Report, Scope, Strength, Unchecked,
 };
-use ifpdf_cos::{Entry, ObjId, Object};
+use ifpdf_cos::{Entry, ObjId};
 use ifpdf_model::Document;
 
 use super::direct::{self, Directs};
@@ -14,7 +14,9 @@ use super::fields::{self, Fields, Spot};
 use super::xmp::{self, State};
 use super::{CANNOT_CONFORM, KEPT, PdfaTarget, Policy, SIGNED, VERSION};
 use crate::chain::Ends;
+use crate::checks::Got;
 use crate::rules::{Class, Entry as Row, Field};
+use crate::tally;
 
 /// Byte rules a rewrite by value fixes (rows 4, 5, 8).
 const BYTES: [&str; 5] = ["6.1.6-1", "6.1.6-2", "6.1.7.1-1", "6.1.7.1-2", "6.1.9-1"];
@@ -99,6 +101,8 @@ pub(crate) struct Plan {
     pub cuts: BTreeMap<ObjId, BTreeSet<super::removals::Cut>>,
     /// Keys that refer to null, which a rule counts as present: taken out at any policy.
     pub nulls: BTreeMap<ObjId, BTreeSet<super::removals::Cut>>,
+    /// `/TR` and `/TR2` that change nothing: taken out at any policy.
+    pub tones: BTreeMap<ObjId, BTreeSet<super::removals::Cut>>,
     /// Halftone keys taken out where the halftone is complete without them (row 21).
     pub halftones: BTreeSet<super::halftones::Change>,
     /// Banned actions are removed under `Remove` (row 42).
@@ -121,11 +125,32 @@ pub(crate) struct Plan {
     pub fonts: bool,
     /// The catalog packet before the steps.
     pub state: State,
-    /// `pdfa.kept` notes under `Keep`.
+    /// `pdfa.kept` notes under `Keep`: [`kept`] of [`Plan::cannot`] and [`Plan::remove`].
     pub kept: Vec<Note>,
 }
 
 impl Plan {
+    /// What stays under `Keep`.
+    fn stays(&self) -> impl Iterator<Item = &Item> {
+        self.cannot.iter().chain(&self.remove)
+    }
+
+    /// Take the annotations the flattening drew, `drawn`, out of what stays and out of its notes.
+    pub(crate) fn forget(&mut self, drawn: impl Fn(ObjId) -> bool) {
+        for items in [&mut self.cannot, &mut self.remove] {
+            items.retain(|item| !item.object.is_some_and(&drawn));
+        }
+        if !self.kept.is_empty() {
+            self.kept = kept(self.stays());
+        }
+    }
+
+    /// The `pdfa.kept` notes of `blockers` whose rule no note of the plan names, under `Keep`.
+    pub(crate) fn unnamed(&self, blockers: &[Item]) -> Vec<Note> {
+        let named: BTreeSet<&str> = self.stays().map(|item| item.rule).collect();
+        kept(blockers.iter().filter(|item| !named.contains(item.rule)))
+    }
+
     /// Make the direct annotations of the plan objects and name them by their numbers in it; returns
     /// how many.
     pub(crate) fn lift(&mut self, doc: &mut Document) -> Result<usize, Error> {
@@ -208,13 +233,13 @@ fn local(id: &str) -> &str {
 pub(crate) fn refusals(doc: &Document) -> Result<(), Error> {
     let header = doc.store().header();
     let version = doc.catalog().get(b"Version");
-    let catalog = match version.and_then(|version| crate::chain::object(doc, version)) {
-        Some(Object::Name(name)) => std::str::from_utf8(name.as_bytes())
-            .ok()
-            .and_then(|text| text.split_once('.'))
-            .and_then(|(major, _)| major.parse::<u16>().ok()),
-        _ => None,
-    };
+    let version = version.and_then(|version| crate::chain::read(doc, version));
+    let catalog = version
+        .as_ref()
+        .and_then(Got::name)
+        .and_then(|name| std::str::from_utf8(name).ok())
+        .and_then(|text| text.split_once('.'))
+        .and_then(|(major, _)| major.parse::<u16>().ok());
     if header.major >= 2 || catalog.is_some_and(|major| major >= 2) {
         return Err(Error::new(
             VERSION,
@@ -240,6 +265,13 @@ pub(crate) fn signed(doc: &Document) -> Result<(), Error> {
             format!("the signatures of the file cannot be read: {reason}"),
         )),
     }
+}
+
+/// Whether `place` is in the data of a content stream: the content pass names the page, the checks of
+/// the object bodies name none. Its span is an offset in that data, not in the file, and no step
+/// rewrites the data by value.
+fn in_content(place: &Place) -> bool {
+    place.page.is_some()
 }
 
 /// Live body of `id` in the newest revision whose span holds `span`; a member of `/ObjStm` is
@@ -282,7 +314,7 @@ pub(crate) fn cannot_conform(items: &[Item]) -> Error {
 }
 
 /// `pdfa.kept` notes: one per rule with its number of places.
-fn kept(items: &[Item]) -> Vec<Note> {
+fn kept<'i>(items: impl Iterator<Item = &'i Item>) -> Vec<Note> {
     let mut by_rule: BTreeMap<&'static str, (usize, &str)> = BTreeMap::new();
     for item in items {
         let entry = by_rule.entry(item.rule).or_insert((0, &item.reason));
@@ -347,6 +379,65 @@ impl Leaving {
     }
 }
 
+/// The encoding findings of TrueType fonts the `fonts` field embeds: the embedding writes a lawful font
+/// dictionary. R1 judges it again.
+struct Embedding<'r> {
+    rules: Vec<&'static str>,
+    /// How the findings name the fonts that are shown without a program.
+    fonts: BTreeSet<&'r str>,
+}
+
+impl<'r> Embedding<'r> {
+    fn of(before: &'r Report, number: u8, embeds: bool) -> Self {
+        let findings = before.findings.iter().filter(|_| embeds);
+        Self {
+            rules: crate::checks::fonts::encoding_rules(number),
+            fonts: findings
+                .filter_map(|finding| {
+                    let text = finding
+                        .text
+                        .strip_suffix(crate::checks::fonts::NO_PROGRAM)?;
+                    text.strip_suffix(": ")
+                })
+                // A font no place names.
+                .filter(|font| *font != "font")
+                .collect(),
+        }
+    }
+
+    fn mends(&self, finding: &Finding) -> bool {
+        let named = finding.text.split_once(": ").map(|(font, _)| font);
+        self.rules.contains(&local(finding.rule))
+            && named.is_some_and(|font| self.fonts.contains(font))
+    }
+}
+
+/// Take `cuts` into the plan: a key that refers to null or changes nothing leaves at any policy. Whether
+/// any other, a loss, is among them.
+fn take_cuts(
+    doc: &Document,
+    plan: &mut Plan,
+    toned: &mut Option<bool>,
+    cuts: Vec<(ObjId, super::removals::Cut)>,
+) -> bool {
+    let mut loss = false;
+    for (id, cut) in cuts {
+        tally::add("cuts", 1);
+        let list = if super::removals::is_null(doc, &plan.directs, id, &cut) {
+            &mut plan.nulls
+        } else if super::absent::idle(doc, id, &cut)
+            && !*toned.get_or_insert_with(|| super::absent::has_tone(doc))
+        {
+            &mut plan.tones
+        } else {
+            loss = true;
+            &mut plan.cuts
+        };
+        list.entry(id).or_default().insert(cut);
+    }
+    loss
+}
+
 /// The plan of `convert` for R0 `before`; under `Remove` or `Fail` an item that cannot be
 /// fixed is the refusal `pdfa.cannot_conform`, before any edit.
 pub(crate) fn plan(
@@ -373,6 +464,7 @@ pub(crate) fn plan(
     };
     let root = doc.store().root();
     let mut work = super::lzw::work(limits);
+    let mut toned = None;
     let mut plan = Plan {
         cannot: Vec::new(),
         remove: Vec::new(),
@@ -389,6 +481,7 @@ pub(crate) fn plan(
         defaults: BTreeMap::new(),
         cuts: BTreeMap::new(),
         nulls: BTreeMap::new(),
+        tones: BTreeMap::new(),
         halftones: BTreeSet::new(),
         banned: false,
         annots: BTreeSet::new(),
@@ -407,18 +500,27 @@ pub(crate) fn plan(
     // findings, the `unchecked` ones.
     let mut same = None;
     let mut wanted = Vec::new();
-    // `ExtGState` `/HT` holders of the document, scanned once for the halftone rules.
-    let mut halftones = None;
+    // What the cuts of several findings share, and the objects whose direct attachments the first
+    // finding took.
+    let mut known = super::removals::Known::default();
+    let mut attached: BTreeMap<ObjId, bool> = BTreeMap::new();
     // The uses of the halftones, scanned once for the fixes of their keys.
     let mut screens = None;
     let mut unread = Vec::new();
     // Wrong extension schema descriptions named by the findings (row 45).
     let mut descriptions = BTreeSet::new();
+    let mut described_at = None;
+    // The properties of the packet by their place, the names in [`Plan::drop`], the profiles of the
+    // intents.
+    let places = xmp::Places::of(&state);
+    let mut dropped = BTreeSet::new();
+    let mut profiles = None;
     // Annotations of the pages, scanned once for the annotation findings, and those
     // findings: class `Remove` unless the removal is refused.
     let mut listed = None;
     let mut annotated = Vec::new();
     let popups = Leaving::of(doc, &mut plan.directs, before, number);
+    let embedding = Embedding::of(before, number, target.fonts.is_some());
     for finding in before
         .findings
         .iter()
@@ -429,7 +531,7 @@ pub(crate) fn plan(
         };
         // A key of a direct annotation, by the number it stands in for.
         let place = plan.directs.place(doc, &finding.place);
-        if popups.holds(finding, &place, row.rule.scope) {
+        if popups.holds(finding, &place, row.rule.scope) || embedding.mends(finding) {
             continue;
         }
         let rule = local(finding.rule);
@@ -441,8 +543,11 @@ pub(crate) fn plan(
         }
         match row.class {
             Class::Writer | Class::Claim => {}
+            // One in content data is no fix, nor a refusal: it can leave with a pop-up, a removed
+            // annotation or a page that becomes an image. `blockers` judges what is left.
             Class::Fix if bytes_rules.contains(&rule) => {
                 if let Some(id) = object
+                    && !in_content(&finding.place)
                     && live(doc, id, finding.place.span.as_ref())
                 {
                     plan.bytes.insert(id);
@@ -569,21 +674,19 @@ pub(crate) fn plan(
                     number,
                     rule,
                     &place,
-                    &mut halftones,
+                    &mut known,
                 ) {
                     Ok(found) => {
-                        let (nulls, cuts): (Vec<_>, Vec<_>) =
-                            found.into_iter().partition(|(id, cut)| {
-                                super::removals::is_null(doc, &plan.directs, *id, cut)
-                            });
-                        for (id, cut) in nulls {
-                            plan.nulls.entry(id).or_default().insert(cut);
+                        let mut stays = found.stays;
+                        for (source, cuts) in found.new {
+                            let loss = take_cuts(doc, &mut plan, &mut toned, cuts);
+                            stays |= loss;
+                            if let Some(source) = source {
+                                known.taken(rule, source, loss);
+                            }
                         }
-                        if cuts.is_empty() {
+                        if !stays {
                             continue;
-                        }
-                        for (id, cut) in cuts {
-                            plan.cuts.entry(id).or_default().insert(cut);
                         }
                         plan.remove.push(Item {
                             rule: finding.rule,
@@ -609,11 +712,19 @@ pub(crate) fn plan(
                         );
                     }
                     Err(reason) => {
-                        let direct = object
-                            .filter(|_| one && rule == super::annotations::FILE)
-                            .and_then(|id| direct::attachments(doc, id));
+                        let held = object.filter(|_| one && rule == super::annotations::FILE);
+                        let before = held.and_then(|id| attached.get(&id).copied());
+                        if before == Some(true) {
+                            continue;
+                        }
+                        let direct = held.filter(|_| before.is_none()).and_then(|id| {
+                            let found = direct::attachments(doc, id);
+                            attached.insert(id, found.is_some());
+                            found
+                        });
                         match direct {
                             Some(entries) => {
+                                tally::add("attachments", entries.len());
                                 for entry in entries {
                                     let id = plan.directs.add(doc, entry);
                                     annotation(
@@ -637,22 +748,17 @@ pub(crate) fn plan(
             }
             // A PDF/X claim: judged after the steps, no loss the policy decides on.
             Class::Remove
-                if rule == described(one) && super::claims::carrier(&state, finding).is_some() => {}
+                if rule == described(one) && super::claims::carrier(&places, finding).is_some() => {
+            }
             Class::Remove if rule == described(one) || rule == typed(one) => {
-                let property = match (&state, finding.place.span.as_ref()) {
-                    (State::Within { id, packet }, Some(span)) if Some(*id) == object => packet
-                        .properties()
-                        .iter()
-                        .find(|property| property.whole == *span)
-                        .map(|property| (property.uri.clone(), property.name.clone())),
-                    _ => None,
-                };
-                match property {
-                    Some(found) => {
+                match places.property(finding) {
+                    Some(property) => {
                         if policy == Policy::Remove {
                             plan.catalog = true;
-                            if !plan.drop.contains(&found) {
-                                plan.drop.push(found);
+                            let (uri, name) = (property.uri.as_str(), property.name.as_str());
+                            tally::add("properties", 1);
+                            if dropped.insert((uri, name)) {
+                                plan.drop.push((uri.to_owned(), name.to_owned()));
                             }
                         }
                         plan.remove.push(Item {
@@ -671,11 +777,13 @@ pub(crate) fn plan(
             Class::Remove if super::schemas::is_rule(number, rule) => {
                 let named = match (&state, finding.place.span.as_ref()) {
                     (State::Within { id, packet }, Some(span)) if Some(*id) == object => {
-                        super::schemas::named(packet, number, rule, span)
+                        let named = described_at
+                            .get_or_insert_with(|| super::schemas::Named::of(packet, number));
+                        named.by(rule, span)
                     }
-                    _ => Vec::new(),
+                    _ => None,
                 };
-                if named.is_empty() {
+                let Some(named) = named else {
                     plan.cannot.push(Item {
                         rule: finding.rule,
                         object,
@@ -684,17 +792,17 @@ pub(crate) fn plan(
                             finding.text
                         ),
                     });
-                } else {
-                    if policy == Policy::Remove {
-                        plan.catalog = true;
-                        descriptions.extend(named);
-                    }
-                    plan.remove.push(Item {
-                        rule: finding.rule,
-                        object,
-                        reason: finding.text.clone(),
-                    });
+                    continue;
+                };
+                if policy == Policy::Remove {
+                    plan.catalog = true;
+                    descriptions.extend(named);
                 }
+                plan.remove.push(Item {
+                    rule: finding.rule,
+                    object,
+                    reason: finding.text.clone(),
+                });
             }
             Class::Remove if actions(one).contains(&rule) => {
                 plan.banned = true;
@@ -718,7 +826,8 @@ pub(crate) fn plan(
             }
             Class::Cannot if one && rule == super::intents::CHANNELS => {
                 match object.ok_or_else(|| "no object".to_owned()).and_then(|id| {
-                    super::intents::channels_for(doc, id, limits, &mut work).map(|n| (id, n))
+                    super::intents::channels_for(doc, id, limits, &mut work, &mut profiles)
+                        .map(|n| (id, n))
                 }) {
                     Ok((id, n)) => {
                         plan.keys
@@ -748,9 +857,9 @@ pub(crate) fn plan(
     if let State::Within { packet, .. } = &state
         && !descriptions.is_empty()
     {
-        for found in super::schemas::drops(packet, number, &descriptions) {
-            if !plan.drop.contains(&found) {
-                plan.drop.push(found);
+        for (uri, name) in super::schemas::drops(packet, number, &descriptions) {
+            if dropped.insert((uri, name)) {
+                plan.drop.push((uri.to_owned(), name.to_owned()));
             }
         }
         let labels = super::schemas::labels(packet, &descriptions);
@@ -841,9 +950,7 @@ pub(crate) fn plan(
     }
     match policy {
         Policy::Keep => {
-            let mut all = plan.cannot.clone();
-            all.extend(plan.remove.iter().cloned());
-            plan.kept = kept(&all);
+            plan.kept = kept(plan.stays());
         }
         Policy::Remove if !plan.cannot.is_empty() => return Err(cannot_conform(&plan.cannot)),
         Policy::Fail if !plan.cannot.is_empty() || !plan.remove.is_empty() => {
@@ -971,6 +1078,20 @@ fn packet_id(number: u8) -> &'static str {
     }
 }
 
+/// The claim the packet cannot take: `error` of [`xmp::claimable`] on the packet `id`, as an item of the
+/// rule on the prefix of the identification.
+pub(crate) fn prefix(number: u8, id: ObjId, error: &ifpdf_xmp::Error) -> Item {
+    Item {
+        rule: match number {
+            1 => "pdfa1:6.7.11-4",
+            2 => "pdfa2:6.6.4-4",
+            _ => "pdfa3:6.6.4-4",
+        },
+        object: Some(id),
+        reason: format!("the claim cannot be written: {}", error.message),
+    }
+}
+
 /// The item of a page tree [`Document::drop_null_kids`] would mend, which the table has no row for:
 /// no conversion mends it.
 fn page_tree(unchecked: &Unchecked) -> Option<Item> {
@@ -986,8 +1107,8 @@ fn page_tree(unchecked: &Unchecked) -> Option<Item> {
 
 /// What keeps R1 from the claim: an error finding or an `unchecked` `Shall` rule, except rules the
 /// write closes (class `Writer`), the identification rules the claim closes (class `Claim`), and
-/// byte findings on bodies the write does not copy: not live, or rewritten by value.
-///
+/// byte findings on bodies the write does not copy: not live, or rewritten by value. The data of a
+/// content stream the write copies.
 pub(crate) fn blockers(doc: &Document, after: &Report, number: u8) -> Vec<Item> {
     let rows = rows();
     let bytes_rules = if number == 1 { BYTES_ONE } else { BYTES };
@@ -1009,7 +1130,7 @@ pub(crate) fn blockers(doc: &Document, after: &Report, number: u8) -> Vec<Item> 
         if object.is_some_and(|id| doc.store().is_service(id.num)) {
             continue;
         }
-        if row.rule.scope == Scope::Bytes {
+        if row.rule.scope == Scope::Bytes && !in_content(&finding.place) {
             let fixable = bytes_rules.contains(&local(finding.rule));
             let rewritten = finding.place.object.is_none_or(|id| {
                 !live(doc, id, finding.place.span.as_ref()) || (fixable && changed.contains(&id))
@@ -1040,4 +1161,247 @@ pub(crate) fn blockers(doc: &Document, after: &Report, number: u8) -> Vec<Item> 
         }
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use ifpdf_cos::testing::stream_object;
+
+    use crate::convert::{FIXED, KEPT, REMOVED};
+    use crate::tally::testing::{convert, notes, of, with_packet};
+    use crate::{A1B, A2B, Converted, Policy};
+
+    /// `count` entries by their number.
+    fn each(count: usize, entry: impl Fn(usize) -> String) -> String {
+        (0..count).map(entry).collect()
+    }
+
+    /// The `pdfa.kept` note of `rule`.
+    fn kept<'c>(converted: &'c Converted, rule: &str) -> Option<&'c str> {
+        let head = format!("{rule}: ");
+        let mut notes = notes(converted, KEPT).into_iter();
+        notes.find(|note| note.starts_with(&head))
+    }
+
+    /// The plan finds the property of a finding by its place and drops the names in one pass. Catches
+    /// one of its four walks over the packet made again for each finding.
+    #[test]
+    fn properties_are_looked_up() {
+        const N: usize = 2_000;
+        let properties = each(N, |at| format!("<ex:p{at}>x</ex:p{at}>"));
+        let objects = with_packet(&format!(
+            "<rdf:Description rdf:about=\"\" xmlns:ex=\"http://example.com/ns/\">{properties}\
+             </rdf:Description>"
+        ));
+        let mut walked = Vec::new();
+        for policy in [Policy::Remove, Policy::Keep] {
+            let (doc, converted) = convert(&objects, &A2B, policy);
+            walked.push(of("properties"));
+            let crate::convert::xmp::State::Within { packet, .. } =
+                crate::convert::xmp::state(&doc)
+            else {
+                panic!("no packet");
+            };
+            let left = packet.properties().iter();
+            let left = left.filter(|property| property.uri == "http://example.com/ns/");
+            if policy == Policy::Keep {
+                assert_eq!(left.count(), N);
+                let note = kept(&converted, "pdfa2:6.6.2.3.1-1").expect("a note");
+                assert!(note.contains(&format!(": {N} kept; first: ")), "{note}");
+                assert!(note.contains("p0"), "{note}");
+            } else {
+                assert_eq!(left.count(), 0);
+                let gone = notes(&converted, REMOVED).into_iter();
+                let gone: Vec<&str> = gone
+                    .filter(|text| text.starts_with("XMP property"))
+                    .collect();
+                let named =
+                    |at: usize| format!("XMP property p{at} (http://example.com/ns/) removed");
+                assert_eq!(gone.len(), N);
+                let in_order = gone.iter().enumerate();
+                assert!(
+                    in_order
+                        .into_iter()
+                        .all(|(at, text)| text.starts_with(&named(at)))
+                );
+            }
+        }
+        assert!(walked.iter().all(|steps| *steps <= 10 * N), "{walked:?}");
+    }
+
+    /// A description is found by its place, and the wrong ones of a container once. Catches a walk over
+    /// the container for each finding.
+    #[test]
+    fn schemas_are_looked_up() {
+        const N: usize = 500;
+        // No prefix: a finding at the container; `foo`: one at the field.
+        let items = each(N, |at| {
+            format!(
+                "<rdf:li rdf:parseType=\"Resource\"><pdfaSchema:schema>s</pdfaSchema:schema>\
+                 <pdfaSchema:namespaceURI>http://example.com/{at}/</pdfaSchema:namespaceURI>\
+                 <pdfaSchema:foo>x</pdfaSchema:foo></rdf:li>"
+            )
+        });
+        let objects = with_packet(&format!(
+            "<rdf:Description rdf:about=\"\" \
+             xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" \
+             xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\">\
+             <pdfaExtension:schemas><rdf:Bag>{items}</rdf:Bag></pdfaExtension:schemas>\
+             </rdf:Description>"
+        ));
+        let (_, converted) = convert(&objects, &A2B, Policy::Remove);
+        let steps = of("descriptions");
+        let descriptions = converted.before.findings.iter();
+        let found = descriptions.filter(|finding| finding.rule.contains(":6.6.2.3.3-"));
+        assert!(
+            found.count() >= 2 * N,
+            "a finding at a field and one at the container each"
+        );
+        let removed = converted.removed.iter();
+        let removed: Vec<_> = removed.map(|step| (step.kind, step.objects)).collect();
+        assert!(removed.contains(&("xmp_descriptions", N)), "{removed:?}");
+        // The items, their fields and the findings.
+        assert!(steps <= 10 * (N + 3 * N + 2 * N), "{steps} steps");
+    }
+
+    /// The profiles of the intents are listed once for the conversion, not for each wrong `/N`.
+    #[test]
+    fn intents_are_listed_once() {
+        const N: usize = 50;
+        const SRGB: &[u8] = include_bytes!("../../../ifpdf-color/profiles/sRGB.icc");
+        let intents = each(N, |at| {
+            format!(
+                "<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (x) \
+                 /DestOutputProfile {} 0 R >> ",
+                4 + at
+            )
+        });
+        let mut objects = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /OutputIntents [{intents}] >>").into_bytes(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>".to_vec(),
+        ];
+        objects.extend((0..N).map(|_| stream_object(SRGB, "/N 4")));
+        let (_, converted) = convert(&objects, &A1B, Policy::Keep);
+        let steps = of("intents");
+        let findings = converted.before.findings.iter();
+        let wrong = findings.filter(|finding| finding.rule == "pdfa1:6.2.3.2-2");
+        assert_eq!(wrong.count(), N);
+        let fixed = notes(&converted, FIXED);
+        assert!(
+            fixed.contains(&&*format!("keys: {N} object(s)")),
+            "{fixed:?}"
+        );
+        // Once for the numbers, once for the one profile they all get.
+        assert!(steps <= 2 * N, "{steps} intents read");
+    }
+
+    /// 100 states with one type 5 halftone of 100 wrong components.
+    fn halftones(states: usize, components: usize) -> Vec<Vec<u8>> {
+        let first = 6 + states;
+        let named = each(states, |at| format!("/s{at} {} 0 R ", 6 + at));
+        let used = each(states, |at| format!("/s{at} gs "));
+        let inks = each(components, |at| match at {
+            0 => format!("/Default {first} 0 R "),
+            at => format!("/c{at} {} 0 R ", first + at),
+        });
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R \
+                 /Resources << /ExtGState << {named} >> >> >>"
+            )
+            .into_bytes(),
+            stream_object(used.as_bytes(), ""),
+            format!("<< /Type /Halftone /HalftoneType 5 {inks} >>").into_bytes(),
+        ];
+        objects.extend((0..states).map(|_| b"<< /Type /ExtGState /HT 5 0 R >>".to_vec()));
+        objects.extend((0..components).map(|_| b"<< /Type /Halftone /HalftoneType 6 >>".to_vec()));
+        objects
+    }
+
+    /// `annotations` annotations with the one `/AP` of `keys` beside `/N`.
+    fn looks(annotations: usize, keys: &str) -> Vec<Vec<u8>> {
+        let annots = each(annotations, |at| format!("{} 0 R ", 6 + at));
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << >> \
+                 /Annots [{annots}] >>"
+            )
+            .into_bytes(),
+            stream_object(b"", "/Type /XObject /Subtype /Form /BBox [0 0 9 9]"),
+            format!("<< /N 4 0 R {keys} >>").into_bytes(),
+        ];
+        objects.extend((0..annotations).map(|_| {
+            b"<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /F 4 /AP 5 0 R >>".to_vec()
+        }));
+        objects
+    }
+
+    /// A later finding of one halftone or one `/AP` takes no cut again and is counted in the note as
+    /// before. Catches the product, a count that turns to 1, and an item for what is a silent mend.
+    #[test]
+    fn a_second_finding_adds_no_cut() {
+        const N: usize = 100;
+        let keys = each(N, |at| format!("/k{at} 1 "));
+        let cases = [
+            ("halftones", halftones(N, N), "pdfa2:6.2.5-4", N),
+            ("looks", looks(N, &keys), "pdfa2:6.3.3-2", N),
+            ("a null key", looks(N, "/k0 1 /k1 null"), "pdfa2:6.3.3-2", N),
+        ];
+        let mut wrong = Vec::new();
+        for (name, objects, rule, count) in cases {
+            let (_, converted) = convert(&objects, &A2B, Policy::Keep);
+            let steps = of("cuts");
+            if steps > 2 * 2 * N {
+                wrong.push(format!("{name}: {steps} cuts"));
+            }
+            let found = converted.before.findings.iter();
+            assert_eq!(
+                found.filter(|found| found.rule == rule).count(),
+                N,
+                "{name}"
+            );
+            let note = kept(&converted, rule);
+            let as_before = note.is_some_and(|note| note.contains(&format!(": {count} kept;")));
+            assert!(as_before, "{name}: {note:?}");
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The direct attachments of a page are listed for its first finding, not for each.
+    #[test]
+    fn attachments_are_listed_once() {
+        const N: usize = 50;
+        let annots = each(N, |_| {
+            "<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 9 9] /F 4 \
+             /FS << /Type /Filespec /F (a) /EF << /F 4 0 R >> >> >> "
+                .to_owned()
+        });
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources << >> \
+                 /Annots [{annots}] >>"
+            )
+            .into_bytes(),
+            stream_object(b"x", "/Type /EmbeddedFile"),
+        ];
+        let (_, converted) = convert(&objects, &A1B, Policy::Remove);
+        let steps = of("attachments");
+        let removed = converted.removed.iter();
+        let removed: Vec<_> = removed.map(|step| (step.kind, step.objects)).collect();
+        assert!(removed.contains(&("annotations", N)), "{removed:?}");
+        let (_, converted) = convert(&objects, &A1B, Policy::Keep);
+        let note = kept(&converted, "pdfa1:6.1.11-1").expect("a note");
+        assert!(
+            note.contains(&format!(": {N} kept;")),
+            "{steps} items, {note}"
+        );
+        assert_eq!(steps, N);
+    }
 }

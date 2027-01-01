@@ -456,7 +456,23 @@ pub fn research26() -> Vec<Case> {
     let mesh_case = |n: u32, ppi: u32, mesh: &Mesh, records: &[Record], plate, sha| {
         let pdf = sh_page(mesh.stream(records), Vec::new());
         let twin = sh_page(twin(mesh, records), Vec::new());
-        smooth(format!("r26-{n:03}"), ppi, pdf, twin, Some((plate, sha)))
+        let mut case = smooth(format!("r26-{n:03}"), ppi, pdf, twin, Some((plate, sha)));
+        // Bent patches in cells of gs at the default `/SM`: gs draws the page at `/SM 0` (`FINE` of
+        // `mesh_families.rs` has the other cases).
+        if [110, 112].contains(&n)
+            && let Expect::Smooth { twin, blank } = case.expect
+        {
+            let mut pdf = Pdf::new("0 0 200 200", "/SM0 gs /Sh0 sh");
+            pdf.resources =
+                "/Shading << /Sh0 5 0 R >> /ExtGState << /SM0 << /SM 0 >> >>".to_string();
+            pdf.objects.push(mesh.stream(records));
+            case.expect = Expect::SmoothStandard {
+                equivalent: pdf.bytes(),
+                twin,
+                blank,
+            };
+        }
+        case
     };
     // 80–83: the triangle (20,20) (180,30) (100,180).
     let direct = triangles(&[tri(

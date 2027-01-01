@@ -212,6 +212,9 @@ struct Cell {
     merged: Option<Merged>,
 }
 
+/// The bytes of the record of a run of a cell.
+pub(crate) const CELL: usize = size_of::<Cell>();
+
 /// The paints of a page's runs.
 pub(crate) struct Inks {
     paints: Paints,
@@ -220,7 +223,7 @@ pub(crate) struct Inks {
     over: bool,
     /// The page mark (D5): nothing in a pattern cell and no coloured pattern is known.
     page: bool,
-    /// A cell was painted once more and did not run.
+    /// A cell was painted once more and did not run, or ran under other streams.
     repeated: bool,
     /// The names of a coloured cell depend on the streams that paint it.
     borrowed: bool,
@@ -405,6 +408,12 @@ impl Inks {
             merged: None,
         });
         self.cells.len() - 1
+    }
+
+    /// A cell that ran is painted from other streams, which its names come from, and runs once more.
+    /// The record of a cell is kept by its pattern, not by the run.
+    pub(crate) fn rerun(&mut self) {
+        self.repeated = true;
     }
 
     /// The cell `at` is painted once more and does not run (D5).

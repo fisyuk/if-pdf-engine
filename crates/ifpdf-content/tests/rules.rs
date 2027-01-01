@@ -1507,6 +1507,11 @@ fn use_cmap_of_the_dictionary() {
     let junk = stream(b"/Type /CMap", b"no map");
     for (name, streams) in [
         ("is unknown", vec![map("/UseCMap /NoSuchCMap-H", own)]),
+        // A line feed and an ESC of the name stay `#` codes.
+        (
+            "/UseCMap /Foo#0A#1Bx is unknown",
+            vec![map("/UseCMap /Foo#0A#1Bx", own)],
+        ),
         (
             "is neither a name nor a stream",
             vec![map("/UseCMap 5", own)],

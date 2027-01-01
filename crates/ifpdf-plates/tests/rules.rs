@@ -4,13 +4,14 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ifpdf_cos::filter::{Filter, Params, Work, decode};
 use ifpdf_plates::{
     Bits, Equivalent, Error, FULL, FileContent, FileFormat, FileSpec, Format, Ink, JPEG_MAX_SIDE,
-    OneBitCompression, PageWriter, PlateSpec, TiffCompression, TiffPages, TiffSamples,
-    composite_row8, jpeg_gray, png_gray, tiff_bilevel_to, tiff_composite, tiff_gray, tiff_image,
+    OneBitCompression, PageWriter, PlateSpec, Screen, ScreenInk, TiffCompression, TiffPages,
+    TiffSamples, composite_row8, jpeg_gray, png_gray, tiff_composite, tiff_gray, tiff_image,
     worst_size,
 };
 
@@ -1375,29 +1376,36 @@ impl std::io::Seek for Length {
     }
 }
 
-/// A 1-bit file is encoded strip by strip into the sink. Neither the encoded file nor a copy of
-/// the plane is held: 2 MB of noise, which G4 makes longer, takes under 512 KB.
+/// A 1-bit plate is screened and encoded strip by strip into the sink. Neither the encoded file
+/// nor the plane is held: 2 MB of noise, which G4 makes longer, takes under 1 MiB, its samples
+/// aside.
 #[test]
 fn onebit_file_is_not_held_in_memory() {
-    let (w, h) = (4096u32, 4096u32);
-    let plane = Rng(0x5346_0002).bytes((w / 8 * h) as usize);
-    let mut sink = Length::default();
-    let (len, peak) = peak_of(|| {
-        tiff_bilevel_to(
-            w,
-            h,
-            &plane,
-            [300.0; 2],
-            OneBitCompression::G4,
-            None,
-            u64::MAX,
-            &mut sink,
-        )
-        .unwrap()
+    let (w, h, part) = (4096u32, 4096u32, 64u32);
+    // No ink or solid ink: the screen gives the noise itself.
+    let samples: Vec<u8> = Rng(0x5346_0002)
+        .bytes((w * part) as usize)
+        .iter()
+        .map(|v| if v & 0x10 == 0 { 0 } else { 255 })
+        .collect();
+    let screen = Arc::new(Screen::new(300.0, 300.0, ScreenInk::Black).unwrap());
+    let plate = PlateSpec {
+        bits: Bits::Eight,
+        equivalent: None,
+    };
+    let ((sink, len), peak) = peak_of(|| {
+        let format = FileFormat::Bilevel(OneBitCompression::G4);
+        let file = FileSpec::new(FileContent::Plate(0), format, Length::default());
+        let files = vec![file.with_screen(screen)];
+        let mut page = PageWriter::new(w, h, 300, vec![plate], files, 1, u64::MAX).unwrap();
+        for y in (0..h).step_by(part as usize) {
+            page.rows(y, part, &[Ink::U8(&samples)]).unwrap();
+        }
+        page.finish().unwrap().pop().unwrap()
     });
     assert_eq!(len, sink.len);
-    assert!(len > plane.len() as u64, "{len}");
-    assert!(peak < 512 << 10, "peak {peak} bytes, the file is {len}");
+    assert!(len > u64::from(w / 8 * h), "{len}");
+    assert!(peak < 1 << 20, "peak {peak} bytes, the file is {len}");
 }
 
 /// Of the pages before only two offsets are kept, so 200 pages take no more memory than two, each

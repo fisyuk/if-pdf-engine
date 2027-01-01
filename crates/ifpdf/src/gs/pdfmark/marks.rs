@@ -9,6 +9,7 @@ use ifpdf_model::{BoxKind, Corners, Dict, Document, Error, Name, Object, Put, Re
 
 use super::{CODE, Definition, Fail, Machine, Node, V, text};
 use crate::CliError;
+use crate::gs::exec::Lines;
 use crate::pdfwrite::join::outline;
 
 /// The edits of the kinds of this module in one definition; each with the line of its mark.
@@ -385,15 +386,15 @@ pub fn check_file_per_page(definition: &Definition) -> Result<(), CliError> {
 #[derive(Default)]
 struct Warned {
     lines: Vec<String>,
+    /// The same lines, for [`Warned::line`].
+    known: Lines,
     kinds: BTreeSet<&'static str>,
 }
 
 impl Warned {
     fn line(&mut self, text: String) {
         let line = format!("Warning: {CODE}: {text}");
-        if !self.lines.contains(&line) {
-            self.lines.push(line);
-        }
+        self.known.once(&mut self.lines, line);
     }
 
     fn page(&mut self, kind: &'static str, definition: &Definition, line: u32, text: &str) {

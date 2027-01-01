@@ -3,11 +3,13 @@
 //! exactly: the limit value is `Ok`, one more is `Limit`.
 mod common;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use common::*;
-use ifpdf_content::{Limits, Options};
-use ifpdf_model::ErrorKind;
+use ifpdf_content::{ColorSpace, Interpreter, Limits, Options, Outcome};
+use ifpdf_model::{Error, ErrorKind};
 
 fn options(limits: Limits) -> Options {
     Options {
@@ -231,4 +233,272 @@ fn membership_walks_are_charged() {
         let (one, ten) = (spent(key, 1), spent(key, 10));
         assert!(ten >= one + 9 * 1000, "/{key}: {one}, {ten}");
     }
+}
+
+/// The spaces of a run over one name object that byte 0 cuts share one ink, a `/Colorants` key
+/// too, with and without the gs reading; the copy is charged to `held`.
+#[test]
+fn a_cut_name_is_one_ink() {
+    let names = |cut: &str| {
+        let name = format!("/{}{cut}x", "a".repeat(10_000));
+        let tint = "/DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>";
+        let resources = format!(
+            "<</ColorSpace <</A [/Separation 5 0 R {tint}] /B [/Separation 5 0 R {tint}] /N [/DeviceN [5 0 R] {tint} 6 0 R] /M [/DeviceN [5 0 R] {tint} 6 0 R]>>>>"
+        );
+        let content: String = (["A", "B", "N", "M"].iter())
+            .map(|space| format!("/{space} cs 1 scn 0 0 1 1 re f\n"))
+            .collect();
+        Page::new(content.as_bytes(), resources.as_bytes())
+            .obj(5, name.as_bytes())
+            .obj(
+                6,
+                format!("<</Colorants <</b{cut}y [/Separation /b {tint}]>>>>").as_bytes(),
+            )
+            .bytes()
+    };
+    let (cut, whole) = (names("#00"), names("0"));
+    for gs in [false, true] {
+        let run = |bytes: &[u8], held: usize| {
+            let doc = open(bytes);
+            let limits = Limits {
+                held,
+                ..Limits::default()
+            };
+            let mut interpreter = Interpreter::new(&doc, options(limits))
+                .expect("interpreter")
+                .value;
+            interpreter.set_gs_reading(gs);
+            let page = doc.page(1).expect("page").expect("page 1");
+            let spaces = Rc::new(RefCell::new(Vec::new()));
+            let seen = spaces.clone();
+            let mut sink = quiet();
+            sink.check = Some(Box::new(move |paint| {
+                seen.borrow_mut().push(paint.state.fill.space.clone());
+            }));
+            let outcome = interpreter.run(&page, &mut sink)?;
+            Ok::<_, ifpdf_model::Error>((outcome.spent.held, spaces.take()))
+        };
+        let (_, spaces) = run(&cut, Limits::default().held).expect("run");
+        let [
+            ColorSpace::Separation { name: first, .. },
+            ColorSpace::Separation { name: second, .. },
+            ColorSpace::DeviceN {
+                names: third,
+                colorants: key,
+                ..
+            },
+            ColorSpace::DeviceN {
+                names: fourth,
+                colorants: again,
+                ..
+            },
+        ] = [0, 1, 2, 3].map(|at| &*spaces[at])
+        else {
+            panic!("the spaces: {spaces:?}");
+        };
+        assert_eq!(first.as_bytes(), "a".repeat(10_000).as_bytes());
+        for other in [second, &third[0], &fourth[0]] {
+            assert!(first.shares(other), "gs reading {gs}");
+        }
+        assert_eq!(key[0].as_bytes(), b"b");
+        assert!(key[0].shares(&again[0]), "the key, gs reading {gs}");
+
+        let (held, _) = run(&whole, Limits::default().held).expect("run");
+        run(&whole, held).expect("an uncut name takes no copy");
+        let error = run(&cut, held).expect_err("the copy is charged");
+        assert_eq!(error.kind, ErrorKind::Limit, "{error:?}");
+    }
+}
+
+/// A parse of a DeviceN is charged the elements of its lists past those a legal file holds, each
+/// time. Three spaces over one shared list are parsed at `cs` and in the look-through of the
+/// capacity: with the object itself, seven times.
+#[test]
+fn the_lists_of_a_device_n_are_charged_at_each_parse() {
+    // The list of `count` elements, and the space over it.
+    type Row = (usize, &'static str, fn(usize) -> String);
+    let keys = |count: usize| {
+        let keys: String = (0..count).map(|key| format!("/K{key} 0 ")).collect();
+        format!("<<{keys}>>")
+    };
+    let rows: [Row; 3] = [
+        (
+            4,
+            "[/DeviceN [/X /Y] /DeviceGray 6 0 R <</Process <</ColorSpace /DeviceCMYK /Components 5 0 R>>>>]",
+            |count| format!("[{}]", "0 ".repeat(count)),
+        ),
+        (
+            64,
+            "[/DeviceN [/X /Y] /DeviceGray 6 0 R <</Colorants 5 0 R>>]",
+            keys,
+        ),
+        (64, "[/DeviceN 5 0 R /DeviceGray 6 0 R]", |count| {
+            format!("[{}]", "/X ".repeat(count))
+        }),
+    ];
+    for (free, space, list) in rows {
+        for gs in [false, true] {
+            let items = |count: usize| {
+                let resources = format!("<</ColorSpace <</A {space} /B {space} /C {space}>>>>");
+                let bytes = Page::new(
+                    b"/A cs 0 0 1 1 re f /B cs 0 0 1 1 re f /C cs 0 0 1 1 re f",
+                    resources.as_bytes(),
+                )
+                .obj(5, list(count).as_bytes())
+                .obj(6, b"<</FunctionType 4 /Domain [0 1] /Range [0 1] /Length 2>>stream\n{}\nendstream")
+                .bytes();
+                let doc = open(&bytes);
+                let mut interpreter = Interpreter::new(&doc, Options::default())
+                    .expect("interpreter")
+                    .value;
+                interpreter.set_gs_reading(gs);
+                let page = doc.page(1).expect("page").expect("page 1");
+                let outcome = interpreter.run(&page, &mut quiet()).expect("run");
+                outcome.spent.items
+            };
+            let legal = items(free);
+            assert_eq!(items(1000) - legal, 7 * (1000 - free), "{space}, gs {gs}");
+            assert_eq!(legal - items(1), free - 1, "{space}, gs {gs}");
+        }
+    }
+}
+
+/// The outcome of a page under the gs reading, whose names inside a colour space are looked up in
+/// the resources of the stream that sets it, with [`Limits::held`] of `held`.
+fn gs_run(bytes: &[u8], held: usize, sink: &mut Recorder) -> Result<Outcome, Error> {
+    let doc = open(bytes);
+    let limits = Limits {
+        held,
+        ..Limits::default()
+    };
+    let mut interpreter = Interpreter::new(&doc, options(limits))?.value;
+    interpreter.set_gs_reading(true);
+    let page = doc.page(1).expect("page").expect("page 1");
+    interpreter.run(&page, sink)
+}
+
+/// `forms` forms whose content begins with `set`. `/W` is the DeviceN of object 5, `/V` that of
+/// object 7, and the alternate of both is the resource name `/X`:
+/// in form n the object `alternate(n)`, one of the CalGray spaces 100, 101, ... with the gamma
+/// 1.100, 1.101, ...
+fn alternates(forms: u32, set: &str, alternate: fn(u32) -> u32) -> Vec<u8> {
+    let names: String = (0..64).map(|at| format!("/S{at} ")).collect();
+    let listed: String = (0..forms)
+        .map(|at| format!("/F{at} {} 0 R ", 1000 + at))
+        .collect();
+    let content: String = (0..forms).map(|at| format!("/F{at} Do ")).collect();
+    let drawn = format!("{set} 0 0 9 9 re f");
+    let mut page = Page::new(
+        content.as_bytes(),
+        format!("<</XObject <<{listed}>>>>").as_bytes(),
+    )
+    .obj(5, format!("[/DeviceN [{names}] /X 6 0 R]").as_bytes())
+    .obj(7, format!("[/DeviceN [{names}] /X 6 0 R]").as_bytes())
+    .obj(6, b"<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>");
+    for at in 0..forms {
+        let own = 100 + alternate(at);
+        let resources = format!("<</ColorSpace <</W 5 0 R /V 7 0 R /X {own} 0 R>>>>");
+        page = page
+            .obj(
+                own,
+                format!("[/CalGray <</WhitePoint [0.95 1 1.09] /Gamma 1.{own}>>]").as_bytes(),
+            )
+            .obj(
+                1000 + at,
+                &form(drawn.as_bytes(), Some(resources.as_bytes()), b""),
+            );
+    }
+    page.bytes()
+}
+
+/// A room of `held` for 30 forms of [`alternates`], the registration of the inks and ten parses of
+/// the space.
+fn room_of_ten() -> usize {
+    let held = |forms, set| {
+        gs_run(
+            &alternates(forms, set, |at| at),
+            Limits::default().held,
+            &mut quiet(),
+        )
+        .expect("run")
+        .spent
+        .held
+    };
+    let one = held(1, "/W cs");
+    let parse = held(1, "/W cs /V cs") - one;
+    held(30, "/DeviceGray cs") + one - held(1, "/DeviceGray cs") + 9 * parse
+}
+
+/// Every parse of a space stays charged to `held`, as the registration and the graphics states
+/// hold it, also where the next form parses the space anew.
+#[test]
+fn a_parse_of_a_space_stays_charged() {
+    let error = gs_run(
+        &alternates(30, "/W cs", |at| at),
+        room_of_ten(),
+        &mut quiet(),
+    )
+    .expect_err("30 parses in the room of 10");
+    assert_eq!(error.kind, ErrorKind::Limit, "{error:?}");
+    assert!(error.message.contains("retained-memory"), "{error:?}");
+}
+
+/// Forms that go between two alternates parse the space twice, and each paints in its own.
+///
+#[test]
+fn a_space_between_two_alternates_is_parsed_twice() {
+    let found = Rc::new(RefCell::new(Vec::new()));
+    let seen = found.clone();
+    let mut sink = quiet();
+    sink.check = Some(Box::new(move |paint| {
+        let ColorSpace::DeviceN { alternate, .. } = &*paint.state.fill.space else {
+            panic!("the space: {:?}", paint.state.fill.space);
+        };
+        seen.borrow_mut().push(alternate.clone());
+    }));
+    gs_run(
+        &alternates(30, "/W cs", |at| at % 2),
+        room_of_ten(),
+        &mut sink,
+    )
+    .expect("two parses in the room of 10");
+    let found = found.take();
+    assert_eq!(found.len(), 30);
+    assert!(!found[0].same(&found[1]));
+    for (at, alternate) in found.iter().enumerate() {
+        assert!(alternate.same(&found[at % 2]), "form {at}: {alternate:?}");
+    }
+}
+
+/// A parse that looks up 100,000 names is kept and dropped without recursion, and what the store
+/// takes for each name is charged beside the parse.
+#[test]
+fn a_space_of_many_names_is_stored_flat() {
+    let count = 100_000;
+    let entries: String = (0..count).map(|at| format!("/c{at} /X ")).collect();
+    let space = format!("[/DeviceN [/Spot] /X 6 0 R <</Colorants <<{entries} /z /Z>>>>]");
+    // Two forms that set the space, each with its own objects for `/X` and `/Z`.
+    let file = |objects: [[u32; 2]; 2]| {
+        let mut page = Page::new(b"/F0 Do /F1 Do", b"<</XObject <</F0 10 0 R /F1 11 0 R>>>>")
+            .obj(5, space.as_bytes())
+            .obj(6, b"<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>")
+            .obj(7, b"[/DeviceGray]")
+            .obj(8, b"[/DeviceGray]");
+        for (at, [x, z]) in (10..).zip(objects) {
+            let resources = format!("<</ColorSpace <</W 5 0 R /X {x} 0 R /Z {z} 0 R>>>>");
+            page = page.obj(
+                at,
+                &form(b"/W cs 0 0 9 9 re f", Some(resources.as_bytes()), b""),
+            );
+        }
+        page.bytes()
+    };
+    let room = Limits::default().held;
+    // Apart in the last name alone: two parses, and one path of names.
+    let shared = gs_run(&file([[7, 7], [7, 8]]), room, &mut quiet()).expect("run");
+    let apart = file([[7, 7], [8, 7]]);
+    gs_run(&apart, room, &mut quiet()).expect("within the default limits");
+    let error = gs_run(&apart, shared.spent.held + count, &mut quiet())
+        .expect_err("no room for the second path");
+    assert_eq!(error.kind, ErrorKind::Limit, "{error:?}");
 }

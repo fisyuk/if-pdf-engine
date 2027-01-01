@@ -181,8 +181,13 @@ fn show(object: &Object) -> String {
 
 /// The operators of the decompressed content of page 1: `<operands> <name>`.
 fn ops(bytes: &[u8]) -> Vec<String> {
+    ops_of(bytes, 1)
+}
+
+/// [`ops`] of page `number`.
+fn ops_of(bytes: &[u8], number: usize) -> Vec<String> {
     let doc = open(bytes);
-    let page = doc.page(1).expect("page").expect("page");
+    let page = doc.page(number).expect("page").expect("page");
     operators(&doc, OpTarget::Page(&page))
         .expect("operators")
         .iter()
@@ -1043,9 +1048,23 @@ fn p_cmyk_overprint_by_the_standard() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
         lines[0].starts_with("Warning: pdf.by_standard: ")
-            && lines[0].contains("in.pdf: ISO 32000-2, 8.6.7: 1 colours "),
+            && lines[0].contains("in.pdf: ISO 32000-2, 8.6.7: colours "),
         "{lines:?}"
     );
+    // The line speaks for the document, which has pages of other inputs, and comes once for the
+    // files of `%d`.
+    std::fs::write(d.join("other.pdf"), synth(RED, "", "", "", &[])).expect("input");
+    for (args, label) in [
+        (&[CMYK, "{d}/other.pdf"][..], "other.pdf and 1 more input: "),
+        (
+            &[CMYK, "-o", "{d}/page%d.pdf", "{d}/in.pdf"],
+            "in.pdf: ISO ",
+        ),
+    ] {
+        let ran = pdfwrite(&d, args);
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        told("8.6.7", &ran.err, &[label]);
+    }
 }
 
 /// Spots for the pair rows: Separation with a DeviceCMYK alternate (`/CS1`), with a Lab
@@ -1154,10 +1173,10 @@ fn p_preserve_pair() {
     );
 }
 
-/// K1's file of `ifpdf-transform` `tests/refusals.rs`: two pages share the resource dictionary
-/// 7 with the RGB ICCBased space 8; page 1 also paints with the DeviceN 10 whose `/Process` is
-/// space 8. Without `-difPDFKeepUnconverted` the run fails; with it page 1 is left as written,
-/// named in a warning.
+/// K1's file of `ifpdf-transform` `tests/refusals.rs`: two pages share the resource dictionary 7
+/// with the RGB ICCBased space 8; page 1 also paints with the DeviceN 10 over it, whose `/Process`
+/// has no `/ColorSpace`. Without `-difPDFKeepUnconverted` the run fails; with it page 1 is left as
+/// written, named in a warning.
 #[test]
 fn c1_keep_unconverted() {
     let d = dir("s263-c1");
@@ -1175,7 +1194,7 @@ fn c1_keep_unconverted() {
         b"[/ICCBased 9 0 R]".to_vec(),
         stream("/N 3", &bytes_of(WIDE)),
         b"[/DeviceN [/Spot] 8 0 R << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >> \
-          << /Subtype /NChannel /Process << /ColorSpace 8 0 R /Components [/Red /Green /Blue] >> >>]"
+          << /Subtype /NChannel /Process << /Components [/Red /Green /Blue] >> >>]"
             .to_vec(),
     ]);
     let cmyk = "-sColorConversionStrategy=CMYK";
@@ -1226,7 +1245,27 @@ fn rasters(bytes: &[u8]) -> Vec<(i64, i64, String, Vec<u8>)> {
     found
 }
 
+/// The `/Filter` of each image of a file.
+fn filters(bytes: &[u8]) -> Vec<String> {
+    let doc = open(bytes);
+    let of = |number| {
+        let parsed = doc.get(ObjId::new(number, 0)).expect("object")?;
+        let Body::Stream(s) = &parsed.body else {
+            return None;
+        };
+        let image = s.dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Image");
+        image.then(|| s.dict.get(b"Filter").map(show).unwrap_or_default())
+    };
+    raws(bytes).into_keys().filter_map(of).collect()
+}
+
 const FLATTEN: &str = "-dHaveTransparency=false";
+/// Half the pixels of a page flattened at 72 ppi, where the image step sees it.
+const HALF: [&str; 3] = [
+    "-r72",
+    "-dDownsampleColorImages=true",
+    "-dColorImageResolution=36",
+];
 /// A process colour over the left half of the page.
 const SOLID: &str = "0.2 0.4 0.6 rg 0 0 10 20 re f";
 
@@ -1234,11 +1273,16 @@ const SOLID: &str = "0.2 0.4 0.6 rg 0 0 10 20 re f";
 /// layer, a printed stamp and a link of border width 0. `/OutputIntents` holds `intents`, object 5
 /// is a CMYK profile.
 fn two_pages(intents: &str) -> Vec<u8> {
+    two_pages_with(intents, &[])
+}
+
+/// [`two_pages`] with the objects `extra` from number 12.
+fn two_pages_with(intents: &str, extra: &[Vec<u8>]) -> Vec<u8> {
     let page = |rest: &str| {
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] {rest} >>").into_bytes()
     };
     let content = format!("{SOLID} /A gs 0 g 10 0 5 5 re f /OC /L BDC 1 0 0 rg 10 10 3 3 re f EMC");
-    ifpdf_cos::testing::document(&[
+    let objects = [
         format!(
             "<< /Type /Catalog /Pages 2 0 R /OutputIntents [{intents}] \
              /OCProperties << /OCGs [8 0 R] /D << /ON [8 0 R] >> >> >>"
@@ -1262,7 +1306,8 @@ fn two_pages(intents: &str) -> Vec<u8> {
         b"<< /Type /Annot /Subtype /Link /Rect [1 1 4 4] /F 4 /Border [0 0 0] \
           /Dest [3 0 R /Fit] >>"
             .to_vec(),
-    ])
+    ];
+    ifpdf_cos::testing::document(&[&objects, extra].concat())
 }
 
 /// `-dHaveTransparency=false`, the branches of the choice of colour, on the two pages of
@@ -1305,6 +1350,32 @@ fn flattening_and_its_colour() {
     let space = |out: &[u8]| -> Vec<String> { rasters(out).into_iter().map(|i| i.2).collect() };
     let out = converted(&d, &declared, &[FLATTEN, "-r72x72"]);
     assert_eq!(space(&out), ["/DeviceCMYK"]);
+    // The PDF/X intent is the condition, whatever stands before it, in the file and in a definition.
+    //
+    let alone = rasters(&out);
+    let both = format!("{} {}", intent_of("GTS_PDFA1", 12), intent("GTS_PDFX"));
+    let linear = [stream("/N 4", &bytes_of(LINEAR))];
+    let out = converted(&d, &two_pages_with(&both, &linear), &[FLATTEN, "-r72x72"]);
+    assert!(rasters(&out) == alone, "two intents of the file");
+    let pdfx = mark(&repo(PSO));
+    let pdfa = "<< /Type /OutputIntent /S /GTS_PDFA1 /DestOutputProfile {other} >> <<";
+    let both = format!(
+        "[ /_objdef {{other}} /type /stream /OBJ pdfmark [ {{other}} ({}) (r) file /PUT pdfmark {}",
+        repo(LINEAR).replace('\\', "/"),
+        pdfx.replace("/OutputIntents [ <<", &format!("/OutputIntents [ {pdfa}"))
+    );
+    std::fs::write(d.join("def.ps"), format!("%!\n{both}\n")).expect("definition");
+    let linear = format!("--permit-file-read={}", repo(LINEAR));
+    let keys = [
+        FLATTEN,
+        "-r72x72",
+        "--permit-file-read={pso}",
+        &linear,
+        "{d}/def.ps",
+    ];
+    let out = converted(&d, &plain, &keys);
+    assert_eq!(open(&out).output_intents().expect("intents").value.len(), 2);
+    assert!(rasters(&out) == alone, "two intents of a definition");
     // A conversion is asked before the condition, and gives its own profile.
     let gray = [
         FLATTEN,
@@ -1411,9 +1482,11 @@ fn cmyk_raster_follows_black_point_compensation() {
     }
 }
 
-/// PDF/X-3, PDF/A-1 and a level below 1.4 give the raster of `-dHaveTransparency=false` under
-/// every colour key, and each key moves the marks it is about. Catches a key lost on one way,
-/// and a kind of marks under the key of another.
+/// PDF/X-3, PDF/A-1 and a level below 1.4 give the raster of `-dHaveTransparency=false` under every
+/// colour key, and each key moves the marks it is about. The image step sees the raster on every
+/// way, and a kind of marks has a black point and a black of its own. Catches a key lost on one
+/// way, a kind of marks under the key of another, a key of the page that wins over one of a kind,
+/// an image made after the image keys.
 #[test]
 fn flattening_ways_give_one_raster() {
     let d = dir("s421-ways");
@@ -1425,7 +1498,7 @@ fn flattening_ways_give_one_raster() {
          /C cs 0 0 0 0.8 sc 12 0 4 4 re f q 4 0 0 4 16 0 cm /I Do Q \
          /A gs 0 g 0 10 5 5 re f",
         "/ColorSpace << /C [/ICCBased 6 0 R] >> /XObject << /I 7 0 R >> \
-         /ExtGState << /A << /ca 0.5 >> >>",
+         /ExtGState << /A << /ca 0.5 /TR << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1] /C1 [0] >> >> >>",
         "",
         &format!(
             "/OutputIntents [{} {}]",
@@ -1461,7 +1534,7 @@ fn flattening_ways_give_one_raster() {
     let plain = marks(&raster(FLATTEN, &[]));
     assert_eq!(plain[1], [0, 0, 0, 153]);
     let level = "-dCompatibilityLevel=1.3";
-    let cases: [(&[&str], &[usize]); 7] = [
+    let cases: [(&[&str], &[usize]); 9] = [
         (&[], &[]),
         (&["-dRenderIntent=0"], &[0, 3, 4]),
         (&["-dRenderIntent=3"], &[0, 2, 3, 4]),
@@ -1469,6 +1542,9 @@ fn flattening_ways_give_one_raster() {
         (&["-dImageIntent=3"], &[4]),
         (&["-dKPreserve=1"], &[3]),
         (&["-sDefaultRGBProfile={wide}"], &[0]),
+        // The perceptual tables of the two profiles end at one black.
+        (&["-dVectorBlackPt=0"], &[0, 3]),
+        (&["-dKPreserve=2", "-dImageKPreserve=0"], &[2, 3]),
     ];
     for (keys, moved) in cases {
         let want = raster(FLATTEN, keys);
@@ -1489,6 +1565,147 @@ fn flattening_ways_give_one_raster() {
     }
     let absolute = ["-dRenderIntent=3"];
     assert!(raster(level, &absolute) == raster(FLATTEN, &absolute));
+    let half = |way: &str| {
+        let out = converted(&d, &input, &[&HALF[..], &[way]].concat());
+        (rasters(&out), filters(&out))
+    };
+    let want = half(FLATTEN);
+    assert_eq!((want.0[0].0, want.0[0].1), (10, 10));
+    for way in ["-dPDFX=1", "-dPDFX=3", "-dPDFA=1"] {
+        assert!(half(way) == want, "{way}");
+    }
+}
+
+/// The condition of a page that is an image before the image step. Each of `-dPDFX=3`, `-dPDFA=1`
+/// and `-dPDFA=1` with a level below 1.4 takes the profile of its own intent, whatever the order,
+/// of the document and of a definition; without one the later step refuses; beside a strategy only
+/// its destination serves, any other is left to the later step. Catches one choice for all keys,
+/// two colours in one run, intents taken for dropped, a page drawn before the refusal of PDF 2.0.
+#[test]
+fn condition_of_an_early_image() {
+    const ISO: &str = "ifpdf-color/profiles/ISOcoated_v2_bas.ICC";
+    let d = dir("s450-condition");
+    let page = |intents: &str, profiles: [&str; 2]| {
+        let profiles = profiles.map(|profile| stream("/N 4", &bytes_of(profile)));
+        synth(
+            "/A gs 0.9 0.2 0.1 rg 0 0 20 20 re f",
+            "/ExtGState << /A << /ca 0.5 >> >>",
+            "",
+            &format!("/OutputIntents [{intents}]"),
+            &profiles,
+        )
+    };
+    let run = |input: &[u8], keys: &[&str]| {
+        write(&d, input);
+        let r = pdfwrite(&d, &[&HALF[..], keys].concat());
+        assert_eq!(r.code, 0, "{keys:?}: {}", r.err);
+        let out = output(&d);
+        let mut images = rasters(&out);
+        let image = images.pop().unwrap_or_else(|| panic!("{keys:?}"));
+        assert_eq!(image.2, "/DeviceCMYK", "{keys:?}");
+        ((image.0, image.3), r.err, out)
+    };
+    let (x, a) = (intent_of("GTS_PDFX", 5), intent_of("GTS_PDFA1", 6));
+    let both = [PSO, ISO];
+    let [pso, iso] = both.map(|profile| run(&page(&x, [profile; 2]), &[FLATTEN]).0);
+    assert_eq!(pso.0, 10);
+    assert_ne!(pso, iso);
+
+    // Definitions: the intents of `subtypes` with their profiles.
+    let define = |name: &str, subtypes: &[(&str, &str)]| {
+        let mut text = String::from("%!\n");
+        let mut list = String::new();
+        for (n, (subtype, profile)) in subtypes.iter().enumerate() {
+            let path = repo(profile).replace('\\', "/");
+            text += &format!(
+                "[ /_objdef {{icc{n}}} /type /stream /OBJ pdfmark [ {{icc{n}}} << /N 4 >> /PUT pdfmark \
+                 [ {{icc{n}}} ({path}) (r) file /PUT pdfmark\n"
+            );
+            list += &format!(
+                "<< /Type /OutputIntent /S /{subtype} /OutputConditionIdentifier (Own) \
+                 /DestOutputProfile {{icc{n}}} >> "
+            );
+        }
+        text += &format!("[ {{Catalog}} << /OutputIntents [ {list}] >> /PUT pdfmark\n");
+        std::fs::write(d.join(name), text).expect("definition");
+    };
+    define("xa.ps", &[("GTS_PDFX", PSO), ("GTS_PDFA1", ISO)]);
+    define("ax.ps", &[("GTS_PDFA1", ISO), ("GTS_PDFX", PSO)]);
+    define("x.ps", &[("GTS_PDFX", PSO)]);
+    define("a.ps", &[("GTS_PDFA1", ISO)]);
+    let permits = [PSO, ISO].map(|profile| format!("--permit-file-read={}", repo(profile)));
+    let plain = page("", both);
+    let forms = [
+        (page(&format!("{x} {a}"), both), None),
+        (page(&format!("{a} {x}"), both), None),
+        (plain.clone(), Some("{d}/xa.ps")),
+        (plain.clone(), Some("{d}/ax.ps")),
+    ];
+    let permits = [&*permits[0], &*permits[1]];
+    for (at, (input, definition)) in forms.iter().enumerate() {
+        for (keys, want, code) in [
+            (&["-dPDFX=3"][..], &pso, Some("pdfx.fixed")),
+            (&["-dPDFA=1"], &iso, Some("pdfa.fixed")),
+            (&["-dPDFA=1", "-dCompatibilityLevel=1.3"], &pso, None),
+        ] {
+            let keys = [&permits[..], keys, definition.as_slice()].concat();
+            let (image, err, _) = run(input, &keys);
+            assert!(image == *want, "{at} {keys:?}");
+            let lines: Vec<_> = err.lines().filter(|l| l.contains("flatten: ")).collect();
+            match code {
+                Some(code) => assert!(
+                    matches!(&lines[..], [line] if line.contains(code)
+                        && line.ends_with("flatten: 1 object(s)")),
+                    "{at} {keys:?}: {err}"
+                ),
+                None => assert_eq!(lines, [""; 0], "{at} {keys:?}"),
+            }
+        }
+    }
+    // The intent is another key's: no condition. PDF/X-3 refuses, PDF/A-1 keeps the transparency.
+    let keys = [&permits[..], &["-dPDFX=3", "{d}/a.ps"]].concat();
+    fails(&d, &plain, &keys, "version.lower");
+    let keys = [&permits[..], &["-dPDFA=1", "{d}/x.ps"]].concat();
+    assert_eq!(rasters(&converted(&d, &plain, &keys)).len(), 0);
+
+    // Beside a strategy: the later step, with the intent of the definition; the last row the early.
+    let own = format!("-sOutputICCProfile={}", repo(ISO));
+    let rgb = "-sColorConversionStrategy=RGB";
+    for keys in [
+        &["-dPDFX=3", rgb, "{d}/x.ps"][..],
+        &["-dPDFX=3", CMYK, &own, "{d}/x.ps"],
+    ] {
+        let (image, ..) = run(&plain, &[&permits[..], keys].concat());
+        assert_eq!(image.0, 20, "{keys:?}");
+    }
+    let same = page(&format!("{x} {a}"), [ISO, ISO]);
+    let (image, _, out) = run(&same, &["-dPDFA=1", CMYK, &own]);
+    assert_eq!(image.0, 10);
+    let doc = open(&out);
+    let kept = doc.output_intents().expect("intents").value;
+    let kept = kept.iter().filter_map(|i| i.subtype.as_ref());
+    assert!(kept.clone().any(|s| s.as_bytes() == b"GTS_PDFA1"));
+
+    // Five spot inks: more than the image of PDF 1.3 holds.
+    let (mut spots, mut marks) = (String::new(), String::from("/A gs"));
+    for n in 0..5 {
+        spots += &format!(
+            "/S{n} [/Separation /Ink{n} /DeviceCMYK << /FunctionType 2 /Domain [0 1] /N 1 \
+             /C0 [0 0 0 0] /C1 [0 1 0 0] >>] "
+        );
+        marks += &format!(" /S{n} cs 1 scn {n} 0 1 9 re f");
+    }
+    let mut two = synth(
+        &marks,
+        &format!("/ExtGState << /A << /ca 0.5 >> >> /ColorSpace << {spots} >>"),
+        "",
+        &format!("/OutputIntents [{x}]"),
+        &[stream("/N 4", &bytes_of(PSO))],
+    );
+    let way = ["-dPDFX=3", "-r72"];
+    fails(&d, &two, &way, "flatten.spots");
+    two.splice(..8, *b"%PDF-2.0");
+    fails(&d, &two, &way, "pdfx.version");
 }
 
 /// A lowering that must flatten and has no CMYK profile: DeviceRGB, the model of a conversion if
@@ -1517,6 +1734,55 @@ fn lowering_without_a_cmyk_profile() {
     }
     for part in ["-dPDFX=3", "-dPDFA=1"] {
         fails(&d, &input, &["-r72", level, part], "version.lower");
+    }
+}
+
+/// The messages of a version change name the page and the object, on both roads of the program.
+#[test]
+fn a_version_message_names_its_place() {
+    let d = dir("s439-place");
+    let image = stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 16 /ColorSpace /DeviceGray",
+        &[1, 2],
+    );
+    let unit = synth("0 g 0 0 9 9 re f", "", "/UserUnit 2", "", &[]);
+    let deep = synth(
+        "q 9 0 0 9 0 0 cm /I Do Q",
+        "/XObject << /I 5 0 R >>",
+        "",
+        "",
+        &[image],
+    );
+    let level = "-dCompatibilityLevel=1.4";
+    for (input, key, code, place) in [
+        (
+            &unit,
+            level,
+            "Error: version.lower: ",
+            "(page 1, object 3 0)",
+        ),
+        (
+            &unit,
+            "-dPDFX=3",
+            "Error: version.lower: ",
+            "(page 1) (object 3 0)",
+        ),
+        (&deep, level, "Warning: version.changed: ", "(object 5 0)"),
+        (
+            &deep,
+            "-dPDFX=3",
+            "Warning: version.changed: ",
+            "(object 5 0)",
+        ),
+    ] {
+        write(&d, input);
+        let ran = pdfwrite(&d, &[key]);
+        let line = ran.err.lines().find(|line| line.starts_with(code));
+        assert!(
+            line.is_some_and(|l| l.ends_with(place)),
+            "{key}: {}",
+            ran.err
+        );
     }
 }
 
@@ -1659,8 +1925,8 @@ fn lowered_page_as_flattened() {
 }
 
 /// `-r` of two values and `-dOverrideICC=true` reach a flattened page as one line each, on the ways
-/// that learn of the page from three different reports, and a file without such a page has no line.
-/// Catches a silent loss and noise.
+/// that learn of the page from different reports, and a file without such a page has no line; so
+/// does the output profile of a kind of marks. Catches a silent loss and noise.
 #[test]
 fn two_resolutions() {
     let d = dir("s421-resolutions");
@@ -1691,13 +1957,18 @@ fn two_resolutions() {
         matches!(&lines[..], [text] if text.starts_with("-dOverrideICC=true: ")),
         "{lines:?}"
     );
-    let r = pdfwrite(&d, &["-dPDFX=3", "-r36x72", "-difPDFStrict"]);
-    assert_eq!(r.code, 1, "{}", r.err);
+    let own = "-sVectorICCProfile={pso}";
+    let (_, lines) = run(&input, &["-dPDFX=3", "-r72", own]);
     assert!(
-        r.err.contains("Error: switch.ignored: -r36x72"),
-        "{}",
-        r.err
+        matches!(&lines[..], [text] if text.starts_with("-sVectorICCProfile=")),
+        "{lines:?}"
     );
+    for (key, start) in [("-r36x72", "-r36x72"), (own, "-sVectorICCProfile=")] {
+        let r = pdfwrite(&d, &["-dPDFX=3", key, "-difPDFStrict"]);
+        assert_eq!(r.code, 1, "{}", r.err);
+        let start = format!("Error: switch.ignored: {start}");
+        assert!(r.err.contains(&start), "{}", r.err);
+    }
     // The annotation is dropped, and the count of the conversion to PDF/A-1 has it.
     let [mark, view] = highlight(6, 0);
     let opaque = synth(
@@ -1754,7 +2025,6 @@ fn annotations_of_a_condition() {
         )
     };
     let input = marked("10 0 R");
-    // Under policy 1 the claim and the box put the field on the list to remove.
     let [widget, widget_view] = field(6);
     let mut claimed = synth(
         "/A gs 0.5 g 0 0 9 9 re f",
@@ -1797,6 +2067,32 @@ fn annotations_of_a_condition() {
         let doc = open(&out);
         assert_eq!(annotations(&doc), [""; 0], "{keys:?}");
         assert!(doc.catalog().get(b"AcroForm").is_none(), "{keys:?}");
+    }
+    // Alone on the page, transparent only by the view the engine draws or by the key.
+    let mark = "/Rect [2 2 8 8] /QuadPoints [2 8 8 8 2 2 8 2] /C [1 1 0]";
+    for annotation in [
+        format!("/Subtype /Highlight {mark}"),
+        "/Subtype /Square /Rect [2 2 8 8] /IC [0 0 1] /BM /Multiply".to_owned(),
+    ] {
+        let annotation = format!("<< /Type /Annot /F 4 {annotation} >>").into_bytes();
+        let input = synth(
+            "0.5 g 0 0 9 9 re f",
+            "",
+            "/Annots [6 0 R]",
+            &intents,
+            &[profile(), annotation],
+        );
+        for way in ["-dPDFX=3", "-dPDFA=1"] {
+            let out = converted(&d, &input, &[way, "-r72"]);
+            let images = rasters(&out);
+            let [(20, 20, _, data)] = &images[..] else {
+                panic!("{way}: no image of the page");
+            };
+            // Row 15 from the top is 4.5 pt from the bottom: in the annotation, beside it.
+            let at = |x: usize| &data[(15 * 20 + x) * 4..][..4];
+            assert_ne!(at(4), at(0), "{way}");
+            assert_eq!(annotations(&open(&out)), [""; 0], "{way}");
+        }
     }
     write(&d, &marked("10 0 R 11 0 R"));
     let r = pdfwrite(&d, &["-dPDFA=1", "-r72"]);
@@ -1943,6 +2239,61 @@ fn intents_with_the_destination_stay() {
         let out = open(&output(&d));
         assert!(intents(&out) == want, "{name}: the intents");
         assert_eq!(parts(&out), claims, "{name}");
+    }
+}
+
+/// Under `%d` the files of one input go different ways. Page 1 has an output intent of its own for
+/// another CMYK profile, so its file loses the claim; the file of page 2 has it, with the output
+/// intent. Each file is the output of `-sPageList` of its page.
+#[test]
+fn claims_of_each_file_of_an_input_are_its_own() {
+    let d = dir("s1430-claims");
+    let pso = bytes_of(PSO);
+    let other = ifpdf_render::Profiles::default().bytes().output.to_vec();
+    let own = format!("/OutputIntents [{}]", intent_of("GTS_PDFX", 8));
+    let claim = Claim::x4().and(Claim::dates());
+    let one = claim.on(
+        "1 0 0 rg 0 0 10 10 re f",
+        "",
+        &own,
+        &pso,
+        &[stream("/N 4", &other)],
+    );
+    let mut doc = open(&one);
+    let (mut page, _, _) = doc.page_dict(1).expect("page").expect("page");
+    page.remove(b"OutputIntents");
+    let node = page.get(b"Parent").and_then(Object::as_ref_id);
+    doc.batch(|batch| {
+        let second = batch.add(ifpdf_model::Put::Object(Object::Dict(page)))?;
+        batch.edit(node.expect("a node"), |put| {
+            if let ifpdf_model::Put::Object(Object::Dict(node)) = put {
+                let Some(Object::Array(mut kids)) = node.remove(b"Kids") else {
+                    panic!("/Kids");
+                };
+                kids.push(Object::Ref(second));
+                node.insert(ifpdf_model::Name::new("Kids"), Object::Array(kids));
+                node.insert(ifpdf_model::Name::new("Count"), Object::Int(2));
+            }
+            Ok(())
+        })
+    })
+    .expect("a second page");
+    let two = doc
+        .save(&ifpdf_model::SaveOptions::default())
+        .expect("saved");
+    write(&d, &two.bytes);
+    let r = pdfwrite(&d, &[CMYK, "-o", "{d}/page%d.pdf"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let read = |name: &str| std::fs::read(d.join(name)).expect("output");
+    let files = [read("page1.pdf"), read("page2.pdf")];
+    assert_eq!(parts(&open(&files[0])), [""; 0]);
+    assert_eq!(parts(&open(&files[1])), ["PDF/X-4"]);
+    assert!(intents(&open(&files[1])) == [Some(vec![pso]), None]);
+    for (n, file) in (1..).zip(&files) {
+        let list = format!("-sPageList={n}");
+        let r = pdfwrite(&d, &[CMYK, &list]);
+        assert_eq!(r.code, 0, "{}", r.err);
+        assert!(output(&d) == *file, "page {n}");
     }
 }
 
@@ -2246,4 +2597,463 @@ fn operands(op: &str) -> String {
     op.rsplit_once(' ')
         .map_or("", |(operands, _)| operands)
         .to_owned()
+}
+
+/// A profile with the class of an output profile (ICC.1:2022, 7.2.5: bytes 12 to 15).
+fn prtr(rel: &str) -> Vec<u8> {
+    let mut profile = bytes_of(rel);
+    profile[12..16].copy_from_slice(b"prtr");
+    profile
+}
+
+/// `{d}` is the test folder, `{linear}` a profile of the repository.
+///
+fn placed(d: &Path, text: &str) -> String {
+    text.replace("{d}", d.to_str().expect("UTF-8 path"))
+        .replace("{linear}", &repo(LINEAR))
+}
+
+/// At `=RGB` and `=Gray` the condition of a PDF/X file is the source of its colours, never the
+/// destination, and the first page gives it for the whole output. The page is that of the direct
+/// `run` with the sources named.
+#[test]
+fn sources_of_the_file_at_rgb_and_gray() {
+    const RGB: &str = "-sColorConversionStrategy=RGB";
+    const GRAY: &str = "-sColorConversionStrategy=Gray";
+    let d = dir("s1440-sources");
+    let content = "0.1 0.2 0.3 0.4 k 0 0 10 10 re f 1 0 0 rg 10 0 10 10 re f";
+    let (linear, pso, wide) = (bytes_of(LINEAR), bytes_of(PSO), prtr(WIDE));
+    let x4 = |profile: &[u8]| Claim::x4().on(content, "", "", profile, &[]);
+    let clean = synth(content, "", "", "", &[]);
+    let by = |model: Model, edit: &dyn Fn(&mut ColorTarget)| {
+        page(&direct(&clean, target(model, |t| edit(t))))
+    };
+    let own = by(Model::Rgb, &|t| t.sources.cmyk = linear.as_slice().into());
+    let plain = by(Model::Rgb, &|_| {});
+    assert_ne!(own, plain);
+    let to_wide = by(Model::Rgb, &|t| {
+        t.sources.cmyk = linear.as_slice().into();
+        t.destination = bytes_of(WIDE).into();
+    });
+    let by_key = by(Model::Rgb, &|t| t.sources.cmyk = pso.as_slice().into());
+    let gray = by(Model::Gray, &|t| t.sources.rgb = wide.as_slice().into());
+    assert_ne!(gray, by(Model::Gray, &|_| {}));
+
+    let first = x4(&linear);
+    std::fs::write(d.join("first.pdf"), &first).expect("input");
+    let definition = mark(&repo(WIDE)).replace("/N 4", "/N 3");
+    std::fs::write(d.join("def.ps"), format!("%!\n{definition}\n")).expect("definition");
+    let taken = "Warning: pdf.by_standard: {d}/in.pdf: ISO 15930: a PDF/X file goes through ";
+    let gone = "Warning: conform.dropped: {d}/in.pdf: claim PDF/X-4 dropped: colour conversion";
+    let of_first = [taken, gone].map(|line| line.replace("in.pdf", "first.pdf"));
+    let other = "Warning: pdf.output_intent: {d}/in.pdf: page 1: its output intent is not used: ";
+    type Row<'a> = (
+        &'a str,
+        &'a [&'a str],
+        Vec<u8>,
+        &'a (Vec<String>, String, String),
+        &'a [&'a str],
+    );
+    let rows: [Row<'_>; 10] = [
+        ("=RGB", &[RGB], first.clone(), &own, &[taken, gone]),
+        (
+            "=false",
+            &[RGB, "-dUsePDFX3Profile=false"],
+            first.clone(),
+            &plain,
+            &[gone],
+        ),
+        (
+            "a destination by its key",
+            &[RGB, "-sOutputICCProfile={wide}"],
+            first.clone(),
+            &to_wide,
+            &[taken, gone],
+        ),
+        (
+            "a source by its key",
+            &[RGB, "-sDefaultCMYKProfile={pso}"],
+            first.clone(),
+            &by_key,
+            &[gone],
+        ),
+        (
+            "a definition with an RGB intent",
+            &[RGB, "--permit-file-read={wide}", "{d}/def.ps"],
+            first,
+            &own,
+            &[taken, gone],
+        ),
+        (
+            "=Gray, an RGB condition",
+            &[GRAY],
+            x4(&wide),
+            &gray,
+            &[taken, gone],
+        ),
+        ("=RGB, an RGB condition", &[RGB], x4(&wide), &plain, &[gone]),
+        (
+            "two conditions",
+            &[RGB, "{d}/first.pdf"],
+            x4(&pso),
+            &own,
+            &[&of_first[0], other, &of_first[1]],
+        ),
+        (
+            "a second input with an RGB condition",
+            &[RGB, "{d}/first.pdf"],
+            x4(&wide),
+            &own,
+            &[&of_first[0], &of_first[1]],
+        ),
+        (
+            "a second input without one",
+            &[RGB, "{d}/first.pdf"],
+            clean.clone(),
+            &own,
+            &[&of_first[0], &of_first[1]],
+        ),
+    ];
+    for (name, args, input, want, lines) in rows {
+        write(&d, &input);
+        let r = pdfwrite(&d, args);
+        assert_eq!(r.code, 0, "{name}: {}", r.err);
+        let lines: Vec<String> = lines.iter().map(|l| placed(&d, l)).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        told(name, &r.err, &lines);
+        let out = output(&d);
+        assert_eq!(&page(&out), want, "{name}");
+        if args.contains(&"{d}/first.pdf") {
+            assert_eq!(ops_of(&out, 2), want.0, "{name}: page 2");
+        }
+    }
+}
+
+/// The black keys judge by the set of the file or of a definition, without a conversion and at
+/// `=RGB`. The text is white by the built-in profiles and black by [`LINEAR`]; without a conversion
+/// no colour goes anywhere, and the output intent and the claim stay.
+#[test]
+fn black_keys_judge_by_the_set_of_the_file() {
+    let d = dir("s1440-black");
+    let light = "BT /F1 8 Tf 0.06 0 0.06 0 k 2 2 Td (A) Tj ET 1 0 0 rg 0 0 5 5 re f";
+    let font = "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
+    let linear = bytes_of(LINEAR);
+    let builtin = ifpdf_render::Profiles::default().bytes().output.to_vec();
+    let x4 = |profile: &[u8]| {
+        Claim::x4()
+            .and(Claim::dates())
+            .on(light, font, "", profile, &[])
+    };
+    let by = |cmyk: Option<&[u8]>, conversion: Option<ColorTarget>| {
+        let mut sources = target(Model::Cmyk, |_| {});
+        if let Some(cmyk) = cmyk {
+            sources.sources.cmyk = cmyk.into();
+        }
+        let Sources { gray, rgb, cmyk } = sources.sources;
+        let mut plan = Plan::default();
+        plan.black = Some(ifpdf_transform::BlackPaint {
+            text: true,
+            vector: false,
+            threshold_l: 90.0,
+            threshold_c: 3.0,
+            sources: Arc::new(ifpdf_color::Profiles::new(
+                gray,
+                rgb,
+                cmyk,
+                sources.destination,
+            )),
+        });
+        plan.colors = conversion;
+        let mut doc = open(&synth(light, font, "", "", &[]));
+        ifpdf_transform::run(&mut doc, &plan, &Limits::default()).expect("run");
+        page(&doc.save(&SaveOptions::default()).expect("save").bytes)
+    };
+    let (black, white) = (by(Some(&linear), None), by(None, None));
+    assert_ne!(black, white);
+    let converted = by(
+        Some(&linear),
+        Some(target(Model::Rgb, |t| {
+            t.sources.cmyk = linear.as_slice().into();
+        })),
+    );
+    std::fs::write(d.join("def.ps"), format!("%!\n{}\n", mark(&repo(LINEAR)))).expect("definition");
+    let judge =
+        "Warning: pdf.by_standard: {d}/in.pdf: ISO 15930: the black keys judge a PDF/X file by ";
+    let defined =
+        "Warning: pdf.by_standard: {d}/in.pdf: ISO 32000-2, 14.11.5: the black keys judge by ";
+    let permit = placed(&d, "--permit-file-read={linear}");
+    let claim: &[&str] = &["PDF/X-4"];
+    type Row<'a> = (
+        &'a str,
+        &'a [&'a str],
+        Vec<u8>,
+        &'a (Vec<String>, String, String),
+        Option<&'a [u8]>,
+        &'a [&'a str],
+        &'a [&'a str],
+    );
+    let rows: [Row<'_>; 4] = [
+        (
+            "the file",
+            &[],
+            x4(&linear),
+            &black,
+            Some(&linear),
+            claim,
+            &[judge],
+        ),
+        (
+            "=false",
+            &["-dUsePDFX3Profile=false"],
+            x4(&linear),
+            &white,
+            Some(&linear),
+            claim,
+            &[],
+        ),
+        (
+            "=RGB",
+            &["-sColorConversionStrategy=RGB"],
+            x4(&linear),
+            &converted,
+            None,
+            &[],
+            &[
+                "Warning: pdf.by_standard: {d}/in.pdf: ISO 15930: a PDF/X file goes through ",
+                "Warning: conform.dropped: {d}/in.pdf: claim PDF/X-4 dropped: colour conversion",
+            ],
+        ),
+        (
+            "a definition beside the condition of the file",
+            &[&permit, "{d}/def.ps"],
+            x4(&builtin),
+            &black,
+            Some(&linear),
+            &[],
+            &[
+                defined,
+                "Warning: conform.dropped: {d}/in.pdf: claim PDF/X-4 is dropped: the edit breaks ",
+            ],
+        ),
+    ];
+    for (name, more, input, want, kept, claims, lines) in rows {
+        write(&d, &input);
+        let r = pdfwrite(&d, &[&["-dBlackText"], more].concat());
+        assert_eq!(r.code, 0, "{name}: {}", r.err);
+        let lines: Vec<String> = lines.iter().map(|l| placed(&d, l)).collect();
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        told(name, &r.err, &lines);
+        let out = output(&d);
+        assert_eq!(&page(&out), want, "{name}");
+        let doc = open(&out);
+        assert_eq!(parts(&doc), claims, "{name}");
+        let kept = kept.map(|profile| vec![profile.to_vec()]);
+        assert!(intents(&doc) == [kept, None], "{name}: the intents");
+    }
+}
+
+/// A join of files for different print conditions, without a conversion, has neither the output
+/// intent of the first file nor its claim; the numbers of the pages stay. Where nothing false is
+/// said, both stay. The flattening goes to the intent that was there.
+#[test]
+fn a_join_for_two_conditions_states_none() {
+    const PAGE: &str = "0.1 0.2 0.3 0.4 k 0 0 10 10 re f";
+    let d = dir("s1440-join");
+    let (linear, pso) = (bytes_of(LINEAR), bytes_of(PSO));
+    let x4 = || Claim::x4().and(Claim::dates());
+    let of = |claim: &Claim, profile: &[u8]| claim.on(PAGE, "", "", profile, &[]);
+    let clean = synth("0 0 1 0 k 5 5 5 5 re f", "", "", "", &[]);
+    let mut archive = x4();
+    archive.intents = vec![intent("GTS_PDFA1")];
+    archive.xmp = Claim::dates().xmp;
+    let mut x6 = x4();
+    x6.xmp[0] = x6.xmp[0].replace("PDF/X-4", "PDF/X-6");
+    let own = format!("/OutputIntents [{}]", intent_of("GTS_PDFX", 8));
+    let own = x6.on(PAGE, "", &own, &linear, &[stream("/N 4", &pso)]);
+    let (first, second) = (of(&x4(), &linear), of(&x4(), &pso));
+    std::fs::write(d.join("def.ps"), format!("%!\n{}\n", mark(&repo(PSO)))).expect("definition");
+
+    let another = "Warning: pdf.output_intent: {d}/in.pdf: page 1: its output intent names another \
+                   print condition than that of {d}/first.pdf; the output has no output intent";
+    let gone = "Warning: conform.dropped: {d}/first.pdf: claim PDF/X-4 dropped: the joined pages were \
+                made for different print conditions";
+    let claim: &[&str] = &["PDF/X-4"];
+    let permit = "--permit-file-read={pso}";
+    type Row<'a> = (
+        &'a str,
+        &'a [&'a str],
+        [&'a [u8]; 2],
+        Option<&'a [u8]>,
+        &'a [&'a str],
+        &'a [&'a str],
+    );
+    let archive = of(&archive, &linear);
+    let paged = of(&x6, &linear);
+    let rows: [Row<'_>; 5] = [
+        ("two", &[], [&first, &second], None, &[], &[another, gone]),
+        (
+            "the second states nothing",
+            &[],
+            [&first, &clean],
+            Some(&linear),
+            claim,
+            &[],
+        ),
+        (
+            "the first states nothing",
+            &[],
+            [&archive, &second],
+            Some(&linear),
+            &[],
+            &[],
+        ),
+        (
+            "a definition",
+            &[permit, "{d}/def.ps"],
+            [&first, &second],
+            Some(&pso),
+            claim,
+            &[],
+        ),
+        (
+            "a page that speaks for itself",
+            &[],
+            [&paged, &own],
+            Some(&linear),
+            &[],
+            &[],
+        ),
+    ];
+    let join = |inputs: [&[u8]; 2], args: &[&str]| {
+        std::fs::write(d.join("first.pdf"), inputs[0]).expect("input");
+        write(&d, inputs[1]);
+        pdfwrite(&d, &[args, &["{d}/first.pdf"]].concat())
+    };
+    for (name, args, inputs, kept, claims, lines) in rows {
+        let r = join(inputs, args);
+        assert_eq!(r.code, 0, "{name}: {}", r.err);
+        let lines: Vec<String> = lines.iter().map(|l| placed(&d, l)).collect();
+        told(
+            name,
+            &r.err,
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        let out = output(&d);
+        for (number, input) in (1..).zip(inputs) {
+            assert_eq!(ops_of(&out, number), ops(input), "{name}: page {number}");
+        }
+        let doc = open(&out);
+        assert_eq!(parts(&doc), claims, "{name}");
+        let [catalog, _] = intents(&doc);
+        assert!(
+            catalog == kept.map(|profile| vec![profile.to_vec()]),
+            "{name}: the intents"
+        );
+        if inputs[1] == own {
+            assert!(xmp_text(&doc).contains("PDF/X-6"), "{name}");
+            let page = doc.page(2).expect("page").expect("page");
+            let list = doc.page_output_intents(&page).expect("intents").value;
+            assert_eq!(list.len(), 1, "{name}: the list of the page");
+        }
+    }
+
+    // With `%d` no output has pages of two inputs.
+    let r = join([&first, &second], &["-o", "{d}/page%d.pdf"]);
+    assert_eq!((r.code, r.err.as_str()), (0, ""));
+    for (file, profile) in [("page1.pdf", &linear), ("page2.pdf", &pso)] {
+        let doc = open(&std::fs::read(d.join(file)).expect("output"));
+        assert_eq!(parts(&doc), claim, "{file}");
+        assert!(
+            intents(&doc)[0] == Some(vec![profile.clone()]),
+            "{file}: the intents"
+        );
+    }
+
+    // Each way that flattens finds the profile it would find in the catalog.
+    let shade = "/ExtGState << /A << /ca 0.5 >> >>";
+    let clear = |claim: &Claim| claim.on("/A gs 1 0 0 rg 0 0 10 10 re f", shade, "", &linear, &[]);
+    let clear_first = clear(&x4());
+    let r = join([&clear_first, &second], &[FLATTEN, "-r72"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let joined = rasters(&output(&d));
+    let alone = rasters(&converted(&d, &clear_first, &[FLATTEN, "-r72"]));
+    assert_eq!(alone[0].2, "/DeviceCMYK");
+    assert!(joined == alone, "the raster of the first file alone");
+
+    let r = join([&clear_first, &second], &["-dPDFX=3", "-r72"]);
+    assert_eq!(r.code, 0, "-dPDFX=3: {}", r.err);
+    let out = output(&d);
+    assert_eq!(rasters(&out).len(), 1, "-dPDFX=3");
+    assert_eq!(parts(&open(&out)), [""; 0], "-dPDFX=3");
+
+    let mut both = x4();
+    both.intents.push(intent("GTS_PDFA1"));
+    for (claim, images) in [(&x4(), 0), (&both, 1)] {
+        let r = join([&clear(claim), &second], &["-dPDFA=1", "-r72"]);
+        assert_eq!(r.code, 0, "-dPDFA=1: {}", r.err);
+        assert_eq!(rasters(&output(&d)).len(), images, "-dPDFA=1: {}", r.err);
+    }
+
+    // No false claim under a target that asks for a conforming file or none; the line says why.
+    let r = join(
+        [&of(&both, &linear), &second],
+        &["-dPDFA=2", "-dPDFACompatibilityPolicy=1"],
+    );
+    assert_eq!(r.code, 1, "{}", r.err);
+    let at = |text: &str| {
+        r.err
+            .find(text)
+            .unwrap_or_else(|| panic!("no {text:?}: {}", r.err))
+    };
+    assert!(at(&placed(&d, another)) < at("Error: pdfa.cannot_conform: "));
+}
+
+/// A definition whose output intent names another profile than the one the colours went to is told,
+/// and the intent is written as asked.
+#[test]
+fn a_definition_that_misses_the_colours_is_told() {
+    let d = dir("s1440-definition");
+    write(&d, &synth(RED, "", "", "", &[]));
+    let of_rgb = mark(&repo(WIDE)).replace("/N 4", "/N 3");
+    for (name, marks) in [("cmyk.ps", mark(&repo(LINEAR))), ("rgb.ps", of_rgb)] {
+        std::fs::write(d.join(name), format!("%!\n{marks}\n")).expect("definition");
+    }
+    let permit = placed(&d, "--permit-file-read={linear}");
+    let same = placed(&d, "-sOutputICCProfile={linear}");
+    let srgb = format!(
+        "-sOutputICCProfile={}",
+        repo("ifpdf-color/profiles/sRGB.icc")
+    );
+    let line = "Warning: pdf.output_intent: {d}/in.pdf: the output intent of the definition names \
+                another profile than the one the colours went to";
+    let line = placed(&d, line);
+    let rows: [(&str, &str, &[&str], bool); 7] = [
+        ("cmyk.ps", "CMYK", &["-sOutputICCProfile={pso}"], true),
+        ("cmyk.ps", "CMYK", &[&same], false),
+        ("cmyk.ps", "CMYK", &["-dUsePDFX3Profile=false"], true),
+        ("cmyk.ps", "RGB", &[], true),
+        ("cmyk.ps", "Gray", &[], false),
+        ("rgb.ps", "CMYK", &[], true),
+        ("rgb.ps", "RGB", &[&srgb], true),
+    ];
+    for (file, model, keys, misses) in rows {
+        let strategy = format!("-sColorConversionStrategy={model}");
+        let definition = format!("{{d}}/{file}");
+        let more = [
+            &strategy,
+            &permit,
+            "--permit-file-read={wide}",
+            definition.as_str(),
+        ];
+        let r = pdfwrite(&d, &[keys, &more].concat());
+        let name = format!("{file} {model} {keys:?}");
+        assert_eq!(r.code, 0, "{name}: {}", r.err);
+        told(&name, &r.err, &vec![line.as_str(); usize::from(misses)]);
+        let profile = match file {
+            "cmyk.ps" => bytes_of(LINEAR),
+            _ => bytes_of(WIDE),
+        };
+        let kept = intents(&open(&output(&d)));
+        assert!(kept == [Some(vec![profile]), None], "{name}: the intents");
+    }
 }

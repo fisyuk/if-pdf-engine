@@ -1,16 +1,32 @@
-//! The parallel step: the conversions of images and font programs on every core, their results in
-//! the order of the objects.
+//! The parallel step: the conversions of images and font programs and the search of the content on
+//! every core, their results in the order of the objects.
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-/// The decoded bytes of the images in work together. One image larger than it runs alone.
+/// The decoded bytes of the images in work together, or what the search of the content holds. One
+/// item larger than it runs alone.
 pub(crate) const ROOM: u64 = 512 << 20;
 
+/// The bytes a thread reads of one item before it takes the room, or 8 times the stored bytes where
+/// that is more: an ordinary item stays within them.
+const SMALL: u64 = 64 << 20;
+
 /// The bytes in work; [`Room::take`] waits until its bytes fit.
-#[derive(Default)]
 pub(crate) struct Room {
     used: Mutex<u64>,
     freed: Condvar,
+    /// [`SMALL`], another in a test.
+    pub(crate) small: u64,
+}
+
+impl Default for Room {
+    fn default() -> Room {
+        Room {
+            used: Mutex::default(),
+            freed: Condvar::new(),
+            small: SMALL,
+        }
+    }
 }
 
 /// The bytes taken; they are back at the drop.
@@ -37,6 +53,30 @@ impl Room {
         }
         *used += bytes;
         Taken { room: self, bytes }
+    }
+
+    /// Reads an item of `stored` bytes that may decode to `full` ones: first within a small budget,
+    /// which many threads may hold at one time. Where that was `spent`, once more with the full one
+    /// in the whole room, which is held to the end of the item: the caller takes no other then. It
+    /// gives the reading, its budget and the room.
+    pub(crate) fn read<R>(
+        &self,
+        stored: u64,
+        full: u64,
+        mut read: impl FnMut(u64) -> R,
+        spent: impl Fn(&R) -> bool,
+    ) -> (R, u64, Option<Taken<'_>>) {
+        let small = self.small.max(stored.saturating_mul(8));
+        if small >= full {
+            return (read(full), full, None);
+        }
+        let first = read(small);
+        if !spent(&first) {
+            return (first, small, None);
+        }
+        drop(first);
+        let taken = self.take(ROOM);
+        (read(full), full, Some(taken))
     }
 }
 

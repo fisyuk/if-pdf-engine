@@ -395,14 +395,17 @@ impl<'w, 'a> Walker<'w, 'a> {
         if let Some(last) = self.placed.take() {
             return self.place_last(last);
         }
-        let Some(last) = self.prev.take() else {
+        let Some(mut last) = self.prev.take() else {
             return Ok(());
         };
-        let next = if self.closed && !self.all_zero {
+        let mut next = if self.closed && !self.all_zero {
             self.first
         } else {
             None
         };
+        if let Some(next) = &mut next {
+            placed::corner(&mut last, next);
+        }
         let end = self.vertex(&last, next.as_ref());
         self.piece(&last, next.as_ref(), end, self.effective - 1, true)
     }
@@ -464,8 +467,13 @@ impl<'w, 'a> Walker<'w, 'a> {
     fn push(&mut self, eff: Eff, last: bool) -> Result<(), Error> {
         let index = self.effective;
         self.effective += 1;
-        if let (Some(line), Some(placer)) = (eff.line, &self.ctx.placer) {
-            return self.place(eff, line, placer, index);
+        if let Some(placer) = &self.ctx.placer {
+            if eff.zero && last && index == 0 && self.dots() {
+                return self.dot(eff.o, placer);
+            }
+            if let Some(line) = eff.line.filter(|line| !line.alone) {
+                return self.place(eff, line, placer, index);
+            }
         }
         if self.ctx.thin {
             let closed = self.closed && !self.all_zero;
@@ -526,12 +534,17 @@ impl<'w, 'a> Walker<'w, 'a> {
             thin,
             nf: eff.nf,
             some: eff.some,
+            across: None,
         };
         // §5.4: the start of the second and following segments of a subpath erases the memory.
         if index >= 1 {
             self.gradient.memory = None;
         }
-        if !seg.thin {
+        if let (Some(line), Some(placer)) = (eff.line, &ctx.placer) {
+            // The recognizer of §5.4 is for lines that are not placed.
+            self.gradient.memory = None;
+            self.alone(line, &mut seg, placer);
+        } else if !seg.thin {
             // The gs adjustment with `/SA` unset (below 150 ppi) — where it is applicable to the
             // segment (§5.1: the transverse vector is axial): a divergence count.
             if ctx.s.adjust != ctx.s.gs_adjust && (seg.p.0 == 0 || seg.p.1 == 0) {
@@ -554,7 +567,7 @@ impl<'w, 'a> Walker<'w, 'a> {
                     256,
                     &mut fired,
                 );
-                if ctx.placer.is_some() {
+                if ctx.placer.is_some() && ctx.side > 1 {
                     self.follow(raw, &mut seg);
                 }
                 if fired {
@@ -565,7 +578,8 @@ impl<'w, 'a> Walker<'w, 'a> {
             }
         }
         match self.prev.take() {
-            Some(prev) => {
+            Some(mut prev) => {
+                placed::corner(&mut prev, &mut seg);
                 let end = self.vertex(&prev, Some(&seg));
                 self.piece(&prev, Some(&seg), end, index - 1, false)?;
                 self.prev_end = Some(end);
@@ -798,6 +812,9 @@ impl<'w, 'a> Walker<'w, 'a> {
         single: bool,
     ) -> Result<(), Error> {
         let transparent = self.ctx.s.variant == Variant::Transparent;
+        if a == b && self.dots() {
+            return self.thin_dot(a, transparent);
+        }
         let seg = self.polygon_seg(a, b, single, transparent, forget);
         if transparent {
             super::record::thin(a, b);
@@ -847,6 +864,11 @@ impl<'w, 'a> Walker<'w, 'a> {
         }
         self.pixels.clear();
         thin::pixels(a, b, side, &bounds, &mut self.pixels);
+        self.put_pixels()
+    }
+
+    /// What is left of [`Walker::pixels`] in the clip.
+    fn put_pixels(&mut self) -> Result<(), Error> {
         if self.pixels.is_empty() {
             return Ok(());
         }
@@ -890,6 +912,7 @@ impl<'w, 'a> Walker<'w, 'a> {
             thin: false,
             nf: false,
             some: false,
+            across: None,
         };
         let flat = ctx.s.cap == Cap::Butt;
         // The gs adjustment with `/SA` unset (below 150 ppi) moves only a polygon with the flag

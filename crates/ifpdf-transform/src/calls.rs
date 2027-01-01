@@ -1114,7 +1114,7 @@ where
             self.out,
             id,
             Name::new(&b"RelativeColorimetric"[..]),
-            lexical::Caller::default(),
+            lexical::Caller::initial(self.colors.target.model),
             None,
             defaults,
             0,
@@ -1143,7 +1143,10 @@ where
         {
             return Ok(());
         }
-        let space = dict.get(b"ColorSpace");
+        // A null space is an absent one (ISO 32000-2 7.3.7).
+        let space = (dict.get(b"ColorSpace")).filter(|space| {
+            at_end(self.doc, space, |space| Some(*space != Object::Null)) == Some(true)
+        });
         // The space is read again for each image that names it.
         let left = limit.saturating_sub(self.out.work);
         let weight = space.map_or(1, |space| weight(self.doc, space, left));
@@ -1318,6 +1321,27 @@ where
                 got.masks.insert(*id);
             }
         }
+        // Who draws a form of the page with a wrapper for the colour of another stream, or with a
+        // name of other resources, would see that colour or miss the name.
+        for (key, use_) in &self.out.dn {
+            let whole = crate::run::in_place(self.out, key, use_);
+            let place = self.out.places.get(key).filter(|_| whole);
+            let own = place.map(|place| (key.stream(), key.stream(), place.dicts.as_slice()));
+            let wraps = use_.wraps.iter().filter(|_| !whole);
+            let wraps = wraps.map(|(before, _, dict)| {
+                (
+                    before.0.stream.id(),
+                    key.stream(),
+                    std::slice::from_ref(dict),
+                )
+            });
+            for (stream, setting, dicts) in own.into_iter().chain(wraps) {
+                let holder = lexical::res_holder(doc, stream);
+                if stream != setting || dicts.iter().any(|dict| *dict != holder) {
+                    got.devicen.insert(stream);
+                }
+            }
+        }
         let mut bytes = 0usize;
         let relative = Name::new(&b"RelativeColorimetric"[..]);
         let mut streams: BTreeMap<ObjId, Shy> = BTreeMap::new();
@@ -1334,8 +1358,10 @@ where
         for id in std::mem::take(&mut self.unentered) {
             streams.entry(id).or_insert_with(|| {
                 let mut shy = Shy::new(id);
-                shy.states
-                    .push((relative.clone(), lexical::Caller::default()));
+                shy.states.push((
+                    relative.clone(),
+                    lexical::Caller::initial(self.colors.target.model),
+                ));
                 match self.shown_on.get(&id) {
                     Some(signatures) => shy.signatures.extend(signatures),
                     None => shy.signatures.extend(pages.first()),
@@ -1432,8 +1458,10 @@ where
         let mut add = |id: ObjId, font: Option<(Option<FontAt>, Rc<FontNames>)>| {
             let shy = streams.entry(id).or_insert_with(|| Shy::new(id));
             if shy.states.is_empty() {
-                shy.states
-                    .push((relative.clone(), lexical::Caller::default()));
+                shy.states.push((
+                    relative.clone(),
+                    lexical::Caller::initial(self.colors.target.model),
+                ));
             }
             shy.signatures.insert(signature);
             shy.fonts.extend(font);
@@ -1657,7 +1685,10 @@ where
                 _ => 0,
             };
             *bytes = new.iter().map(held).fold(*bytes, usize::saturating_add);
-            whole = decided.is_ok() && converted(&own, limit) && *bytes <= self.limits.memory;
+            // No soft mask shares a dictionary that gets the name of a DeviceN space.
+            let named = crate::run::devicen_fits(&own, &self.out.mask_dicts);
+            whole =
+                decided.is_ok() && named && converted(&own, limit) && *bytes <= self.limits.memory;
             if !whole {
                 for id in new {
                     *bytes = bytes.saturating_sub(match self.colors.converted.remove(&id) {
@@ -1710,7 +1741,7 @@ where
         }
         // Each walk of a glyph reads the names of its font again.
         let names = shy.font().map_or(0, |font| font.size);
-        let mut seen = lexical::Seen::new();
+        let mut seen = lexical::Seen::default();
         let from = self.out.walked.len();
         let mut walk = |calls: &mut Self, id, (intent, caller): (Name, lexical::Caller), depth| {
             lexical::walk(
@@ -1779,7 +1810,10 @@ where
                 known.extend(self.out.walked.iter().skip(noted).map(|(form, _)| *form));
                 noted = self.out.walked.len();
                 if !known.contains(&id) {
-                    let state = (relative.clone(), lexical::Caller::default());
+                    let state = (
+                        relative.clone(),
+                        lexical::Caller::initial(self.colors.target.model),
+                    );
                     walk(self, id, state, 1);
                 }
             }
@@ -2514,7 +2548,7 @@ pub(crate) mod tests {
                 out: &mut out,
                 report: &mut Report::default(),
                 limits: &limits,
-                seen: &mut lexical::Seen::new(),
+                seen: &mut lexical::Seen::default(),
                 signatures: &signatures,
                 unentered: BTreeSet::new(),
                 shown_on: BTreeMap::new(),

@@ -42,10 +42,12 @@ mod layered;
 mod mixing;
 mod notes;
 mod pages;
+mod place;
 mod read;
 mod screen;
 mod sink;
 mod text;
+mod texts;
 mod tree;
 mod values;
 mod xmp;
@@ -189,8 +191,8 @@ pub struct Request<'a> {
     /// time with every optional content shown, for its features alone. One second run serves
     /// this switch, `layer_inks` and `forms_hidden`.
     pub features_shown: bool,
-    /// `Data::ink_values`. A region that inherits a colour, a blend mode or a group that its
-    /// earlier runs did not have runs again, and a page where optional content hides something is
+    /// `Data::ink_values`. A region that inherits a colour whose values its earlier runs did not
+    /// have runs again, and a page where optional content hides something is
     /// run a second time with every optional content shown, the run that also serves `layer_inks`,
     /// `forms_hidden` and `features_shown`.
     pub ink_values: InkValues,
@@ -244,12 +246,12 @@ pub struct Limits {
     /// The work ceilings of the call: the sum of the census [`Spent`] over pages. The decoded
     /// bytes of the reads of the ICC profiles of drawing (`Data::profiles`) count into `decoded`
     /// too, a failed read included; a profile past the ceiling is not read, with an `info.limit`
-    /// note. So do, on every route, [`inks_with`] included, the reads of the first output
-    /// intent's profile and of the ICCBased CMYK profiles compared with it for the process inks
-    /// under overprint mode 1; a profile past the ceiling is not compared, its colours mark all
-    /// four process inks, and one `info.limit` note gives the count. So do the data of a JPEG 2000
-    /// image without `/ColorSpace`, read once for its colour; past the ceiling the image has no
-    /// colour space and no ink, with an `info.limit` note.
+    /// note. So do, on every route, [`inks_with`] included, the reads of the profile of
+    /// the output intent (the first PDF/X one, else the first) and of the ICCBased CMYK profiles
+    /// compared with it for the process inks under overprint mode 1; a profile past the ceiling is
+    /// not compared, its colours mark all four process inks, and one `info.limit` note gives the
+    /// count. So do the data of a JPEG 2000 image without `/ColorSpace`, read once for its colour;
+    /// past the ceiling the image has no colour space and no ink, with an `info.limit` note.
     pub ceiling: Work,
 }
 
@@ -523,6 +525,17 @@ pub fn info_request(
 
 /// The gathering of [`info_request`]: `cancel` is polled as [`info_cancellable`] says.
 fn gather(doc: &Document, request: &Request<'_>, cancel: &Cancel) -> Result<Report, Error> {
+    gather_within(doc, request, cancel, &texts::Bounds::default())
+}
+
+/// [`gather`] with `bounds` for what the report repeats.
+fn gather_within(
+    doc: &Document,
+    request: &Request<'_>,
+    cancel: &Cancel,
+    bounds: &texts::Bounds,
+) -> Result<Report, Error> {
+    let mut budgets = texts::Budgets::new(bounds);
     let limits = &request.limits;
     let bytes = doc::unedited(doc)?;
     let mut notes = notes::Notes::default();
@@ -557,7 +570,8 @@ fn gather(doc: &Document, request: &Request<'_>, cancel: &Cancel) -> Result<Repo
     interpreter.set_census_forms(request.forms);
     interpreter.set_ink_definitions(Some(pages::FURTHER_BYTES));
     let values = request.ink_values != InkValues::Off;
-    interpreter.set_census_values(values);
+    // Without the words a form painted again under another state loses its inks.
+    interpreter.set_census_values(true);
     // The forms optional content hides: `forms_hidden` is read only with `forms`.
     //
     let forms_hidden = request.forms && request.forms_hidden;
@@ -580,7 +594,7 @@ fn gather(doc: &Document, request: &Request<'_>, cancel: &Cancel) -> Result<Repo
         second.set_census_detail(ifpdf_content::CensusDetail::Base);
         second.set_census_layers(request.layer_inks);
         second.set_census_forms(forms_hidden);
-        second.set_census_values(values);
+        second.set_census_values(true);
         // For `hidden_spots` alone.
         second.set_ink_definitions(values.then_some(pages::FURTHER_BYTES));
         second
@@ -614,21 +628,21 @@ fn gather(doc: &Document, request: &Request<'_>, cancel: &Cancel) -> Result<Repo
     let mut reader = read::Reader::new(doc);
     let mut file =
         doc::file(&mut reader, doc, bytes, request.file_sha256, cancel).ok_or(Error::Cancelled)?;
-    let (document_info, document_info_kinds) = doc::document_info(&mut reader, doc);
+    let (document_info, document_info_kinds) =
+        doc::document_info(&mut reader, doc, &mut budgets.texts);
     let (xmp, metadata, packet) = doc::xmp(&mut reader, doc);
     let mut intent_profiles = doc::Profiles::new();
     let output_intents = doc::catalog_intents(&mut reader, &intents, &mut intent_profiles, cancel);
     // The raw trees before the pages: one budget for the call.
-    let mut budget = tree::Budget::default();
     let trees = request.trees.then(|| {
         let mut raw = Vec::new();
-        let catalog = tree::catalog(doc, &mut budget, &mut raw).tree;
+        let catalog = tree::catalog(doc, &mut budgets.trees, &mut raw).tree;
         let intent_trees = intents
             .iter()
             .enumerate()
             .map(|(index, intent)| {
                 let what = format!("output intent {index}");
-                tree::value(doc, &mut budget, &intent.value, &what, &mut raw).tree
+                tree::value(doc, &mut budgets.trees, &intent.value, &what, &mut raw).tree
             })
             .collect();
         reader.notes.append(&mut raw);
@@ -639,7 +653,7 @@ fn gather(doc: &Document, request: &Request<'_>, cancel: &Cancel) -> Result<Repo
     }
     let (layer_config, locked, alternate_configs) =
         doc::layer_config(&mut reader, &layers, refused);
-    let layers = doc::layers(&mut reader, &layers, &locked);
+    let layers = doc::layers(&mut reader, &layers, &locked, &mut budgets.texts);
     for (code, text) in reader.notes {
         notes.add(None, code, &text);
     }
@@ -683,7 +697,7 @@ fn gather(doc: &Document, request: &Request<'_>, cancel: &Cancel) -> Result<Repo
                 }),
         },
         cancel,
-        budget,
+        budgets,
     );
     // R6: `doc::file` is built before the pages are read — the repair codes come after them.
     file.repairs = notes.repairs();
@@ -741,11 +755,11 @@ pub struct InkList {
 /// document in memory: without the 'document not edited' check and without the file information.
 /// The mixing hints of the inks come from the DeviceN spaces only: no output intent's
 /// `/MixingHints` is read, and no `/DotGain` is sampled. The output intents are read for the
-/// process inks under overprint mode 1: the first intent's profile, and the ICCBased CMYK
-/// profiles compared with it, count into the `decoded` ceiling. The gathering notes come with the
-/// inks. A `/OCProperties` the core refuses is read as absent, as [`info`] reads it: all optional
-/// content visible, and a note in [`InkList::notes`] carries the refusal code.
-///
+/// process inks under overprint mode 1: the profile of the first PDF/X intent, else of the first
+/// one, and the ICCBased CMYK profiles compared with it, count into the `decoded` ceiling. The
+/// gathering notes come with the inks. A `/OCProperties` the core refuses is read as absent, as
+/// [`info`] reads it: all optional content visible, and a note in [`InkList::notes`] carries the
+/// refusal code.
 ///
 /// An annotation without `/AP` is read as the file writes it, as with
 /// [`Request::annotations_as_written`]: the appearance the engine draws for it has no stream to
@@ -768,6 +782,7 @@ pub fn inks_with(
     // The gs reading of what gs draws.
     interpreter.set_gs_reading(true);
     interpreter.set_ink_definitions(Some(pages::FURTHER_BYTES));
+    interpreter.set_census_values(true);
     let lists = pages::collect(
         doc,
         &interpreter,
@@ -788,7 +803,7 @@ pub fn inks_with(
             values: None,
         },
         &Cancel::new(),
-        tree::Budget::default(),
+        texts::Budgets::new(&texts::Bounds::default()),
     );
     Ok(InkList {
         inks: lists.inks,
@@ -804,7 +819,7 @@ fn read_layers(doc: &Document, screen: bool) -> Result<Layers<'_>, ifpdf_model::
     match doc.chosen_layers(&LayerChoice::Screen) {
         Ok((layers, _)) => Ok(layers),
         Err(LayerChoiceError::Pdf(error)) => Err(error),
-        // Only `LayerChoice::States` names layers.
+        // Only `LayerChoice::States` and `Configuration` name layers.
         Err(_) => Ok(doc.layers_absent()),
     }
 }

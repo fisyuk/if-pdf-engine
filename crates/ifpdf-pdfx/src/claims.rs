@@ -36,7 +36,7 @@ fn carrier_name(carrier: Carrier) -> &'static str {
     }
 }
 
-/// Claims by seniority and recognition notes.
+/// Claims and recognition notes: the packet's in its order, then `/Info`.
 pub(crate) struct Claims {
     pub claims: Vec<Claim>,
     pub notes: Vec<(&'static str, String)>,
@@ -45,40 +45,44 @@ pub(crate) struct Claims {
 /// The file's claims (T1). No errors: an unreadable carrier — there is no claim by it, the cause is
 /// with the metadata rules.
 pub(crate) fn read(doc: &Document, limits: &Limits) -> Claims {
-    let xmp = facts::xmp_version(doc, limits);
+    let xmp = facts::xmp_versions(doc, limits);
     let info = facts::info_text(doc, b"GTS_PDFXVersion");
     let conformance = facts::info_text(doc, b"GTS_PDFXConformance");
     let mut notes = Vec::new();
-    let mut known = Vec::new();
-    for (carrier, value) in [(Carrier::Xmp, xmp), (Carrier::Info, info)] {
-        let Some(value) = value else { continue };
-        match part_of(&value) {
-            Some(part) => known.push((carrier, part, value)),
-            None => notes.push((
+    let mut known: Vec<(Carrier, &'static Part, String)> = Vec::new();
+    let xmp = xmp.into_iter().map(|value| (Carrier::Xmp, value));
+    for (carrier, value) in xmp.chain(info.map(|value| (Carrier::Info, value))) {
+        let Some(part) = part_of(&value) else {
+            notes.push((
                 "pdfx.id.unknown",
-                format!("{}: unknown value {value:?}", carrier_name(carrier)),
-            )),
-        }
-    }
-    if let [(_, first, a), (_, _, b)] = known.as_slice()
-        && a == b
-    {
-        let part = *first;
-        let carrier = own(part);
-        let foreign = match carrier {
-            Carrier::Xmp => Carrier::Info,
-            Carrier::Info => Carrier::Xmp,
+                format!(
+                    "{}: unknown value {:?}",
+                    carrier_name(carrier),
+                    facts::named(value.as_bytes())
+                ),
+            ));
+            continue;
         };
-        notes.push((
-            "pdfx.id.copy",
-            format!("value {a:?} is also in {}", carrier_name(foreign)),
-        ));
-        known = vec![(carrier, part, a.clone())];
-    } else if known.len() > 1 {
+        // The values of the packet differ, so an equal one is in `/Info`.
+        if let Some(claim) = known.iter_mut().find(|(_, _, known)| *known == value) {
+            claim.0 = own(part);
+            let foreign = match claim.0 {
+                Carrier::Xmp => Carrier::Info,
+                Carrier::Info => Carrier::Xmp,
+            };
+            notes.push((
+                "pdfx.id.copy",
+                format!("value {value:?} is also in {}", carrier_name(foreign)),
+            ));
+            continue;
+        }
+        known.push((carrier, part, value));
+    }
+    if known.len() > 1 {
         let values: Vec<&str> = known.iter().map(|(_, _, value)| value.as_str()).collect();
         notes.push((
             "pdfx.id.multiple",
-            format!("different claims in the two carriers: {values:?}; the part is taken from XMP"),
+            format!("different claims: {values:?}; the part is taken from the first"),
         ));
     }
     let claims = known

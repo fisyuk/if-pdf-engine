@@ -380,7 +380,8 @@ impl ScreenLink {
     ///
     /// - `pdf.unsupported`, "screen profile: …": a profile that does not read or link; of another
     ///   class than output, or another number of channels (a CMYK one is for [`ScreenLink::new`]);
-    ///   cut off; with an empty or inverted table;
+    ///   cut off; with a tag table that points outside it or has an empty entry; with an empty or
+    ///   inverted table;
     /// - [`Error::Options`], "the screen profile: …": a number in `process` that is no channel, or
     ///   is there twice;
     /// - [`Error::Limit`]: the memory of lcms2.

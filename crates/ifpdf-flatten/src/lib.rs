@@ -49,7 +49,7 @@ use std::sync::Arc;
 use ifpdf_color::{Intent, KeepCmyk, Overrides};
 use ifpdf_model::{Document, EditOptions, Name, ObjId, PageEdit};
 
-pub use detect::{AnnotDetection, Detection, Reason, Touched, detect, transparent};
+pub use detect::{AnnotDetection, Detection, Reason, Touched, detect, detect_pages, transparent};
 pub use error::{Error, Warning};
 
 /// Flattening parameters: all fields are mandatory, there are no defaults (decision 2026-12-02);
@@ -99,15 +99,25 @@ pub struct Management {
     pub kinds: [Option<Intent>; 3],
     /// Black of the CMYK marks that go through a profile; no effect with a gray or RGB target.
     pub keep_black: KeepCmyk,
+    /// Black point compensation of the marks of one kind, stronger than [`Color::bpc`]; at the index
+    /// of `kinds`.
+    pub kinds_bpc: [Option<bool>; 3],
+    /// Black of the CMYK marks of one kind, stronger than `keep_black` and with its limits; at the
+    /// index of `kinds`.
+    pub kinds_black: [Option<KeepCmyk>; 3],
 }
 
 impl Management {
-    /// The intents as the colour keys of a run; `None`: those of the page.
+    /// The colour keys of a run; `None`: the colour the page asks for.
     pub(crate) fn overrides(&self) -> Option<Arc<Overrides>> {
         let mut overrides = Overrides::default();
         overrides.intent = self.intent;
-        for (kind, intent) in overrides.kinds.iter_mut().zip(self.kinds) {
+        let black = self.kinds_bpc.into_iter().zip(self.kinds_black);
+        let kinds = overrides.kinds.iter_mut().zip(self.kinds).zip(black);
+        for ((kind, intent), (bpc, black)) in kinds {
             kind.intent = intent;
+            kind.bpc = bpc;
+            kind.keep = black;
         }
         (overrides != Overrides::default()).then(|| Arc::new(overrides))
     }
@@ -159,17 +169,30 @@ pub enum Annotations {
 /// Flattening limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// Run of the page interpreter (detection).
+    /// Run of the page interpreter (detection). `decoded` also bounds the search for the names that
+    /// kept appearances take from a flattened page: one stream has that many bytes, all streams of
+    /// the document together four times as many; each is read once, and again for a page where an
+    /// inline image of it names another colour space entry.
     pub content: ifpdf_content::Limits,
     /// Dictionary elements per document (pairs of resource dictionaries and `/AP` states, elements
-    /// when searching for places of direct dictionaries). There are three counts, each against its
-    /// own `walk` limit: the judgement
+    /// when searching for places of direct dictionaries). There are six counts, each against its
+    /// own `walk` limit: the elements of `/Annots`, null ones included, each counted as 4 (itself
+    /// and the keys `/F`, `/AP`, `/OC`) and again for each page that shares the array; the judgement
     /// 'by presence' of the appearance streams (all together) with the items of the `/BM` arrays of
     /// shading pattern states, the neutralization walk, the search for places of direct
-    /// dictionaries. Bound: the work of the walks per document is at most 3 × `walk` elements
-    /// (deviation 4). In [`Limits::for_ppi`] it is 2²⁴.
+    /// dictionaries, the search for the names that kept appearances take from a flattened page, the
+    /// names of each stream counted for each such page, the elements of the optional content arrays
+    /// read for the `/OC` of the annotations. Bound: the work of the walks per document is at most 6
+    /// × `walk` elements (deviation 4); in [`detect_pages`] the second and the sixth count are per
+    /// page. `ifpdf_version::lower` takes the limit too, for counts of its own: the lists of the
+    /// annotations it walks with their appearances, what a version without optional content writes
+    /// again in the content of the document (4 for a place, 1 for each 32 bytes of new text), and
+    /// the property lists that a version below 2.0 writes again (the same). In [`Limits::for_ppi`]
+    /// it is 2²⁴.
     pub walk: usize,
-    /// Bytes of the compressed raster per document (T16). In [`Limits::for_ppi`] it is 1 GiB.
+    /// Bytes of the compressed raster per document (T16); in `ifpdf_version::lower`, by a count of
+    /// its own, those of the CFF tables that replace OpenType programs. In [`Limits::for_ppi`] it is
+    /// 1 GiB.
     pub bytes: u64,
     /// Pixels of the page raster (T16). In [`Limits::for_ppi`] it is as for the renderer at the
     /// same
@@ -331,10 +354,15 @@ impl Neutralized {
 
 /// The key edits of [`prepare`] for a document no page of which has transparency
 /// ([`Detection::transparent`]): the keys of transparency that a page, a kept annotation or
-/// `/AcroForm /DR` reaches go. No raster and no profile, and no annotation leaves `/Annots`. An
+/// `/AcroForm /DR` reaches go. `detections`: those of [`detect_pages`], one for each page (another
+/// number is [`error::INPUT`]). No raster and no profile, and no annotation leaves `/Annots`. An
 /// error ([`error::NOT_READY`], [`error::LIMIT`]): the keys cannot all be removed; the document does not change.
-pub fn neutralize(doc: &Document, limits: &Limits) -> Result<Neutralized, Error> {
-    let plan = neutralize::keys_only(doc, limits)?;
+pub fn neutralize(
+    doc: &Document,
+    detections: &[Detection],
+    limits: &Limits,
+) -> Result<Neutralized, Error> {
+    let plan = neutralize::keys_only(doc, detections, limits)?;
     Ok(Neutralized { plan })
 }
 

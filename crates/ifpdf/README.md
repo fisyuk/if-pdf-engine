@@ -39,7 +39,7 @@ ifpdf -h
 # document facts as JSON, without rendering
 ifpdf info input.pdf
 
-# separations of page 1 at 72 ppi: one TIFF per ink
+# separations of every page at 72 ppi: one TIFF per ink
 ifpdf -q -sDEVICE=tiffsep -r72 -o plates%d.tif input.pdf
 ```
 

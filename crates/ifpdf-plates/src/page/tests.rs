@@ -183,3 +183,63 @@ fn chunk_errors_follow_the_strips_of_one_thread() {
         "seed {seed:#x}: 4 threads differ without a fault"
     );
 }
+
+/// No strip of a 1-bit file is longer than the bound the page reserve counts it by: runs of one
+/// pixel, the same moved by one to three pixels from row to row, byte runs of 1, 2 and 2 with
+/// different neighbours (PackBits gives 6 bytes for these 5) and noise, in the six compressions.
+///
+#[test]
+fn onebit_strips_are_within_the_bound() {
+    use OneBitCompression as Code;
+    const BYTES: usize = 160;
+    const ROWS: usize = 48;
+    let packed = |on: &dyn Fn(usize, usize) -> bool| -> Vec<u8> {
+        let byte = |y: usize, x: usize| (0..8).fold(0, |b, i| b << 1 | u8::from(on(y, x * 8 + i)));
+        (0..ROWS)
+            .flat_map(|y| (0..BYTES).map(move |x| byte(y, x)))
+            .collect()
+    };
+    let mut state = 0x5429_0004u32;
+    let noise: Vec<u8> = (0..BYTES * ROWS)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect();
+    let mut patterns = vec![("noise", noise), ("pixels", packed(&|_, x| x % 2 == 0))];
+    for step in 1..=3 {
+        // Runs of one ink pixel in every four, moved by `step` a row.
+        patterns.push(("moved", packed(&|y, x| (x + y * step).is_multiple_of(4))));
+        patterns.push(("moved pairs", packed(&|y, x| (x + y * step) % 7 < 3)));
+    }
+    let runs = |i: usize| [1u8, 2, 2, 3, 3][i % 5] + (i / 5 % 50) as u8 * 4;
+    patterns.push(("1, 2, 2", (0..BYTES * ROWS).map(runs).collect()));
+    for (name, rows) in &patterns {
+        for compression in [
+            Code::None,
+            Code::PackBits,
+            Code::Lzw,
+            Code::G3,
+            Code::G4,
+            Code::Mh,
+        ] {
+            let len = onebit_strip(compression, 8 * BYTES as u32, rows)
+                .unwrap()
+                .len();
+            let bound = strip_bound(compression, BYTES as u64, ROWS as u64);
+            assert!(
+                len as u64 <= bound,
+                "{name}, {compression:?}: {len}, {bound}"
+            );
+        }
+    }
+}
+
+/// 12 plates of a press sheet of 1030 × 790 mm at 2540 ppi, 12.2 GB as 1-bit planes, take a
+/// reserve that does not grow with the page.
+#[test]
+fn bilevel_reserve_is_not_the_page() {
+    let file = (FileFormat::Bilevel(OneBitCompression::G4), 12_875);
+    let reserve = PageWriter::<std::io::Cursor<Vec<u8>>>::reserve(&[file; 12], 79_000, 18);
+    assert!(reserve < 128 << 20, "{reserve}");
+}

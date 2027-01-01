@@ -8,11 +8,12 @@
 //!
 //!
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use ifpdf_content::edit::annots::Annotations;
 use ifpdf_font::embed::{self, Embed, Reason, Report, Unavailable};
-use ifpdf_model::{Document, ErrorKind, ObjId, Version, Warning};
+use ifpdf_model::{Document, ErrorKind, ObjId, OutputIntent, Version, Warning};
 use ifpdf_text_paths::{Invisible, TextPaths, Unembedded};
 // The `Intent` of the field `ColorTarget::intent` is the `ifpdf_color` type (it is not at the root
 // of `ifpdf_transform`).
@@ -30,7 +31,7 @@ use super::preset;
 #[path = "images.rs"]
 pub mod images;
 use crate::CliError;
-use crate::gs::cond::intent_index;
+use crate::gs::cond::{Budget, Embedded, embedded, icc_space, intent_index};
 use crate::gs::exec;
 use crate::gs::parse::{Switch, Value};
 use crate::gs::pdfmark::Condition;
@@ -62,14 +63,39 @@ pub struct Steps {
     pub strip: bool,
     /// Pages (from 1) these steps made one image.
     pub flattened: Vec<usize>,
+    /// The lines of `warnings`, for [`Steps::line_once`].
+    known: exec::Lines,
 }
 
-/// What gives a flattened page its colour besides the switches.
-pub struct Colours {
+/// The line of colours written in DeviceN, one for a run: no number, which differs from file to file
+/// of `%d`.
+pub(super) const OVERPRINT: &str = "ISO 32000-2, 8.6.7: colours under overprint mode 1 written in \
+                                    DeviceN of the four process inks, so that they cover what lies \
+                                    beneath";
+
+/// What the steps go by besides the switches.
+pub struct Colours<'a> {
     /// The conversion of `-sColorConversionStrategy` ([`colors`]).
     pub target: Option<ColorTarget>,
+    /// The profiles of `-dBlackText` and `-dBlackVector`; `None`: those of the switches.
+    pub black: Option<Arc<ifpdf_color::Profiles>>,
     /// The output condition of the definitions, applied to the document only after these steps.
     pub condition: Condition,
+    /// As in [`Raster::removed`].
+    pub removed: Option<&'a [OutputIntent]>,
+    /// The number of inputs with pages in the document besides the first.
+    pub more: usize,
+}
+
+/// What gives a page flattened after [`apply`] its colour besides the switches.
+#[derive(Clone, Copy)]
+pub struct Raster<'a> {
+    /// The conversion of the document.
+    pub target: Option<&'a ColorTarget>,
+    /// The output intents taken out of the catalog, where a join has pages for different print
+    /// conditions: each way flattens to the one it would find there. Their objects stay in the
+    /// document until it is written.
+    pub removed: Option<&'a [OutputIntent]>,
 }
 
 /// The transformation steps over the output document in the order of the module: one
@@ -86,7 +112,7 @@ pub fn apply(
     doc: &mut Document,
     switches: &[Switch],
     annotations: Option<&Annotations>,
-    colours: Colours,
+    colours: Colours<'_>,
     written: Version,
     strict: bool,
     label: &str,
@@ -94,20 +120,23 @@ pub fn apply(
     let mut steps = Steps::default();
     let Colours {
         target: colors,
+        black,
         condition,
+        removed,
+        more,
     } = colours;
+    let raster = Raster {
+        target: colors.as_ref(),
+        removed,
+    };
     // `Plan` is `#[non_exhaustive]`: fields one at a time.
     let mut plan = ifpdf_transform::Plan::default();
     plan.settings = settings(switches);
-    plan.flatten = flatten(doc, switches, colors.as_ref(), condition, written, label)?;
+    plan.flatten = flatten(doc, switches, raster, condition, written, label)?;
+    let fixed = fixed(doc, switches)?;
     plan.black = black_paint_of(switches, colors.is_some(), Kind::Cmyk, refused_here)?;
-    if let (Some(black), Some(colors)) = (&mut plan.black, &colors)
-        && colors.model == Model::Cmyk
-    {
-        // One set for every step: that of the conversion.
-        let Sources { gray, rgb, cmyk } = colors.sources.clone();
-        let output = colors.destination.clone();
-        black.sources = Arc::new(ifpdf_color::Profiles::new(gray, rgb, cmyk, output));
+    if let (Some(step), Some(set)) = (&mut plan.black, black) {
+        step.sources = set;
     }
     plan.annotations = annotations.cloned();
     plan.colors = colors;
@@ -160,21 +189,24 @@ pub fn apply(
                 &format!("{}{}", w.message, places(&w.places)),
             );
         }
-        let devicen = report.devicen + report.devicen_settings;
-        if devicen > 0 {
-            steps.line(
-                ifpdf_content::BY_STANDARD,
-                label,
-                &format!(
-                    "ISO 32000-2, 8.6.7: {devicen} colours under overprint mode 1 written in \
-                     DeviceN of the four process inks, so that they cover what lies beneath"
-                ),
-            );
+        if report.devicen + report.devicen_settings > 0 {
+            // The report counts for the whole document and names no page.
+            let label = match more {
+                0 => label.to_owned(),
+                1 => format!("{label} and 1 more input"),
+                more => format!("{label} and {more} more inputs"),
+            };
+            steps.line(ifpdf_content::BY_STANDARD, &label, OVERPRINT);
         }
         // The rasters of this flattening stay open to the image step, as in gs.
         if let Some(flat) = &report.flatten {
             for w in &flat.warnings {
                 steps.line(w.code, label, &w.text);
+            }
+            // The words of the conversion that flattens where this step does not.
+            if let (Some(code), 1..) = (fixed, flat.pages.len()) {
+                let text = format!("flatten: {} object(s)", flat.pages.len());
+                steps.line(code, label, &text);
             }
             let pages = flat.pages.iter();
             let pages = pages.filter_map(|p| usize::try_from(p.page).ok());
@@ -220,9 +252,9 @@ impl Steps {
     /// [`Steps::line`] unless the same line is already printed: a note both document transforms
     /// give for one mask.
     pub(crate) fn line_once(&mut self, code: &str, label: &str, text: &str) {
-        let line = format!("Warning: {code}: {label}: {text}");
-        if !self.warnings.contains(&line) {
-            self.line(code, label, text);
+        if !exec::repair_code(code) {
+            let line = format!("Warning: {code}: {label}: {text}");
+            self.known.once(&mut self.warnings, line);
         }
     }
 
@@ -285,7 +317,8 @@ fn settings(switches: &[Switch]) -> ifpdf_transform::Settings {
     settings
 }
 
-/// `-dPDFX=1`, `=3` and `-dPDFA=1` flatten to their output condition, after the definition file.
+/// `-dPDFX=1`, `=3` and `-dPDFA=1` flatten to their output condition: before the image step where it
+/// is known there ([`flatten_to_condition`]), else after the definition file.
 fn to_condition(switches: &[Switch]) -> bool {
     pdfx_keys(switches).is_some_and(|k| k.mode != ifpdf_pdfx::Mode::X4)
         || pdfa_keys(switches).is_some_and(|k| k.part.name == ifpdf_pdfa::A1B.name)
@@ -311,38 +344,136 @@ fn flattens_pages(switches: &[Switch]) -> bool {
 /// A level below 1.4 flattens as `-dHaveTransparency=false` where the document has a transparent
 /// page, so that the image keys, the rotation and the outlines see the raster. Without one
 /// [`change_version`](super::change_version) takes the keys of transparency out. Not under
-/// `-dPDFA`, which flattens to the condition of the definition file. Beside a conversion that
-/// leaves objects as written it flattens too: `ifpdf-transform` does not take both in one run.
+/// `-dPDFA`: part 1 has [`flatten_to_condition`]. Beside a conversion that leaves objects as
+/// written it flattens too: `ifpdf-transform` does not take both in one run.
 ///
 fn flattens_for_level(doc: &Document, switches: &[Switch], converts: bool) -> bool {
     lowers(switches)
         && pdfa_keys(switches).is_none()
         && !(converts && images::keep_unconverted(switches))
-        && ifpdf_flatten::transparent(
-            doc,
-            &ifpdf_flatten::Limits::for_ppi(ppi(switches)),
-            threads(),
-        )
+        && transparent(doc, switches)
+}
+
+/// The document has a transparent page.
+fn transparent(doc: &Document, switches: &[Switch]) -> bool {
+    let limits = ifpdf_flatten::Limits::for_ppi(ppi(switches));
+    ifpdf_flatten::transparent(doc, &limits, threads())
+}
+
+/// The code of the line on pages [`flatten`] made images under the keys of [`to_condition`]; `None`:
+/// no line, as for the other keys that flatten.
+fn fixed(doc: &Document, switches: &[Switch]) -> Result<Option<&'static str>, CliError> {
+    Ok(match (pdfx_keys(switches), to_condition(switches)) {
+        (_, false) => None,
+        (Some(_), true) => Some(ifpdf_pdfx::FIXED),
+        (None, true) => (!lowers_first(doc, switches)?).then_some(ifpdf_pdfa::FIXED),
+    })
+}
+
+/// A level below 1.4 lowers the document: under `-dPDFA=1` the lowering flattens, before the
+/// conversion to PDF/A.
+fn lowers_first(doc: &Document, switches: &[Switch]) -> Result<bool, CliError> {
+    let present = doc.version().max(doc.header());
+    let change = super::change(switches, present)?;
+    Ok(lowers(switches) && matches!(change, super::Change::Lower(_)))
+}
+
+/// The output condition of [`to_condition`] where the pages can become images before the image
+/// step: the one [`version_flatten`] or [`pdfa_flatten`] would find after it. `given`: the
+/// definitions, not yet in the document. `None`: no condition, or beside a conversion one that is
+/// not its destination, which `ifpdf_transform` does not flatten to in the same run: these pages
+/// are left to the later step.
+fn condition_before(
+    doc: &Document,
+    switches: &[Switch],
+    raster: Raster<'_>,
+    given: &Condition,
+    label: &str,
+) -> Result<Option<Arc<[u8]>>, CliError> {
+    let pdfx = pdfx_keys(switches);
+    if pdfx
+        .as_ref()
+        .is_some_and(|keys| keys.mode == ifpdf_pdfx::Mode::X4)
+    {
+        return Ok(None);
+    }
+    let subtype: Option<&[u8]> = match pdfx {
+        Some(_) => Some(b"GTS_PDFX"),
+        None if lowers_first(doc, switches)? => None,
+        None => Some(b"GTS_PDFA1"),
+    };
+    let of_definition = match (given, subtype) {
+        (Condition::Document, _) => None,
+        (Condition::NotCmyk(_), _) => Some(None),
+        (Condition::Cmyk { profile, .. }, None) => Some(Some(profile.clone())),
+        (Condition::Cmyk { pdfx, .. }, Some(b"GTS_PDFX")) => Some(pdfx.clone()),
+        (Condition::Cmyk { pdfa, .. }, Some(_)) => Some(pdfa.clone()),
+    };
+    let of_document = || condition(doc, label, subtype, raster.removed);
+    let Some(colors) = raster.target else {
+        return of_definition.map_or_else(of_document, Ok);
+    };
+    if colors.model != Model::Cmyk {
+        return Ok(None);
+    }
+    let own = || Some(colors.destination.clone());
+    let found = match (of_definition, &colors.output_intent) {
+        (Some(Some(profile)), _) => {
+            return Ok(own().filter(|own| *own == profile));
+        }
+        (Some(None), _) | (None, Some(OutputIntentRule::Drop)) => false,
+        // The intents stay: the first input is made for the destination.
+        (None, None) => of_document()?.is_some(),
+    };
+    // PDF/A-1 has a condition of its own only.
+    let last = subtype != Some(b"GTS_PDFA1");
+    Ok(own().filter(|_| found || last))
+}
+
+/// The flattening to the output condition before the image step: `None` where a later step does it or
+/// refuses, or no page is transparent.
+fn flatten_to_condition(
+    doc: &Document,
+    switches: &[Switch],
+    raster: Raster<'_>,
+    given: &Condition,
+    label: &str,
+) -> Result<Option<ifpdf_flatten::Flatten>, CliError> {
+    let Some(condition) = condition_before(doc, switches, raster, given, label)? else {
+        return Ok(None);
+    };
+    let two = Version { major: 2, minor: 0 };
+    // `convert` refuses such a document (`pdfx.version`).
+    let refused = pdfx_keys(switches).is_some() && doc.version().max(doc.header()) >= two;
+    let keeps = raster.target.is_some() && images::keep_unconverted(switches);
+    if refused || keeps || !transparent(doc, switches) {
+        return Ok(None);
+    }
+    lowering(switches, raster.target, Some(condition)).map(Some)
 }
 
 /// `-dHaveTransparency=false` and a level below 1.4: the pages transparent by Annex Q become one
-/// image. Beside `-dPDFX=1`, `=3` and `-dPDFA=1` nothing: these flatten to the output condition,
-/// after the definition file.
+/// image. Beside `-dPDFX=1`, `=3` and `-dPDFA=1` too, in the output condition
+/// ([`flatten_to_condition`]).
 fn flatten(
     doc: &Document,
     switches: &[Switch],
-    colors: Option<&ColorTarget>,
+    raster: Raster<'_>,
     given: Condition,
     written: Version,
     label: &str,
 ) -> Result<Option<ifpdf_flatten::Flatten>, CliError> {
+    if to_condition(switches) {
+        return flatten_to_condition(doc, switches, raster, &given, label);
+    }
+    let colors = raster.target;
     if !flattens_on_request(switches) && !flattens_for_level(doc, switches, colors.is_some()) {
         return Ok(None);
     }
     let condition = match (colors, given) {
-        (Some(_), _) | (None, Condition::NotCmyk) => None,
-        (None, Condition::Document) => condition(doc, label, None)?,
-        (None, Condition::Cmyk(profile)) => Some(profile),
+        (Some(_), _) | (None, Condition::NotCmyk(_)) => None,
+        (None, Condition::Document) => condition(doc, label, None, raster.removed)?,
+        (None, Condition::Cmyk { profile, .. }) => Some(profile),
     };
     let color = raster_color(switches, colors, condition)?;
     // `/DeviceN` of more than 8 colourants came with PDF 1.5.
@@ -430,26 +561,57 @@ fn source_color(switches: &[Switch]) -> Result<ifpdf_flatten::Color, CliError> {
     })
 }
 
-/// The intents and the black of `-dRenderIntent`, `-dVectorIntent`, `-dTextIntent`, `-dImageIntent`
-/// and `-dKPreserve`; an intent beyond 0 to 3 is none.
+/// The intents and the black of `-dRenderIntent` and `-dKPreserve`, and of the keys of the kinds with
+/// the black point compensation; a value the key does not name is none.
 fn management(switches: &[Switch]) -> ifpdf_flatten::Management {
     let value = |name: &str| last(switches, name).map(|s| &s.value);
     let mut management = ifpdf_flatten::Management::default();
     management.intent = intent(value("RenderIntent"));
-    for (kind, name) in KIND_INTENTS {
-        if let Some(slot) = management.kinds.get_mut(kind.index()) {
-            *slot = intent(value(name));
+    for (kind, [of_intent, of_point, of_black, _]) in KIND_KEYS {
+        let at = kind.index();
+        if let Some(slot) = management.kinds.get_mut(at) {
+            *slot = intent(value(of_intent));
+        }
+        if let Some(slot) = management.kinds_bpc.get_mut(at) {
+            *slot = kind_point(value(of_point));
+        }
+        if let Some(slot) = management.kinds_black.get_mut(at) {
+            *slot = kind_black(value(of_black));
         }
     }
     management.keep_black = keep_black(value("KPreserve"));
     management
 }
 
-/// The intent keys of the kinds of marks.
-const KIND_INTENTS: [(ifpdf_color::Kind, &str); 3] = [
-    (ifpdf_color::Kind::Vector, "VectorIntent"),
-    (ifpdf_color::Kind::Text, "TextIntent"),
-    (ifpdf_color::Kind::Image, "ImageIntent"),
+/// The keys of the kinds of marks: the intent, the black point compensation, the black, the profile.
+const KIND_KEYS: [(ifpdf_color::Kind, [&str; 4]); 3] = [
+    (
+        ifpdf_color::Kind::Vector,
+        [
+            "VectorIntent",
+            "VectorBlackPt",
+            "VectorKPreserve",
+            "VectorICCProfile",
+        ],
+    ),
+    (
+        ifpdf_color::Kind::Text,
+        [
+            "TextIntent",
+            "TextBlackPt",
+            "TextKPreserve",
+            "TextICCProfile",
+        ],
+    ),
+    (
+        ifpdf_color::Kind::Image,
+        [
+            "ImageIntent",
+            "ImageBlackPt",
+            "ImageKPreserve",
+            "ImageICCProfile",
+        ],
+    ),
 ];
 
 /// The resolution of flattened pages: the larger value of `-r`, 720 without it, as in gs.
@@ -467,8 +629,9 @@ fn uneven(value: &Value) -> bool {
 
 /// The keys that ask of a flattened page what its raster cannot give, a line each, where pages
 /// (`flattened`) became images: two resolutions, `-dOverrideICC=true` (a strategy applies it before
-/// the flattening), `-dUseFastColor=true`. Called once per run, before the write: `strict` makes
-/// the first an error.
+/// the flattening), `-dUseFastColor=true`, the output profile of a kind of marks (an image has one
+/// colour space, ISO 32000-2, Table 87). Called once per run, before the write: `strict` makes the
+/// first an error.
 pub fn beyond_a_raster(
     switches: &[Switch],
     flattened: &[usize],
@@ -497,6 +660,12 @@ pub fn beyond_a_raster(
     {
         let text = "the colour of flattened pages goes through ICC profiles";
         lines.push(preset::note(key, text, strict)?);
+    }
+    for (_, [.., name]) in KIND_KEYS {
+        if let Some(key) = last(switches, name) {
+            let text = "a flattened page has one output profile";
+            lines.push(preset::note(key, text, strict)?);
+        }
     }
     Ok(lines)
 }
@@ -690,19 +859,29 @@ fn read(switches: &[Switch], name: &str) -> Result<Option<Arc<[u8]>>, CliError> 
 /// `gs::raster::profiles`), without keys — `ifpdf_color::Profiles::builtin()`. The path is as in the
 /// line, from the current directory.
 pub fn profiles(switches: &[Switch]) -> Result<Arc<ifpdf_color::Profiles>, CliError> {
-    let given = PROFILES.map(|name| read(switches, name));
-    if given.iter().all(|g| matches!(g, Ok(None))) {
+    let named = |name: &&str| last(switches, name).is_some_and(|s| s.value.text().is_some());
+    if !PROFILES.iter().any(named) {
         return Ok(ifpdf_color::Profiles::builtin());
     }
+    let (Sources { gray, rgb, cmyk }, output) = slots(switches)?;
+    Ok(Arc::new(ifpdf_color::Profiles::new(
+        gray, rgb, cmyk, output,
+    )))
+}
+
+/// The bytes of [`profiles`]: the sources and the output profile.
+pub(super) fn slots(switches: &[Switch]) -> Result<(Sources, Arc<[u8]>), CliError> {
     let builtin = ifpdf_render::Profiles::default();
     let b = builtin.bytes();
-    let [gray, rgb, cmyk, output] = given;
-    Ok(Arc::new(ifpdf_color::Profiles::new(
-        gray?.unwrap_or_else(|| Arc::from(b.gray)),
-        rgb?.unwrap_or_else(|| Arc::from(b.rgb)),
-        cmyk?.unwrap_or_else(|| Arc::from(b.cmyk)),
-        output?.unwrap_or_else(|| Arc::from(b.output)),
-    )))
+    let or = |name: &str, bytes: &[u8]| -> Result<Arc<[u8]>, CliError> {
+        Ok(read(switches, name)?.unwrap_or_else(|| Arc::from(bytes)))
+    };
+    let sources = Sources::new(
+        or("DefaultGrayProfile", b.gray)?,
+        or("DefaultRGBProfile", b.rgb)?,
+        or("DefaultCMYKProfile", b.cmyk)?,
+    );
+    Ok((sources, or("OutputICCProfile", b.output)?))
 }
 
 /// `-dPreserveSeparation=false`, `-dPreserveDeviceN=false` (ruling 5b): with a conversion
@@ -740,9 +919,9 @@ fn inks(
 /// refusals of keys on conversion (`switch.unsupported`, code 1) and the check of the space of
 /// `-sDefault*Profile` (`profile.space`); the space of `-sOutputICCProfile` is checked by `run`
 /// (`transform.destination`). The values are the last keys before the first input, as for
-/// [`profiles`] and [`black`]. At `=CMYK` the destination, a source and the rule of the output
-/// intents are those of the switches only: `destination` gives what the file or a definition
-/// brings.
+/// [`profiles`] and [`black`]. The destination, the sources and the rule of the output intents are
+/// those of the switches only: `destination` gives what the file or a definition brings.
+///
 ///
 pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
     let Some((model, strategy)) = conversion(switches) else {
@@ -830,7 +1009,7 @@ pub fn colors(switches: &[Switch]) -> Result<Option<ColorTarget>, CliError> {
 
 /// The conversion of the last `-sColorConversionStrategy`, own or of a `-dPDFSETTINGS` set, and
 /// the switch that asks for it.
-fn conversion(switches: &[Switch]) -> Option<(Model, &Switch)> {
+pub(crate) fn conversion(switches: &[Switch]) -> Option<(Model, &Switch)> {
     let strategy = last(switches, "ColorConversionStrategy")?;
     let model = match strategy.value.text()? {
         "CMYK" => Model::Cmyk,
@@ -869,6 +1048,20 @@ fn keep_black(value: Option<&Value>) -> KeepCmyk {
     }
 }
 
+/// The black point compensation of a kind; `None`: that of the page.
+fn kind_point(value: Option<&Value>) -> Option<bool> {
+    match value.and_then(Value::int)? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+/// The black of a kind; `None`: that of the page.
+fn kind_black(value: Option<&Value>) -> Option<KeepCmyk> {
+    matches!(value.and_then(Value::int), Some(0..=2)).then(|| keep_black(value))
+}
+
 fn blend(value: Option<&Value>) -> Blend {
     if value.and_then(Value::text) == Some("None") {
         Blend::Keep
@@ -892,7 +1085,7 @@ pub fn late_colour(before: &[Switch], late: &Switch) -> bool {
                 "BlackPtComp" => black_point(early) != black_point(value),
                 "BlendConversionStrategy" => blend(early) != blend(value),
                 "KPreserve" if model == Model::Cmyk => keep_black(early) != keep_black(value),
-                "UsePDFX3Profile" => model == Model::Cmyk && early != value,
+                "UsePDFX3Profile" => early != value,
                 _ => false,
             }
     });
@@ -911,6 +1104,11 @@ pub fn late_colour(before: &[Switch], late: &Switch) -> bool {
                 && (to_condition(before)
                     || conversion(before).is_none_or(|(model, _)| model == Model::Cmyk))
         }
+        "VectorBlackPt" | "TextBlackPt" | "ImageBlackPt" => kind_point(early) != kind_point(value),
+        "VectorKPreserve" | "TextKPreserve" | "ImageKPreserve" => {
+            kind_black(early) != kind_black(value)
+        }
+        "VectorICCProfile" | "TextICCProfile" | "ImageICCProfile" => early != value,
         "OverrideICC" => override_embedded(early) != override_embedded(value),
         "UseFastColor" => on(early) != on(value),
         "r" => {
@@ -920,8 +1118,16 @@ pub fn late_colour(before: &[Switch], late: &Switch) -> bool {
         _ => false,
     };
     let flattens = acts_on_a_raster && flattens_pages(before);
-    let (text, vector) = black_paint(before);
-    converts || flattens || ((text || vector) && refused_here(std::slice::from_ref(late), late))
+    let blackens = blackens(before)
+        && (refused_here(std::slice::from_ref(late), late)
+            || (name == "UsePDFX3Profile" && early != value));
+    converts || flattens || blackens
+}
+
+/// `-dBlackText` or `-dBlackVector` acts.
+pub(super) fn blackens(switches: &[Switch]) -> bool {
+    let (text, vector) = black_paint(switches);
+    text || vector
 }
 
 /// `-dBlackText` and `-dBlackVector`: the last value of each is `true`.
@@ -1209,47 +1415,46 @@ pub fn pdfa_fonts(switches: &[Switch], policy: ifpdf_pdfa::Policy) -> Option<Emb
     Some(Embed::new(Vec::new(), unavailable).with_whole(whole(switches)))
 }
 
-/// Decoding budget of an output intent profile, as `ifpdf-info` (64 MiB).
-const PDFA_PROFILE_BUDGET: usize = 64 << 20;
-
 /// The `flatten` of a part 1 target (C4): when the catalog has a `GTS_PDFA1` intent whose
 /// profile is CMYK (ICC header bytes 16–19), flattening to that profile; else `None`.
 pub fn pdfa_flatten(
     doc: &Document,
     switches: &[Switch],
     label: &str,
-    colors: Option<&ColorTarget>,
+    raster: Raster<'_>,
 ) -> Result<Option<ifpdf_flatten::Flatten>, CliError> {
-    let condition = condition(doc, label, Some(b"GTS_PDFA1"))?;
+    let condition = condition(doc, label, Some(b"GTS_PDFA1"), raster.removed)?;
     condition
-        .map(|cmyk| lowering(switches, colors, Some(cmyk)))
+        .map(|cmyk| lowering(switches, raster.target, Some(cmyk)))
         .transpose()
 }
 
 /// The `flatten` of `-dPDFX` and of a lowering below PDF 1.4: under `-dPDFX` (`pdfx`) and `-dPDFA`
-/// to the CMYK profile of the `GTS_PDFX` intent or, without `-dPDFX`, of the first output intent
-/// that has one, else to the destination of `colors` (`-sColorConversionStrategy=CMYK`), else
-/// `None`, and the lowering refuses where it must flatten. Without both keys the colour of
-/// `-dHaveTransparency=false`.
+/// to the CMYK profile of the `GTS_PDFX` intent or, without `-dPDFX`, of the first PDF/X intent
+/// that has one, else of the first that has one, else to the destination of `colors`
+/// (`-sColorConversionStrategy=CMYK`), else `None`, and the lowering refuses where it must
+/// flatten. The intents are those of the document, or `raster.removed` where a join took them out.
+/// Without both keys the colour of `-dHaveTransparency=false`.
 pub fn version_flatten(
     doc: &Document,
     plan: &Plan,
     label: &str,
     pdfx: bool,
-    colors: Option<&ColorTarget>,
+    raster: Raster<'_>,
 ) -> Result<Option<ifpdf_flatten::Flatten>, CliError> {
     let switches = &plan.switches;
+    let colors = raster.target;
     if pdfx || pdfa_keys(switches).is_some() {
         let subtype: Option<&[u8]> = if pdfx { Some(b"GTS_PDFX") } else { None };
         let converted = colors.filter(|c| c.model == Model::Cmyk);
-        let output =
-            condition(doc, label, subtype)?.or_else(|| converted.map(|c| c.destination.clone()));
+        let output = condition(doc, label, subtype, raster.removed)?
+            .or_else(|| converted.map(|c| c.destination.clone()));
         return output
             .map(|cmyk| lowering(switches, colors, Some(cmyk)))
             .transpose();
     }
     let condition = match colors {
-        None => condition(doc, label, None)?,
+        None => condition(doc, label, None, raster.removed)?,
         Some(_) => None,
     };
     Ok(Some(lowering(switches, colors, condition)?))
@@ -1272,52 +1477,78 @@ fn lowering(
     })
 }
 
-/// The CMYK profile of the first output intent with `subtype` (any subtype: `None`) that has one.
+/// `/S /GTS_PDFX`.
+pub(super) fn is_pdfx(intent: &OutputIntent) -> bool {
+    of_subtype(intent, b"GTS_PDFX")
+}
+
+fn of_subtype(intent: &OutputIntent, name: &[u8]) -> bool {
+    (intent.subtype.as_ref()).is_some_and(|s| s.as_bytes() == name)
+}
+
+/// The CMYK profile of the first output intent with `subtype` that has one, of `removed` or, without
+/// it, of the catalog. `None`: of the PDF/X intent (ISO 15930-7, 6.4.2.1: the others are ignored),
+/// else of the first with one.
 fn condition(
     doc: &Document,
     label: &str,
     subtype: Option<&[u8]>,
+    removed: Option<&[OutputIntent]>,
+) -> Result<Option<Arc<[u8]>>, CliError> {
+    condition_within(doc, label, subtype, removed, Budget::new())
+}
+
+/// [`condition`] with one budget for the profiles of the call; many intents may name one.
+///
+fn condition_within(
+    doc: &Document,
+    label: &str,
+    subtype: Option<&[u8]>,
+    removed: Option<&[OutputIntent]>,
+    mut budget: Budget,
 ) -> Result<Option<Arc<[u8]>>, CliError> {
     let at =
         |e: ifpdf_model::Error| CliError::new(e.kind.code(), format!("{label}: {}", e.message));
-    let intents = doc.output_intents().map_err(at)?.value;
+    let mut intents = match removed {
+        Some(removed) => removed.to_vec(),
+        None => doc.output_intents().map_err(at)?.value,
+    };
+    if subtype.is_none() {
+        // A stable sort.
+        intents.sort_by_key(|intent| !is_pdfx(intent));
+    }
+    let mut refused = BTreeSet::new();
     for intent in &intents {
-        let wanted = subtype.is_none_or(|want| {
-            intent
-                .subtype
-                .as_ref()
-                .is_some_and(|s| s.as_bytes() == want)
-        });
+        let wanted = subtype.is_none_or(|want| of_subtype(intent, want));
         let Some(id) = intent.profile.filter(|_| wanted) else {
             continue;
         };
-        if let Some(bytes) = cmyk_profile(doc, id, label)? {
+        if refused.contains(&id) {
+            continue;
+        }
+        if let Some(bytes) = cmyk_profile(doc, id, label, &mut budget)? {
             return Ok(Some(Arc::from(bytes)));
         }
+        refused.insert(id);
     }
     Ok(None)
 }
 
-/// The bytes of the profile stream `id` when it is a CMYK profile.
-fn cmyk_profile(doc: &Document, id: ObjId, label: &str) -> Result<Option<Vec<u8>>, CliError> {
+/// The bytes of the profile stream `id` when it is a CMYK profile, within what is left of `budget`.
+fn cmyk_profile(
+    doc: &Document,
+    id: ObjId,
+    label: &str,
+    budget: &mut Budget,
+) -> Result<Option<Vec<u8>>, CliError> {
     let at =
         |e: ifpdf_model::Error| CliError::new(e.kind.code(), format!("{label}: {}", e.message));
-    let Some(value) = doc.value(id).map_err(at)? else {
+    let Embedded::Bytes(bytes) = embedded(doc, id, budget).map_err(at)? else {
         return Ok(None);
     };
-    let Some(stream) = value.stream() else {
-        return Ok(None);
-    };
-    let mut bytes = Vec::new();
-    let mut work = ifpdf_model::filter::Work::new(PDFA_PROFILE_BUDGET);
-    doc.decode(stream, PDFA_PROFILE_BUDGET, &mut work, |block| {
-        bytes.extend_from_slice(block)
-    })
-    .map_err(at)?;
-    if bytes.get(16..20) != Some(b"CMYK".as_slice()) {
-        return Ok(None);
-    }
-    Ok(Some(bytes))
+    #[cfg(test)]
+    super::join::names::steps::add(bytes.len());
+    Ok((icc_space(&bytes) == Some(b"CMYK")).then_some(bytes))
 }
 
 #[cfg(test)]
@@ -1389,5 +1620,60 @@ mod tests {
             Some(ifpdf_model::Layout::Classic)
         );
         assert_eq!(layout("-dPDFA=2"), Some(ifpdf_model::Layout::Auto));
+    }
+
+    /// A hundred intents name one RGB profile, which is decoded once, and the CMYK profile
+    /// after them is found.
+    #[test]
+    fn a_profile_of_many_intents_is_decoded_once() {
+        const LONG: usize = 65_536;
+        let intent = |profile: u32| format!("<< /S /X /DestOutputProfile {profile} 0 R >> ");
+        let profile = |space: &str| {
+            let data = format!("{}{space}{}", "x".repeat(16), "x".repeat(LONG - 20));
+            format!("<< /N 4 /Length {LONG} >>\nstream\n{data}\nendstream")
+        };
+        let doc = super::super::join::tests::pdf(&[
+            format!(
+                "<< /Type /Catalog /Pages 2 0 R /OutputIntents [{}{}] >>",
+                intent(4).repeat(100),
+                intent(5)
+            ),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>".into(),
+            profile("RGB "),
+            profile("CMYK"),
+        ]);
+        super::super::join::names::steps::take();
+        let found = condition(&doc, "x", None, None).expect("decodes");
+        let steps = super::super::join::names::steps::take();
+        let found = found.expect("the profile of the last intent");
+        assert_eq!(found.get(16..20), Some(&b"CMYK"[..]));
+        assert!(steps <= 2 * LONG, "{steps}");
+    }
+
+    /// The profiles of one call share its budget: two of 4 KiB are read within their sum, and
+    /// not within a byte less.
+    #[test]
+    fn the_profiles_of_a_call_share_a_budget() {
+        const LONG: usize = 4096;
+        let profile = |space: &str| {
+            let data = format!("{}{space}{}", "x".repeat(16), "x".repeat(LONG - 20));
+            format!("<< /N 4 /Length {LONG} >>\nstream\n{data}\nendstream")
+        };
+        let doc = super::super::join::tests::pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /OutputIntents [<< /S /X /DestOutputProfile 4 0 R >> \
+             << /S /X /DestOutputProfile 5 0 R >>] >>"
+                .into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>".into(),
+            profile("RGB "),
+            profile("CMYK"),
+        ]);
+        let within = |bytes| condition_within(&doc, "x", None, None, Budget::of(bytes));
+        let found = within(2 * LONG).expect("both fit").expect("the second");
+        assert_eq!(found.get(16..20), Some(&b"CMYK"[..]));
+        let error = within(2 * LONG - 1).expect_err("one byte short");
+        assert_eq!(error.code, "pdf.limit");
+        assert!(error.text.starts_with("x: "), "{}", error.text);
     }
 }

@@ -78,8 +78,8 @@ fn schema_number_and_hash() {
     assert_eq!(
         (SCHEMA, hash.as_str()),
         (
-            20,
-            "58af34b59877e73e210fabd1633a6c13ad46313e31e088cfd102ed88b594a164"
+            22,
+            "79a35f989fa664ff637bb7cdbddc3da8d65f03e989ac2b9413b394e20a0d2960"
         )
     );
 }

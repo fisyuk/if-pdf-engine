@@ -6,17 +6,21 @@
 //! The pass keeps the codes of every shown string with their byte length in every render
 //! mode (`Shown::raw`) and, at level A, those shown outside an `/ActualText`
 //! (`Shown::bare`). The `ToUnicode` CMap is read by an own reader (`bfchar`, `bfrange`;
-//! ISO 32000-1, 9.10.3): one step per entry.
+//! ISO 32000-1, 9.10.3) with the maps `/UseCMap` bases it on: one step per entry, each map once
+//! per document, and one step per map asked for a code.
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use ifpdf_conform::Cause;
 use ifpdf_content::FontKind;
-use ifpdf_cos::{Dict, Object};
+use ifpdf_cos::{Dict, ObjId, Object, Stream};
 
 use super::content::Pass;
 use super::fonts::cmap::{Token, next};
-use super::fonts::{Shown, describe, readable, show_place};
+use super::fonts::{Shown, describe, pay, program_limits, readable, show_place, unread};
+use super::objects::no_value;
 use super::{Ctx, Got, Stop};
 use crate::parts::Conformance;
 
@@ -98,17 +102,20 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) {
     let mut all = vec![tails.mapped];
     all.extend(tails.values);
     all.extend(pua);
+    unread(cx, pass, &all);
     // Glyph names of an embedded Type 1 program (its built-in encoding), as `fonts::run`.
-    let limits = ifpdf_font::Limits {
-        programs: u64::try_from(super::fonts::PROGRAM_BUDGET).unwrap_or(u64::MAX),
-        ..ifpdf_font::Limits::default()
-    };
+    let limits = program_limits(cx);
     let library = ifpdf_font::Library::new(&limits.freetype);
     let mut fonts = match &library {
         Ok(library) => ifpdf_font::Fonts::new(cx.doc, library, &limits).ok(),
         Err(_) => None,
     };
+    let mut paid = 0;
+    let mut known = Known::new();
     for shown in pass.fonts.shown.values() {
+        if !pay(cx, &fonts, &mut paid, &all) {
+            return;
+        }
         let Some(raw) = &shown.raw else {
             continue;
         };
@@ -117,8 +124,8 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) {
         };
         let place = show_place(cx, pass, &shown.first);
         let what = describe(&place);
-        let map = match to_unicode(cx, &dict, &all) {
-            Ok(map) => map,
+        let maps = match to_unicode(cx, &dict, &all, &mut known) {
+            Ok(maps) => maps,
             Err(stop) => {
                 for rule in &all {
                     cx.unchecked(
@@ -133,15 +140,16 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) {
         let names = glyph_names(cx, &dict, shown, &all, &mut fonts);
         if !exempt(cx, &dict, shown, names.as_ref(), &all) {
             let Some(unmapped) = count(cx, &raw.pairs(), &all, |code, len| {
-                map.as_ref().is_none_or(|map| map.get(code, len).is_none())
+                let (value, asked) = look(&maps, code, len);
+                (value.is_none(), asked)
             }) else {
                 return;
             };
             if unmapped > 0 {
-                let how = if map.is_some() {
-                    "its ToUnicode CMap does not map"
-                } else {
+                let how = if maps.is_empty() {
                     "it has no ToUnicode CMap and is not exempt; unmapped"
+                } else {
+                    "its ToUnicode CMap does not map"
                 };
                 cx.fail(
                     tails.mapped,
@@ -150,8 +158,9 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) {
                 );
             }
         }
-        if let (Some(rule), Some(map)) = (tails.values, &map)
-            && let Some(bad) = map.bad_value()
+        // The values of a base are values of the map (T145).
+        if let Some(rule) = tails.values
+            && let Some(bad) = maps.iter().find_map(|one| one.bad_value())
         {
             cx.fail(
                 rule,
@@ -161,14 +170,14 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) {
         }
         if let (Some(rule), Some(bare)) = (pua, &shown.bare) {
             let Some(private) = count(cx, &bare.pairs(), &all, |code, len| {
-                let value = match map.as_ref().and_then(|map| map.get(code, len)) {
-                    Some(value) => Some(value),
-                    None => names
-                        .as_ref()
-                        .and_then(|names| names.get(&code))
-                        .and_then(|name| name_value(name)),
-                };
-                value.is_some_and(|value| value.iter().any(|&point| private_use(point)))
+                let (value, asked) = look(&maps, code, len);
+                let value = value.or_else(|| {
+                    let name = names.as_ref()?.get(&code)?;
+                    name_value(name)
+                });
+                let private =
+                    value.is_some_and(|value| value.iter().any(|&point| private_use(point)));
+                (private, asked)
             }) else {
                 return;
             };
@@ -184,6 +193,7 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) {
             }
         }
     }
+    pay(cx, &fonts, &mut paid, &[]);
 }
 
 /// `/Lang` of marked-content property lists (the pass facts).
@@ -203,20 +213,22 @@ fn lang(cx: &mut Ctx<'_>, pass: &Pass, rule: &str) {
     );
 }
 
-/// Codes of `pairs` for which `hit` holds, one step each; `None` when the budget runs out.
+/// Codes of `pairs` for which `hit` holds; `hit` also gives the maps it asked, one step each and at
+/// least one per code. `None` when the budget runs out.
 fn count(
     cx: &mut Ctx<'_>,
     pairs: &[(u32, u8)],
     rules: &[&str],
-    mut hit: impl FnMut(u32, u8) -> bool,
+    mut hit: impl FnMut(u32, u8) -> (bool, u64),
 ) -> Option<u64> {
     let mut found = 0u64;
     for &(code, len) in pairs {
-        if !cx.spend(1) {
+        let (hit, steps) = hit(code, len);
+        if !cx.spend(steps.max(1)) {
             cx.exhausted(rules, "fonts: Unicode of shown codes");
             return None;
         }
-        found += u64::from(hit(code, len));
+        found += u64::from(hit);
     }
     Some(found)
 }
@@ -246,7 +258,8 @@ fn exempt(
         Some(got) => match (got.name(), got.dict()) {
             (Some(name), _) => PREDEFINED.contains(&name),
             (None, Some(table)) => {
-                table.get(b"Differences").is_none()
+                let differences = table.get(b"Differences");
+                differences.is_none_or(|value| no_value(cx.doc, value))
                     && cx
                         .value(table, b"BaseEncoding", rules)
                         .and_then(|base| base.name().map(|name| PREDEFINED.contains(&name)))
@@ -481,19 +494,67 @@ fn name_value(name: &str) -> Option<Vec<u32>> {
     None
 }
 
-/// The `ToUnicode` CMap of `dict`: `Ok(None)` without one (or not a stream).
-fn to_unicode(cx: &mut Ctx<'_>, dict: &Dict, rules: &[&str]) -> Result<Option<ToUnicode>, Stop> {
-    let Some(Object::Ref(id)) = dict.get(b"ToUnicode") else {
-        return Ok(None);
-    };
-    let Some((id, parsed)) = cx.reach(*id, rules) else {
-        return Ok(None);
-    };
-    let got = Got::Held(parsed);
-    let Some(stream) = got.stream().cloned() else {
-        return Ok(None);
-    };
-    let bytes = cx.unpack(id, &stream, usize::MAX)?;
+/// The most maps one `ToUnicode` CMap is read with: the limit of `ifpdf_content::tounicode_chain`.
+const MAPS: usize = 128;
+
+/// A `ToUnicode` CMap a check has read.
+#[derive(Debug)]
+struct Read {
+    map: ToUnicode,
+    /// [`ToUnicode::bad_value`], judged once however many fonts and maps name the stream.
+    bad: OnceCell<Option<String>>,
+    /// The stream at `/UseCMap`; a name leads to CIDs and gives no Unicode.
+    base: Option<ObjId>,
+}
+
+impl Read {
+    fn bad_value(&self) -> Option<&str> {
+        self.bad.get_or_init(|| self.map.bad_value()).as_deref()
+    }
+}
+
+/// The CMaps read, by object: why one does not read stays with it too.
+type Known = HashMap<ObjId, Result<Rc<Read>, (String, Cause)>>;
+
+/// The `ToUnicode` CMap of `dict` and the maps `/UseCMap` bases it on, in that order (ISO 32000-2,
+/// 9.10.3); empty without one (or not a stream). The chain ends at a map already in it, at what is no
+/// stream and after [`MAPS`].
+fn to_unicode(
+    cx: &mut Ctx<'_>,
+    dict: &Dict,
+    rules: &[&str],
+    known: &mut Known,
+) -> Result<Vec<Rc<Read>>, Stop> {
+    let mut maps: Vec<Rc<Read>> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut next = dict.get(b"ToUnicode").and_then(Object::as_ref_id);
+    while maps.len() < MAPS
+        && let Some(id) = next
+        && let Some((id, parsed)) = cx.reach(id, rules)
+        && seen.insert(id)
+    {
+        let read = match known.get(&id) {
+            Some(read) => read.clone(),
+            None => {
+                let got = Got::Held(parsed);
+                let Some(stream) = got.stream() else {
+                    break;
+                };
+                let read = read_map(cx, id, stream).map_err(|stop| (stop.reason, stop.cause));
+                known.insert(id, read.clone());
+                read
+            }
+        };
+        let read = read.map_err(|(reason, cause)| Stop { reason, cause })?;
+        next = read.base;
+        maps.push(read);
+    }
+    Ok(maps)
+}
+
+/// The map of the stream `id`, its entries charged.
+fn read_map(cx: &mut Ctx<'_>, id: ObjId, stream: &Stream) -> Result<Rc<Read>, Stop> {
+    let bytes = cx.unpack(id, stream, usize::MAX)?;
     let map = ToUnicode::read(&bytes);
     if !cx.spend(map.entries) {
         return Err(Stop {
@@ -501,7 +562,21 @@ fn to_unicode(cx: &mut Ctx<'_>, dict: &Dict, rules: &[&str]) -> Result<Option<To
             cause: Cause::Engine,
         });
     }
-    Ok(Some(map))
+    Ok(Rc::new(Read {
+        map,
+        bad: OnceCell::new(),
+        base: stream.dict.get(b"UseCMap").and_then(Object::as_ref_id),
+    }))
+}
+
+/// The value of a code in the first of `maps` that gives it one, and how many were asked.
+fn look(maps: &[Rc<Read>], code: u32, len: u8) -> (Option<Vec<u32>>, u64) {
+    let mut asked = 0;
+    let value = maps.iter().find_map(|read| {
+        asked += 1;
+        read.map.get(code, len)
+    });
+    (value, asked)
 }
 
 /// A `ToUnicode` CMap (ISO 32000-1, 9.10.3): destinations as UTF-16BE bytes.

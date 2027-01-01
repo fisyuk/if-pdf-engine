@@ -105,6 +105,34 @@ fn wait(child: &mut Child) -> (std::process::ExitStatus, Instant) {
     }
 }
 
+/// Waits for the first new file beside a target: a name of `out` that ends with `.part`.
+fn wait_for_part(child: &mut Child, out: &Path) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !files(out).iter().any(|name| name.ends_with(".part")) {
+        if child.try_wait().unwrap().is_some() || Instant::now() > end {
+            let _ = child.kill();
+            panic!("the engine ended or hung before a new file was seen");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Files of an earlier run under `names` in `out`.
+fn old_files(out: &Path, names: &[&str]) {
+    for name in names {
+        std::fs::write(out.join(name), format!("old {name}")).unwrap();
+    }
+}
+
+/// The files of `names` alone are in `out`, as [`old_files`] wrote them.
+fn as_before(out: &Path, names: &[&str]) {
+    assert_eq!(files(out), names);
+    for name in names {
+        let bytes = std::fs::read(out.join(name)).unwrap();
+        assert_eq!(bytes, format!("old {name}").into_bytes(), "{name}");
+    }
+}
+
 fn files(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
@@ -114,7 +142,8 @@ fn files(dir: &Path) -> Vec<String> {
     names
 }
 
-/// T6: SIGINT as soon as the first plate file appears.
+/// T6: SIGINT as soon as the first plate file appears; the files of an earlier run stay.
+///
 #[test]
 fn sigint_in_the_plate_write() {
     let dir = folder("t6");
@@ -144,6 +173,8 @@ fn sigint_in_the_plate_write() {
     )
     .unwrap();
     let out = dir.join("out");
+    let old = ["p1(Cyan).tif", "p1.tif"];
+    old_files(&out, &old);
     let template = out.join("p%d.tif");
     let mut child = start(&[
         "-sDEVICE=tiffsep",
@@ -153,18 +184,58 @@ fn sigint_in_the_plate_write() {
         template.to_str().unwrap(),
         input.to_str().unwrap(),
     ]);
-    let end = Instant::now() + Duration::from_secs(60);
-    while files(&out).is_empty() {
-        if child.try_wait().unwrap().is_some() || Instant::now() > end {
-            let _ = child.kill();
-            panic!("the engine ended or hung before writing a file");
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    wait_for_part(&mut child, &out);
     kill(&child, "-INT");
     let (status, _) = wait(&mut child);
     assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
-    assert_eq!(files(&out), Vec::<String>::new());
+    as_before(&out, &old);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SIGINT in `txtwrite` as soon as its first new file appears: the process ends by the signal, the
+/// new files are removed and the old ones stay. One page 2,000 times, a file for each.
+///
+#[test]
+fn sigint_in_txtwrite() {
+    const PAGES: usize = 2000;
+    let dir = folder("txt");
+    let kids = "3 0 R ".repeat(PAGES);
+    let input = dir.join("text.pdf");
+    let mut file = pdf(
+        "0 0 200 40",
+        b"BT /F 12 Tf 10 10 Td (a line of words) Tj ET",
+        "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+        &[],
+    );
+    // An incremental update of the page tree (ISO 32000-2, 7.5.6).
+    let previous = file.windows(5).rposition(|w| w == b"\nxref").unwrap() + 1;
+    let at = file.len();
+    let tree = format!("2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {PAGES} >>\nendobj\n");
+    file.extend_from_slice(tree.as_bytes());
+    let xref = file.len();
+    file.extend_from_slice(
+        format!(
+            "xref\n2 1\n{at:010} 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R /Prev {previous} >>\n\
+             startxref\n{xref}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    std::fs::write(&input, file).unwrap();
+    let out = dir.join("out");
+    let old = ["t1.txt", "t2.txt"];
+    old_files(&out, &old);
+    let target = out.join("t%d.txt");
+    let mut child = start(&[
+        "-sDEVICE=txtwrite",
+        "-o",
+        target.to_str().unwrap(),
+        input.to_str().unwrap(),
+    ]);
+    wait_for_part(&mut child, &out);
+    kill(&child, "-INT");
+    let (status, _) = wait(&mut child);
+    assert_eq!(status.signal(), Some(libc::SIGINT), "{status:?}");
+    as_before(&out, &old);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -4,6 +4,7 @@
 //! back and the document stays as it was. [`update`] edits a value by a path of the walk over the
 //! name places (`walk`).
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use ifpdf_content::edit::Rewrite;
 use ifpdf_model::{
@@ -119,8 +120,7 @@ pub fn write(edit: &mut PageEdit<'_>, plan: &Plan) -> Result<Vec<ObjId>, ifpdf_m
     let mut shared = Shared::default();
     let mut entries: BTreeMap<ObjId, Vec<(&[Step], Object)>> = BTreeMap::new();
     for (holder, path, new) in list {
-        if let Some(new) = new.resolve(&functions) {
-            let new = shared.get(edit.batch(), new, &mut objects)?;
+        if let Some(new) = shared.space(edit.batch(), new, None, &functions, &mut objects)? {
             entries.entry(*holder).or_default().push((path, new));
         }
     }
@@ -189,11 +189,54 @@ fn functions(
 /// (`/DeviceCMYK`) stays a name. New objects — in write order.
 ///
 #[derive(Default)]
-struct Shared {
+struct Shared<'p> {
     written: BTreeMap<Vec<u8>, ObjId>,
+    /// What a shared space of the plan is written as: a repeat is found by its address, before its
+    /// value is copied. The plan holds the space, so the address stays.
+    known: BTreeMap<SpaceKey<'p>, Object>,
 }
 
-impl Shared {
+/// The address of a shared space, the mask of its base and the table of an image.
+type SpaceKey<'p> = (*const Object, Option<u8>, Option<(i64, &'p [u8])>);
+
+impl<'p> Shared<'p> {
+    /// The space `space`, or an Indexed over it with the table `table`; `None`: its function is
+    /// absent.
+    fn space(
+        &mut self,
+        batch: &mut ifpdf_model::Batch<'_>,
+        space: &'p ImageSpace,
+        table: Option<(i64, &'p [u8])>,
+        functions: &BTreeMap<u8, ObjId>,
+        objects: &mut Vec<ObjId>,
+    ) -> Result<Option<Object>, ifpdf_model::Error> {
+        let key = match space {
+            ImageSpace::Object(space) => Some((Rc::as_ptr(space), None, table)),
+            ImageSpace::Wrapped(mask, space) => Some((Rc::as_ptr(space), Some(*mask), table)),
+            ImageSpace::Process(_) => None,
+        };
+        if let Some(known) = key.as_ref().and_then(|key| self.known.get(key)) {
+            return Ok(Some(known.clone()));
+        }
+        let Some(base) = space.resolve(functions) else {
+            return Ok(None);
+        };
+        let value = match table {
+            Some((hival, table)) => Object::Array(vec![
+                Object::Name(Name::new("Indexed")),
+                base,
+                Object::Int(hival),
+                Object::Str(table.to_vec()),
+            ]),
+            None => base,
+        };
+        let value = self.get(batch, value, objects)?;
+        if let Some(key) = key {
+            self.known.insert(key, value.clone());
+        }
+        Ok(Some(value))
+    }
+
     fn get(
         &mut self,
         batch: &mut ifpdf_model::Batch<'_>,
@@ -216,33 +259,27 @@ impl Shared {
 }
 
 /// Images and shadings of the conversion (R13, R14): dictionaries (and data) of images and masks.
-fn images(
+fn images<'p>(
     batch: &mut ifpdf_model::Batch<'_>,
-    list: &[ImageEdit],
-    shadings: &[ShadingEdit],
+    list: &'p [ImageEdit],
+    shadings: &'p [ShadingEdit],
     functions: &BTreeMap<u8, ObjId>,
-    shared: &mut Shared,
+    shared: &mut Shared<'p>,
     objects: &mut Vec<ObjId>,
 ) -> Result<(), ifpdf_model::Error> {
     for image in list {
         let mut value = None;
         if let Some((space, table)) = &image.space {
+            let table = table
+                .as_ref()
+                .map(|(hival, table)| (*hival, table.as_slice()));
             // No function — the image is not edited (as before).
-            let Some(base) = space.resolve(functions) else {
+            let Some(space) = shared.space(batch, space, table, functions, objects)? else {
                 batch.edit(image.id, |_| Ok(()))?;
                 objects.push(image.id);
                 continue;
             };
-            let space = match table {
-                Some((hival, table)) => Object::Array(vec![
-                    Object::Name(Name::new("Indexed")),
-                    base,
-                    Object::Int(*hival),
-                    Object::Str(table.clone()),
-                ]),
-                None => base,
-            };
-            value = Some(shared.get(batch, space, objects)?);
+            value = Some(space);
         }
         batch.edit(image.id, |put| {
             let Put::Stream { dict, data } = put else {
@@ -270,7 +307,9 @@ fn images(
     }
     // Shadings (R14): new functions — streams, then `/ColorSpace`, `/Function`, `/Background` of
     // the dictionary along the path. A new function with the same number — one object for all
-    // shadings (B-S1, principle 3).
+    // shadings (B-S1, principle 3). First all the new objects, then each holder in one edit: a
+    // dictionary of resources may hold many shadings.
+    let mut edits: BTreeMap<ObjId, Vec<ShadingValue<'_>>> = BTreeMap::new();
     let mut written: BTreeMap<usize, Option<Object>> = BTreeMap::new();
     for shading in shadings {
         let slot = shading.function.slot();
@@ -293,28 +332,36 @@ fn images(
                 function
             }
         };
-        let Some(space) = shading.space.resolve(functions) else {
-            continue;
-        };
-        let space = shared.get(batch, space, objects)?;
-        batch.edit(shading.holder, |put| {
-            update(Target::of(put), &shading.path, &mut |object| {
-                if let Object::Dict(dict) = object {
-                    dict.insert(Name::new("ColorSpace"), space.clone());
-                    if let Some(function) = &function {
-                        dict.insert(Name::new("Function"), function.clone());
+        if let Some(space) = shared.space(batch, &shading.space, None, functions, objects)? {
+            let list = edits.entry(shading.holder).or_default();
+            list.push((shading, space, function));
+        }
+    }
+    for (holder, list) in edits {
+        batch.edit(holder, |put| {
+            for (shading, space, function) in &list {
+                update(Target::of(put), &shading.path, &mut |object| {
+                    if let Object::Dict(dict) = object {
+                        dict.insert(Name::new("ColorSpace"), space.clone());
+                        if let Some(function) = function {
+                            dict.insert(Name::new("Function"), function.clone());
+                        }
+                        if let Some(background) = &shading.background {
+                            dict.insert(Name::new("Background"), background.clone());
+                        }
                     }
-                    if let Some(background) = &shading.background {
-                        dict.insert(Name::new("Background"), background.clone());
-                    }
-                }
-                Ok(())
-            })
+                    Ok(())
+                })?;
+            }
+            Ok(())
         })?;
-        objects.push(shading.holder);
+        objects.push(holder);
     }
     Ok(())
 }
+
+/// A shading, its new space and function (`None`: the former one).
+type ShadingValue<'p> = (&'p ShadingEdit, Object, Option<Object>);
 
 /// Record of a conversion resource: holder, path, new value.
 type Entry = (ObjId, Vec<Step>, ImageSpace);

@@ -836,7 +836,9 @@ fn own_appearances_are_written_as_drawn() {
 
 /// The font of the appearance the engine would draw for an annotation without `/AP` is no font of
 /// the input for the font conditions: `pdfwrite` keeps the annotation, draws nothing of it, and
-/// does not refuse `-sFONTPATH`.
+/// does not refuse `-sFONTPATH`. Where the engine draws it — a raster device, `pdfwrite` that draws
+/// the annotations into the page — it is one (gs takes it from the path, measure `s381_fontpath`),
+/// but not with `-dShowAnnots=false`.
 #[test]
 fn font_of_an_own_appearance_is_no_condition() {
     let d = dir("pw-annots-fontpath");
@@ -856,4 +858,15 @@ fn font_of_an_own_appearance_is_no_condition() {
     );
     assert_eq!(r.code, 0, "{}", r.err);
     assert_eq!(fate(&read(&d, "o.pdf")).annots.len(), 1);
+    for (keys, code) in [
+        (&["-sDEVICE=png16m"][..], 1),
+        (&["-dPreserveAnnots=false"], 1),
+        (&["-sDEVICE=png16m", "-dShowAnnots=false"], 0),
+    ] {
+        let tail = ["-sFONTPATH=/nonexistent", "-o", "{d}/o2", "{d}/in.pdf"];
+        let r = pdfwrite(&d, &[keys, &tail].concat());
+        assert_eq!(r.code, code, "{keys:?}: {}", r.err);
+        let refused = r.err.contains("Error: switch.unsupported: -sFONTPATH");
+        assert_eq!(refused, code == 1, "{keys:?}: {}", r.err);
+    }
 }

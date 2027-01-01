@@ -1,11 +1,14 @@
 //! Pages and lists of the document: page record, census, page groups, call limit.
 //!
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ifpdf_content::{ColorSpace, Feature, First, Interpreter, Outcome, Src};
 use ifpdf_host::Cancel;
-use ifpdf_model::{BoxKind, Document, Error, ErrorKind, Name, ObjId, Object, Page, Value};
+use ifpdf_model::{
+    BoxKind, Chain, Document, Error, ErrorKind, Name, ObjId, Object, Page, Step, Value,
+};
 use sha2::{Digest, Sha256};
 
 use crate::data::{
@@ -16,6 +19,7 @@ use crate::data::{
 use crate::notes::Notes;
 use crate::read::{Found, Raw, Reader, VALUE};
 use crate::sink::{Census, Facts, FontKey, ImageFields};
+use crate::texts::{Budgets, Kind, Texts};
 use crate::{Equivalent, Limits, Work, text};
 
 /// Code of the call limit.
@@ -34,8 +38,8 @@ const PAGE_DEFINITIONS: usize = 256;
 /// The records read per call: 10,000 pages, 27 inks, 7 spaces of each. One content and one resource
 /// dictionary may serve every page, so the records are not bounded by the file.
 const FURTHER_RECORDS: usize = 2_097_152;
-/// The bytes of the signatures of further definitions per call, direct values included: a tint
-/// function written directly in a shared array is written anew for each space that refers to it.
+/// The bytes of the signatures of further definitions per call: the records made and the
+/// signatures given to each definition.
 const FURTHER_SIGNATURES: usize = 256 << 20;
 /// The entries that further definitions add to the lists per call: about 64 MiB.
 const FURTHER_ENTRIES: usize = 262_144;
@@ -45,7 +49,7 @@ const FURTHER_ENTRIES: usize = 262_144;
 const FURTHER_NOTES: usize = 100;
 /// The bytes of an ink name in such a note: the length ISO 32000-1, Annex C, Table C.1 gives as
 /// the limit of a name; a file may hold a longer one.
-const NOTE_NAME: usize = 127;
+pub(crate) const NOTE_NAME: usize = 127;
 /// The bounds of a call on its further ink definitions; the default is the constants above.
 #[derive(Clone, Copy, Debug)]
 pub struct FurtherBounds {
@@ -147,10 +151,12 @@ struct ProfileAcc {
     pages: Pages,
 }
 
-struct ImageAcc {
+/// An image of the document.
+pub struct ImageAcc {
     roles: BTreeSet<Role>,
     fields: ImageFields,
-    as_image: bool,
+    /// The fields are those of an image, not of a mask.
+    pub as_image: bool,
     contexts: BTreeSet<Context>,
     pages: Pages,
 }
@@ -207,7 +213,8 @@ pub struct Ask<'a> {
     pub sample: Option<crate::Sample>,
     /// The profiles of drawing are read (`info`; `inks_with` reads none). Every route, `inks_with`
     /// included, reads the output intents and the profiles of ICCBased CMYK colours and groups
-    /// compared with the first intent's profile, into `decoded`.
+    /// compared with the profile of the one intent that counts, into `decoded`.
+    ///
     pub profiles: bool,
     /// The output intents whose `/MixingHints` are read (`inks_with`: none).
     pub intents: &'a [ifpdf_model::OutputIntent],
@@ -306,6 +313,10 @@ pub struct Carry<'a> {
     /// The note of the content the page read last loses: it stands after the page's other notes.
     lost: Option<String>,
     hidden: Hidden,
+    /// The budget of the texts of the call.
+    texts: Texts,
+    /// `Book::images`, while a page is read (D2).
+    images: BTreeMap<ObjId, ImageAcc>,
 }
 
 /// The spot inks that the runs with every optional content shown register and the printed runs of
@@ -668,17 +679,23 @@ impl Book {
             push(&mut entry.1, number);
         }
         for (id, image) in facts.images {
-            let entry = self.images.entry(id).or_insert_with(|| ImageAcc {
-                roles: BTreeSet::new(),
-                fields: image.fields.clone(),
-                as_image: image.as_image,
-                contexts: BTreeSet::new(),
-                pages: Vec::new(),
-            });
-            if image.as_image && !entry.as_image {
-                entry.fields = image.fields;
-                entry.as_image = true;
-            }
+            let entry = match self.images.entry(id) {
+                Entry::Vacant(new) => new.insert(ImageAcc {
+                    roles: BTreeSet::new(),
+                    fields: image.fields,
+                    as_image: image.as_image,
+                    contexts: BTreeSet::new(),
+                    pages: Vec::new(),
+                }),
+                Entry::Occupied(known) => {
+                    let known = known.into_mut();
+                    if image.as_image && !known.as_image {
+                        known.fields = image.fields;
+                        known.as_image = true;
+                    }
+                    known
+                }
+            };
             entry.roles.extend(image.roles);
             entry.contexts.extend(image.contexts);
             push(&mut entry.pages, number);
@@ -709,7 +726,7 @@ impl Book {
         }
     }
 
-    fn finish(self, unread: Pages) -> Lists {
+    fn finish(self, unread: Pages, texts: &mut Texts) -> Lists {
         let order = order(&self.registered, self.inks.keys());
         let inks = self
             .inks
@@ -757,25 +774,48 @@ impl Book {
                 b.components,
             ))
         });
-        let fonts = self
+        let mut fonts: Vec<(Option<(u32, u16)>, FontData)> = self
             .fonts
             .into_iter()
-            .map(|(key, (contexts, pages))| FontData {
-                object: key
-                    .object
-                    .map(|(num, generation)| format!("{num} {generation}")),
-                name: key.name,
-                subtype: key.subtype,
-                descendant: key.descendant,
-                cmap: key.cmap,
-                program: key.program,
-                embedded: key.embedded,
-                subset: key.subset,
-                substitute: key.substitute,
-                contexts: contexts.into_iter().collect(),
-                pages,
+            .map(|(key, (contexts, pages))| {
+                let mut name = |name: Option<Name>| texts.name(Kind::Font, name?.as_bytes());
+                let (own, cmap, program) = (name(key.name), name(key.cmap), name(key.program));
+                // Callers decide by these two, so a name of the standard's length is free.
+                let mut kind = |name: Option<Name>| {
+                    let name = name?;
+                    match name.as_bytes().len() <= NOTE_NAME {
+                        true => Some(text::name(name.as_bytes())),
+                        false => texts.name(Kind::Font, name.as_bytes()),
+                    }
+                };
+                let (subtype, descendant) = (kind(key.subtype), kind(key.descendant));
+                let data = FontData {
+                    object: key
+                        .object
+                        .map(|(num, generation)| format!("{num} {generation}")),
+                    name: own,
+                    subtype,
+                    descendant,
+                    cmap,
+                    program,
+                    embedded: key.embedded,
+                    subset: key.subset,
+                    substitute: key.substitute,
+                    contexts: contexts.into_iter().collect(),
+                    pages,
+                };
+                (key.object, data)
             })
             .collect();
+        // By the spelled name, then the object number, then the rest (R6).
+        fonts.sort_by(|(a_object, a), (b_object, b)| {
+            let rest = |font: &FontData| (font.embedded, font.subset);
+            (&a.name, a_object, &a.subtype, &a.descendant, &a.program)
+                .cmp(&(&b.name, b_object, &b.subtype, &b.descendant, &b.program))
+                .then_with(|| rest(a).cmp(&rest(b)))
+                .then_with(|| (&a.substitute, &a.cmap).cmp(&(&b.substitute, &b.cmap)))
+        });
+        let fonts = fonts.into_iter().map(|(_, font)| font).collect();
         let images = self
             .images
             .into_iter()
@@ -861,11 +901,12 @@ fn definitions(
     for (name, list) in &facts.bases {
         let set = list
             .iter()
-            .filter_map(|base| separation_sig(doc, base, sigs))
+            .filter_map(|base| separation_sig(doc, base, false, sigs))
             .collect();
         bases.insert(name, set);
     }
-    outcome
+    sigs.leave();
+    let found = outcome
         .inks
         .first
         .iter()
@@ -875,20 +916,24 @@ fn definitions(
                 .as_ref()
                 .and_then(|first| definition(doc, first, (page, index), facts, &bases, hook, sigs))
         })
-        .collect()
+        .collect();
+    sigs.leave();
+    found
 }
 
-/// Separation signature by value: the alternate and the function.
-fn separation_sig(doc: &Document, space: &ColorSpace, sigs: &mut Sigs) -> Option<Vec<u8>> {
-    let ColorSpace::Separation {
-        alternate, tint, ..
-    } = space
-    else {
+/// Separation signature by value: the alternate and the function. `held` — see [`Sigs::pair`].
+fn separation_sig(
+    doc: &Document,
+    space: &ColorSpace,
+    held: bool,
+    sigs: &mut Sigs,
+) -> Option<Vec<u8>> {
+    if !matches!(space, ColorSpace::Separation { .. }) {
         return None;
-    };
-    let mut out = sigs.space(doc, alternate);
+    }
+    let (mut out, tint) = sigs.pair(doc, space, held)?;
     out.push(b' ');
-    out.extend(sigs.src(doc, tint));
+    out.extend(tint);
     Some(out)
 }
 
@@ -907,7 +952,8 @@ fn definition(
             let address = Arc::as_ptr(&first.space) as usize;
             let set = facts.set.contains_key(&address)
                 || bases.get(name).is_some_and(|set| {
-                    separation_sig(doc, &first.space, sigs).is_some_and(|sig| set.contains(&sig))
+                    separation_sig(doc, &first.space, true, sigs)
+                        .is_some_and(|sig| set.contains(&sig))
                 });
             match set {
                 true => DefSource::Separation,
@@ -917,7 +963,14 @@ fn definition(
         _ => DefSource::Devicen,
     };
     let own = format!("{} {}", at.0, at.1);
-    let valued = valued(doc, &first.space, first.component, source, &own, sigs)?;
+    let valued = valued(
+        doc,
+        (&*first.space, true),
+        first.component,
+        source,
+        &own,
+        sigs,
+    )?;
     let data = describe(
         doc,
         &first.space,
@@ -952,43 +1005,44 @@ struct Valued {
     key: Key,
     /// Number of components, component, alternate, function.
     value: Key,
-    /// The signature has no unknown part.
+    /// No unknown part of the signature is without an object or a place.
     certain: bool,
 }
 
 /// The value of the definition of the component `component` of `space`; `own`: the mark of the
-/// registration or the record, unlike any other's.
+/// registration or the record, unlike any other's; `held` — see [`Sigs::pair`].
 fn valued(
     doc: &Document,
-    space: &ColorSpace,
+    (space, held): (&ColorSpace, bool),
     component: usize,
     source: DefSource,
     own: &str,
     sigs: &mut Sigs,
 ) -> Option<Valued> {
-    let (alternate, tint, names) = parts(space)?;
+    let (_, _, names) = parts(space)?;
     // Value of a definition: number of components, component, alternate, function; the record key —
-    // also the kind of the source. Unknown part of a signature (depth limit, budget, read error) —
-    // the equivalent is not taken from the cache and not put into it.
+    // also the kind of the source. An unknown part of a signature (depth limit, budget, read error)
+    // carries the object or the place, so equal values have one equivalent; only one with neither
+    // is not remembered.
     sigs.unknown = false;
     sigs.direct = false;
     let mut hasher = Sha256::new();
     hasher.update(format!("{names} {component} "));
-    let (alternate, tint) = (sigs.space(doc, alternate), sigs.src(doc, tint));
+    let (alternate, tint) = sigs.pair(doc, space, held)?;
     sigs.given = sigs.given.saturating_add(alternate.len() + tint.len());
     hasher.update(alternate);
     hasher.update(b" ");
     hasher.update(tint);
     let value: Key = hasher.finalize().into();
-    let certain = !sigs.unknown;
+    let certain = !sigs.direct;
     let mut hasher = Sha256::new();
     hasher.update(match source {
         DefSource::Devicen => &b"devicen "[..],
         _ => b"separation ",
     });
     hasher.update(value);
-    // Unknown part of the signature of a direct value (deeper than the limit, a value without an
-    // object): the key is the registration's own (page, number), such definitions are not
+    // Unknown part of the signature of a value in a content stream (deeper than the limit, a value
+    // without an object): the key is the registration's own (page, number), such definitions are not
     // merged.
     if sigs.direct {
         hasher.update(format!(" ?{own}"));
@@ -1046,9 +1100,9 @@ struct Further {
 type Met = (BTreeSet<Key>, bool);
 
 impl Further {
-    fn new(bounds: FurtherBounds, cancel: &Cancel) -> Further {
+    fn new(bounds: FurtherBounds, signatures: usize, cancel: &Cancel) -> Further {
         Further {
-            sigs: Sigs::default(),
+            sigs: Sigs::new(signatures),
             left: bounds,
             ended: None,
             noted: 0,
@@ -1108,11 +1162,13 @@ impl Further {
         if inks.further_cut {
             self.say(notes, || {
                 format!(
-                    "ink definitions: the page sets more spaces than the ink definitions are read from ({} MB of records, or 256 spaces written in inline images); the further ones are not listed",
-                    FURTHER_BYTES >> 20
+                    "ink definitions: the page sets more spaces than the ink definitions are read from ({} MB of records, 256 spaces written in inline images, or {} steps to compare them); the further ones are not listed",
+                    FURTHER_BYTES >> 20,
+                    ifpdf_content::INLINE_STEPS
                 )
             });
         }
+        self.sigs.leave();
         let mut met: BTreeMap<usize, Met> = BTreeMap::new();
         // The `/Colorants` entries of one DeviceN are read together, at its first record.
         let mut entries: BTreeMap<usize, Arc<ColorSpace>> = BTreeMap::new();
@@ -1141,6 +1197,8 @@ impl Further {
             };
             self.left.records = left;
             let entry;
+            // An entry of `/Colorants` is dropped here: its address is no space's for long.
+            let held = record.component.is_some();
             let (space, component, source) = match record.component {
                 Some(component) => (
                     &*record.space,
@@ -1181,7 +1239,8 @@ impl Further {
                 }
             };
             let own = format!("{number} further {index}");
-            let Some(valued) = valued(doc, space, component, source, &own, &mut self.sigs) else {
+            let Some(valued) = valued(doc, (space, held), component, source, &own, &mut self.sigs)
+            else {
                 continue;
             };
             if keys.contains(&valued.key) {
@@ -1204,15 +1263,25 @@ impl Further {
                 found.push((spot, (valued.key, data)));
             }
         }
+        self.sigs.leave();
         found
     }
 }
 
-/// An ink name for a note: past [`NOTE_NAME`] bytes it is cut between two characters and ends
-/// with an ellipsis.
-fn note_name(name: &[u8]) -> String {
+/// A name for a note: past [`NOTE_NAME`] bytes it is cut between two characters and ends with an
+/// ellipsis. What is past the cut is not spelled.
+pub(crate) fn note_name(name: &[u8]) -> String {
+    let long = name.len() > NOTE_NAME;
+    let mut name = name.get(..=NOTE_NAME).unwrap_or(name);
+    if long
+        && let Err(error) = std::str::from_utf8(name)
+        && error.error_len().is_none()
+    {
+        // The cut is inside a character.
+        name = name.get(..error.valid_up_to()).unwrap_or(name);
+    }
     let mut text = text::name(name);
-    if text.len() > NOTE_NAME {
+    if long || text.len() > NOTE_NAME {
         let end = (0..=NOTE_NAME)
             .rev()
             .find(|&end| text.is_char_boundary(end))
@@ -1246,7 +1315,7 @@ const SIG_DEPTH: usize = 12;
 const SIG_DECODED: usize = 256 << 20;
 
 /// Common budget of bytes of the canonical record for all signatures of a call.
-const SIG_BYTES: usize = 64 << 20;
+pub(crate) const SIG_BYTES: usize = 64 << 20;
 
 /// Common decompression budget of the equivalent hook for the whole collection.
 const EQUIVALENT_DECODED: usize = 256 << 20;
@@ -1270,18 +1339,26 @@ pub struct Sigs {
     objects: BTreeMap<ObjId, (Vec<u8>, bool)>,
     /// The signature since the last reset has an unknown part.
     pub(crate) unknown: bool,
-    /// The unknown part is in a direct value, outside references (a reference has its own for the
-    /// object): the definition key is the registration's own.
+    /// The unknown part is in a value of a content stream, outside references: a reference has its
+    /// object and a value written directly its place to tell it apart, this one has nothing, so the
+    /// definition key is the registration's own.
     pub(crate) direct: bool,
     /// Signature limit: the record or decompression budget ran out, the depth exceeds `SIG_DEPTH`
     /// (note `info.limit`).
     pub(crate) limited: bool,
     /// References in progress (the nesting depth of references).
     active: usize,
-    /// Bytes of the record in total.
+    /// Bytes of the records of objects and places in total, and the bound past which none is made.
     written: usize,
-    /// Bytes of the signatures given to definition values, direct values included.
+    bound: usize,
+    /// Bytes of the signatures given to definition values.
     given: usize,
+    /// Signatures of values written directly by the place, as `objects`. The document is
+    /// borrowed for the call, so a place has one value.
+    places: BTreeMap<(ObjId, Vec<Step>), (Vec<u8>, bool)>,
+    /// The two signatures of a space and their flags `unknown` and `direct`, by its address: only
+    /// spaces the records of the page's `Outcome` hold, for as long as it holds them.
+    spaces: BTreeMap<usize, SpaceSigs>,
     work: ifpdf_model::filter::Work,
     /// Answers of the equivalent hook by definition value (components, alternate, function).
     equivalents: BTreeMap<Key, Option<[f64; 4]>>,
@@ -1300,7 +1377,10 @@ impl Default for Sigs {
             limited: false,
             active: 0,
             written: 0,
+            bound: SIG_BYTES,
             given: 0,
+            places: BTreeMap::new(),
+            spaces: BTreeMap::new(),
             work: ifpdf_model::filter::Work::new(SIG_DECODED),
             equivalents: BTreeMap::new(),
             hook_work: ifpdf_model::filter::Work::new(EQUIVALENT_DECODED),
@@ -1309,12 +1389,54 @@ impl Default for Sigs {
     }
 }
 
+/// The signatures of the alternate and the function of a space, and the flags `unknown` and
+/// `direct` they raise.
+type SpaceSigs = (Vec<u8>, Vec<u8>, bool, bool);
+
+/// Signature of a value written directly by its record: both forms, in an object and in a content
+/// stream, give one, and none is equal to that of an object.
+fn direct_sig(out: Vec<u8>) -> Vec<u8> {
+    let mut sig = b"=".to_vec();
+    sig.extend(digest(out));
+    sig
+}
+
+/// The mark of a place, as [`unknown_sig`] of an object: the holder and the digest of the path.
+fn place_sig(value: &Value) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    for step in value.path() {
+        match step {
+            Step::Key(key) => {
+                let name = key.name().as_bytes();
+                hasher.update(b"/");
+                hasher.update(name.len().to_le_bytes());
+                hasher.update(name);
+            }
+            Step::Index(index) => {
+                hasher.update(b"[");
+                hasher.update(index.to_le_bytes());
+            }
+        }
+    }
+    let mut sig = unknown_sig(value.holder());
+    sig.push(b' ');
+    sig.extend(hasher.finalize());
+    sig
+}
+
 /// Signature of an object by its record: SHA-256, 32 bytes.
 fn digest(out: Vec<u8>) -> Vec<u8> {
     Sha256::digest(&out).to_vec()
 }
 
 impl Sigs {
+    fn new(bound: usize) -> Sigs {
+        Sigs {
+            bound,
+            ..Sigs::default()
+        }
+    }
+
     /// The decompression budget of the hooks for the whole collection (the `/DotGain`
     /// samples share it with the equivalents).
     pub(crate) fn hook_work(&mut self) -> &mut ifpdf_model::filter::Work {
@@ -1322,8 +1444,8 @@ impl Sigs {
     }
 
     /// Equivalent through the hook: one call per definition value, a common budget; when the budget
-    /// runs out — `None` without a cache entry and a limit mark. A value signature with an unknown
-    /// part (`certain` false) — bypasses the cache.
+    /// runs out — `None` without a cache entry and a limit mark. A value that nothing tells apart
+    /// (`certain` false) — bypasses the cache.
     fn equivalent(
         &mut self,
         doc: &Document,
@@ -1370,17 +1492,78 @@ impl Sigs {
             Src::Inline(object) => {
                 let mut out = Vec::new();
                 self.object(doc, object, 0, &mut out);
-                out
+                #[cfg(test)]
+                crate::texts::count::add(crate::texts::count::Kind::Signed, out.len());
+                direct_sig(out)
             }
             Src::Value(value) => match value.id() {
                 Some(id) => self.reference(doc, id),
-                None => {
-                    let mut out = Vec::new();
-                    self.value(doc, value, 0, &mut out);
-                    out
-                }
+                None => self.place(doc, value),
             },
         }
+    }
+
+    /// The signature of a value written directly in an object: once for its place. An unknown part
+    /// of its own ends the record with the place, and past the budget the place is all there is.
+    fn place(&mut self, doc: &Document, value: &Value) -> Vec<u8> {
+        let place = (value.holder(), value.path().to_vec());
+        if let Some((known, uncertain)) = self.places.get(&place) {
+            self.unknown |= *uncertain;
+            return known.clone();
+        }
+        let (sig, uncertain) = if self.written > self.bound {
+            self.limited = true;
+            (place_sig(value), true)
+        } else {
+            let outer = (self.unknown, self.direct);
+            (self.unknown, self.direct) = (false, false);
+            let mut out = Vec::new();
+            self.value(doc, value, 0, &mut out);
+            if self.direct {
+                out.extend(place_sig(value));
+            }
+            let uncertain = self.unknown;
+            (self.unknown, self.direct) = outer;
+            self.written = self.written.saturating_add(out.len());
+            #[cfg(test)]
+            crate::texts::count::add(crate::texts::count::Kind::Signed, out.len());
+            (direct_sig(out), uncertain)
+        };
+        self.unknown |= uncertain;
+        self.places.insert(place, (sig.clone(), uncertain));
+        sig
+    }
+
+    /// The signatures of the alternate and the function of `space`; `held`: a record of the page's
+    /// `Outcome` holds it, so its address is its own until [`Sigs::leave`].
+    fn pair(
+        &mut self,
+        doc: &Document,
+        space: &ColorSpace,
+        held: bool,
+    ) -> Option<(Vec<u8>, Vec<u8>)> {
+        let (alternate, tint, _) = parts(space)?;
+        let address = std::ptr::from_ref(space) as usize;
+        if held && let Some((alternate, tint, unknown, direct)) = self.spaces.get(&address) {
+            self.unknown |= *unknown;
+            self.direct |= *direct;
+            return Some((alternate.clone(), tint.clone()));
+        }
+        let outer = (self.unknown, self.direct);
+        (self.unknown, self.direct) = (false, false);
+        let (alternate, tint) = (self.space(doc, alternate), self.src(doc, tint));
+        let (unknown, direct) = (self.unknown, self.direct);
+        (self.unknown, self.direct) = (outer.0 || unknown, outer.1 || direct);
+        if held {
+            let known = (alternate.clone(), tint.clone(), unknown, direct);
+            self.spaces.insert(address, known);
+        }
+        Some((alternate, tint))
+    }
+
+    /// The `Outcome` of a page is left: an address is no longer a space.
+    fn leave(&mut self) {
+        self.spaces.clear();
     }
 
     fn reference(&mut self, doc: &Document, id: ObjId) -> Vec<u8> {
@@ -1388,7 +1571,7 @@ impl Sigs {
             self.unknown |= *uncertain;
             return known.clone();
         }
-        if self.active >= SIG_DEPTH || self.written > SIG_BYTES {
+        if self.active >= SIG_DEPTH || self.written > self.bound {
             self.limited = true;
             self.unknown = true;
             return unknown_sig(id);
@@ -1411,6 +1594,8 @@ impl Sigs {
         }
         self.unknown = outer || uncertain;
         self.written = self.written.saturating_add(out.len());
+        #[cfg(test)]
+        crate::texts::count::add(crate::texts::count::Kind::Signed, out.len());
         let sig = digest(out);
         self.objects.insert(id, (sig.clone(), uncertain));
         sig
@@ -1598,6 +1783,27 @@ fn boxes(
     ))
 }
 
+/// The lengths of the page's `/Annots` and `/Contents` arrays that are objects of their own: pages
+/// may share one, and the count of a run has only what the page object holds. Not an array or not
+/// readable: 0, the read that follows tells it.
+fn shared_items(doc: &Document, page: &Page<'_>) -> u64 {
+    [&b"Annots"[..], b"Contents"]
+        .into_iter()
+        .filter_map(|key| match page.dict().get(key)? {
+            Object::Ref(id) => doc.follow(*id).ok(),
+            _ => None,
+        })
+        .filter_map(|chain| match chain {
+            Chain::End(end) => doc.value(end).ok()?,
+            Chain::Loop(_) => None,
+        })
+        .map(|value| match value.object() {
+            Some(Object::Array(items)) => items.len() as u64,
+            _ => 0,
+        })
+        .fold(0, u64::saturating_add)
+}
+
 /// Reading a page: the record, the census info; an error — in `error`, what was read stays.
 fn read<'a>(
     doc: &'a Document,
@@ -1677,6 +1883,8 @@ fn read<'a>(
     data.boxes = Some(boxes);
     data.declared = Some(declared);
     data.declared_boxes = Some(declared_boxes);
+    // Read below and by each run of the page, whichever pages they serve.
+    spent.items = spent.items.saturating_add(shared_items(doc, &page));
     // The page run's own read: an entry without a usable `/Subtype` stays in the list, marked, and
     // does not fail the page in the default reading. The counts are of the file: a choice that
     // passes broken comments passes them here too, any other reads as a print.
@@ -1695,7 +1903,7 @@ fn read<'a>(
             return (data, None);
         }
     };
-    let mut counts: BTreeMap<String, AnnotationCount> = BTreeMap::new();
+    let mut counts: BTreeMap<&Name, AnnotationCount> = BTreeMap::new();
     for annotation in &annotations {
         // No annotation of any subtype: noted, printed or not, where the run notes a printed
         // one. The empty name `/` is a legal subtype (ISO 32000-2 §7.3.5).
@@ -1704,7 +1912,7 @@ fn read<'a>(
             continue;
         }
         let entry = counts
-            .entry(text::name(annotation.subtype.as_bytes()))
+            .entry(&annotation.subtype)
             .or_insert(AnnotationCount {
                 count: 0,
                 printed: 0,
@@ -1716,8 +1924,15 @@ fn read<'a>(
             entry.printed = entry.printed.saturating_add(1);
         }
     }
-    data.annotations = Some(counts);
+    // Paid before the page starts: a failed page keeps them.
+    let counts = counts.into_iter().filter_map(|(subtype, count)| {
+        Some((carry.texts.name(Kind::Subtype, subtype.as_bytes())?, count))
+    });
+    data.annotations = Some(counts.collect());
+    carry.texts.start_page();
     let mut census = Census::new(Reader::new(doc));
+    census.texts = Some(std::mem::replace(&mut carry.texts, Texts::new(0)));
+    census.listed = std::mem::take(&mut carry.images);
     if let Some(mut screen) = carry.screen.take() {
         screen.start_page(page_number, crop);
         screen.budget = std::mem::take(&mut carry.budget);
@@ -1747,6 +1962,10 @@ fn read<'a>(
         carry.budget = std::mem::take(&mut screen.budget);
         carry.screen = Some(screen);
     }
+    if let Some(texts) = census.texts.take() {
+        carry.texts = texts;
+    }
+    carry.images = std::mem::take(&mut census.listed);
     let mut layer_note = None;
     let mut forms_notes = Vec::new();
     let mut features_note = None;
@@ -1956,9 +2175,9 @@ fn read<'a>(
 /// equivalent of ink definitions. `cancel` is polled at the top of each page, before the call
 /// limit, and before each profile read: a set flag stops the loop, and the caller turns the call
 /// into `info.cancelled`. `profiles` — the profiles of drawing are read (`info`; `inks_with` reads
-/// none). Every route reads the output intents, and the profiles compared with the first intent's,
-/// each page within the room the call's `decoded` ceiling leaves; those reads count into `decoded`.
-///
+/// none). Every route reads the output intents, and the profiles compared with that of the intent
+/// that counts, each page within the room the call's `decoded` ceiling leaves; those reads count
+/// into `decoded`.
 pub fn collect<'a>(
     doc: &'a Document,
     interpreter: &Interpreter<'_>,
@@ -1966,24 +2185,34 @@ pub fn collect<'a>(
     notes: &mut Notes,
     ask: &Ask<'a>,
     cancel: &Cancel,
-    budget: crate::tree::Budget,
+    budgets: Budgets,
 ) -> Lists {
+    let Budgets {
+        trees: budget,
+        texts,
+        signatures,
+        hints,
+        steps,
+    } = budgets;
     let hook = ask.hook;
     let profiles = ask.profiles;
-    // The profile of the item at place 0. A refused set or a missing profile gives none, with no
-    // note: `info` notes the intents.
+    // The profile of the first PDF/X intent (ISO 15930-7, 6.4.2.1: the others are ignored), else
+    // of the item at place 0. A refused set or a missing profile gives none, with no note: `info`
+    // notes the intents.
     let intent = doc.output_intents().ok().and_then(|intents| {
-        intents
-            .value
-            .iter()
-            .find(|intent| intent.place == 0)
+        let intents = &intents.value;
+        let pdfx = |intent: &&ifpdf_model::OutputIntent| {
+            (intent.subtype.as_ref()).is_some_and(|name| name.as_bytes() == b"GTS_PDFX")
+        };
+        (intents.iter().find(pdfx))
+            .or_else(|| intents.iter().find(|intent| intent.place == 0))
             .and_then(|intent| intent.profile)
     });
     let mut carry = Carry {
         budget,
         intent: Some(crate::sink::Intent::new(intent, cancel.clone())),
         screen: (ask.screening != crate::Screening::Off)
-            .then(|| crate::screen::Screen::new(ask.screening == crate::Screening::Boxes)),
+            .then(|| crate::screen::Screen::new(ask.screening == crate::Screening::Boxes, steps)),
         pieces: ask.trees.then(Pieces::default),
         own_intents: ask
             .page_intents
@@ -1992,7 +2221,7 @@ pub fn collect<'a>(
         layered: ask
             .layer_inks
             .as_ref()
-            .map(|layer| crate::layered::Layered::new(layer.groups)),
+            .map(|layer| crate::layered::Layered::new(layer.groups, steps)),
         forms: ask.forms.as_ref().map(|forms| {
             crate::forms::Forms::new(forms.groups, forms.verdicts, crate::forms::FORM_ITEMS)
         }),
@@ -2007,6 +2236,8 @@ pub fn collect<'a>(
             spent: Work::ZERO,
             said: false,
         },
+        texts,
+        images: BTreeMap::new(),
     };
     if let (Some(intent), Some(output)) = (
         carry.intent.as_mut(),
@@ -2016,8 +2247,8 @@ pub fn collect<'a>(
     }
     let mut hidden_spots = ask.values.as_ref().map(|_| HiddenSpots {
         inks: BTreeMap::new(),
-        sigs: Sigs::default(),
-        further: Further::new(ask.further, cancel),
+        sigs: Sigs::new(signatures),
+        further: Further::new(ask.further, signatures, cancel),
         bounded: false,
     });
     let values = ask.values.as_ref().map(|values| values.second);
@@ -2031,12 +2262,12 @@ pub fn collect<'a>(
         values: values.is_some(),
         ceiling: &limits.ceiling,
     };
-    let mut mixing = crate::mixing::Mixing::default();
+    let mut mixing = crate::mixing::Mixing::new(hints);
     let mut book = Book::default();
     let mut read_profiles = Read::new();
     let mut not_read = BTreeSet::new();
-    let mut sigs = Sigs::default();
-    let mut further = Further::new(ask.further, cancel);
+    let mut sigs = Sigs::new(signatures);
+    let mut further = Further::new(ask.further, signatures, cancel);
     let mut spent = Work::ZERO;
     let count = doc.page_count();
     let mut limited = false;
@@ -2075,6 +2306,7 @@ pub fn collect<'a>(
         if let Some(intent) = carry.intent.as_mut() {
             intent.start_page(limits.ceiling.decoded.saturating_sub(spent.decoded));
         }
+        carry.images = std::mem::take(&mut book.images);
         let (data, read) = read(
             doc,
             interpreter,
@@ -2084,6 +2316,8 @@ pub fn collect<'a>(
             &mut spent,
             &mut carry,
         );
+        book.images = std::mem::take(&mut carry.images);
+        carry.texts.end_page(data.error.is_some());
         if let Some(intent) = carry.intent.as_mut() {
             spent.decoded = spent.decoded.saturating_add(intent.take_charges());
             raw.extend(intent.take_notes());
@@ -2185,7 +2419,7 @@ pub fn collect<'a>(
             None,
             LIMIT,
             &format!(
-                "ink definition signatures: the limit of depth ({SIG_DEPTH}), writing ({} MB) or decompression ({} MB) per call; beyond it the definitions with an unknown part of the signature are told apart by objects and registrations, equivalents are not taken from the cache",
+                "ink definition signatures: the limit of depth ({SIG_DEPTH}), writing ({} MB) or decompression ({} MB) per call; beyond it the definitions with an unknown part of the signature are told apart by objects and places",
                 SIG_BYTES >> 20,
                 SIG_DECODED >> 20
             ),
@@ -2236,9 +2470,9 @@ pub fn collect<'a>(
             missing_hidden: told.missing_hidden,
         }
     });
-    let mut lists = book.finish(unread);
+    let mut lists = book.finish(unread, &mut carry.texts);
     lists.ink_values = values;
-    mixing.apply(&mut lists.inks);
+    mixing.apply(&mut lists.inks, &mut carry.texts, cancel);
     if let Some(own) = carry.own_intents {
         for text in own.notes() {
             notes.add(None, LIMIT, &text);
@@ -2246,6 +2480,9 @@ pub fn collect<'a>(
         lists.page_output_intents = own.list;
     }
     lists.piece_info = carry.pieces.map(|pieces| pieces.list);
+    if let Some(text) = carry.screen.as_ref().and_then(|screen| screen.note()) {
+        notes.add(None, LIMIT, &text);
+    }
     lists.screening = carry.screen.map(|screen| screen.finish());
     lists.layer_inks = carry.layered.map(|layered| layered.finish());
     if let Some(text) = carry.forms.as_ref().and_then(|forms| forms.note()) {
@@ -2253,6 +2490,9 @@ pub fn collect<'a>(
     }
     lists.forms = carry.forms.map(|forms| forms.finish());
     lists.features_shown = carry.shown.map(|shown| shown.list);
+    if let Some(text) = carry.texts.note() {
+        notes.add(None, LIMIT, &text);
+    }
     lists
 }
 
@@ -2301,6 +2541,12 @@ pub(crate) mod tests {
 
     /// The same with the dictionary of page 3 `page`.
     fn file_with_page(page: &[u8], objects: &[(u32, Vec<u8>)]) -> Document {
+        let bytes = ifpdf_model::Bytes::from(file_bytes(page, objects));
+        Document::open(bytes, &ifpdf_model::Limits::default()).expect("file")
+    }
+
+    /// The bytes of [`file_with_page`].
+    fn file_bytes(page: &[u8], objects: &[(u32, Vec<u8>)]) -> Vec<u8> {
         let mut all = vec![
             (1, b"<</Type /Catalog /Pages 2 0 R>>".to_vec()),
             (2, b"<</Type /Pages /Kids [3 0 R] /Count 1>>".to_vec()),
@@ -2327,11 +2573,57 @@ pub(crate) mod tests {
         out.extend_from_slice(
             format!("trailer\n<</Size {size} /Root 1 0 R>>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
         );
-        Document::open(
-            ifpdf_model::Bytes::from(out),
-            &ifpdf_model::Limits::default(),
+        out
+    }
+
+    /// A file with a page for each of `pages`, the keys of its dictionary beside the usual ones.
+    pub(crate) fn paged(pages: &[String], objects: &[(u32, Vec<u8>)]) -> Document {
+        let bytes = ifpdf_model::Bytes::from(paged_bytes(pages, objects));
+        Document::open(bytes, &ifpdf_model::Limits::default()).expect("open")
+    }
+
+    /// The bytes of [`paged`].
+    pub(crate) fn paged_bytes(pages: &[String], objects: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        let kids: String = (0..pages.len())
+            .map(|at| format!("{} 0 R ", 10_000 + at))
+            .collect();
+        let tree = format!("<</Type /Pages /Count {} /Kids [{kids}]>>", pages.len());
+        let mut all = vec![(2, tree.into_bytes())];
+        for (at, keys) in (10_000..).zip(pages) {
+            let page = format!("<</Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] {keys}>>");
+            all.push((at, page.into_bytes()));
+        }
+        all.extend(objects.iter().cloned());
+        file_bytes(b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 10 10]>>", &all)
+    }
+
+    /// A stream object.
+    pub(crate) fn stream(keys: &str, data: &str) -> Vec<u8> {
+        format!(
+            "<<{keys} /Length {}>>\nstream\n{data}\nendstream",
+            data.len()
         )
-        .expect("file")
+        .into_bytes()
+    }
+
+    /// The report of `doc` with `texts` bytes for its texts.
+    pub(crate) fn within(
+        doc: &Document,
+        request: &crate::Request<'_>,
+        texts: usize,
+    ) -> crate::Report {
+        let bounds = crate::texts::Bounds {
+            texts,
+            ..Default::default()
+        };
+        crate::gather_within(doc, request, &Cancel::new(), &bounds).expect("info")
+    }
+
+    /// The report of `doc` with everything `request` asks.
+    pub(crate) fn report(doc: &Document, request: &crate::Request<'_>) -> crate::Report {
+        let report = crate::info_request(doc, request, &Cancel::new()).expect("info");
+        assert!(report.data.unread.is_empty(), "{:?}", report.notes);
+        report
     }
 
     /// `count` times `/DeviceRGB cs` (a new colour space for each operator) and one `/S cs` —
@@ -2371,6 +2663,8 @@ pub(crate) mod tests {
                 spent: Work::ZERO,
                 said: false,
             },
+            texts: Texts::new(0),
+            images: BTreeMap::new(),
         };
         let (data, read) = read(
             &doc,
@@ -2594,7 +2888,7 @@ pub(crate) mod tests {
                     further,
                 },
                 &Cancel::new(),
-                crate::tree::Budget::default(),
+                crate::texts::Budgets::new(&crate::texts::Bounds::default()),
             );
             let pages: Vec<Pages> = lists
                 .inks
@@ -2683,7 +2977,7 @@ pub(crate) mod tests {
                     further: FurtherBounds::default(),
                 },
                 &Cancel::new(),
-                crate::tree::Budget::default(),
+                crate::texts::Budgets::new(&crate::texts::Bounds::default()),
             );
             let pages: Vec<Pages> = lists
                 .page_output_intents
@@ -2775,7 +3069,7 @@ pub(crate) mod tests {
                     further: FurtherBounds::default(),
                 },
                 cancel,
-                crate::tree::Budget::default(),
+                crate::texts::Budgets::new(&crate::texts::Bounds::default()),
             );
             notes
                 .finish()
@@ -2793,5 +3087,172 @@ pub(crate) mod tests {
             "a profile read after the flag"
         );
         assert!(cancel.is_cancelled(), "the hook sets the flag");
+    }
+
+    thread_local! {
+        static ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A hook that counts how often it is asked.
+    fn asked(
+        _: &Document,
+        _: &ColorSpace,
+        _: usize,
+        _: &mut ifpdf_model::filter::Work,
+    ) -> Option<[f64; 4]> {
+        ASKED.with(|asked| asked.set(asked.get() + 1));
+        Some([0.0; 4])
+    }
+
+    /// 20 pages with one `/Resources` whose DeviceN of 8 names has the function `function`
+    /// written in it.
+    fn shared_function(alternate: &str, function: &str) -> Document {
+        let names: String = (0..8).map(|at| format!("/Ink{at} ")).collect();
+        let space = format!("[/DeviceN [{names}] {alternate} {function}]");
+        paged(
+            &vec!["/Contents 4 0 R /Resources 5 0 R".to_string(); 20],
+            &[
+                (4, stream("", "/S cs 0 0 1 1 re f")),
+                (5, format!("<</ColorSpace <</S {space}>>>>").into_bytes()),
+            ],
+        )
+    }
+
+    /// A function of 1,000 numbers of 7 digits and what `more` gives.
+    fn long_function(more: &str) -> String {
+        let numbers = "1000001 ".repeat(1_000);
+        format!("<</FunctionType 2 /Domain [0 1] /N 1 /Z [{numbers}] {more}>>")
+    }
+
+    /// The definitions of all the inks and how often the hook was asked.
+    fn definitions_of(doc: &Document) -> (usize, usize) {
+        let (count, asked, _) = definitions_within(doc, &Default::default());
+        (count, asked)
+    }
+
+    /// The same with `bounds`, and the notes.
+    fn definitions_within(
+        doc: &Document,
+        bounds: &crate::texts::Bounds,
+    ) -> (usize, usize, Vec<crate::Note>) {
+        let request = crate::Request {
+            equivalent: Some(asked),
+            ..crate::Request::default()
+        };
+        ASKED.with(|asked| asked.set(0));
+        let report = crate::gather_within(doc, &request, &Cancel::new(), bounds).expect("info");
+        let count = report
+            .data
+            .inks
+            .iter()
+            .map(|ink| ink.definitions.len())
+            .sum();
+        (count, ASKED.with(std::cell::Cell::get), report.notes)
+    }
+
+    /// A function written in a space that 20 pages share is signed once.
+    #[test]
+    fn a_direct_function_is_signed_once() {
+        use crate::texts::count::{Kind, take};
+        let doc = shared_function("/DeviceGray", &long_function(""));
+        take(Kind::Signed);
+        assert_eq!(definitions_of(&doc), (8, 8));
+        let signed = take(Kind::Signed);
+        assert!(signed <= 2 * 9_000, "{signed}");
+    }
+
+    /// T3: a part deeper than the signature goes keeps the definitions of a place together.
+    #[test]
+    fn a_deep_direct_function_is_one_definition() {
+        let deep = format!("/X {}1{}", "[".repeat(13), "]".repeat(13));
+        let doc = shared_function("/DeviceGray", &long_function(&deep));
+        assert_eq!(definitions_of(&doc), (8, 8));
+    }
+
+    /// T3: past the bytes of the signatures a function is told apart by its place.
+    #[test]
+    fn a_direct_function_past_the_bytes_is_told_by_its_place() {
+        use crate::texts::count::{Kind, take};
+        let alternate = "[/CalRGB <</WhitePoint [0.9505 1 1.089]>>]";
+        let function = long_function("");
+        let doc = shared_function(alternate, &function);
+        let bounds = crate::texts::Bounds {
+            signatures: 10,
+            ..Default::default()
+        };
+        take(Kind::Signed);
+        let (count, asked, notes) = definitions_within(&doc, &bounds);
+        assert_eq!((count, asked), (8, 8));
+        assert!(take(Kind::Signed) < function.len());
+        let told = notes.iter().filter(|note| {
+            note.code == LIMIT && note.text.starts_with("ink definition signatures")
+        });
+        assert_eq!(told.count(), 1);
+    }
+
+    const TINTS: [&str; 2] = [
+        "<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [0.5] /N 1>>",
+        "<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [0.25] /N 1>>",
+    ];
+
+    /// The definitions of each spot ink of a page with the spaces `spaces` and `content`: how
+    /// many, and how many of the source `colorants`.
+    fn sources(spaces: &str, content: &str) -> Vec<(usize, usize)> {
+        let doc = paged(
+            &["/Contents 4 0 R /Resources 5 0 R".to_string()],
+            &[
+                (4, stream("", content)),
+                (5, format!("<</ColorSpace <<{spaces}>>>>").into_bytes()),
+                (6, TINTS[0].as_bytes().to_vec()),
+            ],
+        );
+        let report = report(&doc, &crate::Request::default());
+        let spots = report
+            .data
+            .inks
+            .iter()
+            .filter(|ink| ink.kind == InkKind::Spot);
+        spots
+            .map(|ink| {
+                let list = &ink.definitions;
+                let entries = list.iter().filter(|def| def.source == DefSource::Colorants);
+                (list.len(), entries.count())
+            })
+            .collect()
+    }
+
+    /// T3, guard: what tells the definitions of direct functions apart, and what does not.
+    #[test]
+    fn direct_functions_are_told_apart_by_value() {
+        let [one, two] = TINTS;
+        let space = |tint: &str| format!("[/Separation /X /DeviceGray {tint}]");
+        let both = |a: &str, b: &str| format!("/A {} /B {}", space(a), space(b));
+        assert_eq!(sources(&both(one, two), "/A cs /B cs"), [(2, 0)]);
+        assert_eq!(sources(&both(one, "6 0 R"), "/A cs /B cs"), [(2, 0)]);
+        let image = format!("/A cs BI /W 1 /H 1 /BPC 8 /CS {} ID 0 EI", space(one));
+        assert_eq!(sources(&format!("/A {}", space(one)), &image), [(1, 0)]);
+    }
+
+    /// T3, guard: the entries of the `/Colorants` of 12 DeviceN, read one after the other. The
+    /// entries of one space are dropped when those of the next are read, so with more than two of
+    /// them an address is used again, and a signature kept by it would be another entry's.
+    #[test]
+    fn the_colorants_of_many_spaces_are_told_apart() {
+        let space = |tint: &str| {
+            let entries: String = ["P", "Q", "R"]
+                .iter()
+                .map(|name| format!("/{name} [/Separation /{name} /DeviceGray {tint}] "))
+                .collect();
+            format!("[/DeviceN [/P /Q /R] /DeviceGray 6 0 R <</Colorants <<{entries}>>>>]")
+        };
+        let (mut spaces, mut content) = (String::new(), String::new());
+        for at in 0..12 {
+            let tint = format!("<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [0.{at:02}] /N 1>>");
+            spaces.push_str(&format!("/S{at} {} ", space(&tint)));
+            content.push_str(&format!("/S{at} cs "));
+        }
+        let found = sources(&spaces, &content);
+        let entries: Vec<_> = found.iter().map(|(_, entries)| *entries).collect();
+        assert_eq!(entries, [12, 12, 12]);
     }
 }

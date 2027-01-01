@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use ifpdf_content::edit::{Rewrite, Scope};
 use ifpdf_cos::Entry;
 use ifpdf_font::{Outline, OutlineSegment};
-use ifpdf_model::{Body, Bytes, Dict, Document, EditOptions, Name, ObjId, Object, Put, StreamData};
+use ifpdf_model::{
+    Body, Bytes, Chain, Dict, Document, EditOptions, Name, ObjId, Object, Put, StreamData,
+};
 
 use crate::collect::{COMPARED, Collected, Form, Op, Piece, Shape, Site, Stroke, Type3Form};
 use crate::{Error, Report, codes};
@@ -188,7 +190,7 @@ pub(crate) fn near_sites(a: &Site, b: &Site, m: f64, forms: &[Form], spent: &mut
 /// What is written for a place with variants that agree: the pieces of the first one, but the form
 /// with a `/Group` wherever a variant calls it: opaque paints look the same in both. `None` if a
 /// variant calls the plain form there under overprint, where the group knocks out inks that the
-/// source keeps.
+/// source keeps, or of a glyph that is transparent itself.
 fn choose(variants: &[Site], forms: &[Form]) -> Option<Vec<Piece>> {
     let mut out = variants.first()?.pieces.clone();
     if variants.len() == 1 {
@@ -204,7 +206,7 @@ fn choose(variants: &[Site], forms: &[Form]) -> Option<Vec<Piece>> {
             })
         };
         if let Some(form) = calls().find(|s| group(s)).map(|s| s.form) {
-            if calls().any(|s| s.over && !group(s)) {
+            if calls().any(|s| s.differs && !group(s)) {
                 return None;
             }
             first.form = form;
@@ -281,7 +283,7 @@ pub(crate) fn render(
 }
 
 /// The box of the points of an outline under `m`.
-fn extent(o: &Outline, m: &[f64; 6]) -> [f64; 4] {
+pub(crate) fn extent(o: &Outline, m: &[f64; 6]) -> [f64; 4] {
     let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     let mut add = |p: [f64; 2]| {
         let q = apply(m, p);
@@ -372,7 +374,7 @@ fn form_stream(doc: &Document, c: &Collected, f: &Form, budget: usize) -> Result
         Form::Glyph(o) => glyph_stream(o),
         Form::Stroke(s) => stroke_stream(s),
         Form::Type3(t) => type3_stream(doc, c.t3_ext.get(&t.proc).copied(), t, budget),
-        Form::Group(_) => Err(Error::new(codes::NOT_READY, "a group without content")),
+        Form::Group => Err(Error::new(codes::NOT_READY, "a group without content")),
     }
 }
 
@@ -384,14 +386,13 @@ fn knockout() -> Object {
     Object::Dict(group)
 }
 
-/// Stream of a group: the pieces with the digits of the stream they come from, the forms inside
-/// in `/Resources` (`shape_ids` in the transaction), `/Matrix` is the identity, `/BBox` is the
-/// union of the boxes of the pieces: of a form its `/BBox` × `/Matrix` in `boxes`, of a path in
-/// place the outline with the margin of the stroke.
+/// Stream of a group: the pieces with the digits of the stream they come from, the forms inside in
+/// `/Resources` (`shape_ids` in the transaction), `/Matrix` is the identity, `/BBox` is the union
+/// of the boxes of the pieces: of a form its `/BBox` × `/Matrix` in `boxes`. A path in place does
+/// not come here: `settle` refuses the text object by its reason.
 fn group_stream(
     pieces: &[Piece],
     m: f64,
-    reach: f64,
     names: &[Vec<u8>],
     boxes: &[Option<[f64; 4]>],
     budget: usize,
@@ -408,10 +409,8 @@ fn group_stream(
                 let b = of(*i)?;
                 Some([b[0] + t[0], b[1] + t[1], b[2] + t[0], b[3] + t[1]])
             }
-            Piece::Path(o, mm, _) if o.segments.is_empty() && o.points.is_empty() => None,
-            Piece::Path(o, mm, _) => {
-                let (b, pad) = (extent(o, mm), reach + 1.0);
-                Some([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad])
+            Piece::Path(..) => {
+                return Err(Error::new(codes::NOT_READY, "a path in place in a group"));
             }
             Piece::Bytes(_) | Piece::Clip(_) | Piece::Group(..) => None,
         };
@@ -435,33 +434,50 @@ fn group_stream(
     })
 }
 
+/// What `f` reads in `value`, by reference or direct, without a copy of it.
+fn value<R>(doc: &Document, value: &Object, f: impl FnOnce(&Object) -> Option<R>) -> Option<R> {
+    let Object::Ref(id) = value else {
+        return f(value);
+    };
+    let Ok(Chain::End(end)) = doc.follow(*id) else {
+        return None;
+    };
+    match &doc.get(end).ok()??.body {
+        Body::Object(object) => f(object),
+        Body::Stream(_) => None,
+    }
+}
+
+/// The array `key` of `dict` of `N` numbers, by reference or direct; of another length it is not read.
+pub(crate) fn numbers<const N: usize>(doc: &Document, dict: &Dict, key: &[u8]) -> Option<[f64; N]> {
+    value(doc, dict.get(key)?, |array| {
+        let Object::Array(array) = array else {
+            return None;
+        };
+        let array: &[Object; N] = array.as_slice().try_into().ok()?;
+        let mut out = [0.0; N];
+        for (to, v) in out.iter_mut().zip(array) {
+            *to = value(doc, v, crate::collect::number)?;
+        }
+        Some(out)
+    })
+}
+
 /// The `/BBox` × `/Matrix` of a written form.
 fn form_box(doc: &Document, put: &Put) -> Option<[f64; 4]> {
     let Put::Stream { dict, .. } = put else {
         return None;
     };
-    let numbers = |key: &[u8]| -> Option<Vec<f64>> {
-        let Object::Array(a) = ifpdf_content::edit::resolve(doc, dict.get(key)?).ok()?? else {
-            return None;
-        };
-        a.iter()
-            .map(|v| match ifpdf_content::edit::resolve(doc, v).ok()?? {
-                Object::Int(i) => Some(i as f64),
-                Object::Real(r) => Some(r.value()),
-                _ => None,
-            })
-            .collect()
-    };
-    let b: [f64; 4] = numbers(b"BBox")?.try_into().ok()?;
-    let m: [f64; 6] = numbers(b"Matrix")?.try_into().ok()?;
-    Some(crate::collect::boxed(b, &m))
+    let b = numbers(doc, dict, b"BBox")?;
+    Some(crate::collect::boxed(b, &numbers(doc, dict, b"Matrix")?))
 }
 
 /// Stream of a Type 3 glyph form: the decompressed `CharProcs` stream without the cut pieces (the
-/// first operator, item 7), `/Matrix` is `FontMatrix` as is, `/BBox` is the `d1` box, with the
-/// drawing box if the glyph strokes, or the drawing box of `d0` with margin 1, `/Resources` is the
-/// reference of the font (the transaction sets a direct dictionary), without them an empty
-/// dictionary.
+/// first operator, item 7; for a `gs` of a `d1` glyph what its line keys set), `/Matrix` is
+/// `FontMatrix` as is, `/BBox` is the `d1` box, with the drawing box if the glyph strokes, or the
+/// drawing box of `d0` with margin 1: all that the glyph paints, the text and the shadings in it
+/// and in its forms too (`Pass::widen`). `/Resources` is the reference of the font (the transaction
+/// sets a direct dictionary), without them an empty dictionary.
 fn type3_stream(
     doc: &Document,
     ext: Option<[f64; 4]>,
@@ -479,17 +495,21 @@ fn type3_stream(
     let mut work = ifpdf_model::filter::Work::new(budget);
     doc.decode(&stream, budget, &mut work, |b| bytes.extend_from_slice(b))
         .map_err(|e| Error::model(&e))?;
-    let mut cut = t.lex.cut.clone();
+    let mut cut: Vec<_> = t.lex.cut.iter().collect();
     cut.sort_unstable();
     let mut data = Vec::with_capacity(bytes.len());
     let mut at = 0usize;
-    for (a, b) in cut {
+    for &(a, b, ref instead) in cut {
         let (a, b) = (a as usize, b as usize);
         if a < at || b > bytes.len() || a > b {
             continue;
         }
         data.extend_from_slice(bytes.get(at..a).unwrap_or_default());
         data.push(b'\n');
+        if instead.len() > budget.saturating_sub(data.len()) {
+            return Err(Error::limit("bytes", budget as u64));
+        }
+        data.extend_from_slice(instead);
         at = b;
     }
     data.extend_from_slice(bytes.get(at..).unwrap_or_default());
@@ -720,8 +740,25 @@ pub(crate) struct Holders {
     pub kept: BTreeMap<Holder, &'static str>,
     /// Fonts of `/Font` dictionaries with an unexecuted holder and of `/AcroForm /DR` → reason.
     pub fonts: BTreeMap<ObjId, &'static str>,
+    /// ExtGStates and dictionaries of them that such a holder uses: their `/Font` stays.
+    pub whole: BTreeSet<ObjId>,
     /// Annotation appearances with text that the pass did not execute.
     pub appearances: u64,
+}
+
+impl Holders {
+    /// The fonts and the ExtGStates of `res`, a dictionary that stays for the reason `why`.
+    fn keep(&mut self, doc: &Document, res: &Dict, why: &'static str) {
+        for f in fonts_of(doc, res) {
+            self.fonts.entry(f).or_insert(why);
+        }
+        let fonts = &mut self.fonts;
+        each_state(doc, res, &mut self.whole, &mut |_, state| {
+            if let Some(StateFont::Object(f)) = state_font(doc, state) {
+                fonts.entry(f).or_insert(why);
+            }
+        });
+    }
 }
 
 /// Streams of annotation appearances `/AP` (`/N`, `/D`, `/R`; a stream or a state dictionary).
@@ -754,6 +791,187 @@ fn appearance_streams(doc: &Document, ap: &Dict, out: &mut BTreeSet<ObjId>) {
     }
 }
 
+/// The font of the `/Font` of an ExtGState.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum StateFont {
+    /// The object at the end of its reference.
+    Object(ObjId),
+    /// The bytes of a dictionary written in the array, against ISO 32000-2, Table 57: the interpreter
+    /// and gs take it.
+    Direct(Vec<u8>),
+}
+
+impl StateFont {
+    pub(crate) fn direct(font: &Dict) -> Option<Self> {
+        let mut bytes = Vec::new();
+        ifpdf_cos::write::dict(&mut bytes, font).ok()?;
+        Some(StateFont::Direct(bytes))
+    }
+}
+
+/// The font in `state`; `None` for a value that is no array of a font and a number.
+pub(crate) fn state_font(doc: &Document, state: &Dict) -> Option<StateFont> {
+    let resolve = |o: &Object| ifpdf_content::edit::resolve(doc, o).ok()?;
+    let Object::Array(a) = resolve(state.get(b"Font")?)? else {
+        return None;
+    };
+    if !matches!(resolve(a.get(1)?)?, Object::Int(_) | Object::Real(_)) {
+        return None;
+    }
+    match a.first()? {
+        Object::Dict(font) => StateFont::direct(font),
+        font => match doc.follow(font.as_ref_id()?) {
+            Ok(Chain::End(end)) => Some(StateFont::Object(end)),
+            _ => None,
+        },
+    }
+}
+
+/// Where an ExtGState of a resource dictionary is written.
+enum StateAt<'a> {
+    /// In the resource dictionary itself.
+    Inside(&'a Name),
+    /// In an `/ExtGState` dictionary that is an object.
+    Category(ObjId, &'a Name),
+    Object(ObjId),
+}
+
+/// The ExtGStates of the resource dictionary `res`. An object, a state or a dictionary of them, that
+/// is in `seen` is passed over, the others go there.
+fn each_state(
+    doc: &Document,
+    res: &Dict,
+    seen: &mut BTreeSet<ObjId>,
+    f: &mut dyn FnMut(StateAt<'_>, &Dict),
+) {
+    let end = |id: ObjId| match doc.follow(id) {
+        Ok(Chain::End(end)) => Some(end),
+        _ => None,
+    };
+    let mut walk = |states: &Dict, at: Option<ObjId>, seen: &mut BTreeSet<ObjId>| {
+        for (name, state) in states.iter() {
+            match state {
+                Object::Dict(d) => f(
+                    at.map_or(StateAt::Inside(name), |id| StateAt::Category(id, name)),
+                    d,
+                ),
+                Object::Ref(r) => {
+                    if let Some(id) = end(*r)
+                        && seen.insert(id)
+                        && let Ok(Some(p)) = doc.get(id)
+                        && let Body::Object(Object::Dict(d)) = &p.body
+                    {
+                        f(StateAt::Object(id), d);
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    match res.get(b"ExtGState") {
+        Some(Object::Dict(states)) => walk(states, None, seen),
+        Some(Object::Ref(r)) => {
+            if let Some(id) = end(*r)
+                && seen.insert(id)
+                && let Ok(Some(p)) = doc.get(id)
+                && let Body::Object(Object::Dict(states)) = &p.body
+            {
+                walk(states, Some(id), seen);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Takes `/Font` out of the ExtGStates `names` of the dictionary `states`.
+fn drop_state_fonts(states: &mut Dict, names: &[Name]) {
+    for name in names {
+        if let Some(Object::Dict(state)) = states.get(name.as_bytes()) {
+            let mut state = state.clone();
+            state.remove(b"Font");
+            states.insert(name.clone(), Object::Dict(state));
+        }
+    }
+}
+
+/// The same in the direct `/ExtGState` of a resource dictionary.
+fn drop_inside(res: &mut Dict, names: &[Name]) {
+    if !names.is_empty()
+        && let Some(Object::Dict(states)) = res.get(b"ExtGState")
+    {
+        let mut states = states.clone();
+        drop_state_fonts(&mut states, names);
+        res.insert(Name::new("ExtGState"), Object::Dict(states));
+    }
+}
+
+/// The `/Font` of ExtGStates that go with the fonts: those that load. At another the interpreter
+/// and gs stop, and without it the keys behind it would come alive.
+#[derive(Default)]
+struct StateFonts {
+    /// The direct entries of direct `/ExtGState` dictionaries.
+    inside: BTreeMap<Holder, Vec<Name>>,
+    /// The direct entries of `/ExtGState` objects.
+    categories: BTreeMap<ObjId, Vec<Name>>,
+    objects: BTreeSet<ObjId>,
+    /// The copies of the direct `/Resources` of Type 3 fonts, without `/Font` in either place.
+    copies: BTreeMap<crate::collect::T3Key, Dict>,
+}
+
+impl StateFonts {
+    fn find(
+        doc: &Document,
+        c: &Collected,
+        all: &BTreeSet<Holder>,
+        kept: &BTreeMap<Holder, &'static str>,
+        mut whole: BTreeSet<ObjId>,
+    ) -> Self {
+        let mut out = StateFonts::default();
+        // The names inside `res`; the objects go to `out`.
+        let mut states = |out: &mut StateFonts, res: &Dict| {
+            let mut inside = Vec::new();
+            each_state(doc, res, &mut whole, &mut |at, state| {
+                if !state_font(doc, state).is_some_and(|f| c.gs_fonts.contains(&f)) {
+                    return;
+                }
+                match at {
+                    StateAt::Inside(name) => inside.push(name.clone()),
+                    StateAt::Category(id, name) => {
+                        out.categories.entry(id).or_default().push(name.clone());
+                    }
+                    StateAt::Object(id) => {
+                        out.objects.insert(id);
+                    }
+                }
+            });
+            inside
+        };
+        if !c.gs_fonts.is_empty() {
+            for h in all.iter().filter(|h| !kept.contains_key(h)) {
+                if let Some(res) = resources_of(doc, *h) {
+                    let names = states(&mut out, &res);
+                    if !names.is_empty() {
+                        out.inside.insert(*h, names);
+                    }
+                }
+            }
+        }
+        for f in &c.forms {
+            if let Form::Type3(t) = f
+                && let Some(Object::Dict(d)) = &t.resources
+                && !out.copies.contains_key(&t.font)
+            {
+                let names = states(&mut out, d);
+                let mut copy = d.clone();
+                copy.remove(b"Font");
+                drop_inside(&mut copy, &names);
+                out.copies.insert(t.font.clone(), copy);
+            }
+        }
+        out
+    }
+}
+
 /// Fonts of the resource dictionary `res` (entries of `/Font`, direct or indirect).
 fn fonts_of(doc: &Document, res: &Dict) -> Vec<ObjId> {
     res.get(b"Font")
@@ -777,6 +995,7 @@ pub(crate) fn holders(
         all: BTreeSet::new(),
         kept: BTreeMap::new(),
         fonts: BTreeMap::new(),
+        whole: BTreeSet::new(),
         appearances: 0,
     };
     for id in &seen {
@@ -801,9 +1020,7 @@ pub(crate) fn holders(
             .and_then(|a| get_dict(doc, a))
             .and_then(|a| a.get(b"DR").and_then(|r| get_dict(doc, r)))
         {
-            for f in fonts_of(doc, &dr) {
-                out.fonts.entry(f).or_insert(KEPT_DR);
-            }
+            out.keep(doc, &dr, KEPT_DR);
             if let Some(Object::Ref(r)) = dict
                 .get(b"AcroForm")
                 .and_then(|a| get_dict(doc, a))
@@ -816,7 +1033,12 @@ pub(crate) fn holders(
         // translated one its `/Font` follows R7.
         let type3 = dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Type3")
             && !translated.contains(id);
-        let unexecuted = stream && !executed.contains(id) && crate::shows_text(doc, *id);
+        // Only a stream with resources, and an appearance, can be such a holder: an image, a font or a
+        // profile is not read.
+        let unexecuted = stream
+            && !executed.contains(id)
+            && (dict.contains_key(b"Resources") || appearance.contains(id))
+            && crate::shows_text(doc, *id);
         if unexecuted && appearance.contains(id) {
             out.appearances += 1;
         }
@@ -839,9 +1061,7 @@ pub(crate) fn holders(
         };
         out.kept.entry(h).or_insert(why);
         if let Some(res) = get_dict(doc, res) {
-            for f in fonts_of(doc, &res) {
-                out.fonts.entry(f).or_insert(why);
-            }
+            out.keep(doc, &res, why);
         }
     }
     Ok(out)
@@ -872,6 +1092,7 @@ pub(crate) fn commit(
         all,
         kept,
         fonts: kept_fonts,
+        whole,
         appearances,
     } = holders(doc, &c.executed, &c.type3_fonts, limits.holders)?;
     // One replacement per place: its variants must agree (R8), one d per stream.
@@ -1012,13 +1233,13 @@ pub(crate) fn commit(
     let mut boxes: Vec<Option<[f64; 4]>> = vec![None; c.forms.len()];
     for group in [false, true] {
         for (i, f) in c.forms.iter().enumerate() {
-            if !live.contains(&i) || matches!(f, Form::Group(_)) != group {
+            if !live.contains(&i) || matches!(f, Form::Group) != group {
                 continue;
             }
             let budget = limits.bytes.saturating_sub(bytes);
             let put = match (f, groups.get(&i)) {
-                (Form::Group(reach), Some((pieces, m))) => {
-                    group_stream(pieces, *m, *reach, &names, &boxes, budget)?
+                (Form::Group, Some((pieces, m))) => {
+                    group_stream(pieces, *m, &names, &boxes, budget)?
                 }
                 _ => form_stream(doc, c, f, budget)?,
             };
@@ -1037,6 +1258,7 @@ pub(crate) fn commit(
             puts.insert(i, put);
         }
     }
+    let mut state_fonts = StateFonts::find(doc, c, &all, &kept, whole);
     let count = puts.len() as u64;
     let prepared = rewrite.prepare(doc).map_err(|e| Error::model(&e))?;
     let options = EditOptions { modified };
@@ -1084,13 +1306,12 @@ pub(crate) fn commit(
                 dict.insert(Name::new("Resources"), Object::Dict(r));
             }
             if let Some(Form::Type3(t)) = forms.get(i)
-                && let Some(Object::Dict(d)) = &t.resources
+                && matches!(t.resources, Some(Object::Dict(_)))
             {
                 let id = match direct.get(&t.font) {
                     Some(id) => *id,
                     None => {
-                        let mut d = d.clone();
-                        d.remove(b"Font");
+                        let d = state_fonts.copies.remove(&t.font).unwrap_or_default();
                         let id = edit.batch().add(Put::Object(Object::Dict(d)))?;
                         direct.insert(t.font.clone(), id);
                         id
@@ -1101,6 +1322,22 @@ pub(crate) fn commit(
                 }
             }
             ids.insert(i, edit.batch().add(put)?);
+        }
+        for id in std::mem::take(&mut state_fonts.objects) {
+            edit.batch().edit(id, |put| {
+                if let Put::Object(Object::Dict(state)) = put {
+                    state.remove(b"Font");
+                }
+                Ok(())
+            })?;
+        }
+        for (id, names) in std::mem::take(&mut state_fonts.categories) {
+            edit.batch().edit(id, move |put| {
+                if let Put::Object(Object::Dict(states)) = put {
+                    drop_state_fonts(states, &names);
+                }
+                Ok(())
+            })?;
         }
         for h in &all {
             let add: Vec<(Vec<u8>, ObjId)> = targets
@@ -1132,9 +1369,11 @@ pub(crate) fn commit(
                 })?;
             }
             let direct = xobj.is_none();
+            let inside = state_fonts.inside.remove(h).unwrap_or_default();
             edit_resources(edit.batch(), *h, move |r| {
                 if drop_font {
                     r.remove(b"Font");
+                    drop_inside(r, &inside);
                 }
                 if direct && !add.is_empty() {
                     let mut x = match r.get(b"XObject") {

@@ -683,16 +683,30 @@ fn contract(bytes: Vec<u8>, stored: bool) {
     check("whole replay", at(&options));
 }
 
-/// A content stream that ends early: the record's place and clause, and in hidden content only
-/// what may have swallowed the `EMC` of the page's own section.
+/// A content stream that ends early: the record's place and clause, one at every entry of a stream
+/// decoded once, and in hidden content only what may have swallowed the `EMC` of a section the cut
+/// stream opened itself.
 #[test]
 fn early_ends() {
     const DRAW: &str = "0 0 9 9 re f ";
     const LAYER: &str = "/OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >>";
     let form = "/Type /XObject /Subtype /Form /BBox [0 0 9 9]";
+    // One stored block of RFC 1951, 3.2.4, cut after its second fill of four.
+    let data = DRAW.repeat(4);
+    let size = data.len() as u16;
+    let mut cut = vec![0x78, 0x01, 1];
+    cut.extend(size.to_le_bytes());
+    cut.extend((!size).to_le_bytes());
+    cut.extend(&data.as_bytes()[..2 * DRAW.len()]);
     let layer = || dict("<< /Type /OCG /Name (L) >>");
     let whole = "BI /W 40 /H 40 /BPC 8 /CS /G ID abcd EI ";
-    type Row = (Painted, &'static str, &'static str, usize);
+    type Row = (
+        Painted,
+        &'static str,
+        &'static str,
+        Option<u32>,
+        (u32, usize),
+    );
     let case = |content: &str, more: Vec<(String, Option<Vec<u8>>)>, wants: &[Row]| {
         let resources = "/Properties << /L 5 0 R >> /XObject << /Fm 6 0 R >>";
         let out = rendered(page_pdf(content, resources, LAYER, more), &Options::new(72));
@@ -704,9 +718,17 @@ fn early_ends() {
             })
             .collect();
         let wants: Vec<_> = (wants.iter())
-            .map(|&(kind, reason, clause, offset)| {
-                let place = (Some(id(4)), Some(offset));
-                (kind, reason, Some(clause), None, place.0, place.1, false)
+            .map(|&(kind, reason, clause, object, (stream, offset))| {
+                let place = (Some(id(stream)), Some(offset));
+                (
+                    kind,
+                    reason,
+                    Some(clause),
+                    object.map(id),
+                    place.0,
+                    place.1,
+                    false,
+                )
             })
             .collect();
         assert_eq!(got, wants, "{content}");
@@ -717,22 +739,49 @@ fn early_ends() {
     let (stream_kind, inline) = (Painted::Stream, Painted::InlineImage);
 
     let content = format!("{DRAW}(abc");
-    let row = (stream_kind, "truncated", string, DRAW.len());
+    let row = (stream_kind, "truncated", string, None, (4, DRAW.len()));
     case(&content, vec![layer()], &[row]);
     // The page's own stream: what is missing may have stood after the `EMC`.
     let content = format!("/OC /L BDC {DRAW}(abc");
-    let row = (stream_kind, "truncated", string, at(&content, "(abc", 0));
+    let row = (
+        stream_kind,
+        "truncated",
+        string,
+        None,
+        (4, at(&content, "(abc", 0)),
+    );
     case(&content, vec![layer()], &[row]);
     let content = format!("{DRAW}0 0 m 9 9 l");
-    let row = (stream_kind, "truncated", "ISO 32000-2 8.2", content.len());
+    let row = (
+        stream_kind,
+        "truncated",
+        "ISO 32000-2 8.2",
+        None,
+        (4, content.len()),
+    );
     case(&content, vec![layer()], &[row]);
     let content = format!("{DRAW}BI /W 4 /H 4 /BPC 8 /CS /G ID abc");
-    let row = (inline, "truncated", image, at(&content, "BI", 0));
+    let row = (inline, "truncated", image, None, (4, at(&content, "BI", 0)));
     case(&content, vec![layer()], &[row]);
+
+    // One decode, two entries.
+    let content = "/Fm Do /Fm Do";
+    let row = |n| {
+        let clause = "ISO 32000-2 7.4.4";
+        (
+            stream_kind,
+            "truncated",
+            clause,
+            Some(6),
+            (4, at(content, "/Fm Do", n)),
+        )
+    };
+    let packed = stream(&format!("{form} /Filter /FlateDecode"), &cut);
+    case(content, vec![layer(), packed], &[row(0), row(1)]);
 
     // The image is painted with a repair, and the operators after its `EI` are lost.
     let content = format!("{whole}{DRAW}");
-    let row = (inline, "image_data", image, 0);
+    let row = (inline, "image_data", image, None, (4, 0));
     let out = case(&content, vec![layer()], &[row]);
     let mut repaired = out.repaired.list.iter();
     assert!(
@@ -742,8 +791,24 @@ fn early_ends() {
     );
     // It swallows the `EMC`: the visible fill after it is lost.
     let content = format!("/OC /L BDC {whole}EMC {DRAW}");
-    let row = (inline, "image_data", image, at(&content, "BI", 0));
+    let row = (
+        inline,
+        "image_data",
+        image,
+        None,
+        (4, at(&content, "BI", 0)),
+    );
     case(&content, vec![layer()], &[row]);
+
+    // A form cut in a hidden section of its own, called where it shows and in a hidden section of
+    // the page.
+    let own = format!("/OC /L BDC {DRAW}(abc");
+    let resources = format!("{form} /Resources << /Properties << /L 5 0 R >> >>");
+    let hiding = || stream(&resources, own.as_bytes());
+    let place = (6, at(&own, "(abc", 0));
+    let row = (stream_kind, "truncated", string, None, place);
+    case("/Fm Do", vec![layer(), hiding()], &[row]);
+    case("/OC /L BDC /Fm Do EMC", vec![layer(), hiding()], &[]);
 
     // What a hidden form loses is hidden.
     let broken = stream(form, format!("{DRAW}(abc").as_bytes());

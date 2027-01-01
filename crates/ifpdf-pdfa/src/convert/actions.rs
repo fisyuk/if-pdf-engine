@@ -18,6 +18,7 @@ use ifpdf_cos::{Body, Dict, Name, ObjId, Object, Put};
 use ifpdf_model::{Batch, Document};
 
 use crate::chain::{self, Ends};
+use crate::checks::Got;
 
 /// Action types of ISO 32000-1:2008, 12.6.4.1, Table 198
 /// (<https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/PDF32000_2008.pdf>).
@@ -45,7 +46,8 @@ const TYPES: [&[u8]; 18] = [
 /// Types ISO 19005-1, 6.6.1 and ISO 19005-2, 6.5.1 ban by name.
 const BANNED: [&[u8]; 2] = [b"SetState", b"NOP"];
 
-/// Nodes visited over the whole step (pages, fields, outline items, actions).
+/// Nodes visited over the whole step (pages, fields, outline items, actions), values of the
+/// `/Next` arrays walked and values copied from one list of actions into another.
 const STEPS: usize = 1 << 20;
 /// Depth of a `/Next` chain walked; deeper tails stay.
 const DEPTH: usize = 256;
@@ -62,6 +64,30 @@ struct Walk<'b, 'a> {
     ends: Ends,
     /// Part number whose banned actions are removed too (class `Remove`).
     banned: Option<u8>,
+}
+
+/// Spends a step of [`STEPS`] for each value of `list`, those inside included, before the list is
+/// copied: a shared action hands its list to every caller, so a chain doubles it at each level.
+/// `false` — the steps are gone.
+fn spend_copy(steps: &mut usize, list: &[Object]) -> bool {
+    let mut left: Vec<&Object> = list.iter().collect();
+    while let Some(value) = left.pop() {
+        // A long string or real takes as much to copy as many values; names are shared.
+        *steps = steps.saturating_add(match value {
+            Object::Str(bytes) => 1 + bytes.len() / 64,
+            Object::Real(real) => 1 + real.lexeme().len() / 64,
+            _ => 1,
+        });
+        if *steps > STEPS {
+            return false;
+        }
+        match value {
+            Object::Array(items) => left.extend(items),
+            Object::Dict(dict) => left.extend(dict.iter().map(|(_, value)| value)),
+            _ => {}
+        }
+    }
+    true
 }
 
 fn unknown(kind: Option<&[u8]>) -> bool {
@@ -117,6 +143,11 @@ impl Walk<'_, '_> {
         let id = self.id(value);
         if let Some(id) = id {
             if let Some(known) = self.memo.get(&id) {
+                if let Some(list) = known
+                    && !spend_copy(&mut self.steps, list)
+                {
+                    return Ok(None);
+                }
                 return Ok(known.clone());
             }
             self.memo.insert(id, None);
@@ -139,15 +170,27 @@ impl Walk<'_, '_> {
                 };
                 match items {
                     Some(items) => {
+                        // This level holds its copy of the array while it walks the items.
+                        if !spend_copy(&mut self.steps, &items) {
+                            return Ok(None);
+                        }
                         let mut out = Vec::new();
                         let mut changed = false;
                         for item in &items {
                             match self.clean(item, depth + 1)? {
                                 Some(list) => {
                                     changed = true;
+                                    if !spend_copy(&mut self.steps, &list) {
+                                        return Ok(None);
+                                    }
                                     out.extend(list);
                                 }
-                                None => out.push(item.clone()),
+                                None => {
+                                    if !spend_copy(&mut self.steps, std::slice::from_ref(item)) {
+                                        return Ok(None);
+                                    }
+                                    out.push(item.clone());
+                                }
                             }
                         }
                         (out, changed)
@@ -159,10 +202,10 @@ impl Walk<'_, '_> {
                 }
             }
         };
-        let name = |key: &[u8]| self.ends.object(self.batch.store(), dict.get(key)?);
+        let name = |key: &[u8]| self.ends.read(self.batch.store(), dict.get(key)?);
         let (kind, named) = (name(b"S"), name(b"N"));
-        let kind = kind.as_ref().and_then(Object::as_name);
-        let named = named.as_ref().and_then(Object::as_name);
+        let kind = kind.as_ref().and_then(Got::name);
+        let named = named.as_ref().and_then(Got::name);
         let is_banned = |number| banned(kind, named, number);
         let outcome = if unknown(kind) || self.banned.is_some_and(is_banned) {
             Some(tail)
@@ -191,6 +234,11 @@ impl Walk<'_, '_> {
             None
         };
         if let Some(id) = id {
+            if let Some(list) = &outcome
+                && !spend_copy(&mut self.steps, list)
+            {
+                return Ok(None);
+            }
             self.memo.insert(id, outcome.clone());
         }
         Ok(outcome)
@@ -295,9 +343,9 @@ impl Walk<'_, '_> {
 /// Whether an action of the direct annotation `annotation` (`/A`, `/AA`, their `/Next`) is one part
 /// `number` bans: the walk edits the annotations that are objects, so this one is made one.
 pub(crate) fn bans(doc: &Document, annotation: &Dict, number: u8) -> bool {
-    let read = |value: &Object| chain::object(doc, value);
     let mut stack: Vec<Object> = annotation.get(b"A").into_iter().cloned().collect();
-    if let Some(Object::Dict(aa)) = annotation.get(b"AA").and_then(read) {
+    let triggers = annotation.get(b"AA").and_then(|aa| chain::read(doc, aa));
+    if let Some(aa) = triggers.as_ref().and_then(Got::dict) {
         stack.extend(aa.iter().map(|(_, value)| value.clone()));
     }
     let mut seen = BTreeSet::new();
@@ -311,15 +359,14 @@ pub(crate) fn bans(doc: &Document, annotation: &Dict, number: u8) -> bool {
         if value.as_ref_id().is_some_and(|id| !seen.insert(id)) {
             continue;
         }
-        match read(&value) {
-            Some(Object::Array(items)) => stack.extend(items),
+        let held = chain::read(doc, &value);
+        match held.as_ref().and_then(Got::object) {
+            Some(Object::Array(items)) => stack.extend(items.iter().cloned()),
             Some(Object::Dict(action)) => {
-                let (kind, named) = (
-                    action.get(b"S").and_then(read),
-                    action.get(b"N").and_then(read),
-                );
-                let kind = kind.as_ref().and_then(Object::as_name);
-                if banned(kind, named.as_ref().and_then(Object::as_name), number) {
+                let name = |key: &[u8]| chain::read(doc, action.get(key)?);
+                let (kind, named) = (name(b"S"), name(b"N"));
+                let kind = kind.as_ref().and_then(Got::name);
+                if banned(kind, named.as_ref().and_then(Got::name), number) {
                     return true;
                 }
                 stack.extend(action.get(b"Next").cloned());

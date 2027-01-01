@@ -14,7 +14,7 @@ use ifpdf_model::{
 };
 
 use crate::census::Feature;
-use crate::color::{Color, ColorSpace};
+use crate::color::{Color, ColorSpace, Src};
 use crate::content::{Content, EndSearch};
 use crate::events::{
     Caller, Flow, Operator, Outer, Paint, PaintKind, PaintLayers, Scope, Sink, Span,
@@ -338,6 +338,31 @@ pub struct ScopeKey {
     /// of such a colour is built from the start of the pattern, not from the drawing state. `None`
     /// means there are no patterns with a start in the colour.
     pub(crate) starts: Option<Box<[StartKey]>>,
+    /// For the fill and the stroke of the state and of each of its [`starts`], the index in them of
+    /// the start of its pattern, [`NO_START`] for a colour without one: two states with equal starts
+    /// can hold their patterns from different ones, whose cells begin with other colours. `None` as
+    /// in `starts`.
+    pub(crate) links: Option<Box<[usize]>>,
+}
+
+/// The link of a colour without a pattern.
+const NO_START: usize = usize::MAX;
+
+/// [`ScopeKey::links`] of `state`, whose [`starts`] are `starts`.
+fn links(state: &GState<'_>, starts: &[&GState<'_>]) -> Box<[usize]> {
+    // By address: with deep patterns a search for each colour would grow as their square.
+    let places: BTreeMap<usize, usize> = (starts.iter().enumerate())
+        .map(|(index, start)| (std::ptr::from_ref(*start) as usize, index))
+        .collect();
+    let link = |color: &crate::color::Color<'_>| {
+        let start = std::ptr::from_ref(&*color.pattern.as_ref()?.start) as usize;
+        places.get(&start).copied()
+    };
+    std::iter::once(state)
+        .chain(starts.iter().copied())
+        .flat_map(|state| [link(&state.fill), link(&state.stroke)])
+        .map(|link| link.unwrap_or(NO_START))
+        .collect()
 }
 
 /// The repeat key fields that [`ScopeKey::of`] reads from the state, for the start of a colour
@@ -452,6 +477,7 @@ impl ScopeKey {
             render: state.text.render,
             singular: state.ctm.singular(),
             census: None,
+            links: (!starts.is_empty()).then(|| links(state, &starts)),
             starts: (!starts.is_empty()).then(|| starts.into_iter().map(StartKey::of).collect()),
         }
     }
@@ -480,7 +506,6 @@ impl ScopeKey {
             let values = census.values.as_ref().map_or(0, |values| {
                 std::mem::size_of::<Option<Box<ValuesKey>>>()
                     + std::mem::size_of::<ValuesKey>()
-                    + std::mem::size_of_val(&*values.links)
                     + 2 * std::mem::size_of_val(values.words())
             });
             std::mem::size_of::<CensusKey>() - std::mem::size_of::<Option<Box<ValuesKey>>>()
@@ -490,7 +515,8 @@ impl ScopeKey {
         let starts = self
             .starts
             .as_ref()
-            .map_or(0, |starts| starts.len() * std::mem::size_of::<StartKey>());
+            .map_or(0, |starts| starts.len() * std::mem::size_of::<StartKey>())
+            + (self.links.as_ref()).map_or(0, |links| std::mem::size_of_val(&**links));
         (std::mem::size_of::<ScopeKey>() + census + starts).max(3 * crate::memo::ENTRY)
     }
 }
@@ -549,41 +575,7 @@ pub(crate) struct CensusKey {
 /// What the census key has under [`crate::Interpreter::set_census_values`].
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct ValuesKey {
-    /// For the fill and the stroke of the state and of each of its [`starts`], the index in them of
-    /// the start of its pattern, [`NO_START`] for a colour without one: two states with equal
-    /// starts can hold their patterns from different ones.
-    links: Box<[usize]>,
     words: Words,
-}
-
-/// The link of a colour without a pattern.
-const NO_START: usize = usize::MAX;
-
-impl ValuesKey {
-    fn of(state: &GState<'_>) -> ValuesKey {
-        let starts = starts(state);
-        // By address: with deep patterns a search for each colour would grow as their square.
-        let places: BTreeMap<usize, usize> = (starts.iter().enumerate())
-            .map(|(index, start)| (std::ptr::from_ref(*start) as usize, index))
-            .collect();
-        let links = std::iter::once(state)
-            .chain(starts.iter().copied())
-            .flat_map(|state| [&state.fill, &state.stroke])
-            .map(|color| {
-                let pattern = color.pattern.as_ref();
-                pattern
-                    .and_then(|pattern| {
-                        let start = std::ptr::from_ref(&*pattern.start) as usize;
-                        places.get(&start).copied()
-                    })
-                    .unwrap_or(NO_START)
-            })
-            .collect();
-        ValuesKey {
-            links,
-            words: Words(None),
-        }
-    }
 }
 
 /// The answers of [`crate::Sink::inherited`] for the state of a key and each of its [`starts`],
@@ -753,11 +745,14 @@ impl Ord for HalftoneKey {
 #[derive(Clone, Debug)]
 pub(crate) enum Signature {
     /// A space without colourant names: the family and the number of components (`/N` of ICCBased),
-    /// for Indexed and Pattern also the family and the number of components of the final base.
+    /// for Indexed and Pattern also the family and the number of components of the final base; and
+    /// the profile object of an ICCBased one, of the final base too: whether a colour is of the
+    /// output intent's profile decides the inks it marks.
     Fields {
         family: &'static str,
         components: usize,
         base: Option<(&'static str, usize)>,
+        profile: Option<ObjId>,
     },
     /// Separation, DeviceN and Indexed or Pattern with such a base: the address of the space's
     /// `Arc`: the memory by place gives one `Arc` per object per run, and the key holds the `Arc`,
@@ -780,10 +775,18 @@ impl Signature {
             }
         }
         let base = (!std::ptr::eq(leaf, &**space)).then(|| (leaf.family(), leaf.components()));
+        let profile = match leaf {
+            ColorSpace::IccBased {
+                profile: Src::Value(value),
+                ..
+            } => value.id(),
+            _ => None,
+        };
         Signature::Fields {
             family: space.family(),
             components: space.components(),
             base,
+            profile,
         }
     }
 
@@ -793,18 +796,20 @@ impl Signature {
                 family,
                 components,
                 base,
-            } => (0, family, *components, *base, 0),
-            Signature::Named(space) => (1, "", 0, None, Arc::as_ptr(space) as usize),
+                profile,
+            } => (0, family, *components, *base, *profile, 0),
+            Signature::Named(space) => (1, "", 0, None, None, Arc::as_ptr(space) as usize),
         }
     }
 }
 
-/// The signature order: the kind, the fields, the `Arc` address.
+/// The signature order: the kind, the fields, the profile, the `Arc` address.
 type Rank = (
     u8,
     &'static str,
     usize,
     Option<(&'static str, usize)>,
+    Option<ObjId>,
     usize,
 );
 
@@ -1336,9 +1341,9 @@ pub(crate) struct SpaceFault {
 
 /// The text of `pdf.by_standard` for `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK`.
 ///
-pub const DEFAULT_RGB_BY_STANDARD: &str = "by the standard (ISO 32000-2 §8.6.5.6: /DefaultGray, /DefaultRGB, /DefaultCMYK are taken from the resources of the current stream; in a soft mask group /DefaultGray and /DefaultCMYK do not replace)";
+pub const DEFAULT_RGB_BY_STANDARD: &str = "by the standard (ISO 32000-2 §8.6.5.6: /DefaultGray, /DefaultRGB, /DefaultCMYK are taken from the resources of the current stream)";
 
-/// The bytes of a name for texts: up to 64 bytes.
+/// The bytes of a name for texts: up to 64 bytes, a control character as `#` and its digits.
 pub(crate) fn quoted(bytes: &[u8]) -> String {
     ifpdf_cos::quote(bytes)
 }
@@ -1374,6 +1379,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 it.doc,
                 it.options.limits,
                 IccRead::of(it.gs_reading, it.gs_stop),
+                it.profiles.clone(),
             ),
             inks: Registrar::default(),
             frames: Vec::new(),
@@ -1489,6 +1495,7 @@ impl<'i, 'd> Run<'i, 'd> {
             self.it.doc,
             self.it.options.limits,
             IccRead::of(self.it.gs_reading, self.it.gs_stop),
+            self.it.profiles.clone(),
         );
         let mut memo = std::mem::replace(&mut self.memo, fresh);
         self.memo.notes = std::mem::replace(
@@ -1897,6 +1904,7 @@ impl<'i, 'd> Run<'i, 'd> {
                             .object(part.id());
                         self.decode_note(kind, omit, 0);
                     }
+                    self.ended_early(part, None, 0);
                     bytes
                 }
                 Err(text) => {
@@ -2235,20 +2243,20 @@ impl<'i, 'd> Run<'i, 'd> {
     }
 
     /// Beside the feature of a transparent paint or state: the features that compose the page where
-    /// gs finds no sign, where [`Run::announces`] them. An annotation frame above the page is always
-    /// second from the bottom, whatever the levels over it. `late`: the state is of an entry after a
-    /// missing one ([`crate::memo::Memo::after_missing`]).
-    pub(crate) fn composes(&mut self, late: bool) {
+    /// gs finds no sign, where [`Run::announces`] them: one for an annotation's appearance, one for
+    /// the rest of the content. An annotation frame above the page is always second from the
+    /// bottom, whatever the levels over it.
+    pub(crate) fn composes(&mut self) {
         if !self.announces() {
             return;
         }
         let root = self.frames.get(1);
-        if root.is_some_and(|frame| frame.level == Level::Annotation) {
-            self.memo.feature(Feature::AnnotationComposes);
-        }
-        if late {
-            self.memo.feature(Feature::StateAfterMissing);
-        }
+        let feature = if root.is_some_and(|frame| frame.level == Level::Annotation) {
+            Feature::AnnotationComposes
+        } else {
+            Feature::ContentComposes
+        };
+        self.memo.feature(feature);
     }
 
     /// Enter a region. A repeat skip in `inks` and the sink reply `Skip`: the region is not
@@ -2432,7 +2440,9 @@ impl<'i, 'd> Run<'i, 'd> {
                     .collect(),
                 halftone: halftone(state),
                 layers: self.context,
-                values: self.values.then(|| Box::new(ValuesKey::of(state))),
+                values: self
+                    .values
+                    .then(|| Box::new(ValuesKey { words: Words(None) })),
             })
         })
     }
@@ -2585,6 +2595,21 @@ impl<'i, 'd> Run<'i, 'd> {
     /// `clause`: what followed is lost.
     pub(crate) fn truncated(&mut self, clause: &'static str, note: impl FnOnce(&mut Self)) {
         self.omitting(Some(Omit::truncated(clause).past_hidden()), note);
+    }
+
+    /// The record of the content stream `value`, entered at `at`, whose compressed data end before
+    /// their last block ([`crate::memo::Memo::ended_early`]): at every entry, the note is one per
+    /// decode. A stream cut inside an operand gives two records, this one and that of the operand.
+    /// `outer`: the paint that runs it as its cell or glyph.
+    pub(crate) fn ended_early(&mut self, value: &Value, outer: Option<&Outer>, at: usize) {
+        let Some((code, text)) = self.memo.ended_early(value) else {
+            return;
+        };
+        let omit = Omit {
+            outer: outer.cloned(),
+            ..Omit::truncated("ISO 32000-2 7.4.4").object(value.id())
+        };
+        self.birth(omit, code, &text, at);
     }
 
     /// The note `note` gives marks the soft mask occurrence `omit` leaves out (`mask_dropped`) in
@@ -2740,7 +2765,7 @@ impl<'i, 'd> Run<'i, 'd> {
 
     /// The record of `omit` with the note (`code`, `text`) at `at`: `stream`
     /// and `offset` as [`Run::push_note`] computes them, the bounds by §4 from the frame's state.
-    /// None in hidden content (but [`Omit::past_hidden`]), under a cut or a dropped soft mask
+    /// None in hidden content (but [`Omit::past_hidden`] in the stream's own section), under a cut or a dropped soft mask
     /// group, in a region that paints nothing and for what the options leave out (§1).
     pub(crate) fn birth(&mut self, omit: Omit, code: &'static str, text: &str, at: usize) {
         let Some(spot) = self.spot(&omit, at) else {
@@ -2769,10 +2794,19 @@ impl<'i, 'd> Run<'i, 'd> {
         });
     }
 
+    /// Whether every section that hides now was opened by the stream being run: a marked-content
+    /// sequence lies within one content stream (ISO 32000-2, 14.6.1), so an `EMC` lost with the end
+    /// of this one can close none of the caller's.
+    fn hidden_by_itself(&self) -> bool {
+        let entry = self.frame().map_or(0, |frame| frame.marks_at.0);
+        let own = self.marks.get(entry..).unwrap_or_default();
+        own.iter().filter(|mark| mark.hides).count() == self.hidden
+    }
+
     /// The object of a record of `omit` born at `at`, an omission's or a repair's: None where the
     /// conditions of [`Run::birth`] do not hold.
     pub(crate) fn spot(&self, omit: &Omit, at: usize) -> Option<Spot> {
-        let visible = self.visible() || (omit.past_hidden && self.page_level());
+        let visible = self.visible() || (omit.past_hidden && self.hidden_by_itself());
         if self.cutting || self.dropping() || !visible {
             return None;
         }
@@ -4394,14 +4428,17 @@ impl<'i, 'd> Run<'i, 'd> {
             );
         }
         if heavy {
-            self.content(
-                format!(
-                    "operands before {} exceed {} elements together: the earliest dropped (class 2)",
-                    quoted(name),
-                    self.it.options.limits.operands.value_items + OPERANDS
-                ),
-                from,
-            );
+            // What is left can be the right count, so no other note tells of the loss.
+            self.extra(name, |run| {
+                run.content(
+                    format!(
+                        "operands before {} exceed {} elements together: the earliest dropped (class 2)",
+                        quoted(name),
+                        run.it.options.limits.operands.value_items + OPERANDS
+                    ),
+                    from,
+                );
+            });
         }
         // The operands live while the operator executes: the check after it sees them.
         self.transient = self.transient.max(operand_bytes);
@@ -4554,6 +4591,16 @@ impl<'i, 'd> Run<'i, 'd> {
     /// paints nothing and no tiling cell runs for it; a dropped path with a clip still
     /// reaches the sink, as a path that paints nothing.
     pub(crate) fn paint(&mut self, kind: PaintKind<'_>, spans: &[Span]) -> bool {
+        self.paint_marked(kind, spans, false)
+    }
+
+    /// [`Run::paint`] with [`Paint::default_in_mask`] of a shading.
+    pub(crate) fn paint_marked(
+        &mut self,
+        kind: PaintKind<'_>,
+        spans: &[Span],
+        default_in_mask: bool,
+    ) -> bool {
         if self.cutting || self.dropping() {
             //
             //
@@ -4610,6 +4657,7 @@ impl<'i, 'd> Run<'i, 'd> {
             spans,
             resources,
             layers,
+            default_in_mask,
         });
         if flow == Flow::Stop {
             self.stopped = true;
@@ -5074,9 +5122,9 @@ pub(crate) struct Omit {
     pub(crate) path: bool,
     /// A soft mask occurrence: the note marks the state ([`Run::mask_omitting`]).
     pub(crate) mask: bool,
-    /// What is lost may hold the `EMC` of the hidden section the site stands in: in the page's own
-    /// content stream the record is born there too. Not in another stream: the run counts the
-    /// hidden sections of all open streams together, so the section may be the caller's.
+    /// What is lost may hold the `EMC` of the hidden section the site stands in: the record is born
+    /// there too, where the stream being run opened every section that hides
+    /// ([`Run::hidden_by_itself`]).
     pub(crate) past_hidden: bool,
     /// The outer paint the record is folded by, where the site is not inside its cell or glyph
     /// (a Type 3 show's own glyph sites: one record per show, place and reason).
@@ -5115,13 +5163,18 @@ impl Omit {
     }
 
     /// The clause the record of a note with `code` and `text` names: the set one, the one the
-    /// text names, then for a `pdf.gs_repair` note the operator's family ([`family_of`]).
+    /// text names, then for a `pdf.gs_repair` or `pdf.content` note the operator's family
+    /// ([`family_of`]).
     pub(crate) fn clause_of(&self, code: &str, text: &str) -> Option<&'static str> {
         let repair = code == "pdf.gs_repair";
         self.clause
             .or_else(|| clause_in(text))
             .or_else(|| (repair && text.contains("not parsed")).then_some("ISO 32000-2 7.3"))
-            .or_else(|| repair.then_some(self.family).flatten())
+            .or_else(|| {
+                (repair || code == "pdf.content")
+                    .then_some(self.family)
+                    .flatten()
+            })
     }
 
     /// The object `kind` left out in part for `reason`.

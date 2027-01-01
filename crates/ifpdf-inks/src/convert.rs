@@ -10,22 +10,34 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ifpdf_color::function::{Function, Node, Reader};
-use ifpdf_color::{Limits as ColorLimits, Reading, blend_process};
+use ifpdf_color::{
+    Intent, Limits as ColorLimits, Model, Planes, Profiles, Reading, blend_process, intent_of,
+};
 use ifpdf_content::colorants::{At, Cmyk, Colorant, ProcessInks, at, cmyk_process, nchannel};
 use ifpdf_content::edit::{OpRecord, OpTarget, each_operator};
-use ifpdf_content::{ColorSpace, Operator, Pos, Sink, Span, Src, colorant_key, process};
+use ifpdf_content::{
+    BlackPoint, ColorSpace, Operator, Pos, Sink, Span, Src, colorant_key, process,
+};
 use ifpdf_model::filter::Work;
 use ifpdf_model::{Body, Category, Dict, Document, Name, ObjId, Object, ResourceCategory};
 
 use crate::plan::{Budget, distinct, key, shared_key};
 use crate::walk::{Components, Faults, Links, Source, Step, Values as Held, live};
-use crate::{Error, OverprintZero, Warning};
+use crate::{Error, OverprintZero, Warning, equivalent};
+
+#[cfg(test)]
+thread_local! {
+    /// The annotations looked into for their appearances.
+    static ANNOTATIONS: Cell<usize> = const { Cell::new(0) };
+    /// The pairs of file values [`Same`] has looked into.
+    static LOOKS: Cell<usize> = const { Cell::new(0) };
+}
 
 mod image;
 mod shading;
-use image::{Translated, process_names, process_program};
+use image::{Base, Translated, process_names, process_program};
 pub(crate) use shading::ShadingEdit;
-use shading::{ShadingKey, ShadingTr, direct_key};
+use shading::{ShadingKey, ShadingTr};
 
 /// Kinds of painting in the count `inks.convert_overprint_zero`: a vector with a constant colour
 /// (outline, text, Indexed), an image, a shading, an uncoloured pattern.
@@ -85,13 +97,13 @@ impl Conversion {
 /// Image space after the conversion.
 #[derive(Clone, Debug)]
 pub(crate) enum ImageSpace {
-    Object(Object),
+    Object(Rc<Object>),
     /// DeviceN of process inks of a mask (bits C, M, Y, K) over DeviceCMYK; a type 4 function — a
     /// new object, one per mask ([`process_program`]).
     Process(u8),
     /// Indexed or a pattern over the DeviceN of the trace: an array whose second element (the
     /// base) is replaced with the space `Process(mask)`.
-    Wrapped(u8, Object),
+    Wrapped(u8, Rc<Object>),
 }
 
 impl ImageSpace {
@@ -106,9 +118,12 @@ impl ImageSpace {
     /// Value of a space with ready mask functions; no function — `None`.
     pub(crate) fn resolve(&self, functions: &BTreeMap<u8, ObjId>) -> Option<Object> {
         match self {
-            ImageSpace::Object(object) => Some(object.clone()),
+            ImageSpace::Object(object) => Some((**object).clone()),
             ImageSpace::Process(mask) => functions.get(mask).map(|f| process_space(*mask, *f)),
-            ImageSpace::Wrapped(mask, Object::Array(items)) => {
+            ImageSpace::Wrapped(mask, space) => {
+                let Object::Array(items) = &**space else {
+                    return Some((**space).clone());
+                };
                 let base = process_space(*mask, *functions.get(mask)?);
                 let mut items = items.clone();
                 if let Some(slot) = items.get_mut(1) {
@@ -116,7 +131,6 @@ impl ImageSpace {
                 }
                 Some(Object::Array(items))
             }
-            ImageSpace::Wrapped(_, other) => Some(other.clone()),
         }
     }
 }
@@ -237,15 +251,29 @@ fn real(value: f32) -> Object {
 #[derive(Clone, Debug)]
 struct Out {
     /// New space: `/DeviceCMYK`, `/DeviceGray`, `/DeviceRGB` or the alternate as in the file.
-    space: Object,
+    space: Rc<Object>,
     /// Device: values are clamped to [0, 1].
     device: bool,
     /// The `/Range` of an alternate that is the output profile, where it is not [0 1]: the values are
     /// clamped by it before `device`, as the render clamps a tint ([`image::clip`]).
     clamp: Option<Vec<(f32, f32)>>,
+    /// The colour step: the values are of the alternate of this setting, and go to
+    /// `/DeviceCMYK` by the colour conversion of the render.
+    step: Option<Rc<Setting>>,
 }
 
 impl Out {
+    /// The values `values` of the tint function as the new space takes them.
+    fn values(&self, mut values: Vec<f32>, means: &mut Values<'_>) -> Result<Vec<f32>, Error> {
+        if let Some(setting) = &self.step {
+            return means.print(setting, &values);
+        }
+        for (k, value) in values.iter_mut().enumerate() {
+            *value = self.value(k, *value);
+        }
+        Ok(values)
+    }
+
     /// The value `value` of component `k` as the new space takes it.
     fn value(&self, k: usize, value: f32) -> f32 {
         let value = match self.clamp.as_ref().and_then(|clamp| clamp.get(k)) {
@@ -259,8 +287,12 @@ impl Out {
         }
     }
 
-    /// The channels the clamp paints whatever the function gives (bits C, M, Y, K).
+    /// The channels that zeros of the tint function do not rule out (bits C, M, Y, K): those the
+    /// clamp paints whatever it gives, and all four after the colour step.
     fn painted(&self) -> u8 {
+        if self.step.is_some() {
+            return 0xF;
+        }
         (0..4)
             .filter(|&k| self.clamp.is_some() && self.value(k, 0.0) != 0.0)
             .fold(0, |mask, k| mask | (1 << k))
@@ -273,6 +305,141 @@ impl Out {
     }
 }
 
+/// How the colour of a definition is converted to the output: the space the numbers of its tint
+/// function are in, and the state it is painted with.
+#[derive(Clone, Debug)]
+struct Setting {
+    /// The alternate, with the `/Default*` in effect applied.
+    space: Arc<ColorSpace>,
+    intent: Intent,
+    black_point: BlackPoint,
+}
+
+impl Setting {
+    fn same(
+        &self,
+        space: &ColorSpace,
+        intent: Intent,
+        black_point: BlackPoint,
+        same: &mut Same<'_>,
+    ) -> Result<bool, Error> {
+        Ok(self.intent == intent
+            && self.black_point == black_point
+            && (std::ptr::eq(&*self.space, space) || same.spaces(&self.space, space, 0)?))
+    }
+
+    /// The components of the space.
+    fn components(&self) -> usize {
+        match &*self.space {
+            ColorSpace::DeviceGray | ColorSpace::CalGray(_) => 1,
+            ColorSpace::IccBased { n, .. } => usize::from(*n),
+            _ => 3,
+        }
+    }
+}
+
+/// What a colour through the colour step takes of `function_ops`.
+const COLOUR: u64 = 64;
+
+/// One level of 255 in 16 bits: what the colour step gives under it is the noise of an ICC
+/// conversion, no ink. Overprint asks for exactly 0: such a channel leaves the backdrop.
+const INK: u16 = 257;
+
+/// The colour conversion of the render for the colour step: one per plan, so that the links it
+/// builds serve all the definitions.
+struct Printer<'d> {
+    converter: ifpdf_color::Converter<'d>,
+    /// The settings asked for, and whether the conversion draws their space; each has taken
+    /// [`equivalent::LINK`] of a budget, so they are few.
+    settings: Vec<(Rc<Setting>, bool)>,
+    inks: Vec<u16>,
+}
+
+impl<'d> Printer<'d> {
+    fn new(doc: &'d Document, options: &ifpdf_color::Options) -> Result<Printer<'d>, Error> {
+        let planes = Planes::default();
+        Ok(Printer {
+            converter: ifpdf_color::Converter::new(doc, &planes, options).map_err(unconverted)?,
+            settings: Vec::new(),
+            inks: vec![0; planes.count()],
+        })
+    }
+
+    /// C, M, Y and K of the colour `values` of `setting`; `None`: the conversion does not draw it.
+    fn print(&mut self, setting: &Setting, values: &[f32]) -> Result<Option<[u16; 4]>, Error> {
+        self.converter.set_black_point(setting.black_point);
+        let (space, intent) = (&setting.space, setting.intent);
+        let painted = self
+            .converter
+            .convert_paint(space, values, intent, &mut self.inks);
+        Ok(
+            match (painted.map_err(unconverted)?, self.inks.as_slice()) {
+                (ifpdf_color::Painted::Ink, &[cyan, magenta, yellow, black, ..]) => {
+                    Some([cyan, magenta, yellow, black])
+                }
+                _ => None,
+            },
+        )
+    }
+
+    fn decoded(&self) -> usize {
+        usize::try_from(self.converter.spent().decoded).unwrap_or(usize::MAX)
+    }
+}
+
+/// An error of the colour conversion. It is not the answer to the caller: the conversion without the
+/// colour step is.
+fn unconverted(error: ifpdf_color::Error) -> Error {
+    Error::new(
+        "inks.convert_unsupported",
+        format!("the colour of the ink is not converted: {error}"),
+    )
+}
+
+/// Why a definition stays in its alternate.
+#[derive(Clone, Copy, Debug)]
+enum Stay {
+    /// The conversion takes no colour step at all.
+    Off,
+    /// The file claims PDF/X, and its printing condition cannot be used.
+    Condition,
+    /// A `/DefaultCMYK` would convert the new numbers once more.
+    DefaultCmyk,
+    /// One tint function under two alternates.
+    Alternates,
+    /// Paints with different settings.
+    Settings,
+    /// No paint, and a `/Default*` of its Device family is somewhere in the file.
+    Default,
+    /// The colour conversion does not draw the space.
+    NotDrawn,
+}
+
+/// The profile of the new numbers.
+#[derive(Clone)]
+enum Condition {
+    /// The file claims no PDF/X: the built-in one.
+    BuiltIn,
+    /// That of the output intent of a file that claims PDF/X, and its data.
+    File(Arc<Profiles>, Arc<[u8]>),
+    Unusable,
+}
+
+/// What the file says of the colour of its definitions, for the colour step.
+#[derive(Default)]
+struct Colour {
+    /// The alternate as written, by tint record ([`op_key`]), of the definitions over a space the
+    /// step converts from; `None`: two of them.
+    alternates: BTreeMap<Vec<u8>, Option<Object>>,
+    /// The setting of the paints, by tint record; `None`: more than one.
+    settings: BTreeMap<Vec<u8>, Option<Setting>>,
+    /// `/DefaultGray`, `/DefaultRGB` and `/DefaultCMYK`: in some `/ColorSpace` of resources.
+    defaults: [bool; 3],
+}
+
+/// The `/Default*` keys, in the order of [`Colour::defaults`].
+const DEFAULTS: [&[u8]; 3] = [b"DefaultGray", b"DefaultRGB", b"DefaultCMYK"];
+
 /// How the values of a space are converted.
 enum Conv {
     /// Separation or DeviceN as a whole: the tint transform into the alternate; `tint` — its record
@@ -280,7 +447,7 @@ enum Conv {
     Tint {
         /// A stable number for the value cache: not an address.
         id: u64,
-        function: Box<Function>,
+        function: Rc<Function>,
         out: Out,
         tint: Object,
         /// The caller's composed function the definition is mapped to (decision 5).
@@ -292,12 +459,24 @@ enum Conv {
     Pattern(Rc<Conv>),
     /// Indexed over a converted base: the table is converted, the indices are as before; a mask —
     /// the base became DeviceN of the trace (the table — in the mask channels; item 7, decision 3).
-    Indexed(Option<u8>),
+    /// The number and the new space are those of the base; a space parsed by the interpreter has
+    /// only values, so no new space.
+    Indexed {
+        mask: Option<u8>,
+        number: u64,
+        base: Option<Rc<Base>>,
+    },
 }
+
+/// A space of the file and what it is converted to, shared by all that use it; `None`: it is not
+/// converted.
+type Converted = Option<(Rc<Conv>, Rc<Object>)>;
 
 enum Part {
     Process(usize),
-    Spot(Box<Function>, Object),
+    /// The tint function of the ink, its record, and what its values become the CMYK of the mix by;
+    /// `None`: they are that already.
+    Spot(Rc<Function>, Object, Option<Out>),
     Skip,
 }
 
@@ -308,7 +487,22 @@ impl Conv {
         match self {
             Conv::Tint { id, .. } | Conv::Mix { id, .. } => *id,
             Conv::Pattern(base) => base.key(),
-            Conv::Indexed(_) => 0,
+            Conv::Indexed { .. } => 0,
+        }
+    }
+
+    /// What makes CMYK of the values of the tint functions, where these are not all of it.
+    fn outs(&self) -> Vec<&Out> {
+        match self {
+            Conv::Tint { out, .. } => vec![out],
+            Conv::Mix { parts, .. } => {
+                let outs = parts.iter().filter_map(|part| match part {
+                    Part::Spot(_, _, out) => out.as_ref(),
+                    Part::Process(_) | Part::Skip => None,
+                });
+                outs.collect()
+            }
+            Conv::Pattern(_) | Conv::Indexed { .. } => Vec::new(),
         }
     }
 
@@ -317,7 +511,7 @@ impl Conv {
             Conv::Tint { function, .. } => function.inputs(),
             Conv::Mix { parts, .. } => parts.len(),
             Conv::Pattern(base) => base.inputs(),
-            Conv::Indexed(_) => 1,
+            Conv::Indexed { .. } => 1,
         }
     }
 
@@ -325,15 +519,11 @@ impl Conv {
     /// Each function evaluation is from the `ops` budget of the edit (`Limits::function_ops`, as in
     /// the renderer): the estimate [`Function::cost`] is charged before the evaluation, if it is
     /// not enough — `pdf.limit`.
-    fn translate(&self, inputs: &[f32], ops: &Cell<u64>) -> Result<Vec<f32>, Error> {
-        let eval = |function: &Function, inputs: &[f32]| spend_eval(function, inputs, ops);
+    fn translate(&self, inputs: &[f32], means: &mut Values<'_>) -> Result<Vec<f32>, Error> {
         match self {
             Conv::Tint { function, out, .. } => {
-                let mut values = eval(function, inputs)?;
-                for (k, value) in values.iter_mut().enumerate() {
-                    *value = out.value(k, *value);
-                }
-                Ok(values)
+                let values = means.eval(function, inputs)?;
+                out.values(values, means)
             }
             Conv::Mix { parts, .. } => {
                 let mut cmyk = [0f32; 4];
@@ -344,8 +534,12 @@ impl Conv {
                                 *slot = blend_process(*slot, *value);
                             }
                         }
-                        Part::Spot(function, _) => {
-                            let values = eval(function, &[*value])?;
+                        Part::Spot(function, _, out) => {
+                            let values = means.eval(function, &[*value])?;
+                            let values = match out {
+                                Some(out) => out.values(values, means)?,
+                                None => values,
+                            };
                             for (slot, add) in cmyk.iter_mut().zip(values) {
                                 *slot = blend_process(*slot, add);
                             }
@@ -355,13 +549,13 @@ impl Conv {
                 }
                 Ok(cmyk.iter().map(|v| v.clamp(0.0, 1.0)).collect())
             }
-            Conv::Pattern(base) => base.translate(inputs, ops),
-            Conv::Indexed(_) => Ok(inputs.to_vec()),
+            Conv::Pattern(base) => base.translate(inputs, means),
+            Conv::Indexed { .. } => Ok(inputs.to_vec()),
         }
     }
 
     /// Initial colour after `cs` (§8.6.6.4: tint 1.0) — only for Separation and DeviceN.
-    fn initial(&self, values: &mut Values) -> Result<Option<Vec<f32>>, Error> {
+    fn initial(&self, values: &mut Values<'_>) -> Result<Option<Vec<f32>>, Error> {
         match self {
             Conv::Tint { .. } | Conv::Mix { .. } => {
                 Ok(Some(values.get(self, &vec![1.0; self.inputs()])?))
@@ -378,10 +572,10 @@ impl Conv {
     fn operands(
         &self,
         operands: &[Object],
-        values: &mut Values,
+        values: &mut Values<'_>,
         site: (ObjId, u64),
     ) -> Result<Option<Operands>, Error> {
-        if matches!(self, Conv::Indexed(_)) {
+        if matches!(self, Conv::Indexed { .. }) {
             return Ok(None);
         }
         let pattern = matches!(self, Conv::Pattern(_));
@@ -421,8 +615,8 @@ impl Conv {
 /// New operand values and the pattern name.
 type Operands = (Vec<f32>, Option<Name>);
 
-/// Unit of a space ([`op_key`]) and kind ([`op_unit`]).
-type Unit = (Vec<u8>, u8);
+/// The number of the key of a unit ([`op_key`], [`Tally`]) and kind ([`op_unit`]).
+type Unit = (u32, u8);
 
 /// Operands of `sc`/`scn`: the values and the pattern name, separated by a space.
 fn operand_bytes(values: &[f32], name: Option<&Name>) -> Result<Vec<u8>, Error> {
@@ -465,21 +659,139 @@ pub(crate) fn tint_record(tint: &Src) -> Object {
     }
 }
 
-/// Unit of the painting space and kind: 0 — Separation or DeviceN, 1 — Indexed over it, 2 — a
-/// pattern over it.
-fn op_unit(space: &ColorSpace, depth: usize) -> Option<Unit> {
+/// The Separation or DeviceN of a painting space: itself, or the base of an Indexed or a pattern.
+fn definition(space: &ColorSpace, depth: usize) -> Option<(&ColorSpace, &Src)> {
+    match space {
+        ColorSpace::Separation {
+            alternate, tint, ..
+        }
+        | ColorSpace::DeviceN {
+            alternate, tint, ..
+        } => Some((alternate, tint)),
+        ColorSpace::Indexed { base, .. } | ColorSpace::Pattern { base: Some(base) }
+            if depth < DEPTH =>
+        {
+            definition(base, depth + 1)
+        }
+        _ => None,
+    }
+}
+
+/// The tint function of the unit of the painting space and kind: 0 — Separation or DeviceN, 1 —
+/// Indexed over it, 2 — a pattern over it.
+fn op_unit(space: &ColorSpace, depth: usize) -> Option<(&Src, u8)> {
     if depth > DEPTH {
         return None;
     }
     match space {
-        ColorSpace::Separation { tint, .. } | ColorSpace::DeviceN { tint, .. } => {
-            op_key(&tint_record(tint)).ok().map(|key| (key, 0))
-        }
-        ColorSpace::Indexed { base, .. } => op_unit(base, depth + 1).map(|(key, _)| (key, 1)),
+        ColorSpace::Separation { tint, .. } | ColorSpace::DeviceN { tint, .. } => Some((tint, 0)),
+        ColorSpace::Indexed { base, .. } => op_unit(base, depth + 1).map(|(tint, _)| (tint, 1)),
         ColorSpace::Pattern { base: Some(base) } => {
-            op_unit(base, depth + 1).map(|(key, _)| (key, 2))
+            op_unit(base, depth + 1).map(|(tint, _)| (tint, 2))
         }
         _ => None,
+    }
+}
+
+/// A place of the file as the interpreter gives it ([`ifpdf_model::Value`]).
+type FilePlace = (ObjId, Vec<ifpdf_model::Step>);
+
+fn file_place(value: &ifpdf_model::Value) -> FilePlace {
+    (value.holder(), value.path().to_vec())
+}
+
+/// The memory estimate of what the runs of the interpreter collect, and the keys they compare units,
+/// definitions and direct shadings by: each written once and held once, elsewhere it is a number. A
+/// value of the file finds its number by its place, so equal values at two places have one.
+///
+struct Tally {
+    held: usize,
+    cap: usize,
+    /// What is collected, for the text of the limit.
+    what: &'static str,
+    keys: BTreeMap<Vec<u8>, u32>,
+    /// `None`: the value cannot be written.
+    places: BTreeMap<FilePlace, Option<u32>>,
+    /// Direct values at two places that had to be looked into: they are equal.
+    pairs: BTreeMap<(FilePlace, FilePlace), bool>,
+}
+
+impl Default for Tally {
+    fn default() -> Tally {
+        Tally {
+            held: 0,
+            cap: usize::MAX,
+            what: "",
+            keys: BTreeMap::new(),
+            places: BTreeMap::new(),
+            pairs: BTreeMap::new(),
+        }
+    }
+}
+
+impl Tally {
+    /// A new record — in the estimate before the insertion.
+    fn charge(&mut self, bytes: usize) -> Result<(), Error> {
+        self.held = self.held.saturating_add(bytes);
+        match self.held > self.cap {
+            true => Err(held_limit(self.cap, self.held, self.what)),
+            false => Ok(()),
+        }
+    }
+
+    /// The number of the key `key`.
+    fn number(&mut self, key: Vec<u8>) -> Result<u32, Error> {
+        if let Some(known) = self.keys.get(&key) {
+            return Ok(*known);
+        }
+        self.charge(key.len() + size_of::<(Vec<u8>, u32)>() + NODE)?;
+        let number = u32::try_from(self.keys.len()).unwrap_or(u32::MAX);
+        self.keys.insert(key, number);
+        Ok(number)
+    }
+
+    /// The number of the record of `object`; `None`: it cannot be written.
+    fn written(&mut self, object: &Object) -> Result<Option<u32>, Error> {
+        let key = op_key(object).ok();
+        key.map(|key| self.number(key)).transpose()
+    }
+
+    /// The number of the record of `value`: a reference to it, or the direct value.
+    fn at(&mut self, value: &ifpdf_model::Value) -> Result<Option<u32>, Error> {
+        let place = file_place(value);
+        if let Some(known) = self.places.get(&place) {
+            return Ok(*known);
+        }
+        let number = match value.id() {
+            Some(id) => self.written(&Object::Ref(id))?,
+            None => self.written(value.object().unwrap_or(&Object::Null))?,
+        };
+        let path = size_of_val(place.1.as_slice());
+        self.charge(size_of::<(FilePlace, Option<u32>)>() + path + NODE)?;
+        self.places.insert(place, number);
+        Ok(number)
+    }
+
+    /// The number of the record of a tint function. One in the dictionary of an inline image has no
+    /// place: its key is written each time.
+    fn tint(&mut self, tint: &Src, budget: &mut Budget) -> Result<Option<u32>, Error> {
+        match tint {
+            Src::Value(value) => self.at(value),
+            Src::Inline(object) => {
+                let Ok(key) = op_key(object) else {
+                    return Ok(None);
+                };
+                budget.name(&key)?;
+                self.number(key).map(Some)
+            }
+        }
+    }
+
+    /// `found` by the bytes of the keys.
+    fn by_key<T>(&self, mut found: BTreeMap<u32, T>) -> BTreeMap<Vec<u8>, T> {
+        let keys = self.keys.iter();
+        keys.filter_map(|(key, number)| Some((key.clone(), found.remove(number)?)))
+            .collect()
     }
 }
 
@@ -509,23 +821,55 @@ fn spend_eval(function: &Function, inputs: &[f32], ops: &Cell<u64>) -> Result<Ve
 }
 
 /// Evaluation budget and the cache of converted values by (space, inputs): repeats of one colour
-/// are counted once (up to 2^20 entries, beyond that — without a cache; R15).
-pub(crate) struct Values {
+/// are counted once (up to 2^20 entries and 2^23 numbers, beyond that — without a cache; R15).
+pub(crate) struct Values<'d> {
     ops: Cell<u64>,
     cache: BTreeMap<(u64, Vec<u32>), Vec<f32>>,
+    /// The numbers in `cache`, inputs and outputs.
+    numbers: usize,
     /// The next conversion number (from 1; 0 — Indexed).
     next: u64,
+    /// The colour step, from the first definition that takes it.
+    printer: Option<Box<Printer<'d>>>,
 }
 
 const CACHE: usize = 1 << 20;
+/// Eight for each entry: a tint of up to four inputs over DeviceCMYK never meets it.
+const CACHE_NUMBERS: usize = 8 * CACHE;
 
-impl Values {
-    fn new(ops: u64) -> Values {
+impl<'d> Values<'d> {
+    fn new(ops: u64) -> Values<'d> {
         Values {
             ops: Cell::new(ops),
             cache: BTreeMap::new(),
+            numbers: 0,
             next: 0,
+            printer: None,
         }
+    }
+
+    /// The colour `values` of `setting` as C, M, Y and K from 0 to 1.
+    fn print(&mut self, setting: &Setting, values: &[f32]) -> Result<Vec<f32>, Error> {
+        let left = self.ops.get().checked_sub(COLOUR).ok_or_else(|| {
+            Error::new(
+                "pdf.limit",
+                "spot ink replacement: colour conversion work exceeds the function_ops limit",
+            )
+        })?;
+        self.ops.set(left);
+        let values: Vec<f32> = values
+            .iter()
+            .map(|value| if value.is_finite() { *value } else { 0.0 })
+            .collect();
+        let found = match self.printer.as_mut() {
+            Some(printer) if values.len() == setting.components() => {
+                printer.print(setting, &values)?
+            }
+            _ => None,
+        };
+        let inks = found.ok_or_else(|| malformed("the colour of the ink is not converted"))?;
+        let inks = inks.map(|ink| if ink < INK { 0 } else { ink });
+        Ok(inks.map(|ink| f32::from(ink) / 65535.0).to_vec())
     }
 
     fn get(&mut self, conv: &Conv, inputs: &[f32]) -> Result<Vec<f32>, Error> {
@@ -536,8 +880,10 @@ impl Values {
         if let Some(found) = self.cache.get(&key) {
             return Ok(found.clone());
         }
-        let found = conv.translate(inputs, &self.ops)?;
-        if self.cache.len() < CACHE {
+        let found = conv.translate(inputs, self)?;
+        let numbers = self.numbers + key.1.len() + found.len();
+        if self.cache.len() < CACHE && numbers <= CACHE_NUMBERS {
+            self.numbers = numbers;
             self.cache.insert(key, found.clone());
         }
         Ok(found)
@@ -564,72 +910,233 @@ fn number(object: &Object) -> f32 {
     }
 }
 
-/// The value at the end of the reference `object` into `doc`, at most [`DEPTH`] steps away.
-fn deref(doc: &Document, object: &Object) -> Result<Object, Error> {
-    let mut object = object.clone();
+/// The value a reference leads to, borrowed ([`deref`]).
+struct End<'a>(At<'a>);
+
+impl std::ops::Deref for End<'_> {
+    type Target = Object;
+
+    fn deref(&self) -> &Object {
+        self.0.object().unwrap_or(&Object::Null)
+    }
+}
+
+/// The value at the end of the reference `object` into `doc`, at most [`DEPTH`] steps away. A missing
+/// object is `Null`; a stream, and a chain that does not end, is the last reference itself.
+fn deref<'a>(doc: &Document, object: &'a Object) -> Result<End<'a>, Error> {
+    let mut found = End(At::Direct(object));
     for _ in 0..DEPTH {
-        let Object::Ref(id) = object else {
-            return Ok(object);
+        let Object::Ref(id) = *found else {
+            break;
         };
-        object = match doc.value(id)? {
-            Some(value) => value.object().cloned().unwrap_or(Object::Ref(id)),
-            None => Object::Null,
-        };
-        if object == Object::Ref(id) {
-            return Ok(object);
+        match doc.value(id)? {
+            None => return Ok(End(At::Direct(&Object::Null))),
+            Some(value) => match value.object() {
+                None => break,
+                Some(object) if *object == Object::Ref(id) => break,
+                Some(_) => found = End(At::End(value)),
+            },
         }
     }
-    Ok(object)
+    Ok(found)
 }
 
-/// What an object read for a number is: the number, 0 for what is none, or a reference to follow.
+/// The first `count` elements of `list`: as many as the standard gives the key.
+fn first(list: &[Object], count: usize) -> &[Object] {
+    list.get(..count).unwrap_or(list)
+}
+
+/// The memory estimate of the copies of a base: an Indexed, a pattern space and an image with a table
+/// each hold one inside the new space, in the output too, and the converter keeps one of a Lab for
+/// each conversion ([`Converter::base_of`]).
+#[derive(Default)]
+struct Copies {
+    /// The estimate of the plan before these copies.
+    before: usize,
+    held: usize,
+    cap: usize,
+    /// The written length by the conversion number and whether the space is that of a [`Base`].
+    lengths: BTreeMap<(u64, bool), usize>,
+}
+
+impl Copies {
+    /// A copy of `space`, the new one of the conversion `number`; charged before it is made.
+    fn charge(&mut self, number: u64, base: bool, space: &Object) -> Result<(), Error> {
+        if !matches!(space, Object::Array(_)) {
+            return Ok(());
+        }
+        let length = *self.lengths.entry((number, base)).or_insert_with(|| {
+            let mut written = Vec::new();
+            // A value that cannot be written is an error of the writing.
+            let _ = value_key(&mut written, space);
+            written.len()
+        });
+        self.held = self.held.saturating_add(length);
+        let held = self.before.saturating_add(self.held);
+        match held > self.cap {
+            true => Err(held_limit(self.cap, held, "converted spaces")),
+            false => Ok(()),
+        }
+    }
+
+    /// The copies go on into the count of `edits`.
+    fn settle(&mut self, edits: &mut Edits) -> Result<(), Error> {
+        edits.charge(std::mem::take(&mut self.held), "converted spaces")?;
+        self.before = edits.held;
+        Ok(())
+    }
+}
+
+/// A place of the file: an object and the path inside it.
+type Place = (ObjId, Vec<Step>);
+
+/// The value at a place; `None`: nothing is there.
+fn value_at(
+    doc: &Document,
+    holder: ObjId,
+    path: &[Step],
+) -> Result<Option<ifpdf_model::Value>, Error> {
+    let mut value = doc.value(holder)?;
+    for step in path {
+        let Step::Key(key) = step else {
+            return Ok(None);
+        };
+        value = value.and_then(|value| value.key(key.as_bytes()));
+    }
+    Ok(value)
+}
+
+/// What an object read for a number or an array of numbers is.
 #[derive(Clone, Copy)]
 enum Found {
-    Number(f32),
+    Int(i64),
+    Real(f32),
+    /// Its numbers are in [`Steps::lists`], where a key asked for them.
+    Array,
     Next(ObjId),
+    /// None of these: 0 as a number.
+    Other,
 }
 
-/// The objects read for a number, those of the caller's map of alternates under `true`.
-type Steps = BTreeMap<(bool, ObjId), Found>;
+impl Found {
+    fn of(object: Option<&Object>) -> Found {
+        match object {
+            Some(Object::Int(value)) => Found::Int(*value),
+            Some(Object::Real(value)) => Found::Real(value.value() as f32),
+            Some(Object::Array(_)) => Found::Array,
+            Some(Object::Ref(next)) => Found::Next(*next),
+            _ => Found::Other,
+        }
+    }
 
-/// The numbers of an array of `doc`, each by its own reference too (ISO 32000-2, 7.3.10); what is
-/// no number at the end of one is 0. Each object is read once per conversion and kept in `steps`,
-/// `mapped` for the caller's document: references in turn to a few objects that together exceed the
-/// document's cache would parse a long one anew in every place of an array.
-fn numbers(
-    doc: &Document,
-    mapped: bool,
-    steps: &mut Steps,
-    list: &[Object],
-) -> Result<Vec<f32>, Error> {
-    let mut end = |item: &Object| {
-        let Object::Ref(mut id) = *item else {
-            return Ok(number(item));
-        };
+    fn number(self) -> f32 {
+        match self {
+            Found::Int(value) => value as f32,
+            Found::Real(value) => value,
+            Found::Array | Found::Next(_) | Found::Other => 0.0,
+        }
+    }
+}
+
+/// The bytes of the numbers of arrays [`Steps`] keeps, four times what the default cache of a
+/// document (4,000,000 items) holds of them; past them an array is read anew each time.
+const LISTS: usize = 64 << 20;
+
+/// The objects read for a number or an array of numbers, each once per conversion; those of the
+/// caller's document of alternates under `true`. References in turn to a few objects that together
+/// exceed the document's cache would parse a long one anew in every place.
+#[derive(Default)]
+struct Steps {
+    found: BTreeMap<(bool, ObjId), Found>,
+    lists: BTreeMap<(bool, ObjId), Rc<[f32]>>,
+    /// The bytes of `lists`.
+    held: usize,
+}
+
+impl Steps {
+    /// What the reference `id` leads to, at most [`DEPTH`] steps away, and where; its value if it
+    /// has just been read.
+    fn end(
+        &mut self,
+        doc: &Document,
+        mapped: bool,
+        mut id: ObjId,
+    ) -> Result<(Found, ObjId, Option<ifpdf_model::Value>), Error> {
         for _ in 0..DEPTH {
-            let step = match steps.get(&(mapped, id)) {
-                Some(step) => *step,
+            let (found, read) = match self.found.get(&(mapped, id)) {
+                Some(found) => (*found, None),
                 None => {
                     let Some(value) = doc.value(id)? else {
                         break;
                     };
-                    let step = match value.object() {
-                        Some(Object::Ref(next)) => Found::Next(*next),
-                        Some(value) => Found::Number(number(value)),
-                        None => Found::Number(0.0),
-                    };
-                    steps.insert((mapped, id), step);
-                    step
+                    let found = Found::of(value.object());
+                    self.found.insert((mapped, id), found);
+                    (found, Some(value))
                 }
             };
-            match step {
+            match found {
                 Found::Next(next) => id = next,
-                Found::Number(value) => return Ok(value),
+                _ => return Ok((found, id, read)),
             }
         }
-        Ok(0.0)
-    };
-    list.iter().map(&mut end).collect()
+        Ok((Found::Other, id, None))
+    }
+
+    /// The object `object` of `doc` or what it leads to, as a number or none.
+    fn scalar(&mut self, doc: &Document, mapped: bool, object: &Object) -> Result<Found, Error> {
+        match object {
+            Object::Ref(id) => Ok(self.end(doc, mapped, *id)?.0),
+            _ => Ok(Found::of(Some(object))),
+        }
+    }
+
+    /// The numbers of an array of `doc`, each by its own reference too (ISO 32000-2, 7.3.10); what
+    /// is no number at the end of one is 0.
+    fn numbers(
+        &mut self,
+        doc: &Document,
+        mapped: bool,
+        list: &[Object],
+    ) -> Result<Vec<f32>, Error> {
+        let numbers = list.iter();
+        numbers
+            .map(|item| Ok(self.scalar(doc, mapped, item)?.number()))
+            .collect()
+    }
+
+    /// The numbers of the array `object` of `doc`, direct or by reference; `None`: not an array.
+    fn list(
+        &mut self,
+        doc: &Document,
+        mapped: bool,
+        object: Option<&Object>,
+    ) -> Result<Option<Rc<[f32]>>, Error> {
+        let id = match object {
+            Some(Object::Array(list)) => return Ok(Some(self.numbers(doc, mapped, list)?.into())),
+            Some(Object::Ref(id)) => *id,
+            _ => return Ok(None),
+        };
+        let (Found::Array, id, read) = self.end(doc, mapped, id)? else {
+            return Ok(None);
+        };
+        if let Some(known) = self.lists.get(&(mapped, id)) {
+            return Ok(Some(Rc::clone(known)));
+        }
+        let value = match read {
+            Some(value) => Some(value),
+            None => doc.value(id)?,
+        };
+        let Some(Object::Array(list)) = value.as_ref().and_then(ifpdf_model::Value::object) else {
+            return Ok(None);
+        };
+        let numbers: Rc<[f32]> = self.numbers(doc, mapped, list)?.into();
+        let held = self.held.saturating_add(size_of_val(&*numbers));
+        if held <= LISTS {
+            self.held = held;
+            self.lists.insert((mapped, id), Rc::clone(&numbers));
+        }
+        Ok(Some(numbers))
+    }
 }
 
 /// The shortest form of an f32 (the output render will read the same f32; R14 — for values of [0,
@@ -642,9 +1149,10 @@ fn write_number(out: &mut Vec<u8>, value: f32) {
     }
 }
 
-/// Key of the conversion of a parsed space: the record of the tint transform, the device, the clamp
-/// ([`Out::clamp_bits`]) and g's number.
-type ParsedKey = (Vec<u8>, bool, Option<Vec<[u32; 2]>>, Option<ObjId>);
+/// Key of the conversion of a parsed space: the record of the tint transform, the device and the
+/// colour step, the clamp ([`Out::clamp_bits`]) and g's number. A tint record has one setting of the
+/// step ([`Colour`]).
+type ParsedKey = (Vec<u8>, [bool; 2], Option<Vec<[u32; 2]>>, Option<ObjId>);
 
 /// Conversion: inks, document, parsed spaces.
 pub(crate) struct Converter<'d> {
@@ -652,14 +1160,26 @@ pub(crate) struct Converter<'d> {
     targets: BTreeSet<Vec<u8>>,
     links: &'d Links,
     kept: Kept,
-    memo: BTreeMap<ObjId, Option<(Rc<Conv>, Object)>>,
+    /// Spaces by reference: by the object at the end of the references.
+    memo: BTreeMap<ObjId, Converted>,
     /// Direct definitions — by the record of the value: one per value (R16).
-    direct: BTreeMap<Vec<u8>, Option<(Rc<Conv>, Object)>>,
+    direct: BTreeMap<Vec<u8>, Converted>,
+    /// Direct spaces of resources taken by name, by their place: the record is written at the first
+    /// meeting only.
+    named: BTreeMap<(ObjId, Vec<ifpdf_model::Step>), Converted>,
+    /// The base of a table or samples by the conversion number.
+    bases: BTreeMap<u64, Rc<Base>>,
+    copies: Copies,
+    tally: Tally,
+    /// The alternates of the colour step given by reference, or with a parameter given so: by the
+    /// family (empty: the space is the object) and the object.
+    plain: BTreeMap<(Vec<u8>, ObjId), Option<Arc<ColorSpace>>>,
     /// Conversions of parsed spaces ([`ParsedKey`]).
     parsed_memo: BTreeMap<ParsedKey, Rc<Conv>>,
-    /// Parsed functions by reference (B-S2).
-    functions: BTreeMap<ObjId, Rc<Function>>,
-    /// See [`numbers`].
+    /// Parsed functions by reference (B-S2); those of the caller's document of alternates under
+    /// `true`.
+    functions: BTreeMap<(bool, ObjId), Rc<Function>>,
+    /// See [`Steps`].
     steps: Steps,
     /// The profiles read without the answer of the render, whose budget has run out.
     icc_unasked: usize,
@@ -673,10 +1193,12 @@ pub(crate) struct Converter<'d> {
     /// Compositions of shadings by (f, g, domain) and the new functions by them and the mask
     /// (B-S1).
     composed: BTreeMap<shading::ComposeKey, Rc<shading::Composed>>,
+    /// The record of a tint transform by the conversion number.
+    specs: BTreeMap<u64, Rc<crate::function::GSpec>>,
     made: BTreeMap<(shading::ComposeKey, Option<u8>), shading::NewFunction>,
     work: Work,
     limits: ColorLimits,
-    values: Values,
+    values: Values<'d>,
     devicen: BTreeSet<Vec<u8>>,
     nchannel: usize,
     not_cmyk: BTreeSet<ObjId>,
@@ -746,6 +1268,12 @@ pub(crate) struct Converter<'d> {
     process_off: BTreeSet<Option<ObjId>>,
     /// The caller's alternate map and scope.
     compose: crate::plan::Compose<'d>,
+    /// For the colour step; `None`: the conversion takes none.
+    colour: Option<Colour>,
+    /// The file has a definition the colour step converts from.
+    acts: bool,
+    /// See [`Self::condition`]; `None`: not asked for yet.
+    condition: Option<Condition>,
 }
 
 /// Survey record: the inks of the space, the own traces by parsing and by evaluation. The records of
@@ -846,14 +1374,20 @@ impl<'d> Converter<'d> {
             kept: Kept::default(),
             memo: BTreeMap::new(),
             direct: BTreeMap::new(),
+            named: BTreeMap::new(),
+            bases: BTreeMap::new(),
+            copies: Copies::default(),
+            tally: Tally::default(),
+            plain: BTreeMap::new(),
             parsed_memo: BTreeMap::new(),
             functions: BTreeMap::new(),
-            steps: Steps::new(),
+            steps: Steps::default(),
             icc_unasked: 0,
             output: BTreeMap::new(),
             icc: BTreeMap::new(),
             icc_work: Work::new(limits.decoded),
             composed: BTreeMap::new(),
+            specs: BTreeMap::new(),
             made: BTreeMap::new(),
             work: Work::new(limits.decoded),
             values: Values::new(limits.function_ops),
@@ -892,6 +1426,9 @@ impl<'d> Converter<'d> {
             destination: crate::plan::Destination::Render,
             process_off: BTreeSet::new(),
             compose: crate::plan::Compose::default(),
+            colour: None,
+            acts: false,
+            condition: Some(Condition::BuiltIn),
         }
     }
 
@@ -1004,10 +1541,8 @@ impl<'d> Converter<'d> {
             _ => named,
         };
         let g = self.g_spec(conv)?;
-        let painted = match &**conv {
-            Conv::Tint { out, .. } => out.painted(),
-            _ => 0,
-        };
+        let outs = conv.outs().into_iter();
+        let painted = outs.fold(0, |mask, out| mask | out.painted());
         let parse = (0..4)
             .filter(|&k| g.zero(k) != crate::function::Zero::Yes)
             .fold(painted, |m, k| m | (1 << k));
@@ -1072,7 +1607,7 @@ impl<'d> Converter<'d> {
     /// decision 3).
     fn wrap_mask(&self, conv: &Conv) -> Option<u8> {
         match conv {
-            Conv::Indexed(mask) => *mask,
+            Conv::Indexed { mask, .. } => *mask,
             Conv::Pattern(base) => self.process_mask(base),
             _ => None,
         }
@@ -1225,21 +1760,33 @@ impl<'d> Converter<'d> {
             .collect()
     }
 
-    fn deref(&self, object: &Object) -> Result<Object, Error> {
+    fn deref<'a>(&self, object: &'a Object) -> Result<End<'a>, Error> {
         deref(self.doc, object)
     }
 
-    /// [`numbers`] of the array `list` of the file.
+    /// Where the value `entry` of the key `key` of the dictionary at `path` in `holder` lies: at the
+    /// end of its references, or in that dictionary; `None`: the references loop.
+    fn place(&self, entry: &Object, holder: ObjId, path: &[Step], key: &str) -> Option<Place> {
+        match entry {
+            Object::Ref(id) => Some((self.links.end(*id)?, Vec::new())),
+            _ => {
+                let key = Step::Key(Name::new(key));
+                Some((holder, path.iter().cloned().chain([key]).collect()))
+            }
+        }
+    }
+
+    /// [`Steps::numbers`] of the array `list` of the file.
     fn list(&mut self, list: &[Object]) -> Result<Vec<f32>, Error> {
-        numbers(self.doc, false, &mut self.steps, list)
+        self.steps.numbers(self.doc, false, list)
     }
 
     /// `/N` of the profile stream `id` of an ICCBased space.
     fn profile_n(&self, id: ObjId) -> Result<Option<i64>, Error> {
         let profile = self.doc.value(id)?;
         let n = profile.as_ref().and_then(|v| v.dict()?.get(b"N"));
-        Ok(match n.map(|n| self.deref(n)).transpose()? {
-            Some(Object::Int(n)) => Some(n),
+        Ok(match n.map(|n| self.deref(n)).transpose()?.as_deref() {
+            Some(Object::Int(n)) => Some(*n),
             _ => None,
         })
     }
@@ -1247,14 +1794,20 @@ impl<'d> Converter<'d> {
     /// The caller's alternate map entry of the definition with the file's records
     /// `alternate` and `tint` (decision 5): the map, the new alternate and g's number.
     pub(crate) fn mapped(
-        &self,
+        &mut self,
         alternate: &Object,
         tint: &Object,
-    ) -> Option<(&'d crate::plan::Alternates, Name, ObjId)> {
-        let alternates = self.compose.alternates?;
-        let key = crate::plan::definition_key(self.doc, alternate, tint)?;
-        let (name, id) = alternates.map.get(&key)?;
-        Some((alternates, name.clone(), *id))
+    ) -> Result<Option<(&'d crate::plan::Alternates, Name, ObjId)>, Error> {
+        let Some(alternates) = self.compose.alternates else {
+            return Ok(None);
+        };
+        let Some(key) = crate::plan::definition_key(self.doc, alternate, tint) else {
+            return Ok(None);
+        };
+        self.kept.budget.name(&key.0)?;
+        self.kept.budget.name(&key.1)?;
+        let found = alternates.map.get(&key);
+        Ok(found.map(|(name, id)| (alternates, name.clone(), *id)))
     }
 
     /// [`Self::mapped`] of a definition parsed by the interpreter: the new alternate and g's
@@ -1262,7 +1815,7 @@ impl<'d> Converter<'d> {
     /// (`/Default*`): a definition not in the map by its parsed alternate, with another
     /// definition of its tint function in the map, is not told from that one and refused.
     fn mapped_parsed(
-        &self,
+        &mut self,
         alternate: &ColorSpace,
         tint: &Object,
     ) -> Result<Option<(Name, ObjId)>, Error> {
@@ -1270,6 +1823,10 @@ impl<'d> Converter<'d> {
             return Ok(None);
         };
         let key = crate::plan::space_key(alternate, tint);
+        if let Some((tint, alternate)) = &key {
+            self.kept.budget.name(tint)?;
+            self.kept.budget.name(alternate)?;
+        }
         if let Some((name, id)) = key.as_ref().and_then(|key| alternates.map.get(key)) {
             return Ok(Some((name.clone(), *id)));
         }
@@ -1294,19 +1851,23 @@ impl<'d> Converter<'d> {
 
     /// The alternate as the conversion takes it, the mapped one, else the file's; and g's
     /// number of a mapped definition.
-    fn alternate_of(&self, alternate: Object, tint: &Object) -> (Object, Option<ObjId>) {
-        match self.mapped(&alternate, tint) {
+    fn alternate_of(
+        &mut self,
+        alternate: Object,
+        tint: &Object,
+    ) -> Result<(Object, Option<ObjId>), Error> {
+        Ok(match self.mapped(&alternate, tint)? {
             Some((_, name, g)) => (Object::Name(name), Some(g)),
             None => (alternate, None),
-        }
+        })
     }
 
     /// g's number of a `/Colorants` Separation over DeviceCMYK with the tint function record
     /// `tint`, if the caller's map has this definition. The mix sums CMYK, so a definition
     /// mapped to another alternate (g of 1 or 3 outputs) is refused, not summed.
-    pub(crate) fn mapped_colorant(&self, tint: &Object) -> Result<Option<ObjId>, Error> {
+    pub(crate) fn mapped_colorant(&mut self, tint: &Object) -> Result<Option<ObjId>, Error> {
         let alternate = Object::Name(Name::new("DeviceCMYK"));
-        match self.mapped(&alternate, tint) {
+        match self.mapped(&alternate, tint)? {
             Some((_, name, g)) if name.as_bytes() == b"DeviceCMYK" => Ok(Some(g)),
             Some(_) => Err(Error::new(
                 "inks.convert_unsupported",
@@ -1333,24 +1894,34 @@ impl<'d> Converter<'d> {
 
     /// Device name of an alternate object, after dereferencing.
     fn alternate_name(&self, alternate: Option<&Object>) -> Result<Option<Vec<u8>>, Error> {
-        Ok(match alternate.map(|o| self.deref(o)).transpose()? {
-            Some(Object::Name(name)) => Some(name.as_bytes().to_vec()),
-            _ => None,
-        })
+        Ok(
+            match alternate.map(|o| self.deref(o)).transpose()?.as_deref() {
+                Some(Object::Name(name)) => Some(name.as_bytes().to_vec()),
+                _ => None,
+            },
+        )
     }
 
-    fn function(&mut self, object: &Object, g: Option<ObjId>) -> Result<Function, Error> {
+    /// The tint function or a function of a shading: by reference one parse per object (f is shared by
+    /// many shadings), a direct one a parse per call.
+    fn function(&mut self, object: &Object, g: Option<ObjId>) -> Result<Rc<Function>, Error> {
         // A mapped tint function is read as g from the caller's document (decision 5).
-        let (doc, object) = match (self.compose.alternates, g) {
-            (Some(alternates), Some(id)) => (&alternates.functions, Object::Ref(id)),
-            _ => (self.doc, object.clone()),
+        let mapped = self.compose.alternates.zip(g);
+        let key = match (mapped, object) {
+            (Some((_, id)), _) => Some((true, id)),
+            (None, Object::Ref(id)) => Some((false, *id)),
+            _ => None,
         };
-        let node = match &object {
-            Object::Ref(id) => match doc.value(*id)? {
+        if let Some(found) = key.and_then(|key| self.functions.get(&key)) {
+            return Ok(Rc::clone(found));
+        }
+        let doc = mapped.map_or(self.doc, |(alternates, _)| &alternates.functions);
+        let node = match key {
+            Some((_, id)) => match doc.value(id)? {
                 Some(value) => Node::Value(value),
                 None => return Err(Error::new("inks.malformed", "no tint function")),
             },
-            other => Node::Object(other.clone()),
+            None => Node::Object(object.clone()),
         };
         let mut reader = Reader {
             doc,
@@ -1358,46 +1929,52 @@ impl<'d> Converter<'d> {
             work: &mut self.work,
             reading: Reading::Gs,
         };
-        match Function::parse(&mut reader, node).map_err(malformed)? {
-            Ok(function) => Ok(function),
-            Err(broken) => Err(Error::new(
-                "inks.malformed",
-                format!("tint function: {}", broken.0),
-            )),
-        }
-    }
-
-    /// A function by reference — one parse per object (f is shared by many shadings); a direct one
-    /// — a parse per call.
-    fn shared_function(&mut self, object: &Object) -> Result<Rc<Function>, Error> {
-        let Object::Ref(id) = object else {
-            return Ok(Rc::new(self.function(object, None)?));
+        let function = match Function::parse(&mut reader, node).map_err(malformed)? {
+            Ok(function) => Rc::new(function),
+            Err(broken) => {
+                return Err(Error::new(
+                    "inks.malformed",
+                    format!("tint function: {}", broken.0),
+                ));
+            }
         };
-        if let Some(found) = self.functions.get(id) {
-            return Ok(Rc::clone(found));
+        if let Some(key) = key {
+            self.functions.insert(key, Rc::clone(&function));
         }
-        let function = Rc::new(self.function(object, None)?);
-        self.functions.insert(*id, Rc::clone(&function));
         Ok(function)
     }
 
-    /// The ICCBased N = 4 profile equals the output profile: by default — the output profile of the
-    /// render, otherwise — by the caller's rule ([`crate::plan::Destination`]). One answer per profile
-    /// stream: each decodes it from the budget of the document.
+    /// The ICCBased N = 4 profile equals the output profile: by default — that of the printing
+    /// condition of the file ([`Self::condition`]), otherwise — by the caller's rule
+    /// ([`crate::plan::Destination`]). One answer per profile stream: each decodes it from the
+    /// budget of the document.
     fn output_profile(&mut self, id: ObjId) -> Result<bool, Error> {
+        let condition = self.condition();
         let same: &dyn Fn(&[u8]) -> bool = match self.destination {
-            crate::plan::Destination::Render => &ifpdf_color::is_output_profile,
+            crate::plan::Destination::Render => &|data| match &condition {
+                Condition::BuiltIn => ifpdf_color::is_output_profile(data),
+                Condition::File(_, profile) => **profile == *data,
+                Condition::Unusable => false,
+            },
             crate::plan::Destination::Bytes(same) => same,
             crate::plan::Destination::Known(answer) => return Ok(answer),
         };
         if let Some(known) = self.output.get(&id) {
             return Ok(*known);
         }
-        let Some(value) = self.doc.value(id)? else {
+        let Some(data) = self.profile(id)? else {
             return Ok(false);
         };
-        let Some(stream) = value.stream() else {
-            return Ok(false);
+        let answer = same(&data);
+        self.output.insert(id, answer);
+        Ok(answer)
+    }
+
+    /// The data of the profile stream `id`; `None`: not a stream.
+    fn profile(&mut self, id: ObjId) -> Result<Option<Vec<u8>>, Error> {
+        let value = self.doc.value(id)?;
+        let Some(stream) = value.as_ref().and_then(ifpdf_model::Value::stream) else {
+            return Ok(None);
         };
         let mut data = Vec::new();
         self.doc
@@ -1405,9 +1982,280 @@ impl<'d> Converter<'d> {
                 data.extend_from_slice(block)
             })
             .map_err(malformed)?;
-        let answer = same(&data);
-        self.output.insert(id, answer);
-        Ok(answer)
+        Ok(Some(data))
+    }
+
+    /// The printing condition of the file, by the rule of the command line for a file that claims
+    /// PDF/X: the profile of the one `/GTS_PDFX` intent of the catalog. One that cannot be used
+    /// gives no new numbers, and neither does a page of a PDF/X-6 file with an intent of its own: a
+    /// definition serves all pages.
+    fn condition(&mut self) -> Condition {
+        if let Some(known) = &self.condition {
+            return known.clone();
+        }
+        let condition = self.read_condition();
+        self.condition = Some(condition.clone());
+        condition
+    }
+
+    fn read_condition(&mut self) -> Condition {
+        let doc = self.doc;
+        let xmp = ifpdf_info::metadata(doc).ok();
+        let info = doc.info().and_then(|info| info.get(b"GTS_PDFXVersion"));
+        let info = match info.and_then(|value| self.deref(value).ok()).as_deref() {
+            Some(Object::Str(text)) => Some(ifpdf_model::text(text)),
+            _ => None,
+        };
+        let claims = [xmp.and_then(|(data, _)| data.gts_pdfx_version), info];
+        let claims = |part: &str| claims.iter().flatten().any(|claim| claim.starts_with(part));
+        if !claims("PDF/X-") {
+            return Condition::BuiltIn;
+        }
+        let pdfx = |intent: &ifpdf_model::OutputIntent| {
+            let subtype = intent.subtype.as_ref();
+            subtype.is_some_and(|name| name.as_bytes() == b"GTS_PDFX")
+        };
+        // A list by reference has one answer for all its pages.
+        let mut known: BTreeMap<ObjId, bool> = BTreeMap::new();
+        let own = |number: usize| {
+            let Some(Ok(page)) = doc.page(number) else {
+                return false;
+            };
+            let list = page.dict().get(b"OutputIntents");
+            let end = list
+                .and_then(Object::as_ref_id)
+                .and_then(|id| self.links.end(id));
+            if let Some(known) = end.and_then(|end| known.get(&end)) {
+                return *known;
+            }
+            let list = doc.page_output_intents(&page);
+            let own = list.map_or(true, |list| list.value.iter().any(pdfx));
+            if let Some(end) = end {
+                known.insert(end, own);
+            }
+            own
+        };
+        if claims("PDF/X-6") && (1..=doc.page_count()).any(own) {
+            return Condition::Unusable;
+        }
+        let list = doc.output_intents().map(|list| list.value);
+        let list = list.unwrap_or_default();
+        let mut found = list.iter().filter(|intent| pdfx(intent));
+        let id = match (found.next(), found.next()) {
+            (Some(intent), None) => intent.profile,
+            _ => None,
+        };
+        let Some(Ok(Some(data))) = id.map(|id| self.profile(id)) else {
+            return Condition::Unusable;
+        };
+        // ICC.1:2022, 7.2: the class of an output device, its colour space, the signature.
+        let header = [(12, b"prtr"), (16, b"CMYK"), (36, b"acsp")];
+        let holds = |&(at, word): &(usize, &[u8; 4])| data.get(at..at + 4) == Some(word);
+        if !header.iter().all(holds) {
+            return Condition::Unusable;
+        }
+        let data: Arc<[u8]> = data.into();
+        let profiles = equivalent::profiles(data.clone());
+        match profiles.output_model() {
+            Ok(Model::Cmyk) => Condition::File(Arc::new(profiles), data),
+            _ => Condition::Unusable,
+        }
+    }
+
+    /// The colour step converts from the alternate `alternate` of the file: Lab, a calibrated
+    /// space, Gray or RGB. One that cannot be read is left to its reader.
+    fn steps_from(&self, alternate: &Object) -> bool {
+        let Ok(found) = self.deref(alternate) else {
+            return false;
+        };
+        let found = match &*found {
+            Object::Name(name) => {
+                return matches!(name.as_bytes(), b"DeviceGray" | b"DeviceRGB");
+            }
+            Object::Array(items) => items,
+            _ => return false,
+        };
+        match found.first().and_then(Object::as_name) {
+            Some(b"Lab" | b"CalRGB" | b"CalGray") => true,
+            Some(b"ICCBased") => {
+                let profile = found.get(1).and_then(Object::as_ref_id);
+                let n = profile.and_then(|id| self.profile_n(id).ok()?);
+                matches!(n, Some(1 | 3))
+            }
+            _ => false,
+        }
+    }
+
+    /// Takes in the definition `space` of the file for the colour step; `false`: it does not
+    /// convert from its alternate, nor from that of an entry of four components. `held` grows by
+    /// what is kept. Records that have no key are an error of [`Self::setting`].
+    fn note(&mut self, space: &Object, held: &mut usize) -> bool {
+        let Object::Array(items) = space else {
+            return false;
+        };
+        let (Some(alternate), Some(tint)) = (items.get(2), items.get(3)) else {
+            return false;
+        };
+        if self.colour.is_none() {
+            return false;
+        }
+        if !self.steps_from(alternate) {
+            let attributes = items.get(4).filter(|_| !self.acts);
+            return attributes.is_some_and(|attributes| self.entry_of_four(attributes));
+        }
+        let mut written = Vec::new();
+        if let (Ok(key), Ok(()), Some(colour)) = (
+            op_key(tint),
+            value_key(&mut written, alternate),
+            self.colour.as_mut(),
+        ) {
+            match colour.alternates.get_mut(&key) {
+                Some(known) => {
+                    if known.as_ref().is_some_and(|known| known != alternate) {
+                        *known = None;
+                    }
+                }
+                None => {
+                    *held = held.saturating_add(key.len() + written.len() + NODE);
+                    colour.alternates.insert(key, Some(alternate.clone()));
+                }
+            }
+        }
+        true
+    }
+
+    /// The setting of the colour step for a definition with the records `alternate` and `tint` of
+    /// the file, or why it stays. `entry`: `alternate` is that of a `/Colorants` entry, painted in
+    /// the state of the DeviceN with the tint record `tint`.
+    fn setting(
+        &mut self,
+        alternate: &Object,
+        tint: &Object,
+        entry: bool,
+    ) -> Result<Result<Setting, Stay>, Error> {
+        let Some(colour) = &self.colour else {
+            return Ok(Err(Stay::Off));
+        };
+        let [gray, rgb, cmyk] = colour.defaults;
+        if matches!(self.condition, Some(Condition::Unusable)) {
+            return Ok(Err(Stay::Condition));
+        }
+        if cmyk {
+            return Ok(Err(Stay::DefaultCmyk));
+        }
+        let key = op_key(tint)?;
+        if let Some(None) = colour.alternates.get(&key) {
+            return Ok(Err(Stay::Alternates));
+        }
+        let (intent, black_point) = match colour.settings.get(&key) {
+            Some(Some(setting)) if !entry => return Ok(Ok(setting.clone())),
+            Some(Some(setting)) => (setting.intent, setting.black_point),
+            Some(None) => return Ok(Err(Stay::Settings)),
+            None => (Intent::RelativeColorimetric, BlackPoint::Default),
+        };
+        let space = self.plain(alternate)?;
+        let unknown = match space.as_deref() {
+            Some(ColorSpace::DeviceGray) => gray,
+            Some(ColorSpace::DeviceRGB) => rgb,
+            _ => false,
+        };
+        Ok(match space {
+            _ if unknown => Err(Stay::Default),
+            None => Err(Stay::NotDrawn),
+            Some(space) => Ok(Setting {
+                space,
+                intent,
+                black_point,
+            }),
+        })
+    }
+
+    /// [`Self::plain_space`] of an alternate, one for all the definitions that share it.
+    fn plain(&mut self, alternate: &Object) -> Result<Option<Arc<ColorSpace>>, Error> {
+        let shared = match alternate {
+            Object::Ref(id) => Some((Vec::new(), *id)),
+            Object::Array(items) => match (items.first(), items.get(1)) {
+                (Some(Object::Name(family)), Some(Object::Ref(id))) => {
+                    Some((family.as_bytes().to_vec(), *id))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let key = shared.and_then(|(family, id)| Some((family, self.links.end(id)?)));
+        if let Some(known) = key.as_ref().and_then(|key| self.plain.get(key)) {
+            return Ok(known.clone());
+        }
+        let found = self.plain_space(alternate, 0)?.map(Arc::new);
+        if let Some(key) = key {
+            self.plain.insert(key, found.clone());
+        }
+        Ok(found)
+    }
+
+    /// Where a definition goes by the colour step, the arguments as in [`Self::setting`]; `None`: it
+    /// stays in its alternate.
+    fn stepped(
+        &mut self,
+        alternate: &Object,
+        tint: &Object,
+        entry: bool,
+    ) -> Result<Option<Out>, Error> {
+        let condition = self.condition();
+        let Ok(setting) = self.setting(alternate, tint, entry)? else {
+            return Ok(None);
+        };
+        let profiles = match condition {
+            Condition::File(profiles, _) => Some(profiles),
+            Condition::BuiltIn | Condition::Unusable => None,
+        };
+        Ok(self.drawn(setting, profiles)?.map(|setting| Out {
+            space: Rc::new(Object::Name(Name::new("DeviceCMYK"))),
+            device: true,
+            clamp: None,
+            step: Some(setting),
+        }))
+    }
+
+    /// The setting `setting` as the printer of `profiles` keeps it, the built-in ones by default;
+    /// `None`: the colour conversion does not draw its space, by the colour of all components 0.
+    fn drawn(
+        &mut self,
+        setting: Setting,
+        profiles: Option<Arc<Profiles>>,
+    ) -> Result<Option<Rc<Setting>>, Error> {
+        let (space, intent, black_point) = (&setting.space, setting.intent, setting.black_point);
+        let mut same = Same {
+            tally: &mut self.tally,
+            budget: &mut self.kept.budget,
+        };
+        for (known, ink) in self.values.printer.iter().flat_map(|p| &p.settings) {
+            if known.same(space, intent, black_point, &mut same)? {
+                return Ok(ink.then(|| Rc::clone(known)));
+            }
+        }
+        if equivalent::charge(&mut self.icc_work, equivalent::LINK).is_none() {
+            return Err(Error::new(
+                "pdf.limit",
+                "spot ink replacement: too many alternate colour spaces to convert from",
+            ));
+        }
+        let printer = match &mut self.values.printer {
+            Some(printer) => printer,
+            none => {
+                let options = equivalent::options(profiles, &self.icc_work);
+                none.insert(Box::new(Printer::new(self.doc, &options)?))
+            }
+        };
+        let before = printer.decoded();
+        let ink = printer
+            .print(&setting, &vec![0.0; setting.components()])?
+            .is_some();
+        let spent = printer.decoded().saturating_sub(before);
+        self.icc_work = Work::new(self.icc_work.left().saturating_sub(spent));
+        let setting = Rc::new(setting);
+        printer.settings.push((Rc::clone(&setting), ink));
+        Ok(ink.then_some(setting))
     }
 
     /// The clamp of an alternate over the output profile with the profile stream `id`
@@ -1437,13 +2285,25 @@ impl<'d> Converter<'d> {
     }
 
     /// Alternate colour space (R11, answer (B)): DeviceCMYK and ICCBased N = 4 equal to the output
-    /// one — `/DeviceCMYK`; the others — the alternate itself.
-    fn out(&mut self, alternate: &Object, holder: Option<ObjId>) -> Result<Out, Error> {
+    /// one — `/DeviceCMYK`; the others — `/DeviceCMYK` by the colour step, else the alternate
+    /// itself. `tint` and `entry` as in [`Self::setting`].
+    fn out(
+        &mut self,
+        alternate: &Object,
+        (tint, entry): (&Object, bool),
+        holder: Option<ObjId>,
+    ) -> Result<Out, Error> {
+        if self.steps_from(alternate)
+            && let Some(out) = self.stepped(alternate, tint, entry)?
+        {
+            return Ok(out);
+        }
         let resolved = self.deref(alternate)?;
         let device = |name: &str, _cmyk: bool| Out {
-            space: Object::Name(Name::new(name)),
+            space: Rc::new(Object::Name(Name::new(name))),
             device: true,
             clamp: None,
+            step: None,
         };
         let other = |cmyk: bool, this: &mut Self| {
             if !cmyk {
@@ -1455,12 +2315,13 @@ impl<'d> Converter<'d> {
                 }
             }
             Out {
-                space: alternate.clone(),
+                space: Rc::new(alternate.clone()),
                 device: false,
                 clamp: None,
+                step: None,
             }
         };
-        match &resolved {
+        match &*resolved {
             Object::Name(name) => match name.as_bytes() {
                 b"DeviceCMYK" => Ok(device("DeviceCMYK", true)),
                 b"DeviceGray" => Ok({
@@ -1512,12 +2373,9 @@ impl<'d> Converter<'d> {
         }
     }
 
-    /// Space of a resource record: the conversion and the new value; not converted — `None`.
-    fn space(
-        &mut self,
-        object: &Object,
-        depth: usize,
-    ) -> Result<Option<(Rc<Conv>, Object)>, Error> {
+    /// Space of a resource record: the conversion and the new value; not converted — `None`. One
+    /// answer for all the references that lead to one object.
+    fn space(&mut self, object: &Object, depth: usize) -> Result<Converted, Error> {
         if depth > DEPTH {
             return Err(Error::new(
                 "pdf.limit",
@@ -1525,12 +2383,13 @@ impl<'d> Converter<'d> {
             ));
         }
         if let Object::Ref(id) = object {
-            if let Some(known) = self.memo.get(id) {
+            let end = self.links.end(*id).unwrap_or(*id);
+            if let Some(known) = self.memo.get(&end) {
                 return Ok(known.clone());
             }
             let resolved = self.deref(object)?;
             let found = self.space_of(&resolved, Some(*id), depth)?;
-            self.memo.insert(*id, found.clone());
+            self.memo.insert(end, found.clone());
             return Ok(found);
         }
         if !matches!(object, Object::Array(_)) {
@@ -1546,12 +2405,26 @@ impl<'d> Converter<'d> {
         Ok(found)
     }
 
+    /// [`Self::space`] of the entry `value` of the resources.
+    fn named(&mut self, value: &ifpdf_model::Value) -> Result<Converted, Error> {
+        if let Some(id) = value.id() {
+            return self.space(&Object::Ref(id), 0);
+        }
+        let place = (value.holder(), value.path().to_vec());
+        if let Some(known) = self.named.get(&place) {
+            return Ok(known.clone());
+        }
+        let found = self.space(value.object().unwrap_or(&Object::Null), 0)?;
+        self.named.insert(place, found.clone());
+        Ok(found)
+    }
+
     fn space_of(
         &mut self,
         object: &Object,
         id: Option<ObjId>,
         depth: usize,
-    ) -> Result<Option<(Rc<Conv>, Object)>, Error> {
+    ) -> Result<Converted, Error> {
         let Object::Array(items) = object else {
             return Ok(None);
         };
@@ -1565,7 +2438,7 @@ impl<'d> Converter<'d> {
         if matches!(family.as_slice(), b"Separation" | b"DeviceN")
             && let Some((conv, space)) = &found
         {
-            let cmyk = matches!(space, Object::Name(n) if n.as_bytes() == b"DeviceCMYK");
+            let cmyk = matches!(&**space, Object::Name(n) if n.as_bytes() == b"DeviceCMYK");
             let device_n = family.as_slice() == b"DeviceN";
             let listed: Vec<Colorant> = match device_n {
                 true => self.names_of(items.get(1))?.unwrap_or_default(),
@@ -1595,7 +2468,7 @@ impl<'d> Converter<'d> {
         items: &[Object],
         id: Option<ObjId>,
         depth: usize,
-    ) -> Result<Option<(Rc<Conv>, Object)>, Error> {
+    ) -> Result<Converted, Error> {
         match family {
             b"Separation" => {
                 let name = self.name_of(items.get(1))?;
@@ -1609,9 +2482,9 @@ impl<'d> Converter<'d> {
                 if !self.admits(false, self.alternate_name(Some(&alternate))?.as_deref())? {
                     return Ok(None);
                 }
-                let (alternate, g) = self.alternate_of(alternate, &tint);
-                let out = self.out(&alternate, id)?;
-                let function = Box::new(self.function(&tint, g)?);
+                let (alternate, g) = self.alternate_of(alternate, &tint)?;
+                let out = self.out(&alternate, (&tint, false), id)?;
+                let function = self.function(&tint, g)?;
                 let space = out.space.clone();
                 Ok(Some((
                     Rc::new(Conv::Tint {
@@ -1632,10 +2505,14 @@ impl<'d> Converter<'d> {
                 // The base is the DeviceN of the trace: `[/Pattern <base>]` with the base replaced
                 // at write ([`ImageSpace::Wrapped`], item 7, decision 3).
                 match self.space(base, depth + 1)? {
-                    Some((conv, space)) => Ok(Some((
-                        Rc::new(Conv::Pattern(conv)),
-                        Object::Array(vec![Object::Name(Name::new("Pattern")), space]),
-                    ))),
+                    Some((conv, space)) => {
+                        self.copies.charge(conv.key(), false, &space)?;
+                        let pattern = vec![Object::Name(Name::new("Pattern")), (*space).clone()];
+                        Ok(Some((
+                            Rc::new(Conv::Pattern(conv)),
+                            Rc::new(Object::Array(pattern)),
+                        )))
+                    }
                     None => Ok(None),
                 }
             }
@@ -1644,11 +2521,7 @@ impl<'d> Converter<'d> {
         }
     }
 
-    fn devicen(
-        &mut self,
-        items: &[Object],
-        id: Option<ObjId>,
-    ) -> Result<Option<(Rc<Conv>, Object)>, Error> {
+    fn devicen(&mut self, items: &[Object], id: Option<ObjId>) -> Result<Converted, Error> {
         if !self.admits(true, self.alternate_name(items.get(2))?.as_deref())? {
             return Ok(None);
         }
@@ -1703,8 +2576,19 @@ impl<'d> Converter<'d> {
             // nor gs draws such a space with an unusable one: the conversion does not 'repair' it.
             //
             let tint = items.get(3).cloned().unwrap_or(Object::Null);
-            let g = self.mapped(items.get(2).unwrap_or(&Object::Null), &tint);
-            if let Err(error) = self.function(&tint, g.map(|(_, _, g)| g)) {
+            let g = self.mapped(items.get(2).unwrap_or(&Object::Null), &tint)?;
+            // Nor one whose function has another number of inputs than the space has names; a function
+            // has at most 64, which bounds the names of the mix.
+            let read = self.function(&tint, g.map(|(_, _, g)| g));
+            let read = read.and_then(|function| match function.inputs() == names.len() {
+                true => Ok(()),
+                false => Err(malformed(format!(
+                    "NChannel of {} names with a tint function of {} inputs",
+                    names.len(),
+                    function.inputs()
+                ))),
+            });
+            if let Err(error) = read {
                 return Err(match id.or(self.holder) {
                     Some(object) => error.at(object),
                     None => error,
@@ -1743,11 +2627,11 @@ impl<'d> Converter<'d> {
                         None => None,
                     };
                     let entry = match entry {
-                        Some(object) => self.deref(object)?,
-                        None => Object::Null,
+                        Some(object) => Some(self.deref(object)?),
+                        None => None,
                     };
-                    let list = match &entry {
-                        Object::Array(list)
+                    let list = match entry.as_deref() {
+                        Some(Object::Array(list))
                             if list
                                 .first()
                                 .and_then(|n| self.links.name(n))
@@ -1760,13 +2644,14 @@ impl<'d> Converter<'d> {
                     if self.alternate_name(list.get(2))?.as_deref() == Some(b"DeviceCMYK") {
                         if let Some(tint) = list.get(3).cloned() {
                             let g = self.mapped_colorant(&tint)?;
-                            let function = Box::new(self.function(&tint, g)?);
-                            parts.push(Part::Spot(function, tint));
+                            let function = self.function(&tint, g)?;
+                            parts.push(Part::Spot(function, tint, None));
                             continue;
                         }
                     } else if let Some((alternate, tint, function)) = self.own_entry(list) {
                         if names.len() == 1 {
-                            let out = self.out(&alternate, id)?;
+                            let own = items.get(3).unwrap_or(&Object::Null);
+                            let out = self.out(&alternate, (own, true), id)?;
                             let space = out.space.clone();
                             let conv = Conv::Tint {
                                 id: self.values.id(),
@@ -1777,9 +2662,9 @@ impl<'d> Converter<'d> {
                             };
                             return Ok(Some((Rc::new(conv), space)));
                         }
-                        // The mix adds CMYK: a colour of another space, or a clamp, has no place in it.
-                        if self.output_alternate(&alternate)? {
-                            parts.push(Part::Spot(function, tint));
+                        let own = items.get(3).unwrap_or(&Object::Null);
+                        if let Some(out) = self.mixed(&alternate, own)? {
+                            parts.push(Part::Spot(function, tint, out));
                             continue;
                         }
                     }
@@ -1802,7 +2687,7 @@ impl<'d> Converter<'d> {
                             id: self.values.id(),
                             parts,
                         }),
-                        Object::Name(Name::new("DeviceCMYK")),
+                        Rc::new(Object::Name(Name::new("DeviceCMYK"))),
                     )));
                 }
                 self.nchannel += 1;
@@ -1813,9 +2698,9 @@ impl<'d> Converter<'d> {
         }
         let alternate = items.get(2).cloned().unwrap_or(Object::Null);
         let tint = items.get(3).cloned().unwrap_or(Object::Null);
-        let (alternate, g) = self.alternate_of(alternate, &tint);
-        let out = self.out(&alternate, id)?;
-        let function = Box::new(self.function(&tint, g)?);
+        let (alternate, g) = self.alternate_of(alternate, &tint)?;
+        let out = self.out(&alternate, (&tint, false), id)?;
+        let function = self.function(&tint, g)?;
         let space = out.space.clone();
         Ok(Some((
             Rc::new(Conv::Tint {
@@ -1834,7 +2719,7 @@ impl<'d> Converter<'d> {
     /// whole alternate stands: with a colour target or a map of the caller, who composes the DeviceN
     /// by its own function; an alternate that the caller's scope or [`Self::out`] does not take; a
     /// function not of one input and of the alternate's components.
-    fn own_entry(&mut self, entry: &[Object]) -> Option<(Object, Object, Box<Function>)> {
+    fn own_entry(&mut self, entry: &[Object]) -> Option<(Object, Object, Rc<Function>)> {
         let (alternate, tint) = (entry.get(2)?, entry.get(3)?);
         if !matches!(self.destination, crate::plan::Destination::Render)
             || self.compose.alternates.is_some()
@@ -1846,7 +2731,7 @@ impl<'d> Converter<'d> {
         if scope.is_some_and(|scope| name.as_deref() != Some(scope.as_bytes())) {
             return None;
         }
-        let n = match self.deref(alternate).ok()? {
+        let n = match &*self.deref(alternate).ok()? {
             Object::Name(name) => match name.as_bytes() {
                 b"DeviceGray" => 1,
                 b"DeviceRGB" => 3,
@@ -1865,36 +2750,81 @@ impl<'d> Converter<'d> {
         };
         let function = self.function(tint, None).ok()?;
         (function.inputs() == 1 && function.outputs() == n)
-            .then(|| (alternate.clone(), tint.clone(), Box::new(function)))
+            .then(|| (alternate.clone(), tint.clone(), function))
     }
 
-    /// The alternate is an ICCBased equal to the output profile, without a clamp of its `/Range`.
-    fn output_alternate(&mut self, alternate: &Object) -> Result<bool, Error> {
-        let Object::Array(items) = self.deref(alternate)? else {
-            return Ok(false);
+    /// The profile stream of an ICCBased `alternate` of four components.
+    fn four(&self, alternate: &Object) -> Result<Option<ObjId>, Error> {
+        let alternate = self.deref(alternate)?;
+        let Object::Array(items) = &*alternate else {
+            return Ok(None);
         };
-        let profile = items.get(1).and_then(Object::as_ref_id);
-        let Some(id) = profile.filter(|_| {
-            let family = items.first().and_then(Object::as_name);
-            family == Some(b"ICCBased")
-        }) else {
-            return Ok(false);
+        if items.first().and_then(Object::as_name) != Some(b"ICCBased") {
+            return Ok(None);
+        }
+        let Some(id) = items.get(1).and_then(Object::as_ref_id) else {
+            return Ok(None);
         };
-        Ok(self.profile_n(id)? == Some(4)
+        Ok((self.profile_n(id)? == Some(4)).then_some(id))
+    }
+
+    /// What makes CMYK, the space the mix adds up in, of a colour in the `alternate` of an entry, in
+    /// the state of the DeviceN with the tint record `tint`: nothing over the output profile, but for
+    /// the clamp of a `/Range`; the colour step over any other space. `None`: the entry does not join
+    /// the mix. Without the colour step (D5) or with a `/DefaultCMYK` (D4) no numbers are written
+    /// here that were not before.
+    fn mixed(&mut self, alternate: &Object, tint: &Object) -> Result<Option<Option<Out>>, Error> {
+        if let Some(id) = self.four(alternate)?
             && self.output_profile(id)?
-            && self.output_clamp(id).is_none())
+        {
+            let clamp = self.output_clamp(id);
+            let colour = self.colour.as_ref();
+            let writes = colour.is_some_and(|colour| !colour.defaults[2]);
+            return Ok((clamp.is_none() || writes).then(|| {
+                clamp.map(|clamp| Out {
+                    space: Rc::new(Object::Name(Name::new("DeviceCMYK"))),
+                    device: true,
+                    clamp: Some(clamp),
+                    step: None,
+                })
+            }));
+        }
+        Ok(self.stepped(alternate, tint, true)?.map(Some))
+    }
+
+    /// An entry of `/Colorants` in the attributes `attributes` of a DeviceN is over an ICCBased of
+    /// four components: beside other components it takes the colour step, alone and as a space it
+    /// does not. Past the budget of the plan: it may be.
+    fn entry_of_four(&mut self, attributes: &Object) -> bool {
+        let Ok(attributes) = self.deref(attributes) else {
+            return false;
+        };
+        let colorants = attributes.as_dict().and_then(|a| a.get(b"Colorants"));
+        let Some(Ok(colorants)) = colorants.map(|found| self.deref(found)) else {
+            return false;
+        };
+        let Some(colorants) = colorants.as_dict() else {
+            return false;
+        };
+        if self.kept.budget.spend(colorants.len()).is_err() {
+            return true;
+        }
+        colorants.iter().any(|(_, entry)| {
+            let entry = self.deref(entry).ok();
+            let Some(Object::Array(entry)) = entry.as_deref() else {
+                return false;
+            };
+            let alternate = entry.get(2);
+            alternate.is_some_and(|alternate| matches!(self.four(alternate), Ok(Some(_))))
+        })
     }
 
     /// Indexed over a converted base (R12, R13): the table is converted, the base is new.
-    fn indexed(
-        &mut self,
-        items: &[Object],
-        depth: usize,
-    ) -> Result<Option<(Rc<Conv>, Object)>, Error> {
+    fn indexed(&mut self, items: &[Object], depth: usize) -> Result<Converted, Error> {
         let Some(base) = items.get(1) else {
             return Ok(None);
         };
-        let Some((conv, space)) = self.space(base, depth + 1)? else {
+        let Some((conv, _)) = self.space(base, depth + 1)? else {
             return Ok(None);
         };
         // The base is the DeviceN of the trace (item 7, decision 3): the table holds the converted
@@ -1907,9 +2837,9 @@ impl<'d> Converter<'d> {
                 "Indexed over a pattern or Indexed",
             ));
         }
-        let base = self.base(&self.out_of(&conv))?;
-        let hival = match self.deref(items.get(2).unwrap_or(&Object::Null))? {
-            Object::Int(v) if (0..=255).contains(&v) => v as usize,
+        let base = self.base_of(&conv)?;
+        let hival = match &*self.deref(items.get(2).unwrap_or(&Object::Null))? {
+            Object::Int(v) if (0..=255).contains(v) => *v as usize,
             _ => {
                 return Err(Error::new(
                     "inks.malformed",
@@ -1917,10 +2847,16 @@ impl<'d> Converter<'d> {
                 ));
             }
         };
+        // No more of the table than the indices reach is copied.
+        let n = conv.inputs();
+        let reach = |bytes: &[u8]| {
+            let count = (hival + 1).saturating_mul(n);
+            bytes.get(..count).unwrap_or(bytes).to_vec()
+        };
         let lookup = match items.get(3) {
             Some(Object::Ref(id)) => match self.doc.value(*id)? {
                 Some(value) => match (value.object(), value.stream()) {
-                    (Some(Object::Str(bytes)), _) => bytes.clone(),
+                    (Some(Object::Str(bytes)), _) => reach(bytes),
                     (_, Some(stream)) => {
                         let mut data = Vec::new();
                         self.doc
@@ -1934,10 +2870,9 @@ impl<'d> Converter<'d> {
                 },
                 None => Vec::new(),
             },
-            Some(Object::Str(bytes)) => bytes.clone(),
+            Some(Object::Str(bytes)) => reach(bytes),
             _ => Vec::new(),
         };
-        let n = conv.inputs();
         let mut table = Vec::new();
         for i in 0..=hival {
             let inputs: Vec<f32> = (0..n)
@@ -1969,16 +2904,19 @@ impl<'d> Converter<'d> {
                 None => base.quantize(&values, &mut table),
             }
         }
-        let _ = space;
-        Ok(Some((
-            Rc::new(Conv::Indexed(mask)),
-            Object::Array(vec![
-                Object::Name(Name::new("Indexed")),
-                base.space,
-                Object::Int(hival as i64),
-                Object::Str(table),
-            ]),
-        )))
+        self.copies.charge(conv.key(), true, &base.space)?;
+        let space = Object::Array(vec![
+            Object::Name(Name::new("Indexed")),
+            (*base.space).clone(),
+            Object::Int(hival as i64),
+            Object::Str(table),
+        ]);
+        let conv = Conv::Indexed {
+            mask,
+            number: conv.key(),
+            base: Some(base),
+        };
+        Ok(Some((Rc::new(conv), Rc::new(space))))
     }
 
     /// Paintings of the kind `kind` with a trace zero under overprint — into the warning count.
@@ -2181,21 +3119,144 @@ impl Repeats {
                 size
             }
         };
-        self.left = self.left.checked_sub(size).ok_or_else(|| {
-            Error::new(
-                "pdf.limit",
-                format!(
-                    "spot ink replacement: repeated decompression of shared streams exceeds the Limits::repeat_decoded limit ({} bytes, {} MiB per document); exhausted: stream {} ({size} bytes decompressed)",
-                    self.cap,
-                    self.cap >> 20,
-                    id.num
-                ),
-            )
-            .at(id)
-        })?;
+        let left = self.left.checked_sub(size);
+        self.left = left.ok_or_else(|| repeat_limit(self.cap, id, size))?;
         Ok(())
     }
 }
+
+/// `pdf.limit` of the repeated passes over shared streams, exhausted by the stream `id`.
+fn repeat_limit(cap: usize, id: ObjId, size: usize) -> Error {
+    Error::new(
+        "pdf.limit",
+        format!(
+            "spot ink replacement: repeated decompression of shared streams exceeds the Limits::repeat_decoded limit ({cap} bytes, {} MiB per document); exhausted: stream {} ({size} bytes decompressed)",
+            cap >> 20,
+            id.num
+        ),
+    )
+    .at(id)
+}
+
+/// The work of the page runs of one conversion, of both passes and both attempts, against
+/// [`crate::Limits::page_work`].
+struct PageWork<'l> {
+    spent: ifpdf_info::Work,
+    ceiling: &'l ifpdf_info::Work,
+    /// The sum that has passed its ceiling first, on the page that exhausted it.
+    over: Option<Error>,
+}
+
+impl<'l> PageWork<'l> {
+    fn new(ceiling: &'l ifpdf_info::Work) -> PageWork<'l> {
+        PageWork {
+            spent: ifpdf_info::Work {
+                operators: 0,
+                bytes: 0,
+                work: 0,
+                decoded: 0,
+                items: 0,
+                glyphs: 0,
+            },
+            ceiling,
+            over: None,
+        }
+    }
+
+    /// The run of `page` into `sink`; what it spent is added also when it refuses.
+    fn run(
+        &mut self,
+        interpreter: &ifpdf_content::Interpreter<'_>,
+        (doc, page): (&Document, &ifpdf_model::Page<'_>),
+        sink: &mut dyn Sink,
+    ) -> Result<(), Error> {
+        let (done, spent) = interpreter.run_measured(page, sink);
+        let over = add_work(
+            &mut self.spent,
+            &spent,
+            shared_arrays(doc, page),
+            self.ceiling,
+        );
+        if let Some((quantity, sum, ceiling)) = over
+            && self.over.is_none()
+        {
+            self.over = Some(page_limit(quantity, sum, ceiling, page));
+        }
+        done.map(|_| ()).map_err(Error::from)
+    }
+
+    /// The sums are within the ceilings. Asked after the other refusals of a page, so a file they
+    /// refuse keeps its answer.
+    fn check(&self) -> Result<(), Error> {
+        self.over.clone().map_or(Ok(()), Err)
+    }
+}
+
+/// Adds to `sum` what the run of a page spent, with the `arrays` elements its run walks uncounted; the
+/// first quantity past its ceiling: the name, the sum, the ceiling.
+fn add_work(
+    sum: &mut ifpdf_info::Work,
+    spent: &ifpdf_content::Spent,
+    arrays: usize,
+    ceiling: &ifpdf_info::Work,
+) -> Option<(&'static str, u64, u64)> {
+    // Without `..`: a quantity added later does not compile unnoticed.
+    let ifpdf_info::Work {
+        operators,
+        bytes,
+        work,
+        decoded,
+        items,
+        glyphs,
+    } = sum;
+    let read = spent.items.saturating_add(arrays) as u64;
+    let mut over = None;
+    for (name, sum, share, ceiling) in [
+        ("operators", operators, spent.operators, ceiling.operators),
+        ("bytes", bytes, spent.bytes, ceiling.bytes),
+        ("work", work, spent.work, ceiling.work),
+        ("decoded", decoded, spent.decoded as u64, ceiling.decoded),
+        ("items", items, read, ceiling.items),
+        ("glyphs", glyphs, spent.glyphs, ceiling.glyphs),
+    ] {
+        *sum = sum.saturating_add(share);
+        if *sum > ceiling && over.is_none() {
+            over = Some((name, *sum, ceiling));
+        }
+    }
+    over
+}
+
+/// The lengths of the `/Annots` and `/Contents` arrays that `page` names by a reference: a run walks
+/// them on every page and counts nothing for it, so pages could share one. An array written in the
+/// page is counted with its object; no array, or one that does not read, is 0.
+fn shared_arrays(doc: &Document, page: &ifpdf_model::Page<'_>) -> usize {
+    let length = |key: &[u8]| {
+        let value = page.dict().get(key).filter(|v| v.as_ref_id().is_some())?;
+        match &*deref(doc, value).ok()? {
+            Object::Array(array) => Some(array.len()),
+            _ => None,
+        }
+    };
+    let lengths = [&b"Annots"[..], b"Contents"].into_iter().filter_map(length);
+    lengths.fold(0, usize::saturating_add)
+}
+
+/// `pdf.limit` of the work of the page runs, exhausted by `page`.
+fn page_limit(quantity: &str, sum: u64, ceiling: u64, page: &ifpdf_model::Page<'_>) -> Error {
+    Error::new(
+        "pdf.limit",
+        format!(
+            "spot ink replacement: reading the pages takes {sum} of {quantity}, over the Limits::page_work.{quantity} limit ({ceiling} per document); exhausted: page {}",
+            page.number()
+        ),
+    )
+    .at(page.id().unwrap_or_else(|| page.holder()))
+}
+
+/// What a repeated part of `/Contents` takes of `Limits::repeat_decoded` at least: an empty one has
+/// no size to charge.
+const PART: usize = 64;
 
 /// Text of `pdf.limit` of the limit of the edit memory estimate: the limit and what exhausted it.
 fn held_limit(cap: usize, held: usize, what: &str) -> Error {
@@ -2324,18 +3385,16 @@ struct PassState {
 }
 
 impl Converter<'_> {
+    /// The entry `name` of the `/ColorSpace` category `spaces`.
     fn lookup(
-        &mut self,
+        &self,
         spaces: &Option<ResourceCategory<'_>>,
         name: &[u8],
-    ) -> Result<Option<Object>, Error> {
-        let Some(spaces) = spaces else {
-            return Ok(None);
-        };
-        Ok(spaces.lookup(name)?.value.map(|value| match value.id() {
-            Some(id) => Object::Ref(id),
-            None => value.object().cloned().unwrap_or(Object::Null),
-        }))
+    ) -> Result<Option<ifpdf_model::Value>, Error> {
+        Ok(match spaces {
+            Some(spaces) => spaces.lookup(name)?.value,
+            None => None,
+        })
     }
 
     /// Pass over the stream `target` (R12): records one by one, without a vector (A-S5).
@@ -2389,7 +3448,20 @@ impl Converter<'_> {
         } = state;
         let name = record.name.as_slice();
         match name {
-            b"q" => stack.push((fill.clone(), stroke.clone())),
+            b"q" => {
+                // The interpreter counts the levels of all the streams of a page together: beyond its
+                // limit no page is drawn.
+                let saves = ifpdf_content::Limits::default().saves;
+                if stack.len() >= saves {
+                    let id = record.span.from.stream.id();
+                    return Err(Error::new(
+                        "pdf.limit",
+                        format!("stream {}: nesting of q exceeds {saves}", id.num),
+                    )
+                    .at(id));
+                }
+                stack.push((fill.clone(), stroke.clone()));
+            }
             b"Q" => {
                 if let Some((f, s)) = stack.pop() {
                     *fill = f;
@@ -2411,7 +3483,7 @@ impl Converter<'_> {
                     Cur::Known(None)
                 } else {
                     match self.lookup(&stream.spaces, &space)? {
-                        Some(object) => Cur::Known(self.space(&object, 0)?.map(|(c, _)| c)),
+                        Some(value) => Cur::Known(self.named(&value)?.map(|(c, _)| c)),
                         // The name is not in the page resources — the render will not find it.
                         None if stream.page => Cur::Known(None),
                         None => {
@@ -2538,10 +3610,10 @@ impl Converter<'_> {
         let Some(cs) = key(b"CS", b"ColorSpace") else {
             return Ok(());
         };
-        let object = match &cs {
+        let found = match &cs {
             Object::Name(name) if is_device(name.as_bytes()) => return Ok(()),
             Object::Name(name) => match self.lookup(&stream.spaces, name.as_bytes())? {
-                Some(object) => object,
+                Some(value) => self.named(&value)?,
                 // The name is not in the page resources — the render will not find it.
                 None if stream.page => return Ok(()),
                 // Outside `/Contents` the name is taken from the caller: the interpreter
@@ -2552,14 +3624,14 @@ impl Converter<'_> {
                     return Ok(());
                 }
             },
-            other => other.clone(),
+            other => self.space(other, 0)?,
         };
-        let Some((conv, _)) = self.space(&object, 0)? else {
+        let Some((conv, _)) = found else {
             return Ok(());
         };
         // Indexed over a converted ink in resources: the resource record is converted (the table),
         // the `BI` indices are as before — no edit (V6).
-        if matches!(&*conv, Conv::Indexed(_)) && matches!(cs, Object::Name(_)) {
+        if matches!(&*conv, Conv::Indexed { .. }) && matches!(cs, Object::Name(_)) {
             return Ok(());
         }
         let refuse =
@@ -2567,7 +3639,6 @@ impl Converter<'_> {
         let Conv::Tint { out, .. } = &*conv else {
             return Err(refuse("Indexed or a pattern over the ink to convert"));
         };
-        let out = &out.clone();
         if !out.device || conv.inputs() != 1 {
             return Err(refuse("the alternate is not Device or DeviceN"));
         }
@@ -2587,7 +3658,7 @@ impl Converter<'_> {
             _ => (0.0, 1.0),
         };
         let hival = (1u32 << bpc) - 1;
-        let base = self.base(out)?;
+        let base = self.base_of(&conv)?;
         let mut table = Vec::new();
         for i in 0..=hival {
             let t = d0 + i as f32 * (d1 - d0) / hival as f32;
@@ -2634,7 +3705,7 @@ impl Converter<'_> {
             trace: inline.translated.trace,
             process: None,
         };
-        let base = match &translated.base.space {
+        let base = match &*translated.base.space {
             Object::Name(n) if n.as_bytes() == b"DeviceCMYK" => Object::Name(Name::new("CMYK")),
             Object::Name(n) if n.as_bytes() == b"DeviceGray" => Object::Name(Name::new("G")),
             _ => Object::Name(Name::new("RGB")),
@@ -2700,13 +3771,14 @@ type ImageKey = (ObjId, Option<u64>);
 struct Collect<'n> {
     wanted: &'n BTreeSet<(ObjId, u64)>,
     found: BTreeMap<(ObjId, u64), Site>,
-    /// The space involves a converted ink ([`involves`]).
-    involves: &'n dyn Fn(&ColorSpace) -> bool,
+    /// The inks of the conversion ([`involves`]).
+    targets: &'n BTreeSet<Vec<u8>>,
     /// Memory estimate of what has been collected — a continuation of the edit count
-    /// (`Edits::cap`); beyond it — `over`, the run is stopped.
-    held: usize,
-    cap: usize,
-    over: bool,
+    /// (`Edits::cap`); beyond it the run is stopped.
+    tally: Tally,
+    budget: Budget,
+    /// What stopped the run.
+    failed: Option<Error>,
     images: &'n BTreeSet<ImageKey>,
     paints: BTreeMap<ImageKey, BTreeMap<(ObjId, u64), BTreeSet<bool>>>,
     /// DeviceN images with DCT: the first draw event — for the decompression of `ifpdf-image`.
@@ -2736,16 +3808,6 @@ enum Drawn {
     Shading(Option<ShadingKey>),
 }
 
-impl Drawn {
-    /// Memory estimate of a record (the key of a direct shading — its record).
-    fn held(&self) -> usize {
-        match self {
-            Drawn::Shading(Some(ShadingKey::Direct(bytes))) => bytes.len(),
-            _ => 0,
-        }
-    }
-}
-
 /// A place with a colour from the caller by executions: the first space and a flag that another one
 /// was met, and one of the two involves a converted ink (not a vector of all executions).
 ///
@@ -2755,136 +3817,258 @@ pub(crate) struct Site {
     mixed: bool,
 }
 
-/// One space by value: as [`ColorSpace::same`], but file values without the holder (the same
-/// indirect object or equal direct values): identical direct definitions in different resource
-/// dictionaries are converted identically (a refusal only if the conversions differ).
-///
-fn same_value(a: &ColorSpace, b: &ColorSpace, depth: usize) -> bool {
-    use ColorSpace as S;
-    if depth > DEPTH {
-        return false;
-    }
-    let src = |a: &Src, b: &Src| match (a, b) {
-        (Src::Value(a), Src::Value(b)) => a.id() == b.id() && a.object() == b.object(),
-        (Src::Inline(a), Src::Inline(b)) => a == b,
-        _ => false,
-    };
-    let boxed = |a: &Option<Box<ColorSpace>>, b: &Option<Box<ColorSpace>>| match (a, b) {
-        (Some(a), Some(b)) => same_value(a, b, depth + 1),
-        (None, None) => true,
-        _ => false,
-    };
-    match (a, b) {
-        (S::DeviceGray, S::DeviceGray)
-        | (S::DeviceRGB, S::DeviceRGB)
-        | (S::DeviceCMYK, S::DeviceCMYK) => true,
-        (S::CalGray(a), S::CalGray(b))
-        | (S::CalRGB(a), S::CalRGB(b))
-        | (S::CalCMYK(a), S::CalCMYK(b))
-        | (S::Lab(a), S::Lab(b)) => src(a, b),
-        (
-            S::IccBased {
-                n,
-                alternate,
-                profile,
-                ..
-            },
-            S::IccBased {
-                n: n2,
-                alternate: alternate2,
-                profile: profile2,
-                ..
-            },
-        ) => n == n2 && src(profile, profile2) && boxed(alternate, alternate2),
-        (
-            S::Indexed {
-                base,
-                hival,
-                lookup,
-            },
-            S::Indexed {
-                base: base2,
-                hival: hival2,
-                lookup: lookup2,
-            },
-        ) => hival == hival2 && src(lookup, lookup2) && same_value(base, base2, depth + 1),
-        (S::Pattern { base }, S::Pattern { base: base2 }) => boxed(base, base2),
-        (
-            S::Separation {
-                name,
-                alternate,
-                tint,
-                cut,
-            },
-            S::Separation {
-                name: name2,
-                alternate: alternate2,
-                tint: tint2,
-                cut: cut2,
-            },
-        ) => {
-            name == name2
-                && cut == cut2
-                && src(tint, tint2)
-                && same_value(alternate, alternate2, depth + 1)
+/// The comparison of the spaces of the interpreter by value: what it has looked into, and the work.
+struct Same<'t> {
+    tally: &'t mut Tally,
+    budget: &'t mut Budget,
+}
+
+impl Same<'_> {
+    /// One space by value: as [`ColorSpace::same`], but file values without the holder (the same
+    /// indirect object or equal direct values): identical direct definitions in different resource
+    /// dictionaries are converted identically (a refusal only if the conversions differ).
+    ///
+    fn spaces(&mut self, a: &ColorSpace, b: &ColorSpace, depth: usize) -> Result<bool, Error> {
+        use ColorSpace as S;
+        if depth > DEPTH {
+            return Ok(false);
         }
-        (
-            S::DeviceN {
-                names,
-                alternate,
-                tint,
-                attributes,
-                ..
-            },
-            S::DeviceN {
-                names: names2,
-                alternate: alternate2,
-                tint: tint2,
-                attributes: attributes2,
-                ..
-            },
-        ) => {
-            names == names2
-                && src(tint, tint2)
-                && same_value(alternate, alternate2, depth + 1)
-                && match (attributes, attributes2) {
-                    (Some(a), Some(b)) => src(a, b),
-                    (None, None) => true,
-                    _ => false,
+        Ok(match (a, b) {
+            (S::DeviceGray, S::DeviceGray)
+            | (S::DeviceRGB, S::DeviceRGB)
+            | (S::DeviceCMYK, S::DeviceCMYK) => true,
+            (S::CalGray(a), S::CalGray(b))
+            | (S::CalRGB(a), S::CalRGB(b))
+            | (S::CalCMYK(a), S::CalCMYK(b))
+            | (S::Lab(a), S::Lab(b)) => self.values(a, b)?,
+            (
+                S::IccBased {
+                    n,
+                    alternate,
+                    profile,
+                    ..
+                },
+                S::IccBased {
+                    n: n2,
+                    alternate: alternate2,
+                    profile: profile2,
+                    ..
+                },
+            ) => {
+                n == n2
+                    && self.values(profile, profile2)?
+                    && self.boxed(alternate, alternate2, depth)?
+            }
+            (
+                S::Indexed {
+                    base,
+                    hival,
+                    lookup,
+                },
+                S::Indexed {
+                    base: base2,
+                    hival: hival2,
+                    lookup: lookup2,
+                },
+            ) => {
+                hival == hival2
+                    && self.values(lookup, lookup2)?
+                    && self.spaces(base, base2, depth + 1)?
+            }
+            (S::Pattern { base }, S::Pattern { base: base2 }) => self.boxed(base, base2, depth)?,
+            (
+                S::Separation {
+                    name,
+                    alternate,
+                    tint,
+                    cut,
+                },
+                S::Separation {
+                    name: name2,
+                    alternate: alternate2,
+                    tint: tint2,
+                    cut: cut2,
+                },
+            ) => {
+                self.budget.name(name.as_bytes())?;
+                name == name2
+                    && cut == cut2
+                    && self.values(tint, tint2)?
+                    && self.spaces(alternate, alternate2, depth + 1)?
+            }
+            (
+                S::DeviceN {
+                    names,
+                    alternate,
+                    tint,
+                    attributes,
+                    ..
+                },
+                S::DeviceN {
+                    names: names2,
+                    alternate: alternate2,
+                    tint: tint2,
+                    attributes: attributes2,
+                    ..
+                },
+            ) => {
+                charge_names(names.len(), self.budget)?;
+                for (name, _) in names.iter().zip(names2.iter()) {
+                    self.budget.name(name.as_bytes())?;
                 }
+                names == names2
+                    && self.values(tint, tint2)?
+                    && self.spaces(alternate, alternate2, depth + 1)?
+                    && match (attributes, attributes2) {
+                        (Some(a), Some(b)) => self.values(a, b)?,
+                        (None, None) => true,
+                        _ => false,
+                    }
+            }
+            _ => false,
+        })
+    }
+
+    fn boxed(
+        &mut self,
+        a: &Option<Box<ColorSpace>>,
+        b: &Option<Box<ColorSpace>>,
+        depth: usize,
+    ) -> Result<bool, Error> {
+        match (a, b) {
+            (Some(a), Some(b)) => self.spaces(a, b, depth + 1),
+            (None, None) => Ok(true),
+            _ => Ok(false),
         }
-        _ => false,
+    }
+
+    fn values(&mut self, a: &Src, b: &Src) -> Result<bool, Error> {
+        let (a, b) = match (a, b) {
+            (Src::Value(a), Src::Value(b)) => (a, b),
+            (Src::Inline(a), Src::Inline(b)) => return self.objects(a, b),
+            _ => return Ok(false),
+        };
+        // One place holds one value.
+        if a.holder() == b.holder() && a.path() == b.path() {
+            return Ok(true);
+        }
+        if a.id() != b.id() {
+            return Ok(false);
+        }
+        let (first, second) = (file_place(a), file_place(b));
+        let pair = match first <= second {
+            true => (first, second),
+            false => (second, first),
+        };
+        if let Some(known) = self.tally.pairs.get(&pair) {
+            return Ok(*known);
+        }
+        #[cfg(test)]
+        LOOKS.set(LOOKS.get() + 1);
+        let same = match (a.object(), b.object()) {
+            (Some(a), Some(b)) => self.objects(a, b)?,
+            (None, None) => true,
+            _ => false,
+        };
+        let paths = size_of_val(pair.0.1.as_slice()) + size_of_val(pair.1.1.as_slice());
+        self.tally
+            .charge(size_of::<((FilePlace, FilePlace), bool)>() + paths + NODE)?;
+        self.tally.pairs.insert(pair, same);
+        Ok(same)
+    }
+
+    /// `a == b`, each element looked at charged.
+    fn objects(&mut self, a: &Object, b: &Object) -> Result<bool, Error> {
+        self.budget.spend(1)?;
+        Ok(match (a, b) {
+            (Object::Array(a), Object::Array(b)) => {
+                if a.len() != b.len() {
+                    return Ok(false);
+                }
+                for (a, b) in a.iter().zip(b) {
+                    if !self.objects(a, b)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Object::Dict(a), Object::Dict(b)) => {
+                if a.len() != b.len() {
+                    return Ok(false);
+                }
+                for ((key, a), (key2, b)) in a.iter().zip(b.iter()) {
+                    self.budget.name(key.as_bytes())?;
+                    if key != key2 || !self.objects(a, b)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Object::Name(a), Object::Name(b)) => {
+                self.budget.name(a.as_bytes())?;
+                a == b
+            }
+            (Object::Str(a), Object::Str(b)) => {
+                self.budget.name(a)?;
+                a == b
+            }
+            _ => a == b,
+        })
+    }
+}
+
+/// The names of a DeviceN that are looked through free of charge: no tint function has more inputs,
+/// so no render draws a space with more.
+const NAMES: usize = 64;
+
+/// A DeviceN of `count` names is looked through.
+fn charge_names(count: usize, budget: &mut Budget) -> Result<(), Error> {
+    match count > NAMES {
+        true => budget.spend(count),
+        false => Ok(()),
     }
 }
 
 /// The space involves an ink of the conversion: Separation, DeviceN, the base of Indexed and of a
 /// pattern — the same parsing as in [`Converter::parsed`] (`Some` or a refusal).
-fn involves(space: &ColorSpace, targets: &BTreeSet<Vec<u8>>, depth: usize) -> bool {
+fn involves(
+    space: &ColorSpace,
+    targets: &BTreeSet<Vec<u8>>,
+    depth: usize,
+    budget: &mut Budget,
+) -> Result<bool, Error> {
     if depth > DEPTH {
-        return true;
+        return Ok(true);
     }
-    let target = |(index, name): (usize, &Name)| targets.contains(key(name, space.cut_name(index)));
-    match space {
-        ColorSpace::Separation { name, .. } => target((0, name)),
-        ColorSpace::DeviceN { names, .. } => names.iter().enumerate().any(target),
-        ColorSpace::Pattern { base: Some(base) } => involves(base, targets, depth + 1),
-        ColorSpace::Indexed { base, .. } => involves(base, targets, depth + 1),
-        _ => false,
+    let names = match space {
+        ColorSpace::Separation { name, .. } => std::slice::from_ref(name),
+        ColorSpace::DeviceN { names, .. } => names,
+        ColorSpace::Pattern { base: Some(base) } | ColorSpace::Indexed { base, .. } => {
+            return involves(base, targets, depth + 1, budget);
+        }
+        _ => return Ok(false),
+    };
+    charge_names(names.len(), budget)?;
+    for (index, name) in names.iter().enumerate() {
+        budget.name(name.as_bytes())?;
+        if targets.contains(key(name, space.cut_name(index))) {
+            return Ok(true);
+        }
     }
+    Ok(false)
 }
 
 impl Collect<'_> {
-    /// A new record — in the estimate before the insertion; beyond the limit — `false` (stop the
-    /// run).
-    fn charge(&mut self, bytes: usize) -> bool {
-        self.held = self.held.saturating_add(bytes);
-        if self.held > self.cap {
-            self.over = true;
-        }
-        !self.over
+    fn involves(&mut self, space: &ColorSpace) -> Result<bool, Error> {
+        involves(space, self.targets, 0, &mut self.budget)
     }
 
-    fn shading(&mut self, key: Option<ShadingKey>, site: Option<(ObjId, u64)>, op: bool) -> bool {
+    fn shading(
+        &mut self,
+        key: Option<ShadingKey>,
+        site: Option<(ObjId, u64)>,
+        op: bool,
+    ) -> Result<(), Error> {
         if let Some(key) = key
             && self.shadings.contains(&key)
         {
@@ -2893,10 +4077,9 @@ impl Collect<'_> {
                 .get(&key)
                 .and_then(|sites| sites.get(&site))
                 .is_some();
-            if !known
-                && !self.charge(size_of::<(Option<(ObjId, u64)>, BTreeSet<bool>)>() + 2 * NODE)
-            {
-                return false;
+            if !known {
+                self.tally
+                    .charge(size_of::<(Option<(ObjId, u64)>, BTreeSet<bool>)>() + 2 * NODE)?;
             }
             self.shading_paints
                 .entry(key)
@@ -2905,26 +4088,55 @@ impl Collect<'_> {
                 .or_default()
                 .insert(op);
         }
-        true
+        Ok(())
+    }
+
+    /// The shading of a pattern of the painting colour.
+    fn pattern(&mut self, color: &ifpdf_content::Color<'_>, op: bool) -> Result<(), Error> {
+        let Some(pattern) = color.pattern.as_ref().filter(|p| p.shading.is_some()) else {
+            return Ok(());
+        };
+        let key = match pattern.pattern.dict().and_then(|d| d.get(b"Shading")) {
+            Some(Object::Ref(id)) => Some(ShadingKey::Id(*id)),
+            Some(_) => match pattern.pattern.key(b"Shading") {
+                Some(shading) => self.tally.at(&shading)?.map(ShadingKey::Direct),
+                None => None,
+            },
+            None => None,
+        };
+        self.shading(key, None, op)
+    }
+
+    /// The end of an event: what stops the run is kept.
+    fn flow(&mut self, done: Result<(), Error>) -> ifpdf_content::Flow {
+        match done {
+            Ok(()) => ifpdf_content::Flow::Continue,
+            Err(error) => {
+                self.failed = Some(error);
+                ifpdf_content::Flow::Stop
+            }
+        }
     }
 }
 
 /// Drawing places of a shading (`None` — painting with a pattern) and the overprint on them.
 type Sites = BTreeMap<Option<(ObjId, u64)>, BTreeSet<bool>>;
 
-/// The shading of a pattern of the painting colour.
-fn pattern_key(color: &ifpdf_content::Color<'_>) -> Option<ShadingKey> {
-    let pattern = color.pattern.as_ref()?;
-    pattern.shading.as_ref()?;
-    match pattern.pattern.dict()?.get(b"Shading")? {
-        Object::Ref(id) => Some(ShadingKey::Id(*id)),
-        other => direct_key(other),
-    }
-}
-
 impl Sink for Collect<'_> {
     fn omitted(&mut self, _: ifpdf_content::Omitted) {}
     fn operator(&mut self, op: &Operator<'_>) -> ifpdf_content::Flow {
+        let done = self.executed(op);
+        self.flow(done)
+    }
+
+    fn paint(&mut self, paint: &ifpdf_content::Paint<'_>) -> ifpdf_content::Flow {
+        let done = self.painted(paint);
+        self.flow(done)
+    }
+}
+
+impl Collect<'_> {
+    fn executed(&mut self, op: &Operator<'_>) -> Result<(), Error> {
         let key = (op.span.from.stream.id(), op.span.from.offset);
         if op.name == b"Do" || op.name == b"sh" {
             // An image and a shading give a draw event before the event of their own operator; a
@@ -2941,12 +4153,8 @@ impl Sink for Collect<'_> {
                     }
                 }
                 None => {
-                    let size = size_of::<((ObjId, u64), Option<Drawn>)>()
-                        + NODE
-                        + drawn.as_ref().map_or(0, Drawn::held);
-                    if !self.charge(size) {
-                        return ifpdf_content::Flow::Stop;
-                    }
+                    self.tally
+                        .charge(size_of::<((ObjId, u64), Option<Drawn>)>() + NODE)?;
                     self.draws.insert(key, drawn);
                 }
             }
@@ -2960,19 +4168,23 @@ impl Sink for Collect<'_> {
             };
             match self.found.get_mut(&key) {
                 Some(site) => {
+                    let mut same = Same {
+                        tally: &mut self.tally,
+                        budget: &mut self.budget,
+                    };
                     if !site.mixed
                         && !Arc::ptr_eq(&site.first, space)
-                        && !same_value(&site.first, space, 0)
-                        && (site.first_involves || (self.involves)(space))
+                        && !same.spaces(&site.first, space, 0)?
+                        && (site.first_involves
+                            || involves(space, self.targets, 0, &mut self.budget)?)
                     {
                         site.mixed = true;
                     }
                 }
                 None => {
-                    if !self.charge(size_of::<((ObjId, u64), Site)>() + NODE) {
-                        return ifpdf_content::Flow::Stop;
-                    }
-                    let first_involves = (self.involves)(space);
+                    self.tally
+                        .charge(size_of::<((ObjId, u64), Site)>() + NODE)?;
+                    let first_involves = self.involves(space)?;
                     self.found.insert(
                         key,
                         Site {
@@ -2984,10 +4196,10 @@ impl Sink for Collect<'_> {
                 }
             }
         }
-        ifpdf_content::Flow::Continue
+        Ok(())
     }
 
-    fn paint(&mut self, paint: &ifpdf_content::Paint<'_>) -> ifpdf_content::Flow {
+    fn painted(&mut self, paint: &ifpdf_content::Paint<'_>) -> Result<(), Error> {
         let state = paint.state;
         match &paint.kind {
             ifpdf_content::PaintKind::Shading { shading, .. } => {
@@ -2997,33 +4209,26 @@ impl Sink for Collect<'_> {
                     .map(|span| (span.from.stream.id(), span.from.offset));
                 let key = match shading.id() {
                     Some(id) => Some(ShadingKey::Id(id)),
-                    None => shading.object().and_then(direct_key),
+                    None => self.tally.at(shading)?.map(ShadingKey::Direct),
                 };
                 if let Some(site) = site {
-                    self.last_draw = Some((site, Drawn::Shading(key.clone())));
+                    self.last_draw = Some((site, Drawn::Shading(key)));
                 }
-                if site.is_some() && !self.shading(key, site, state.overprint.fill) {
-                    return ifpdf_content::Flow::Stop;
+                if site.is_some() {
+                    self.shading(key, site, state.overprint.fill)?;
                 }
             }
             ifpdf_content::PaintKind::Path { fill, stroke, .. } => {
-                if fill.is_some()
-                    && !self.shading(pattern_key(&state.fill), None, state.overprint.fill)
-                {
-                    return ifpdf_content::Flow::Stop;
+                if fill.is_some() {
+                    self.pattern(&state.fill, state.overprint.fill)?;
                 }
-                if *stroke
-                    && !self.shading(pattern_key(&state.stroke), None, state.overprint.stroke)
-                {
-                    return ifpdf_content::Flow::Stop;
+                if *stroke {
+                    self.pattern(&state.stroke, state.overprint.stroke)?;
                 }
             }
             ifpdf_content::PaintKind::Text { .. } => {
-                if !self.shading(pattern_key(&state.fill), None, state.overprint.fill)
-                    || !self.shading(pattern_key(&state.stroke), None, state.overprint.stroke)
-                {
-                    return ifpdf_content::Flow::Stop;
-                }
+                self.pattern(&state.fill, state.overprint.fill)?;
+                self.pattern(&state.stroke, state.overprint.stroke)?;
             }
             ifpdf_content::PaintKind::Image(_) => {}
         }
@@ -3039,13 +4244,15 @@ impl Sink for Collect<'_> {
             if let Src::Inline(_) = &image.dict
                 && self.inline_names.contains(&site)
             {
-                let touches = image.space.as_ref().is_some_and(|s| (self.involves)(s));
+                let touches = match &image.space {
+                    Some(space) => self.involves(space)?,
+                    None => false,
+                };
                 match self.inline_spaces.get_mut(&site) {
                     Some(any) => *any |= touches,
                     None => {
-                        if !self.charge(size_of::<((ObjId, u64), bool)>() + NODE) {
-                            return ifpdf_content::Flow::Stop;
-                        }
+                        self.tally
+                            .charge(size_of::<((ObjId, u64), bool)>() + NODE)?;
                         self.inline_spaces.insert(site, touches);
                     }
                 }
@@ -3065,8 +4272,9 @@ impl Sink for Collect<'_> {
                     .get(&key)
                     .and_then(|sites| sites.get(&site))
                     .is_some();
-                if !known && !self.charge(size_of::<((ObjId, u64), BTreeSet<bool>)>() + 2 * NODE) {
-                    return ifpdf_content::Flow::Stop;
+                if !known {
+                    self.tally
+                        .charge(size_of::<((ObjId, u64), BTreeSet<bool>)>() + 2 * NODE)?;
                 }
                 self.paints
                     .entry(key)
@@ -3076,7 +4284,7 @@ impl Sink for Collect<'_> {
                     .insert(paint.state.overprint.fill);
             }
         }
-        ifpdf_content::Flow::Continue
+        Ok(())
     }
 }
 
@@ -3088,47 +4296,205 @@ struct Opm1 {
     values: BTreeMap<Vec<u32>, (usize, Option<ObjId>)>,
 }
 
+/// The collection of the settings of the paints, beside [`Overprints`].
+struct Settings<'d> {
+    doc: &'d Document,
+    /// By the number of the tint record ([`Tally`]).
+    found: BTreeMap<u32, Option<Setting>>,
+    /// The last paint of each kind: fill, stroke, image, `sh`.
+    last: [Option<Painted>; 4],
+    /// The luminosity soft masks open at this place.
+    masks: usize,
+}
+
+/// The space (kept, so that its address is not reused), the intent and the black point of a paint,
+/// and whether there is more than these: a pattern with a setting of its own, or a luminosity mask,
+/// which the render composes in gray straight from the alternate.
+type Painted = (Arc<ColorSpace>, Name, BlackPoint, bool);
+
+/// The intent an image is drawn with, as the render reads it: its `/Intent` where that is one of the
+/// four, else that of the state (ISO 32000-2, Table 87).
+fn image_intent(doc: &Document, image: &ifpdf_content::Image, state: &Name) -> Name {
+    let dict = match &image.dict {
+        Src::Value(value) => value.dict(),
+        Src::Inline(object) => object.as_dict(),
+    };
+    let own = dict.and_then(|dict| dict.get(b"Intent"));
+    match own.and_then(|own| deref(doc, own).ok()).as_deref() {
+        Some(Object::Name(name)) if !ifpdf_content::intent_read(name).1 => name.clone(),
+        _ => state.clone(),
+    }
+}
+
+/// The shading pattern sets an intent or a black point of its own (Table 75, `/ExtGState`).
+fn pattern_sets(doc: &Document, pattern: &ifpdf_model::Value) -> bool {
+    let Some(state) = pattern.dict().and_then(|dict| dict.get(b"ExtGState")) else {
+        return false;
+    };
+    let sets = |state: &Object| -> Result<bool, Error> {
+        let state = deref(doc, state)?;
+        let keys = [&b"RI"[..], b"UseBlackPtComp"];
+        for value in keys.iter().filter_map(|key| state.as_dict()?.get(key)) {
+            if *deref(doc, value)? != Object::Null {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    sets(state).unwrap_or(true)
+}
+
 /// Overprint pass (item 10): classes of executions of vector paintings by units.
 struct Overprints<'n> {
-    involves: &'n dyn Fn(&ColorSpace) -> bool,
+    targets: &'n BTreeSet<Vec<u8>>,
+    /// The document has overprint: the classes are collected.
+    risky: bool,
+    /// The settings of the paints, where the colour step may act.
+    settings: Option<Settings<'n>>,
     /// Unit → (classes of executions, kinds at `/OPM` ≠ 1).
-    units: BTreeMap<Vec<u8>, (u8, u8)>,
+    units: BTreeMap<u32, (u8, u8)>,
     sites: BTreeSet<(ObjId, u64)>,
-    opm1: BTreeMap<Vec<u8>, Opm1>,
+    opm1: BTreeMap<u32, Opm1>,
     /// The last space of a side and its unit (the space is kept — the address is not reused).
     last: [Option<(Arc<ColorSpace>, Option<Unit>)>; 2],
-    held: usize,
-    cap: usize,
-    over: bool,
+    tally: Tally,
+    budget: Budget,
+    /// What stopped the run.
+    failed: Option<Error>,
 }
 
 impl Overprints<'_> {
-    fn charge(&mut self, bytes: usize) -> bool {
-        self.held = self.held.saturating_add(bytes);
-        if self.held > self.cap {
-            self.over = true;
+    /// A paint of the kind `kind` ([`Settings::last`]).
+    fn setting(&mut self, kind: usize, mut paint: Painted) -> Result<(), Error> {
+        let Some(settings) = &mut self.settings else {
+            return Ok(());
+        };
+        paint.3 |= settings.masks > 0;
+        let Some(last) = settings.last.get_mut(kind) else {
+            return Ok(());
+        };
+        if last.as_ref().is_some_and(|last| {
+            Arc::ptr_eq(&last.0, &paint.0)
+                && (&last.1, last.2, last.3) == (&paint.1, paint.2, paint.3)
+        }) {
+            return Ok(());
         }
-        !self.over
+        let (space, intent, black_point, own) = last.insert(paint);
+        if !involves(space, self.targets, 0, &mut self.budget)? {
+            return Ok(());
+        }
+        let Some((alternate, tint)) = definition(space, 0) else {
+            return Ok(());
+        };
+        let Some(key) = self.tally.tint(tint, &mut self.budget)? else {
+            return Ok(());
+        };
+        let intent = intent_of(intent);
+        match settings.found.get_mut(&key) {
+            // They differ already.
+            Some(None) => {}
+            Some(known) => {
+                let mut same = Same {
+                    tally: &mut self.tally,
+                    budget: &mut self.budget,
+                };
+                let same = match known {
+                    Some(known) if !*own => {
+                        known.same(alternate, intent, *black_point, &mut same)?
+                    }
+                    _ => false,
+                };
+                if !same {
+                    *known = None;
+                }
+            }
+            None => {
+                self.tally
+                    .charge(size_of::<(u32, Option<Setting>)>() + NODE)?;
+                let setting = (!*own).then(|| Setting {
+                    space: Arc::new(alternate.clone()),
+                    intent,
+                    black_point: *black_point,
+                });
+                settings.found.insert(key, setting);
+            }
+        }
+        Ok(())
+    }
+
+    /// The settings of the paint `paint` with the colours of the sides `fill` and `stroke`.
+    fn set(
+        &mut self,
+        paint: &ifpdf_content::Paint<'_>,
+        fill: bool,
+        stroke: bool,
+    ) -> Result<(), Error> {
+        let Some(doc) = self.settings.as_ref().map(|settings| settings.doc) else {
+            return Ok(());
+        };
+        let state = paint.state;
+        for (kind, on, color) in [(0, fill, &state.fill), (1, stroke, &state.stroke)] {
+            if !on {
+                continue;
+            }
+            let shading = color.pattern.as_ref().and_then(|pattern| {
+                let (space, _) = pattern.shading.as_ref()?;
+                Some((space, &pattern.start, pattern_sets(doc, &pattern.pattern)))
+            });
+            let paint = match shading {
+                Some((space, start, own)) => {
+                    (space.clone(), start.intent.clone(), start.black_point, own)
+                }
+                None => {
+                    let space = color.space.clone();
+                    (space, state.intent.clone(), state.black_point, false)
+                }
+            };
+            self.setting(kind, paint)?;
+        }
+        match &paint.kind {
+            ifpdf_content::PaintKind::Image(image) if !image.masks.stencil => {
+                let Some(space) = &image.space else {
+                    return Ok(());
+                };
+                let intent = image_intent(doc, image, &state.intent);
+                self.setting(2, (space.clone(), intent, state.black_point, false))
+            }
+            ifpdf_content::PaintKind::Shading { space, .. } => {
+                let space = Arc::clone(space);
+                self.setting(3, (space, state.intent.clone(), state.black_point, false))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Painting by a side (`side` 0 — fill, 1 — stroke) with the colour `color`.
-    fn side(&mut self, side: usize, color: &ifpdf_content::Color<'_>, on: bool, mode: u8) -> bool {
+    fn side(
+        &mut self,
+        side: usize,
+        color: &ifpdf_content::Color<'_>,
+        on: bool,
+        mode: u8,
+    ) -> Result<(), Error> {
         let unit = match self.last.get(side) {
-            Some(Some((space, unit))) if Arc::ptr_eq(space, &color.space) => unit.clone(),
+            Some(Some((space, unit))) if Arc::ptr_eq(space, &color.space) => *unit,
             _ => {
-                let unit = if (self.involves)(&color.space) {
-                    op_unit(&color.space, 0)
-                } else {
-                    None
+                let touched = involves(&color.space, self.targets, 0, &mut self.budget)?;
+                let unit = match op_unit(&color.space, 0).filter(|_| touched) {
+                    Some((tint, kind)) => self
+                        .tally
+                        .tint(tint, &mut self.budget)?
+                        .map(|key| (key, kind)),
+                    None => None,
                 };
                 if let Some(slot) = self.last.get_mut(side) {
-                    *slot = Some((color.space.clone(), unit.clone()));
+                    *slot = Some((color.space.clone(), unit));
                 }
                 unit
             }
         };
         let Some((key, kind)) = unit else {
-            return true;
+            return Ok(());
         };
         // Indexed and a pattern (`kind` ≠ 0) — as at `/OPM` ≠ 1 at any `/OPM`: a non-zero overprint
         // mode acts only when the current space is DeviceCMYK (ISO 32000-2 §8.6.7), while for them
@@ -3141,8 +4507,8 @@ impl Overprints<'_> {
             _ => OP_OTHER,
         };
         let kinds = if class == OP_OTHER { 1u8 << kind } else { 0 };
-        if class == OP_OPM1 && !self.opm1_paint(&key, color) {
-            return false;
+        if class == OP_OPM1 {
+            self.opm1_paint(key, color)?;
         }
         match self.units.get_mut(&key) {
             Some(found) => {
@@ -3150,9 +4516,7 @@ impl Overprints<'_> {
                 found.1 |= kinds;
             }
             None => {
-                if !self.charge(key.len() + size_of::<(Vec<u8>, (u8, u8))>() + NODE) {
-                    return false;
-                }
+                self.tally.charge(size_of::<(u32, (u8, u8))>() + NODE)?;
                 self.units.insert(key, (class, kinds));
             }
         }
@@ -3161,48 +4525,38 @@ impl Overprints<'_> {
         {
             let site = (span.from.stream.id(), span.from.offset);
             if !self.sites.contains(&site) {
-                if !self.charge(size_of::<(ObjId, u64)>() + NODE) {
-                    return false;
-                }
+                self.tally.charge(size_of::<(ObjId, u64)>() + NODE)?;
                 self.sites.insert(site);
             }
         }
-        true
+        Ok(())
     }
 
     /// Painting of a unit `key` of Separation or DeviceN under overprint at `/OPM 1`: the tint
     /// transform input values are the colour components.
-    fn opm1_paint(&mut self, key: &[u8], color: &ifpdf_content::Color<'_>) -> bool {
+    fn opm1_paint(&mut self, key: u32, color: &ifpdf_content::Color<'_>) -> Result<(), Error> {
+        // Before the copy: the cost is paints times names.
+        charge_names(color.components.len(), &mut self.budget)?;
         let at = color.set_by.map(|span| span.from.stream.id());
         let values: Vec<u32> = color
             .components
             .iter()
             .map(|v| (*v as f32).to_bits())
             .collect();
-        if !self.opm1.contains_key(key) {
-            if !self.charge(key.len() + size_of::<(Vec<u8>, Opm1)>() + NODE) {
-                return false;
-            }
-            self.opm1.insert(key.to_vec(), Opm1::default());
+        if !self.opm1.contains_key(&key) {
+            self.tally.charge(size_of::<(u32, Opm1)>() + NODE)?;
         }
+        let unit = self.opm1.entry(key).or_default();
         let bytes = values.len() * 4;
-        let Some(unit) = self.opm1.get_mut(key) else {
-            return true;
-        };
         match unit.values.get_mut(&values) {
             Some(found) => found.0 = found.0.saturating_add(1),
             None => {
-                self.held = self
-                    .held
-                    .saturating_add(bytes + size_of::<(Vec<u32>, (usize, Option<ObjId>))>() + NODE);
-                if self.held > self.cap {
-                    self.over = true;
-                    return false;
-                }
+                self.tally
+                    .charge(bytes + size_of::<(Vec<u32>, (usize, Option<ObjId>))>() + NODE)?;
                 unit.values.insert(values, (1, at));
             }
         }
-        true
+        Ok(())
     }
 
     fn census(&self) -> Census {
@@ -3225,9 +4579,38 @@ impl Overprints<'_> {
     }
 }
 
+/// A soft mask by the luminosity of its group (ISO 32000-2, 11.5.3), not by its alpha.
+fn luminosity(scope: &ifpdf_content::Scope<'_>) -> bool {
+    matches!(scope, ifpdf_content::Scope::SoftMask { mask, .. }
+        if mask.subtype.as_bytes() == b"Luminosity")
+}
+
 impl Sink for Overprints<'_> {
     fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+    fn enter(&mut self, scope: &ifpdf_content::Scope<'_>) -> ifpdf_content::Flow {
+        if let Some(settings) = self.settings.as_mut().filter(|_| luminosity(scope)) {
+            settings.masks = settings.masks.saturating_add(1);
+        }
+        ifpdf_content::Flow::Continue
+    }
+    fn leave(&mut self, scope: &ifpdf_content::Scope<'_>) {
+        if let Some(settings) = self.settings.as_mut().filter(|_| luminosity(scope)) {
+            settings.masks = settings.masks.saturating_sub(1);
+        }
+    }
     fn paint(&mut self, paint: &ifpdf_content::Paint<'_>) -> ifpdf_content::Flow {
+        match self.painted(paint) {
+            Ok(()) => ifpdf_content::Flow::Continue,
+            Err(error) => {
+                self.failed = Some(error);
+                ifpdf_content::Flow::Stop
+            }
+        }
+    }
+}
+
+impl Overprints<'_> {
+    fn painted(&mut self, paint: &ifpdf_content::Paint<'_>) -> Result<(), Error> {
         let state = paint.state;
         let (fill, stroke) = match &paint.kind {
             ifpdf_content::PaintKind::Path { fill, stroke, .. } => (fill.is_some(), *stroke),
@@ -3241,13 +4624,18 @@ impl Sink for Overprints<'_> {
             ifpdf_content::PaintKind::Image(image) if image.masks.stencil => (true, false),
             _ => (false, false),
         };
-        let mode = state.overprint.mode;
-        if (fill && !self.side(0, &state.fill, state.overprint.fill, mode))
-            || (stroke && !self.side(1, &state.stroke, state.overprint.stroke, mode))
-        {
-            return ifpdf_content::Flow::Stop;
+        self.set(paint, fill, stroke)?;
+        if !self.risky {
+            return Ok(());
         }
-        ifpdf_content::Flow::Continue
+        let mode = state.overprint.mode;
+        if fill {
+            self.side(0, &state.fill, state.overprint.fill, mode)?;
+        }
+        if stroke {
+            self.side(1, &state.stroke, state.overprint.stroke, mode)?;
+        }
+        Ok(())
     }
 }
 
@@ -3302,7 +4690,14 @@ impl Converter<'_> {
         survey.icc_work = self.icc_work;
         survey.icc_unasked = self.icc_unasked;
         survey.output = std::mem::take(&mut self.output);
+        survey.functions = std::mem::take(&mut self.functions);
+        survey.tally = std::mem::take(&mut self.tally);
+        survey.copies.before = self.copies.before;
+        survey.copies.cap = self.copies.cap;
+        survey.values.printer = self.values.printer.take();
         survey.destination = self.destination;
+        survey.colour = self.colour.take();
+        survey.condition = Some(self.condition());
         survey.risky = true;
         survey.survey = Some(Vec::new());
         survey.opm1 = std::mem::take(&mut self.opm1);
@@ -3324,6 +4719,10 @@ impl Converter<'_> {
         self.icc_work = survey.icc_work;
         self.icc_unasked = survey.icc_unasked;
         self.output = std::mem::take(&mut survey.output);
+        self.functions = std::mem::take(&mut survey.functions);
+        self.tally = std::mem::take(&mut survey.tally);
+        self.values.printer = survey.values.printer.take();
+        self.colour = survey.colour.take();
         Ok(survey.survey.take().unwrap_or_default())
     }
 
@@ -3398,10 +4797,11 @@ fn op_risky(dict: &Dict, converter: &Converter) -> Result<bool, Error> {
     // read is a broken-input error; a reference to a missing object is `null` (§7.3.10) and does
     // not turn overprint on, as in the interpreter.
     let value = |key: &[u8]| dict.get(key).map(|o| converter.deref(o)).transpose();
-    let on = |key: &[u8]| Ok::<_, Error>(matches!(value(key)?, Some(Object::Bool(true))));
+    let on =
+        |key: &[u8]| Ok::<_, Error>(matches!(value(key)?.as_deref(), Some(Object::Bool(true))));
     let opm = value(b"OPM")?;
     let one = opm
-        .as_ref()
+        .as_deref()
         .is_some_and(|o| matches!(o, Object::Int(_) | Object::Real(_)) && number(o) == 1.0);
     Ok(on(b"OP")? || on(b"op")? || (opm.is_some() && !one))
 }
@@ -3442,7 +4842,8 @@ impl Converter<'_> {
                 }
                 let record = tint_object(tint);
                 let mapped = self.mapped_parsed(alternate, &record)?;
-                let (out, cmyk) = self.parsed_out(mapped.as_ref(), alternate, device(alternate))?;
+                let (out, cmyk) =
+                    self.parsed_out(mapped.as_ref(), (alternate, &record), device(alternate))?;
                 let g = mapped.map(|(_, g)| g);
                 let conv = self.parsed_tint(record.clone(), out, g)?;
                 let names = self.inks_of(std::iter::once((name, cut)));
@@ -3473,7 +4874,8 @@ impl Converter<'_> {
                 }
                 let record = tint_object(tint);
                 let mapped = self.mapped_parsed(alternate, &record)?;
-                let (out, cmyk) = self.parsed_out(mapped.as_ref(), alternate, device(alternate))?;
+                let (out, cmyk) =
+                    self.parsed_out(mapped.as_ref(), (alternate, &record), device(alternate))?;
                 let g = mapped.map(|(_, g)| g);
                 let conv = self.parsed_tint(record.clone(), out, g)?;
                 let named = self.named_process(names.iter().map(|n| n.as_bytes()));
@@ -3487,7 +4889,13 @@ impl Converter<'_> {
                 .map(|conv| Rc::new(Conv::Pattern(conv)))),
             ColorSpace::Indexed { base, .. } => {
                 let found = self.parsed(base, depth + 1)?;
-                Ok(found.map(|conv| Rc::new(Conv::Indexed(self.process_mask(&conv)))))
+                Ok(found.map(|conv| {
+                    Rc::new(Conv::Indexed {
+                        mask: self.process_mask(&conv),
+                        number: conv.key(),
+                        base: None,
+                    })
+                }))
             }
             _ => Ok(None),
         }
@@ -3500,14 +4908,26 @@ impl Converter<'_> {
     fn parsed_out(
         &mut self,
         mapped: Option<&(Name, ObjId)>,
-        alternate: &ColorSpace,
+        (alternate, tint): (&ColorSpace, &Object),
         device: Option<&[u8]>,
     ) -> Result<(Out, bool), Error> {
         let mut out = Out {
-            space: Object::Null,
+            space: Rc::new(Object::Null),
             device: true,
             clamp: None,
+            step: None,
         };
+        // By the record of the file, so that the colour goes where its definition does.
+        let known = self.colour.as_ref().map(|colour| &colour.alternates);
+        if let Some(Some(written)) = known
+            .and_then(|known| known.get(&op_key(tint).unwrap_or_default()))
+            .cloned()
+            && mapped.is_none()
+            && device != Some(b"DeviceCMYK")
+            && let Some(out) = self.stepped(&written, tint, false)?
+        {
+            return Ok((out, true));
+        }
         if let Some(name) = mapped.map(|(name, _)| name.as_bytes()).or(device) {
             return Ok((out, name == b"DeviceCMYK"));
         }
@@ -3533,11 +4953,12 @@ impl Converter<'_> {
         let mut key = Vec::new();
         ifpdf_cos::write::object(&mut key, &tint)
             .map_err(|e| Error::new("inks.malformed", e.message))?;
-        let key = (key, out.device, out.clamp_bits(), g);
+        self.kept.budget.name(&key)?;
+        let key = (key, [out.device, out.step.is_some()], out.clamp_bits(), g);
         if let Some(found) = self.parsed_memo.get(&key) {
             return Ok(found.clone());
         }
-        let function = Box::new(self.function(&tint, g)?);
+        let function = self.function(&tint, g)?;
         let conv = Rc::new(Conv::Tint {
             id: self.values.id(),
             function,
@@ -3560,17 +4981,102 @@ pub(crate) fn prepare(
     destination: crate::plan::Destination<'_>,
     compose: crate::plan::Compose<'_>,
 ) -> Result<Conversion, Error> {
-    let edit_memory = limits.edit_memory;
-    let mut conversion = Conversion::default();
     if targets.is_empty() {
-        return Ok(conversion);
+        return Ok(Conversion::default());
     }
-    let mut converter = Converter::new(doc, links, targets);
-    // An object the walk has warned about is not named again.
-    converter.kept.faults.seen = seen;
-    converter.mode = mode;
-    converter.destination = destination;
-    converter.compose = compose;
+    // With a colour target the caller composes the definitions itself.
+    let render =
+        matches!(destination, crate::plan::Destination::Render) && compose.alternates.is_none();
+    let converter = |step: bool| {
+        let mut converter = Converter::new(doc, links, targets.clone());
+        // An object the walk has warned about is not named again.
+        converter.kept.faults.seen = seen.clone();
+        converter.mode = mode;
+        converter.destination = destination;
+        converter.compose = compose.clone();
+        if step && render {
+            converter.colour = Some(Colour::default());
+            converter.condition = None;
+        }
+        converter
+    };
+    // In DeviceCMYK an object falls under rules that do not touch it in its alternate: where the
+    // colour step may act, or another profile than the built-in one tells DeviceCMYK, a refusal is not
+    // the answer, the conversion without them is.
+    let mut first = converter(true);
+    let mut page_work = PageWork::new(&limits.page_work);
+    let done = convert(&mut first, limits, &mut page_work);
+    let conditioned = !matches!(first.condition, None | Some(Condition::BuiltIn));
+    // Both attempts share one count of the page runs: past it there is no second one.
+    if done.is_ok() || page_work.over.is_some() || !(first.acts || conditioned) {
+        return done;
+    }
+    drop(first);
+    convert(&mut converter(false), limits, &mut page_work)
+}
+
+/// Type 3 glyphs: the stream, the font holder and the path to the font (empty — it is indirect).
+struct Glyphs {
+    list: Vec<(ObjId, ObjId, Vec<Step>)>,
+    /// The `/CharProcs` and `/Resources` of the fonts taken in: a pass over a glyph depends on these
+    /// two only, so a pair met again adds nothing.
+    seen: BTreeSet<(Place, Option<Place>)>,
+    /// The memory estimate of the list, at most `cap` (`Limits::edit_memory`): fonts with resources
+    /// of their own pass over the shared glyphs each.
+    held: usize,
+    cap: usize,
+}
+
+impl Glyphs {
+    /// The glyphs of the font `font` at `path` in `holder`.
+    fn font(
+        &mut self,
+        converter: &Converter<'_>,
+        font: &Dict,
+        holder: ObjId,
+        path: &[Step],
+    ) -> Result<(), Error> {
+        let Some(procs) = font.get(b"CharProcs") else {
+            return Ok(());
+        };
+        let Some(place) = converter.place(procs, holder, path, "CharProcs") else {
+            return Ok(());
+        };
+        let resources = font.get(b"Resources");
+        let resources = resources.and_then(|r| converter.place(r, holder, path, "Resources"));
+        if !self.seen.insert((place, resources)) {
+            return Ok(());
+        }
+        let procs = converter.deref(procs)?;
+        let Some(procs) = procs.as_dict() else {
+            return Ok(());
+        };
+        let entry = size_of::<(ObjId, ObjId, Vec<Step>)>() + size_of_val(path) + NODE;
+        for (_, glyph) in procs.iter() {
+            if let Object::Ref(glyph) = glyph {
+                self.held = self.held.saturating_add(entry);
+                if self.held > self.cap {
+                    return Err(held_limit(self.cap, self.held, "Type 3 glyphs"));
+                }
+                self.list.push((*glyph, holder, path.to_vec()));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The conversion by `converter`; its page runs go to `page_work`.
+fn convert(
+    converter: &mut Converter<'_>,
+    limits: &crate::Limits,
+    page_work: &mut PageWork<'_>,
+) -> Result<Conversion, Error> {
+    let doc = converter.doc;
+    let edit_memory = limits.edit_memory;
+    converter.copies.cap = edit_memory;
+    converter.tally.cap = edit_memory;
+    converter.tally.what = "keys of direct shadings";
+    let mut conversion = Conversion::default();
     let ids = live(doc)?;
     // Overprint without `/OPM 1` is possible (item 10) — the overprint pass before the resource
     // records.
@@ -3579,9 +5085,16 @@ pub(crate) fn prepare(
     let mut places: BTreeSet<(ObjId, Vec<Step>)> = BTreeSet::new();
     let mut streams: Vec<ObjId> = Vec::new();
     // Type 3 glyphs: the stream, the font holder and the path to it (empty — the font is indirect).
-    let mut glyphs: Vec<(ObjId, ObjId, Vec<Step>)> = Vec::new();
-    let mut direct_fonts: BTreeSet<(ObjId, Vec<Step>)> = BTreeSet::new();
-    let mut pending: Vec<(ObjId, Vec<Step>, Object)> = Vec::new();
+    let mut glyphs = Glyphs {
+        list: Vec::new(),
+        seen: BTreeSet::new(),
+        held: 0,
+        cap: edit_memory,
+    };
+    let mut direct_fonts: BTreeSet<Place> = BTreeSet::new();
+    // Resource dictionaries by their places; those by reference are read here once.
+    let mut pending: Vec<Place> = Vec::new();
+    let mut asked: BTreeSet<ObjId> = BTreeSet::new();
     let mut images: Vec<ObjId> = Vec::new();
     // Resource XObjects (by reference): an annotation appearance that is also called by `Do`
     // (A-M1).
@@ -3601,7 +5114,10 @@ pub(crate) fn prepare(
         // dictionary selection above and did not get into the survey).
         if let Body::Object(object @ Object::Array(_)) = &parsed.body {
             let mut found = Vec::new();
-            spaces_in(object, &mut converter, 0, &mut found)?;
+            spaces_in(object, converter, 0, &mut found)?;
+            for space in &found {
+                converter.acts |= converter.note(space, &mut survey_held);
+            }
             if !found.is_empty() {
                 surveyed.push((id, Object::Ref(id)));
             }
@@ -3612,14 +5128,16 @@ pub(crate) fn prepare(
             Body::Stream(stream) => &stream.dict,
             _ => continue,
         };
-        risky = risky || op_risky(dict, &converter)?;
+        risky = risky || op_risky(dict, converter)?;
         // Spaces inside dictionaries — as direct values.
-        let object = Object::Dict(dict.clone());
         let mut spaces = Vec::new();
-        spaces_in(&object, &mut converter, 0, &mut spaces)?;
+        for (_, value) in dict.iter() {
+            spaces_in(value, converter, 1, &mut spaces)?;
+        }
         for found in spaces {
             let mut bytes = Vec::new();
             value_key(&mut bytes, found)?;
+            converter.acts |= converter.note(found, &mut survey_held);
             survey_held = survey_held.saturating_add(bytes.len() + NODE);
             if survey_held > edit_memory {
                 return Err(held_limit(
@@ -3639,11 +5157,11 @@ pub(crate) fn prepare(
         }
         if matches!(dict.get(b"PatternType"), Some(Object::Int(2)))
             && let Some(inner @ Object::Dict(shading)) = dict.get(b"Shading")
-            && let Some(key) = direct_key(inner)
+            && let Some(key) = converter.tally.written(inner)?
         {
             direct_places.insert(
                 (id, vec![Step::Key(Name::new("Shading"))]),
-                (shading.clone(), key),
+                (shading.clone(), ShadingKey::Direct(key)),
             );
         }
         if let Body::Stream(_) = &parsed.body
@@ -3660,75 +5178,64 @@ pub(crate) fn prepare(
         {
             streams.push(id);
         }
-        if name(b"Subtype").as_deref() == Some(b"Type3")
-            && let Some(procs) = dict.get(b"CharProcs")
-        {
-            let procs = converter.deref(procs)?;
-            if let Some(procs) = procs.as_dict() {
-                for (_, value) in procs.iter() {
-                    if let Object::Ref(glyph) = value {
-                        glyphs.push((*glyph, id, Vec::new()));
-                    }
-                }
-            }
+        if name(b"Subtype").as_deref() == Some(b"Type3") {
+            glyphs.font(converter, dict, id, &[])?;
         }
         let Some(resources) = dict.get(b"Resources") else {
             continue;
         };
-        pending.push(match resources {
-            Object::Ref(r) => (*r, Vec::new(), converter.deref(resources)?),
-            other => (id, vec![Step::Key(Name::new("Resources"))], other.clone()),
-        });
+        if let Some(place) = converter.place(resources, id, &[], "Resources") {
+            if resources.as_ref_id().is_some() && asked.insert(place.0) {
+                converter.deref(resources)?;
+            }
+            pending.push(place);
+        }
     }
-    // Resource dictionaries: holder, path and value; a Type 3 font as a direct dictionary in
+    // Resource dictionaries by holder and path, each once, and each category given by reference once:
+    // all that is collected goes into sets, maps and flags. A Type 3 font as a direct dictionary in
     // `/Font` adds its own `/Resources` and glyphs.
-    while let Some((holder, prefix, resources)) = pending.pop() {
-        if let Some(entry) = resources.as_dict().and_then(|d| d.get(b"Font")).cloned() {
-            let (owner, base) = match &entry {
-                Object::Ref(r) => (*r, Vec::new()),
-                _ => {
-                    let mut path = prefix.clone();
-                    path.push(Step::Key(Name::new("Font")));
-                    (holder, path)
+    let mut seen: BTreeSet<Place> = BTreeSet::new();
+    let mut categories: BTreeSet<(&str, ObjId)> = BTreeSet::new();
+    while let Some(place) = pending.pop() {
+        if !seen.insert(place.clone()) {
+            continue;
+        }
+        let (holder, prefix) = place;
+        let value = value_at(doc, holder, &prefix)?;
+        let resources = value.as_ref().and_then(ifpdf_model::Value::object);
+        let Some(resources) = resources.and_then(Object::as_dict) else {
+            continue;
+        };
+        // The category `key` and its place; `None`: it is not there, or was gone through.
+        let mut category = |converter: &Converter<'_>, key: &'static str| {
+            let entry = resources.get(key.as_bytes())?;
+            let (owner, path) = converter.place(entry, holder, &prefix, key)?;
+            let first = entry.as_ref_id().is_none() || categories.insert((key, owner));
+            first.then_some((entry, owner, path))
+        };
+        if let Some((entry, owner, base)) = category(converter, "Font")
+            && let Some(map) = converter.deref(entry)?.as_dict()
+        {
+            for (name, value) in map.iter() {
+                let Object::Dict(font) = value else {
+                    continue;
+                };
+                if !matches!(font.get(b"Subtype"), Some(Object::Name(n)) if n.as_bytes() == b"Type3")
+                {
+                    continue;
                 }
-            };
-            if let Some(map) = converter.deref(&entry)?.as_dict() {
-                for (name, value) in map.iter() {
-                    let Object::Dict(font) = value else {
-                        continue;
-                    };
-                    if !matches!(font.get(b"Subtype"), Some(Object::Name(n)) if n.as_bytes() == b"Type3")
-                    {
-                        continue;
-                    }
-                    let mut at = base.clone();
-                    at.push(Step::Key(name.clone()));
-                    if !direct_fonts.insert((owner, at.clone())) {
-                        continue;
-                    }
-                    if let Some(procs) = font.get(b"CharProcs")
-                        && let Some(procs) = converter.deref(procs)?.as_dict()
-                    {
-                        for (_, glyph) in procs.iter() {
-                            if let Object::Ref(glyph) = glyph {
-                                glyphs.push((*glyph, owner, at.clone()));
-                            }
-                        }
-                    }
-                    if let Some(inner) = font.get(b"Resources") {
-                        pending.push(match inner {
-                            Object::Ref(r) => (*r, Vec::new(), converter.deref(inner)?),
-                            other => {
-                                let mut path = at.clone();
-                                path.push(Step::Key(Name::new("Resources")));
-                                (owner, path, other.clone())
-                            }
-                        });
-                    }
+                let mut at = base.clone();
+                at.push(Step::Key(name.clone()));
+                if !direct_fonts.insert((owner, at.clone())) {
+                    continue;
+                }
+                glyphs.font(converter, font, owner, &at)?;
+                if let Some(inner) = font.get(b"Resources") {
+                    pending.extend(converter.place(inner, owner, &at, "Resources"));
                 }
             }
         }
-        if let Some(entry) = resources.as_dict().and_then(|d| d.get(b"XObject"))
+        if let Some((entry, _, _)) = category(converter, "XObject")
             && let Some(map) = converter.deref(entry)?.as_dict()
         {
             xobjects.extend(map.iter().filter_map(|(_, value)| match value {
@@ -3738,35 +5245,24 @@ pub(crate) fn prepare(
         }
         // Direct `ExtGState` dictionaries (references — among the objects above).
         if !risky
-            && let Some(states) = resources.as_dict().and_then(|d| d.get(b"ExtGState"))
-            && let Some(states) = converter.deref(states)?.as_dict()
+            && let Some((entry, _, _)) = category(converter, "ExtGState")
+            && let Some(states) = converter.deref(entry)?.as_dict()
         {
             for (_, state) in states.iter() {
                 if let Object::Dict(d) = state
-                    && op_risky(d, &converter)?
+                    && op_risky(d, converter)?
                 {
                     risky = true;
                     break;
                 }
             }
         }
-        for (category, pattern) in [("Shading", false), ("Pattern", true)] {
-            let Some(entry) = resources
-                .as_dict()
-                .and_then(|d| d.get(category.as_bytes()))
-                .cloned()
-            else {
+        for (key, pattern) in [("Shading", false), ("Pattern", true)] {
+            let Some((entry, owner, base)) = category(converter, key) else {
                 continue;
             };
-            let (owner, base) = match &entry {
-                Object::Ref(r) => (*r, Vec::new()),
-                _ => {
-                    let mut path = prefix.clone();
-                    path.push(Step::Key(Name::new(category)));
-                    (holder, path)
-                }
-            };
-            let Some(map) = converter.deref(&entry)?.as_dict().cloned() else {
+            let map = converter.deref(entry)?;
+            let Some(map) = map.as_dict() else {
                 continue;
             };
             for (key, value) in map.iter() {
@@ -3788,89 +5284,91 @@ pub(crate) fn prepare(
                 } else {
                     (inner, value)
                 };
-                if let Some(key) = direct_key(object) {
-                    direct_places.insert((owner, at), (shading.clone(), key));
+                if let Some(key) = converter.tally.written(object)? {
+                    direct_places.insert((owner, at), (shading.clone(), ShadingKey::Direct(key)));
                 }
             }
         }
-        let Some(spaces) = resources
-            .as_dict()
-            .and_then(|d| d.get(b"ColorSpace"))
-            .cloned()
-        else {
+        let Some((spaces, owner, path)) = category(converter, "ColorSpace") else {
             continue;
         };
-        let (holder, path) = match &spaces {
-            Object::Ref(r) => (*r, Vec::new()),
-            _ => {
-                let mut path = prefix;
-                path.push(Step::Key(Name::new("ColorSpace")));
-                (holder, path)
+        if converter.colour.is_some()
+            && let Ok(spaces) = converter.deref(spaces)
+            && let Some(spaces) = spaces.as_dict()
+            && let Some(colour) = converter.colour.as_mut()
+        {
+            for (found, key) in colour.defaults.iter_mut().zip(DEFAULTS) {
+                *found |= spaces.get(key).is_some_and(|space| *space != Object::Null);
             }
-        };
-        places.insert((holder, path));
+        }
+        places.insert((owner, path));
     }
-    let mut held = 0;
-    if risky {
+    converter.tally.what = "Type 3 glyphs";
+    converter.tally.charge(glyphs.held)?;
+    converter.tally.what = "comparisons of colour spaces";
+    let mut held = converter.tally.held;
+    if !converter.acts {
+        converter.colour = None;
+    }
+    if risky || converter.colour.is_some() {
         let targets = converter.targets.clone();
-        let touches = |space: &ColorSpace| involves(space, &targets, 0);
+        let mut tally = std::mem::take(&mut converter.tally);
+        tally.what = "units and places of the colour of the overprint pass";
         let mut sink = Overprints {
-            involves: &touches,
+            targets: &targets,
+            risky,
+            settings: converter.colour.is_some().then(|| Settings {
+                doc,
+                found: BTreeMap::new(),
+                last: [const { None }; 4],
+                masks: 0,
+            }),
             units: BTreeMap::new(),
             sites: BTreeSet::new(),
             opm1: BTreeMap::new(),
             last: [None, None],
-            held: 0,
-            cap: edit_memory,
-            over: false,
+            tally,
+            budget: std::mem::take(&mut converter.kept.budget),
+            failed: None,
         };
         let interpreter = ifpdf_content::Interpreter::new(doc, ifpdf_content::Options::default())
             .map_err(Error::from)?
             .value;
         for number in 1..=doc.page_count() {
             if let Some(page) = doc.page(number).transpose()? {
-                interpreter.run(&page, &mut sink).map_err(Error::from)?;
+                page_work.run(&interpreter, (doc, &page), &mut sink)?;
             }
-            if sink.over {
-                return Err(held_limit(
-                    sink.cap,
-                    sink.held,
-                    "units and places of the colour of the overprint pass",
-                ));
+            if let Some(error) = sink.failed.take() {
+                return Err(error);
             }
+            page_work.check()?;
         }
-        conversion.census = Some(sink.census());
-        converter.overprint = sink
-            .units
-            .iter()
-            .filter(|(_, (classes, _))| classes & OP_OTHER != 0)
-            .map(|(key, _)| key.clone())
-            .collect();
-        converter.op_sites = sink.sites;
-        converter.opm1 = sink.opm1;
-        held = sink.held;
-        converter.risky = true;
-        converter.survey_traces(&surveyed)?;
+        if let (Some(colour), Some(settings)) = (converter.colour.as_mut(), sink.settings.take()) {
+            colour.settings = sink.tally.by_key(settings.found);
+        }
+        held = sink.tally.held;
+        if risky {
+            conversion.census = Some(sink.census());
+            sink.units
+                .retain(|_, (classes, _)| *classes & OP_OTHER != 0);
+            let units = sink.tally.by_key(std::mem::take(&mut sink.units));
+            converter.overprint = units.into_keys().collect();
+            converter.op_sites = std::mem::take(&mut sink.sites);
+            converter.opm1 = sink.tally.by_key(std::mem::take(&mut sink.opm1));
+        }
+        converter.tally = sink.tally;
+        converter.kept.budget = sink.budget;
+        if risky {
+            converter.risky = true;
+            converter.copies.before = held;
+            converter.survey_traces(&surveyed)?;
+        }
     }
     drop(surveyed);
+    converter.copies.before = held;
     for (holder, path) in places {
-        let Some(value) = doc.value(holder)? else {
-            continue;
-        };
-        let mut object = match (value.object(), value.dict()) {
-            (Some(object), _) => object.clone(),
-            (None, Some(dict)) => Object::Dict(dict.clone()),
-            _ => continue,
-        };
-        for step in &path {
-            object = match (step, &object) {
-                (Step::Key(key), Object::Dict(dict)) => {
-                    dict.get(key.as_bytes()).cloned().unwrap_or(Object::Null)
-                }
-                _ => Object::Null,
-            };
-        }
-        let Object::Dict(spaces) = object else {
+        let value = value_at(doc, holder, &path)?;
+        let Some(spaces) = value.as_ref().and_then(ifpdf_model::Value::dict) else {
             continue;
         };
         for (name, entry) in spaces.iter() {
@@ -3913,11 +5411,19 @@ pub(crate) fn prepare(
         held,
         ..Edits::default()
     };
+    converter.copies.settle(&mut edits)?;
     // Annotation appearances (A-M1): the `/AP` streams (`/N`, `/R`, `/D`, direct or by states) of
     // page annotations. A stream that is also a resource XObject (called by `Do`) goes as a form;
     // the colour from the caller in it — `inks.convert_context` (an appearance starts with
     // DeviceGray).
     let mut appearances: BTreeSet<ObjId> = BTreeSet::new();
+    // The lists, annotations and `/AP` given by reference, each read once: pages may share them.
+    let mut read: BTreeSet<(u8, ObjId)> = BTreeSet::new();
+    let links = converter.links;
+    let mut first_read = |kind: u8, object: &Object| {
+        let end = object.as_ref_id().and_then(|id| links.end(id));
+        end.is_none_or(|end| read.insert((kind, end)))
+    };
     for number in 1..=doc.page_count() {
         let Some(page) = doc.page(number).transpose()? else {
             continue;
@@ -3925,33 +5431,48 @@ pub(crate) fn prepare(
         let Some(annots) = page.dict().get(b"Annots") else {
             continue;
         };
-        let Object::Array(annots) = converter.deref(annots)? else {
+        if !first_read(0, annots) {
+            continue;
+        }
+        let annots = converter.deref(annots)?;
+        let Object::Array(annots) = &*annots else {
             continue;
         };
-        for annot in &annots {
-            let Object::Dict(annot) = converter.deref(annot)? else {
+        for annot in annots {
+            if !first_read(1, annot) {
                 continue;
-            };
-            let Some(Object::Dict(ap)) =
-                annot.get(b"AP").map(|o| converter.deref(o)).transpose()?
-            else {
+            }
+            #[cfg(test)]
+            ANNOTATIONS.set(ANNOTATIONS.get() + 1);
+            let annot = converter.deref(annot)?;
+            let ap = annot.as_dict().and_then(|annot| annot.get(b"AP"));
+            let ap = ap.filter(|ap| first_read(2, ap));
+            let ap = ap.map(|o| converter.deref(o)).transpose()?;
+            let Some(Object::Dict(ap)) = ap.as_deref() else {
                 continue;
             };
             for key in [&b"N"[..], b"R", b"D"] {
-                match ap.get(key) {
-                    Some(Object::Ref(id)) => {
-                        appearances.insert(*id);
+                // A stream or a dictionary of states, which many annotations may share (ISO 32000-2,
+                // 12.5.5, Table 170; the value may be a reference, 7.3.10).
+                let Some(view) = ap.get(key).filter(|view| first_read(3, view)) else {
+                    continue;
+                };
+                // A view that does not read has no stream to pass over.
+                let Ok(view) = converter.deref(view) else {
+                    continue;
+                };
+                match &*view {
+                    Object::Ref(stream) => {
+                        appearances.insert(*stream);
                     }
-                    Some(states) => {
-                        if let Object::Dict(states) = converter.deref(states)? {
-                            for (_, state) in states.iter() {
-                                if let Object::Ref(id) = state {
-                                    appearances.insert(*id);
-                                }
+                    Object::Dict(states) => {
+                        for (_, state) in states.iter() {
+                            if let Object::Ref(id) = state {
+                                appearances.insert(*id);
                             }
                         }
                     }
-                    None => {}
+                    _ => {}
                 }
             }
         }
@@ -3974,17 +5495,25 @@ pub(crate) fn prepare(
             })
             .map(|id| (*id, *id, Vec::new())),
     );
-    list.extend(glyphs);
+    list.extend(glyphs.list);
     // Streams that are passed more than once (A-S3): a part of `/Contents` of several pages or
     // twice in one, a glyph of several fonts, a page stream and a form.
     let mut passes: BTreeMap<ObjId, usize> = BTreeMap::new();
+    let mut repeated = 0usize;
     for number in 1..=doc.page_count() {
         let Some(page) = doc.page(number).transpose()? else {
             continue;
         };
         for part in page.contents()?.value {
             if let Some(id) = part.id() {
-                *passes.entry(id).or_default() += 1;
+                let count = passes.entry(id).or_default();
+                *count += 1;
+                if *count > 1 {
+                    repeated = repeated.saturating_add(PART);
+                }
+                if repeated > limits.repeat_decoded {
+                    return Err(repeat_limit(limits.repeat_decoded, id, 0));
+                }
             }
         }
     }
@@ -4020,19 +5549,10 @@ pub(crate) fn prepare(
         )?;
     }
     let own = |holder: ObjId, path: &[Step]| -> Result<Option<ResourceCategory<'_>>, Error> {
-        let Some(mut value) = doc.value(holder)? else {
+        // A Type 3 font as a direct dictionary (A-M5): the path from the holder.
+        let Some(value) = value_at(doc, holder, path)? else {
             return Ok(None);
         };
-        // A Type 3 font as a direct dictionary (A-M5): the path from the holder.
-        for step in path {
-            let Step::Key(key) = step else {
-                return Ok(None);
-            };
-            let Some(next) = value.key(key.as_bytes()) else {
-                return Ok(None);
-            };
-            value = next;
-        }
         Ok(match ifpdf_model::Resources::of(doc, &value)?.value {
             Some(resources) => resources.category(Category::ColorSpace)?.value,
             None => None,
@@ -4076,6 +5596,7 @@ pub(crate) fn prepare(
             .at(id));
         }
     }
+    converter.copies.settle(&mut edits)?;
     let mut translated = Vec::new();
     for id in images {
         if let Some(found) = converter.image(id)? {
@@ -4109,11 +5630,9 @@ pub(crate) fn prepare(
             shadings.push(found);
         }
     }
-    let shading_keys: BTreeSet<ShadingKey> = shadings
-        .iter()
-        .filter(|s| s.cmyk)
-        .map(|s| s.key.clone())
-        .collect();
+    converter.copies.settle(&mut edits)?;
+    let shading_keys: BTreeSet<ShadingKey> =
+        shadings.iter().filter(|s| s.cmyk).map(|s| s.key).collect();
     // Overprint is decided by the interpreter: needed if there are CMYK images.
     let keys: BTreeSet<ImageKey> = translated
         .iter()
@@ -4142,14 +5661,19 @@ pub(crate) fn prepare(
         "places for the interpreter",
     )?;
     let targets = converter.targets.clone();
-    let touches = |space: &ColorSpace| involves(space, &targets, 0);
+    // What the comparisons of the colour step have added since the overprint pass goes on too.
+    let more = converter.tally.held.saturating_sub(held);
+    edits.charge(more, "compared colour spaces")?;
+    let mut tally = std::mem::take(&mut converter.tally);
+    tally.held = edits.held;
+    tally.what = "execution places collected by the interpreter";
     let mut collect = Collect {
         wanted: &wanted,
         found: BTreeMap::new(),
-        involves: &touches,
-        held: edits.held,
-        cap: edits.cap,
-        over: false,
+        targets: &targets,
+        tally,
+        budget: std::mem::take(&mut converter.kept.budget),
+        failed: None,
         images: &keys,
         paints: BTreeMap::new(),
         dct: &dct,
@@ -4172,20 +5696,19 @@ pub(crate) fn prepare(
             .value;
         for number in 1..=doc.page_count() {
             if let Some(page) = doc.page(number).transpose()? {
-                interpreter.run(&page, &mut collect).map_err(Error::from)?;
+                page_work.run(&interpreter, (doc, &page), &mut collect)?;
             }
-            if collect.over {
-                return Err(held_limit(
-                    collect.cap,
-                    collect.held,
-                    "execution places collected by the interpreter",
-                ));
+            if let Some(error) = collect.failed.take() {
+                return Err(error);
             }
+            page_work.check()?;
         }
     }
-    edits.held = collect.held;
+    edits.held = collect.tally.held;
+    converter.tally = std::mem::take(&mut collect.tally);
+    converter.kept.budget = std::mem::take(&mut collect.budget);
     if !needs.is_empty() {
-        resolve(doc, &mut converter, &needs, &collect.found, &mut edits)?;
+        resolve(doc, converter, &needs, &collect.found, &mut edits)?;
     }
     // `BI` with a name from the caller: the data of an inline image is not converted by an
     // inherited name — a converted space or a stream that is not executed — `inks.convert_context`
@@ -4328,7 +5851,7 @@ impl Converter<'_> {
         draws: &BTreeMap<(ObjId, u64), Option<Drawn>>,
         edits: &mut Edits,
     ) -> Result<(), Error> {
-        let drawn = Some(Drawn::Shading(Some(key.clone())));
+        let drawn = Some(Drawn::Shading(Some(*key)));
         for (site, states) in sites {
             if !states.contains(&true) {
                 continue;
@@ -4365,6 +5888,8 @@ fn resolve(
     // stream (the places are ordered by stream; without a vector of all records and without a
     // scan).
     let mut current: Option<(ObjId, BTreeMap<u64, OpRecord>)> = None;
+    // One answer for a space; `found` holds the spaces, so an address is that of one.
+    let mut known: BTreeMap<*const ColorSpace, Option<Rc<Conv>>> = BTreeMap::new();
     for need in needs.keys() {
         let context = || {
             Error::new(
@@ -4383,7 +5908,14 @@ fn resolve(
         if site.mixed {
             return Err(context());
         }
-        let conv = converter.parsed(&site.first, 0)?;
+        let conv = match known.get(&Arc::as_ptr(&site.first)) {
+            Some(known) => known.clone(),
+            None => {
+                let conv = converter.parsed(&site.first, 0)?;
+                known.insert(Arc::as_ptr(&site.first), conv.clone());
+                conv
+            }
+        };
         if conv.is_none() && !edits.shared.contains(&need.stream) {
             continue;
         }
@@ -4454,7 +5986,9 @@ fn resolve(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::rc::Rc;
 
+    use ifpdf_content::{ColorSpace, Src};
     use ifpdf_model::filter::Work;
     use ifpdf_model::{Limits, ObjId, Object};
 
@@ -4493,6 +6027,72 @@ mod tests {
         converter.survey_traces(&spaces).expect("groups");
         assert_eq!(converter.groups.len(), 1);
         assert!(converter.groups.keys().all(|name| name.shares(&ink)));
+    }
+
+    /// Each key of a function that is a number or an array of them goes through [`super::Steps`], so
+    /// what it leads to is parsed once per conversion, whatever the cache of the document holds; and
+    /// the answer is that of the same value written in place.
+    #[test]
+    fn function_values_by_reference_are_kept() {
+        let exp =
+            "/Domain 10 0 R /Range 11 0 R /C0 12 0 R /C1 13 0 R /N 14 0 R /FunctionType 15 0 R";
+        let stitch = "/Domain 10 0 R /Range 11 0 R /Functions [4 0 R 4 0 R] /Bounds 16 0 R \
+                      /Encode 17 0 R /FunctionType 18 0 R";
+        // The objects 4 and 5 are the functions, 10 to 21 the values, 9 is null.
+        let mut bodies = vec![format!("<<{exp}>>"), format!("<<{stitch}>>")];
+        bodies.resize(5, "null".to_owned());
+        let values = [
+            "null",
+            "[0 1]",
+            "[0 1]",
+            "[.2]",
+            "[.7]",
+            "2",
+            "2",
+            "[.5]",
+            "[0 1 1 0]",
+            "3",
+            "2.0",
+            "/Foo",
+        ];
+        bodies.extend(values.map(str::to_owned));
+        // From 21 on: a value in place and by reference.
+        let twins = [
+            "/FunctionType 2.0 /N 1",
+            "/FunctionType 19 0 R /N 1",
+            "/FunctionType /Foo /N 1",
+            "/FunctionType 20 0 R /N 1",
+            "/FunctionType 2 /N 1 /C0 null",
+            "/FunctionType 2 /N 1 /C0 9 0 R",
+            "/FunctionType 2 /N 1 /C1 null",
+            "/FunctionType 15 0 R /N 1 /C1 9 0 R",
+        ];
+        bodies.extend(twins.map(|keys| format!("<<{keys}>>")));
+        let doc = crate::walk::tests::document(&bodies, &Limits::default());
+        let links = crate::walk::Links::default();
+        let mut converter = Converter::new(&doc, &links, BTreeSet::new());
+        for number in [4, 5] {
+            let function = Object::Ref(ObjId::new(number, 0));
+            converter.shape(&function, 0).expect("the function");
+        }
+        for number in 10..=18 {
+            let at = (false, ObjId::new(number, 0));
+            let kept = match converter.steps.found.get(&at) {
+                Some(super::Found::Array) => converter.steps.lists.contains_key(&at),
+                found => found.is_some(),
+            };
+            assert!(kept, "object {number}");
+        }
+
+        for twin in 0..4 {
+            let mut answer = |number| {
+                let function = Object::Ref(ObjId::new(number, 0));
+                format!("{:?}", converter.shape(&function, 0))
+            };
+            let (direct, by_reference) = (answer(21 + 2 * twin), answer(22 + 2 * twin));
+            assert_eq!(direct, by_reference, "{}", twins[2 * twin as usize]);
+            assert_eq!(direct.starts_with("Err"), twin < 2, "{direct}");
+        }
     }
 
     /// The bodies of ICCBased spaces over a copy each of an ICC profile with `keys`: the spaces are
@@ -4541,9 +6141,10 @@ mod tests {
             let asked = converter.icc_work.left();
             for number in 4..44 {
                 let base = converter.base(&Out {
-                    space: Object::Ref(ObjId::new(number, 0)),
+                    space: Rc::new(Object::Ref(ObjId::new(number, 0))),
                     device: false,
                     clamp: None,
+                    step: None,
                 });
                 assert_eq!(base.expect("a base").n(), n);
             }
@@ -4632,9 +6233,10 @@ mod tests {
             (11, [50.0, 127.0, -128.0]),
         ] {
             let base = converter.base(&Out {
-                space: Object::Ref(ObjId::new(number, 0)),
+                space: Rc::new(Object::Ref(ObjId::new(number, 0))),
                 device: false,
                 clamp: None,
+                step: None,
             });
             bytes.clear();
             base.expect("a base").quantize(&values, &mut bytes);
@@ -4689,5 +6291,62 @@ mod tests {
             .filter(|p| p.iter().all(|v| *v > 0.0 && *v < 1.0) && p[0] != p[1])
             .count();
         assert!(inner >= 31 * 30, "{inner}");
+    }
+
+    /// Annotations that many pages share are read once.
+    #[test]
+    fn shared_annotations_are_read_once() {
+        let list = |count: usize, first: usize| -> String {
+            let numbers = first..first + count;
+            numbers.map(|number| format!("{number} 0 R ")).collect()
+        };
+        let tint = "<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1>>";
+        let mut bodies = vec![
+            "<</Type /Catalog /Pages 2 0 R>>".to_string(),
+            format!("<</Type /Pages /Kids [{}] /Count 10>>", list(10, 5)),
+            format!("[{}]", list(100, 15)),
+            format!("[/Separation /X /DeviceCMYK {tint}]"),
+        ];
+        let page = "<</Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Annots 3 0 R \
+                    /Resources <</ColorSpace <</X 4 0 R>>>>>>";
+        bodies.extend(vec![page.to_string(); 10]);
+        bodies.extend(vec!["<</Subtype /Link /AP <<>>>>".to_string(); 100]);
+        let bodies = bodies.iter().map(String::as_str);
+        let doc = crate::walk::tests::file(bodies, &Limits::default());
+        let ticket = crate::Ticket {
+            convert: Some(crate::Convert {
+                inks: vec!["X".into()],
+                ..Default::default()
+            }),
+        };
+        super::ANNOTATIONS.set(0);
+        crate::plan(&doc, &ticket).expect("plan");
+        assert_eq!(super::ANNOTATIONS.get(), 100);
+    }
+
+    /// Two spaces whose values are one object, or one place of the file, are one without a look
+    /// inside.
+    #[test]
+    fn one_place_is_equal_without_a_look() {
+        let lab = "<</WhitePoint [0.95 1 1.09]>>";
+        let bodies = [lab.to_string(), format!("[/Lab {lab}]")];
+        let doc = crate::walk::tests::document(&bodies, &Limits::default());
+        let of = |number| {
+            doc.value(ObjId::new(number, 0))
+                .expect("read")
+                .expect("value")
+        };
+        let space = |value| ColorSpace::Lab(Src::Value(value));
+        let direct = || of(5).item(1).expect("dictionary");
+        let (mut tally, mut budget) = Default::default();
+        let mut same = super::Same {
+            tally: &mut tally,
+            budget: &mut budget,
+        };
+        let mut same = |a, b| same.spaces(&space(a), &space(b), 0).expect("work");
+        super::LOOKS.set(0);
+        assert!(same(of(4), of(4)));
+        assert!(same(direct(), direct()));
+        assert_eq!(super::LOOKS.get(), 0);
     }
 }

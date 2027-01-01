@@ -368,6 +368,36 @@ fn proof_that_cannot_be_read_is_an_error() {
     assert!(matches!(with(&options, |_| ()), Err(Error::Profile(_))));
 }
 
+/// The texts of the `render.profile` warnings of a converter with `options`.
+fn damaged(options: &Options) -> Vec<String> {
+    let doc = open(bytes("0 g 0 0 1 1 re f"));
+    let converter = Converter::new(&doc, &Default::default(), options).expect("converter");
+    let warnings = converter.finish().warnings.into_iter();
+    let told = warnings.filter(|warning| warning.code == "render.profile");
+    told.map(|warning| warning.text).collect()
+}
+
+/// A damaged profile of the options is told once, by the first place that holds its bytes,
+/// those of the overrides too; the sound set gives nothing.
+#[test]
+fn damaged_profiles_of_the_options_are_told_once_each() {
+    let cut = |bytes: &'static [u8], less: usize| &bytes[..bytes.len() - less];
+    let output = cut(ISOCOATED, 4);
+    let base = options(profiles(output, output));
+    let options = keyed(&base, |overrides| {
+        overrides.proof = Some(Arc::from(cut(ISOCOATED, 8)));
+        overrides.kind_mut(Kind::Vector).output = Some(Arc::from(cut(ISOCOATED, 12)));
+    });
+    let told = damaged(&options);
+    let slots = ["output", "proof", "vector output"];
+    assert_eq!(told.len(), slots.len(), "{told:?}");
+    for (text, slot) in told.iter().zip(slots) {
+        let start = format!("the {slot} profile is damaged, ");
+        assert!(text.starts_with(&start), "{text}");
+    }
+    assert_eq!(damaged(&Options::default()), [""; 0]);
+}
+
 // ---- the device link ------------------------------------
 
 fn link_bytes(name: &str) -> Vec<u8> {

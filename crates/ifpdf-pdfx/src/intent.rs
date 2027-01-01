@@ -11,7 +11,7 @@ const ICC_REGISTRY: &str = "http://www.color.org";
 
 fn at(intent: &Intent, key: &str) -> Place {
     Place {
-        object: intent.object,
+        object: intent.value.id(),
         key: Some(key.to_string()),
         ..Place::default()
     }
@@ -103,7 +103,7 @@ pub(crate) fn count(facts: &Facts<'_>, out: &mut Collector) {
 /// 6.4.2.1: `OutputConditionIdentifier` is present, a text string.
 pub(crate) fn identifier(facts: &Facts<'_>, out: &mut Collector) {
     for intent in facts.gts() {
-        if string(facts, &intent.dict, b"OutputConditionIdentifier").is_none() {
+        if string(facts, intent.dict(), b"OutputConditionIdentifier").is_none() {
             out.finding(
                 "pdfx.oi.identifier",
                 Level::Error,
@@ -117,7 +117,7 @@ pub(crate) fn identifier(facts: &Facts<'_>, out: &mut Collector) {
 /// 6.4.2.1: the identifier `Custom` (case-insensitive) — do not write.
 pub(crate) fn custom(facts: &Facts<'_>, out: &mut Collector) {
     for intent in facts.gts() {
-        if let Some(oci) = string(facts, &intent.dict, b"OutputConditionIdentifier")
+        if let Some(oci) = string(facts, intent.dict(), b"OutputConditionIdentifier")
             && oci.eq_ignore_ascii_case("custom")
         {
             out.finding(
@@ -132,7 +132,7 @@ pub(crate) fn custom(facts: &Facts<'_>, out: &mut Collector) {
 
 /// The intent's `RegistryName`: no key — `None`; not a string — `Some(Err)`.
 fn registry_of(facts: &Facts<'_>, intent: &Intent) -> Option<Result<String, ()>> {
-    let found = got(facts.doc, intent.dict.get(b"RegistryName"));
+    let found = got(facts.doc, intent.dict().get(b"RegistryName"));
     if found.missing() {
         return None;
     }
@@ -151,7 +151,7 @@ pub(crate) fn registry_name(facts: &Facts<'_>, out: &mut Collector) {
             None => continue,
             Some(Err(())) => "RegistryName is not a string".to_string(),
             Some(Ok(name)) if icc_registry(&name) => continue,
-            Some(Ok(name)) => match string(facts, &intent.dict, b"OutputConditionIdentifier") {
+            Some(Ok(name)) => match string(facts, intent.dict(), b"OutputConditionIdentifier") {
                 Some(oci) if listed(&oci) => format!(
                     "condition {oci:?} is from the ICC registry, RegistryName is {name:?}, {ICC_REGISTRY:?} is needed"
                 ),
@@ -166,7 +166,7 @@ pub(crate) fn registry_name(facts: &Facts<'_>, out: &mut Collector) {
 /// entry of the ICC registry (by the snapshot, T5) needs `RegistryName`.
 pub(crate) fn registry_required(facts: &Facts<'_>, out: &mut Collector) {
     for intent in facts.gts() {
-        if let Some(oci) = string(facts, &intent.dict, b"OutputConditionIdentifier")
+        if let Some(oci) = string(facts, intent.dict(), b"OutputConditionIdentifier")
             && listed(&oci)
             && registry_of(facts, intent).is_none()
         {
@@ -190,7 +190,7 @@ pub(crate) fn registry_entry(facts: &Facts<'_>, out: &mut Collector) {
         if !icc_registry(&name) {
             continue;
         }
-        if let Some(oci) = string(facts, &intent.dict, b"OutputConditionIdentifier")
+        if let Some(oci) = string(facts, intent.dict(), b"OutputConditionIdentifier")
             && !listed(&oci)
         {
             out.finding(
@@ -231,7 +231,7 @@ pub(crate) fn profile_embedded(facts: &Facts<'_>, out: &mut Collector) {
         return;
     }
     for intent in facts.gts() {
-        let embedded = got(facts.doc, intent.dict.get(b"DestOutputProfile"));
+        let embedded = got(facts.doc, intent.dict().get(b"DestOutputProfile"));
         match &embedded {
             Got::Missing => out.finding(
                 RULE,
@@ -248,7 +248,7 @@ pub(crate) fn profile_embedded(facts: &Facts<'_>, out: &mut Collector) {
             ),
             _ => {}
         }
-        if !got(facts.doc, intent.dict.get(b"DestOutputProfileRef")).missing() {
+        if !got(facts.doc, intent.dict().get(b"DestOutputProfileRef")).missing() {
             out.finding(
                 RULE,
                 Level::Error,
@@ -264,7 +264,7 @@ pub(crate) fn profile_embedded(facts: &Facts<'_>, out: &mut Collector) {
 pub(crate) fn profile_atob1(facts: &Facts<'_>, out: &mut Collector) {
     const RULE: &str = "pdfx.oi.profile_atob1";
     for intent in facts.gts() {
-        let found = got(facts.doc, intent.dict.get(b"DestOutputProfile"));
+        let found = got(facts.doc, intent.dict().get(b"DestOutputProfile"));
         let Some(stream) = found.stream() else {
             continue;
         };
@@ -325,7 +325,7 @@ fn profile_embedded_old(facts: &Facts<'_>, out: &mut Collector) {
     const RULE: &str = "pdfx.oi.profile_embedded";
     let part = facts.part;
     for intent in facts.gts() {
-        let embedded = got(facts.doc, intent.dict.get(b"DestOutputProfile"));
+        let embedded = got(facts.doc, intent.dict().get(b"DestOutputProfile"));
         match &embedded {
             Got::Missing => {}
             Got::Broken(reason) => {
@@ -364,7 +364,7 @@ fn profile_embedded_old(facts: &Facts<'_>, out: &mut Collector) {
             }
             continue;
         }
-        let oci = string(facts, &intent.dict, b"OutputConditionIdentifier");
+        let oci = string(facts, intent.dict(), b"OutputConditionIdentifier");
         if !oci.as_deref().is_some_and(listed) {
             out.finding(
                 RULE,
@@ -491,12 +491,12 @@ pub(crate) fn condition(facts: &Facts<'_>, out: &mut Collector) {
     let x1 = *facts.part == crate::X1_2001 || *facts.part == crate::X1a2001;
     for intent in facts.gts() {
         if x1
-            && string(facts, &intent.dict, b"OutputConditionIdentifier")
+            && string(facts, intent.dict(), b"OutputConditionIdentifier")
                 .is_some_and(|oci| listed(&oci))
         {
             continue;
         }
-        if got(facts.doc, intent.dict.get(b"OutputCondition")).missing() {
+        if got(facts.doc, intent.dict().get(b"OutputCondition")).missing() {
             out.finding(
                 "pdfx.oi.condition",
                 Level::Warning,
@@ -513,7 +513,7 @@ pub(crate) fn info(facts: &Facts<'_>, out: &mut Collector) {
     // X-3:2002 (15930-3 §6.2.2): `Info` should be present whatever the identifier.
     if *facts.part == crate::X3_2002 {
         for intent in facts.gts() {
-            if got(facts.doc, intent.dict.get(b"Info")).missing() {
+            if got(facts.doc, intent.dict().get(b"Info")).missing() {
                 out.finding(
                     "pdfx.oi.info",
                     Level::Warning,
@@ -525,10 +525,10 @@ pub(crate) fn info(facts: &Facts<'_>, out: &mut Collector) {
         return;
     }
     for intent in facts.gts() {
-        let Some(oci) = string(facts, &intent.dict, b"OutputConditionIdentifier") else {
+        let Some(oci) = string(facts, intent.dict(), b"OutputConditionIdentifier") else {
             continue;
         };
-        if !listed(&oci) && got(facts.doc, intent.dict.get(b"Info")).missing() {
+        if !listed(&oci) && got(facts.doc, intent.dict().get(b"Info")).missing() {
             out.finding(
                 "pdfx.oi.info",
                 Level::Warning,
@@ -556,10 +556,10 @@ pub(crate) fn x4p_profile_ref(facts: &Facts<'_>, out: &mut Collector) {
     const RULE: &str = "pdfx.x4p.profile_ref";
     for intent in facts.gts() {
         let mut problems = Vec::new();
-        if !got(facts.doc, intent.dict.get(b"DestOutputProfile")).missing() {
+        if !got(facts.doc, intent.dict().get(b"DestOutputProfile")).missing() {
             problems.push("DestOutputProfile in X-4p".to_string());
         }
-        let reference = got(facts.doc, intent.dict.get(b"DestOutputProfileRef"));
+        let reference = got(facts.doc, intent.dict().get(b"DestOutputProfileRef"));
         match (&reference, reference.dict()) {
             (Got::Broken(reason), _) => {
                 out.unchecked(RULE, reason.clone(), Cause::File);

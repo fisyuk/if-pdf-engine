@@ -53,18 +53,25 @@ use std::fmt;
 
 use ifpdf_model::{Document, ObjId};
 
+pub use ifpdf_content::edit::Selection;
 pub use ifpdf_image::encode::Dct;
 pub use ifpdf_jpeg::Subsampling;
 
 mod decide;
 mod inline;
 mod plan;
+mod reads;
 mod scan;
+mod shared;
 mod write;
+
+use decide::Chosen;
 
 /// Error codes of `run`.
 pub mod codes {
-    /// Invalid plan: `target` ≤ 0, `depth` not 1, 2, 4, 8, `scale` outside 1…5000.
+    /// Invalid plan: `target` ≤ 0, `depth` not 1, 2, 4, 8, `scale` outside 1…5000. Also an item of
+    /// [`crate::RunOptions::only`] that is not in the document or is no image, with the item as the
+    /// place.
     pub const IMAGE_PLAN: &str = "transform.image_plan";
     /// A `Limits` limit.
     pub const LIMIT: &str = "transform.limit";
@@ -212,8 +219,9 @@ pub enum Reason {
     SMaskInData,
     /// Damaged: decompression gave `repairs` or `not_ready`, or it did not open (T17). Also an
     /// inline image that is to change and whose bytes cannot be replaced as one span: `EI` not at
-    /// its W·H bytes, or a boundary of the `/Contents` parts inside it; the second is valid
-    /// (Table 31), so its text does not say "damaged".
+    /// its W·H bytes, or a boundary of the `/Contents` parts inside it; the second is valid (Table 31),
+    /// so its text does not say "damaged". Nor does that of an inline image on a page whose shared
+    /// content is not read again past the limit `image_work`.
     Damaged(String),
     /// Drawn on a page with an incomplete run (T1).
     IncompleteRun,
@@ -255,12 +263,19 @@ impl Reason {
 /// `/Contents` parts inside it (before its `ID` or its `EI`): shown alone, since the image is not damaged.
 pub(crate) const TWO_PARTS: &str = "inline image lies in two parts of /Contents";
 
+/// The text of [`Reason::Damaged`] for an inline image of a page that is not read once more, since the
+/// count of [`shared`] is spent: shown alone too.
+pub(crate) const READ_AGAIN: &str =
+    "inline image on a page whose shared content is read again past the limit (image_work)";
+
 impl fmt::Display for Reason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Reason::Jpx => f.write_str("JPX whose codestream space is neither CMYK nor RGB"),
             Reason::SMaskInData => f.write_str("JPX with /SMaskInData"),
-            Reason::Damaged(text) if text == TWO_PARTS => f.write_str(text),
+            Reason::Damaged(text) if [TWO_PARTS, READ_AGAIN].contains(&text.as_str()) => {
+                f.write_str(text)
+            }
             Reason::Damaged(text) => write!(f, "image data damaged: {text}"),
             Reason::IncompleteRun => f.write_str("drawn on a page with an incomplete run"),
             Reason::HiddenLayer => f.write_str("in a hidden layer"),
@@ -376,11 +391,16 @@ pub struct Limits {
     pub content: ifpdf_content::Limits,
     /// One image: data, codec output, codec and downsampling memory.
     pub image: ifpdf_image::Limits,
-    /// Objects of the reachability walk (T18): 2^24.
+    /// Objects of the reachability walk (T18): 2^24. By a count of its own each, also: the elements
+    /// of the optional content arrays read for the `/OC` of the annotations of the document; the
+    /// values walked from its hidden annotations, its hidden forms and the pages whose run is
+    /// incomplete; the drawings of its images, 8 for each matrix that is new for an image and, in a
+    /// run over a list, 1 for each range of pages.
     pub reachable: usize,
     /// New data of the whole document before writing, in bytes: XObject edits, deferred parents
-    /// with `/Matte` and inline images are held in memory until the transaction; 2^32. Exceeding it
-    /// gives `transform.limit`, the document is untouched.
+    /// with `/Matte` and inline images are held in memory until the transaction, and the colour
+    /// space arrays copied into the new dictionaries; 2^32. Exceeding it gives `transform.limit`,
+    /// the document is untouched.
     pub document: u64,
 }
 
@@ -441,17 +461,159 @@ impl Default for Limits {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn run(doc: &mut Document, plan: &ImagePlan, limits: &Limits) -> Result<Report, Error> {
+    run_with(doc, plan, &RunOptions::default(), limits).map(|run| run.report)
+}
+
+/// What [`run_with`] does otherwise than [`run`]; the default is [`run`].
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunOptions {
+    /// The images to change, and nothing else; `None`: every image of the document, an empty list:
+    /// none. Image XObjects are named by number ([`Selection::add_object`]), inline images by the
+    /// span from `BI` to `EI` ([`Selection::add_operator`]). An image goes with its `/SMask` and
+    /// `/Mask`, which need not be named. [`ImagePlan::skip`] wins over the list.
+    pub only: Option<Selection>,
+    /// Free only the objects that this run made unreachable; what no reference of the input reached
+    /// stays, and [`Report::freed_input`] is 0. For an incremental update, which has entries only
+    /// for objects "changed, replaced, or deleted" (ISO 32000-2, 7.5.6).
+    pub keep_unreachable: bool,
+}
+
+/// Result of [`run_with`].
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunReport {
+    /// With a list its counts and lists are of the items alone; an item left as shared is in none.
+    pub report: Report,
+    /// Each image of the list and each mask that such an image is drawn with, once, in ascending
+    /// order; empty without a list.
+    pub items: Vec<Item>,
+}
+
+/// One image of a list and what became of it.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub target: Target,
+    /// The pages that draw it (from 1), in ascending order; for a mask also those that draw an image
+    /// with it, named or not.
+    pub pages: Vec<usize>,
+    pub outcome: Outcome,
+}
+
+/// What became of an image of a list.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Written anew.
+    Changed,
+    /// The plan asks nothing of it.
+    Unchanged,
+    /// No page draws it.
+    NotPainted,
+    /// Left, though the plan may change it: this object, which is not in the list, uses it too, or
+    /// uses an image or a mask whose size has to stay the same as its own (`/Matte`, ISO 32000-2,
+    /// Table 143). The number of the mask itself: a `Do` of its own draws it.
+    Shared(ObjId),
+    /// Left for a reason of its own.
+    Left(Reason),
+}
+
+/// [`run`] with options: over a list of chosen images, and with the freeing kept to what the run
+/// itself made unreachable.
+///
+/// An image that is not in the list is not opened, not counted and refuses nothing, so a damaged one
+/// does not stop the change of another. The exception is an inline image of the list: where the
+/// content of its page or form cannot be edited, for example because another inline image there has
+/// no readable end, it is left as [`Reason::Damaged`], or the run fails without
+/// [`ImagePlan::keep_unconverted`]. A mask changes with its image, unless an image outside the list
+/// uses it too ([`Outcome::Shared`]). Each item has its outcome in [`RunReport::items`]; a
+/// caller that wants them all although an image cannot be converted sets
+/// [`ImagePlan::keep_unconverted`]. An item that is not there or is no image is
+/// [`codes::IMAGE_PLAN`], and nothing is changed. An empty list changes and frees nothing.
+///
+/// Beside the images: a stream whose inline image is rewritten also sets `/LastModified` of its page
+/// or form where that has `/PieceInfo`, and `/ModDate` of `/Info` where the catalog has
+/// `/PieceInfo`.
+///
+/// # Examples
+///
+/// Image 12 and the first inline image of page 1:
+///
+/// ```no_run
+/// use ifpdf_content::edit::{OpTarget, operators};
+/// use ifpdf_downsample::{ImagePlan, Limits, Outcome, RunOptions, Selection, run_with};
+/// use ifpdf_model::{Document, ObjId};
+///
+/// fn two_images(doc: &mut Document, plan: &ImagePlan) -> Result<(), Box<dyn std::error::Error>> {
+///     let mut list = Selection::default();
+///     list.add_object(ObjId::new(12, 0));
+///     let page = doc.page(1).ok_or("no page 1")??;
+///     let records = operators(doc, OpTarget::Page(&page))?;
+///     if let Some(image) = records.iter().find(|record| record.inline.is_some()) {
+///         list.add_operator(image.span);
+///     }
+///     let mut options = RunOptions::default();
+///     options.only = Some(list);
+///     options.keep_unreachable = true;
+///     let run = run_with(doc, plan, &options, &Limits::default())?;
+///     for item in &run.items {
+///         match &item.outcome {
+///             Outcome::Changed => println!("{}: changed, pages {:?}", item.target, item.pages),
+///             Outcome::Shared(by) => println!("{}: object {} uses it too", item.target, by.num),
+///             other => println!("{}: {other:?}", item.target),
+///         }
+///     }
+///     Ok(())
+/// }
+/// ```
+pub fn run_with(
+    doc: &mut Document,
+    plan: &ImagePlan,
+    options: &RunOptions,
+    limits: &Limits,
+) -> Result<RunReport, Error> {
     plan.validate()?;
-    let scan = scan::scan(doc, limits)?;
+    let only = options.only.as_ref();
     let mut report = Report::default();
-    let (changes, inline) = decide::decide(doc, plan, limits, &scan, &mut report)?;
+    if only.is_some_and(|list| *list == Selection::default()) {
+        return Ok(RunReport {
+            report,
+            items: Vec::new(),
+        });
+    }
+    let scan = scan::scan(doc, limits, only.is_some())?;
+    let reads = reads::Reads::default();
+    let chosen = only
+        .map(|list| Chosen::new(doc, plan, limits, &scan, list, &reads))
+        .transpose()?;
+    let decided = decide::decide(
+        doc,
+        plan,
+        limits,
+        &scan,
+        chosen.as_ref(),
+        &reads,
+        &mut report,
+    )?;
     if !plan.keep_unconverted
         && let Some(error) = unconverted(&report)
     {
         return Err(error);
     }
-    write::write(doc, changes, inline, limits.reachable, &mut report)?;
-    Ok(report)
+    let items = match &chosen {
+        Some(chosen) => chosen.items(doc, plan, limits, &scan, &decided, &reads, &report)?,
+        None => Vec::new(),
+    };
+    write::write(
+        doc,
+        decided.changes,
+        decided.inline,
+        options.keep_unreachable,
+        limits.reachable,
+        &mut report,
+    )?;
+    Ok(RunReport { report, items })
 }
 
 /// The refusal of the images the step cannot convert: the distinct D1, D2 and D4 reasons of

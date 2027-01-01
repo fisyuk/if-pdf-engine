@@ -256,3 +256,66 @@ fn broken_boxes_are_malformed() {
     }
     assert!(jp2h::parse(&good).is_ok());
 }
+
+/// A `cdef` box of `rows` rows (T.800, I.5.3.6).
+fn cdef(rows: u16) -> Vec<u8> {
+    let mut body = rows.to_be_bytes().to_vec();
+    body.resize(2 + 6 * usize::from(rows), 0);
+    boxed(b"cdef", &body)
+}
+
+/// `count` entries of one kind in the first `jp2h`.
+fn entries(kind: &str, count: u16) -> Vec<u8> {
+    let colr = boxed(b"colr", &[1, 0, 0, 0, 0, 0, 17]);
+    let mut boxes = vec![ihdr(1, 1, 1, 7)];
+    match kind {
+        "cdef" => boxes.push(cdef(count)),
+        "cmap" => boxes.push(boxed(b"cmap", &vec![0; 4 * usize::from(count)])),
+        _ => boxes.extend(vec![colr; usize::from(count)]),
+    }
+    file(&boxes)
+}
+
+/// The file of [`file`] with `extra` boxes before (`true`) or after its `jp2h`.
+fn beside_header(before: bool, extra: &[u8]) -> Vec<u8> {
+    let good = file(&[ihdr(1, 1, 1, 7), boxed(b"colr", &[1, 0, 0, 0, 0, 0, 17])]);
+    let kind: &[u8] = if before { b"jp2h" } else { b"jp2c" };
+    let at = good.windows(4).position(|w| w == kind).unwrap() - 4;
+    [&good[..at], extra, &good[at..]].concat()
+}
+
+/// 256 entries are too many, also in a `cdef` that OpenJPEG alone reads: one behind the header
+/// at the top level, one in a second header.
+#[test]
+fn more_than_255_entries_are_malformed() {
+    let mut files: Vec<(&str, Vec<u8>)> = ["cdef", "cmap", "colr"]
+        .map(|kind| (kind, entries(kind, 256)))
+        .into();
+    files.push(("top level", beside_header(false, &cdef(256))));
+    files.push((
+        "second jp2h",
+        beside_header(false, &boxed(b"jp2h", &cdef(256))),
+    ));
+    for (name, data) in files {
+        let error = jp2h::parse(&data).map(|_| ()).expect_err(name);
+        assert_eq!(error.kind, ErrorKind::Malformed, "{name}: {error}");
+        assert!(error.message.contains("more than 255"), "{name}: {error}");
+    }
+}
+
+/// T6, guards: 255 entries parse, all of them kept; a `cdef` before the first header, which
+/// OpenJPEG skips, is skipped whatever its length.
+#[test]
+fn entries_within_the_bound_parse() {
+    for kind in ["cdef", "cmap", "colr"] {
+        let parsed = jp2h::parse(&entries(kind, 255)).unwrap();
+        let kept = match kind {
+            "cdef" => parsed.cdef.len(),
+            "cmap" => parsed.cmap.map_or(0, |rows| rows.len()),
+            _ => parsed.colr.len(),
+        };
+        assert_eq!(kept, 255, "{kind}");
+    }
+    let parsed = jp2h::parse(&beside_header(true, &cdef(256))).unwrap();
+    assert_eq!((parsed.cdef.len(), parsed.colr.len()), (0, 1));
+}

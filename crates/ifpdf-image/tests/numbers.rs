@@ -2,7 +2,7 @@
 //! for the gs rules, the 'standard' rollback (A2).
 
 use ifpdf_color::indexed_index;
-use ifpdf_image::{ColorKey, Decode, DecodeKind, Rules, index};
+use ifpdf_image::{ColorKey, Decode, DecodeKind, Rules, index, table_plane};
 
 const INV255: f32 = (1.0f64 / 255.0) as f32;
 
@@ -344,4 +344,62 @@ fn arbitrary_eight_bits_fused() {
         }
     }
     assert!(differs > 0);
+}
+
+/// A row of the `/Interpolate` filter by planes is the pixels one by one: every depth, 1 to 4
+/// components each with a pair of its own, the first pixel at any place of a byte, the tables by
+/// component and by nibble, and a row that ends before the pixels do. A plane by a table is that of
+/// one component.
+#[test]
+fn filter_planes_equal_filter_input() {
+    let pairs = [(0.0, 1.0), (1.0, 0.0), (0.25, 0.75), (0.5, 1.0)];
+    let mut noise = 0x0415u32;
+    let row: Vec<u8> = (0..240)
+        .map(|_| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (noise >> 24) as u8
+        })
+        .collect();
+    const PIXELS: usize = 21;
+    for (bits, comps, nibble_tables) in [1u8, 2, 4, 8, 16]
+        .into_iter()
+        .flat_map(|bits| (1..=4usize).map(move |comps| (bits, comps)))
+        .flat_map(|(bits, comps)| [false, true].map(|nibbles| (bits, comps, nibbles)))
+    {
+        let rules = Rules {
+            nibble_tables,
+            ..Rules::default()
+        };
+        // The kind goes by the first two pairs: `own` gives the third and the fourth component a
+        // table of their own, `mixed` one table to all.
+        let of = |pairs: &[(f32, f32)]| Decode::new(pairs, bits, rules);
+        let (own, mixed) = ([(0.0, 1.0), (0.0, 1.0), pairs[2], pairs[1]], pairs);
+        for decode in [of(&own[..comps]), of(&mixed[..comps]), of(&mixed[1..][..1])] {
+            let comps = decode.components();
+            for x in 0..10u32 {
+                let whole = (usize::from(bits) * comps * (x as usize + PIXELS)).div_ceil(8);
+                for bytes in [whole, whole - whole / 3] {
+                    let row = &row[..bytes];
+                    let mut pixels = vec![0u16; PIXELS * comps];
+                    for (x, pixel) in (x..).zip(pixels.chunks_exact_mut(comps)) {
+                        decode.filter_input(row, x, pixel);
+                    }
+                    for c in 0..comps {
+                        let want: Vec<u16> =
+                            pixels.iter().skip(c).step_by(comps).copied().collect();
+                        let at = format!("{bits} bits {comps} comps from {x} in {bytes}: {c}");
+                        let mut plane = [9u16; PIXELS];
+                        decode.filter_plane(row, x, c, &mut plane);
+                        assert_eq!(plane[..], want, "{at}");
+                        if comps == 1 && bits <= 8 {
+                            let table = std::array::from_fn(|v| decode.byte(0, v as u32));
+                            let mut plane = [9u16; PIXELS];
+                            table_plane(row, bits, x, &table, &mut plane);
+                            assert_eq!(plane[..], want, "{at}, by a table");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

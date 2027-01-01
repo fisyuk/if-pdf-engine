@@ -32,6 +32,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::iccw::{self, D50, Tag};
 use crate::link::{Link, LinkError, LinkErrorKind, Model, Space};
+use crate::profiles::ProfileId;
 use crate::quant::{Intent, path_c, path_k};
 
 /// The Y row of the RGB mask matrix (§8.3). Origin — a measurement of the gs output: with these
@@ -230,6 +231,8 @@ pub struct MaskProfiles {
     rgb: Space,
     cmyk: Space,
     lab: Space,
+    /// Gray, RGB and CMYK as the destinations of the links of [`crate::Converter`], once asked.
+    ends: [OnceLock<Option<(ProfileId, ifpdf_icc::Profile)>>; 3],
     identity: Link,
     /// Source (4) × destination (gray, RGB, CMYK) × intent (4).
     links: [OnceLock<Result<Link, LinkError>>; 48],
@@ -250,6 +253,7 @@ impl MaskProfiles {
             rgb,
             cmyk,
             lab: Space::lab(),
+            ends: Default::default(),
             identity,
             links: std::array::from_fn(|_| OnceLock::new()),
         })
@@ -278,6 +282,23 @@ impl MaskProfiles {
             Model::Cmyk => &self.cmyk,
             Model::Lab => &self.lab,
         }
+    }
+
+    /// The name and the profile of [`MaskProfiles::space`]; Lab has none.
+    pub(crate) fn end(&self, model: Model) -> Option<&(ProfileId, ifpdf_icc::Profile)> {
+        let at = match model {
+            Model::Gray => 0,
+            Model::Rgb => 1,
+            Model::Cmyk => 2,
+            Model::Lab => return None,
+        };
+        let end = self.ends.get(at)?.get_or_init(|| {
+            let bytes = self.space(model).bytes()?;
+            let limits = ifpdf_icc::Limits::default();
+            let profile = ifpdf_icc::Profile::from_bytes(bytes, &limits).ok()?;
+            Some((ProfileId::of(bytes), profile))
+        });
+        end.as_ref()
     }
 
     /// The link into the mask gray with an intent: DeviceGray is the identity, DeviceRGB and

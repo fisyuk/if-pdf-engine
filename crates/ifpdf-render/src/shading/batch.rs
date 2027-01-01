@@ -2,12 +2,15 @@
 //! its plate values are computed in pieces, and the calling thread writes the segments in their
 //! order. Nothing here knows how an element covers its pixels.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use ifpdf_color::function::{Fault, Quirks};
 use ifpdf_color::{ImageFork, Ink, Reading, Tints};
 use ifpdf_content::ColorSpace;
+use ifpdf_host::Cancel;
 
+use super::cells::{Cells, Grid, Point, Poles};
 use super::color::{Funcs, adjust};
 use super::cover::Cover;
 use super::func::skipped;
@@ -17,7 +20,7 @@ use crate::ahead::colors::{MESH_WINDOW, Make, Measure};
 
 /// What a batch holds at most, bytes: its elements, its segments and the plate values of its
 /// pixels, of these no more than are made at a time ([`MESH_WINDOW`]). Charged to the memory of a
-/// shading of types 4 and 5 before it is read.
+/// mesh shading before it is read.
 pub(super) const BATCH: u64 = 8 << 20;
 
 /// The pixels of a piece.
@@ -36,7 +39,7 @@ const LEAST: u64 = 1 << 20;
 const PIXEL_BY_STANDARD: &str = "shading: the colour of a mesh pixel is limited by the space per ISO 32000-1 Tables 82, 83, also for type 5 and for an array of functions";
 
 /// The exact device points of a triangle.
-pub(super) type Points = [[f64; 2]; 3];
+pub(super) type Points = [Point; 3];
 
 /// The pixels `[x0, x1)` of a device row that the element shows.
 #[derive(Clone, Copy, Debug)]
@@ -53,17 +56,55 @@ struct Batch {
     limit: u64,
     /// The numbers of a vertex: `t`, or the components.
     numbers: usize,
+    kind: Kind,
     /// The bytes of the plate values of a pixel.
     pixel: u64,
     /// The most pixels.
     most: u64,
-    elements: Vec<Points>,
-    /// `3 × numbers` an element.
+    /// The elements, and the points of each, one after another.
+    elements: usize,
+    points: Vec<Point>,
+    /// [`Kind::corners`]` × numbers` an element.
     values: Vec<f32>,
     segments: Vec<Segment>,
     pixels: u64,
-    /// The element in hand is the last of `elements`.
+    /// The element in hand is the last one.
     open: bool,
+}
+
+/// The elements of a mesh: triangles, types 4 and 5, or patches, types 6 and 7.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Kind {
+    Triangle,
+    Patch,
+}
+
+impl Kind {
+    /// That of a mesh of this shading type.
+    pub(super) fn of(kind: u8) -> Kind {
+        if kind < 6 {
+            Kind::Triangle
+        } else {
+            Kind::Patch
+        }
+    }
+
+    /// The points of an element: the vertices, or the poles `P[v][u]` by rows.
+    fn points(self) -> usize {
+        match self {
+            Kind::Triangle => 3,
+            Kind::Patch => 16,
+        }
+    }
+
+    /// The colours of an element: the vertices, or the corners `(u, v)` = (0, 0), (1, 0), (0, 1),
+    /// (1, 1).
+    fn corners(self) -> usize {
+        match self {
+            Kind::Triangle => 3,
+            Kind::Patch => 4,
+        }
+    }
 }
 
 /// The capacity of a list after `add` more items.
@@ -84,13 +125,15 @@ fn grow<T>(list: &mut Vec<T>, to: usize) {
 }
 
 impl Batch {
-    fn new(limit: u64, numbers: usize, planes: usize, most: u64) -> Batch {
+    fn new(limit: u64, kind: Kind, numbers: usize, planes: usize, most: u64) -> Batch {
         Batch {
             limit,
             most: most.max(1),
             numbers,
+            kind,
             pixel: 2 * planes.max(1) as u64,
-            elements: Vec::new(),
+            elements: 0,
+            points: Vec::new(),
             values: Vec::new(),
             segments: Vec::new(),
             pixels: 0,
@@ -100,8 +143,8 @@ impl Batch {
 
     /// The bytes of lists of these capacities, of the plate values of `pixels` made at a time, and
     /// of the list of the pieces.
-    fn sum(&self, elements: usize, values: usize, segments: usize, pixels: u64) -> u64 {
-        (elements * size_of::<Points>() + values * 4 + segments * size_of::<Segment>()) as u64
+    fn sum(&self, points: usize, values: usize, segments: usize, pixels: u64) -> u64 {
+        (points * size_of::<Point>() + values * 4 + segments * size_of::<Segment>()) as u64
             + PIECES
             + pixels.saturating_mul(self.pixel).min(MESH_WINDOW)
     }
@@ -109,7 +152,7 @@ impl Batch {
     /// What the batch holds, bytes.
     fn bytes(&self) -> u64 {
         self.sum(
-            self.elements.capacity(),
+            self.points.capacity(),
             self.values.capacity(),
             self.segments.capacity(),
             self.pixels,
@@ -119,10 +162,10 @@ impl Batch {
     /// Appends the pixels `[x0, x1)` of the device row `row`, as many from the left as fit, of the
     /// element in hand, which is appended with its first ones. How many: 0, the batch is to be
     /// closed first. An empty batch takes at least one.
-    fn push(&mut self, points: &Points, values: &[f32], (row, x0, x1): (i32, i32, i32)) -> i32 {
+    fn push(&mut self, points: &[Point], values: &[f32], (row, x0, x1): (i32, i32, i32)) -> i32 {
         let new = usize::from(!self.open);
         let lists = (
-            grown(&self.elements, new),
+            grown(&self.points, new * points.len()),
             grown(&self.values, new * values.len()),
             grown(&self.segments, 1),
         );
@@ -141,9 +184,10 @@ impl Batch {
             return 0;
         }
         if new > 0 {
-            grow(&mut self.elements, lists.0);
+            grow(&mut self.points, lists.0);
             grow(&mut self.values, lists.1);
-            self.elements.push(*points);
+            self.points.extend_from_slice(points);
+            self.elements += 1;
             self.values.extend_from_slice(values);
             self.open = true;
         }
@@ -152,7 +196,7 @@ impl Batch {
             row,
             x0,
             x1: x0 + count,
-            element: (self.elements.len() - 1) as u32,
+            element: self.elements.saturating_sub(1) as u32,
         });
         self.pixels += count as u64;
         count
@@ -160,13 +204,14 @@ impl Batch {
 
     /// Empties the batch; lists that would leave the next one little room go too.
     fn clear(&mut self) {
-        self.elements.clear();
+        self.elements = 0;
+        self.points.clear();
         self.values.clear();
         self.segments.clear();
         self.pixels = 0;
         self.open = false;
         if self.bytes() > self.limit / 4 {
-            self.elements = Vec::new();
+            self.points = Vec::new();
             self.values = Vec::new();
             self.segments = Vec::new();
         }
@@ -192,8 +237,8 @@ impl Batch {
         out
     }
 
-    /// The segments of a piece, cut to it, each with the values of its element.
-    fn parts(&self, piece: Piece) -> impl Iterator<Item = (Segment, Plane<'_>)> {
+    /// The segments of a piece, cut to it.
+    fn cuts(&self, piece: Piece) -> impl Iterator<Item = Segment> + use<'_> {
         let mut at = piece.at as i32;
         let mut left = PIECE as i32;
         (self
@@ -208,12 +253,57 @@ impl Batch {
             let x0 = s.x0 + std::mem::take(&mut at);
             let x1 = s.x1.min(x0.saturating_add(left));
             left -= x1 - x0;
-            let k = s.element as usize;
-            let width = 3 * self.numbers;
-            let values = self.values.get(k * width..(k + 1) * width)?;
-            let plane = Plane::new(self.elements.get(k)?, values, self.numbers);
-            Some((Segment { x0, x1, ..*s }, plane))
+            Some(Segment { x0, x1, ..*s })
         })
+    }
+
+    /// The pixels of a piece.
+    fn length(&self, piece: Piece) -> usize {
+        self.cuts(piece)
+            .fold(0, |sum, s| sum + s.x1.abs_diff(s.x0) as usize)
+    }
+
+    /// The points and the values of the element `k`.
+    fn element(&self, k: u32) -> Option<(&[Point], &[f32])> {
+        let k = k as usize;
+        let (points, values) = (self.kind.points(), self.kind.corners() * self.numbers);
+        Some((
+            self.points.get(k * points..(k + 1) * points)?,
+            self.values.get(k * values..(k + 1) * values)?,
+        ))
+    }
+
+    /// The segments of a piece of triangles, cut to it, each with the values of its element.
+    fn parts(&self, piece: Piece) -> impl Iterator<Item = (Segment, Plane<'_>)> {
+        self.cuts(piece)
+            .map_while(|s| Some((s, self.plane(s.element)?)))
+    }
+
+    fn plane(&self, k: u32) -> Option<Plane<'_>> {
+        let (points, values) = self.element(k)?;
+        Some(Plane::new(points.first_chunk()?, values, self.numbers))
+    }
+
+    /// The numbers of the pixels of a piece of patches, one after another; `shift`:
+    /// [`Recipe::shift`]; `purse`: what the searches of its pixels may cost.
+    fn sheets<'b, 'w>(
+        &'b self,
+        piece: Piece,
+        shift: (i32, i32),
+        kept: &'w mut Kept,
+        (purse, cancel): (&'w Purse, &'w Cancel),
+    ) -> Sheets<'b, 'w, impl Iterator<Item = Segment> + use<'b>> {
+        kept.at = 0;
+        kept.end = 0;
+        kept.searched = 0;
+        Sheets {
+            batch: self,
+            cuts: self.cuts(piece).peekable(),
+            shift,
+            kept,
+            purse,
+            cancel,
+        }
     }
 }
 
@@ -402,14 +492,166 @@ impl Plane<'_> {
     }
 }
 
+/// The numbers of the pixels of a piece of patches: `(u, v)` by the [`Cells`], a patch after
+/// another, then the bilinear value of the corners.
+struct Sheets<'b, 'w, I: Iterator<Item = Segment>> {
+    batch: &'b Batch,
+    cuts: std::iter::Peekable<I>,
+    shift: (i32, i32),
+    kept: &'w mut Kept,
+    purse: &'w Purse,
+    cancel: &'w Cancel,
+}
+
+/// What is left of `shade_pieces` for the searches of [`Cells::values`], and what they have cost:
+/// one for the pieces of a batch that the workers compute, so that together they do not go on over
+/// the limit; one for each piece of the calling thread, which alone charges it, in the order of the
+/// pieces, and names the limit.
+struct Purse {
+    left: u64,
+    spent: AtomicU64,
+}
+
+impl Purse {
+    fn new(f: &Filler<'_, '_, '_>) -> Purse {
+        Purse {
+            left: f.piece_limit.saturating_sub(f.pieces),
+            spent: AtomicU64::new(0),
+        }
+    }
+
+    /// `false`: there is not as much left.
+    fn pay(&self, units: u64) -> bool {
+        let before = self.spent.fetch_add(units, Ordering::Relaxed);
+        before.saturating_add(units) <= self.left
+    }
+}
+
+/// What a thread keeps for [`Sheets`] from piece to piece.
+#[derive(Default)]
+struct Kept {
+    cells: Cells,
+    corners: Vec<Bilinear>,
+    /// The pixel of the patch in hand that is next, and how many it has in the piece.
+    at: usize,
+    end: usize,
+    /// The price of the searches of the piece, in units of `shade_pieces`.
+    searched: u64,
+}
+
+/// A number of a patch: `q0 + u·q1 + v·(q2 + u·q3)`, between the least and the greatest corner.
+#[derive(Clone, Copy, Default)]
+struct Bilinear {
+    q: [f32; 4],
+    low: f32,
+    high: f32,
+}
+
+impl Bilinear {
+    /// Of the corners `(u, v)` = (0, 0), (1, 0), (0, 1), (1, 1).
+    fn new([a, b, c, d]: [f32; 4]) -> Bilinear {
+        Bilinear {
+            q: [a, b - a, c - a, a - b - c + d],
+            low: a.min(b).min(c).min(d),
+            high: a.max(b).max(c).max(d),
+        }
+    }
+
+    #[inline(always)]
+    fn at(&self, [u, v]: [f32; 2]) -> f32 {
+        let [q0, q1, q2, q3] = self.q;
+        (q0 + u * q1 + v * (q2 + u * q3))
+            .max(self.low)
+            .min(self.high)
+    }
+}
+
+impl<I: Iterator<Item = Segment>> Sheets<'_, '_, I> {
+    /// The numbers of the next pixels, as many as `out` has room for. `None`: cancelled, an empty
+    /// purse, or no such pixels.
+    fn next(&mut self, mut out: &mut [f32]) -> Option<()> {
+        let numbers = self.batch.numbers.max(1);
+        while !out.is_empty() {
+            if self.kept.at >= self.kept.end {
+                self.patch()?;
+            }
+            let Kept {
+                cells,
+                corners,
+                at,
+                end,
+                ..
+            } = &mut *self.kept;
+            let count = (out.len() / numbers).min(*end - *at);
+            let (own, rest) = out.split_at_mut_checked(count * numbers)?;
+            let uv = cells.made().get(*at..*at + count)?;
+            match numbers {
+                1 => bilinear::<1>(corners, uv, own)?,
+                3 => bilinear::<3>(corners, uv, own)?,
+                4 => bilinear::<4>(corners, uv, own)?,
+                _ => {
+                    for (out, &uv) in own.chunks_exact_mut(numbers).zip(uv) {
+                        (out.iter_mut().zip(&*corners)).for_each(|(v, own)| *v = own.at(uv));
+                    }
+                }
+            }
+            if count == 0 {
+                return None;
+            }
+            *at += count;
+            out = rest;
+        }
+        Some(())
+    }
+
+    /// `(u, v)` and the corners of the next patch of the piece.
+    fn patch(&mut self) -> Option<()> {
+        let k = self.cuts.peek()?.element;
+        let (points, values) = self.batch.element(k)?;
+        let kept = &mut *self.kept;
+        kept.cells.clear();
+        while let Some(s) = self.cuts.next_if(|s| s.element == k) {
+            let (x, y) = self.shift;
+            kept.cells.ask(s.row - y, s.x0 - x, s.x1 - x);
+        }
+        let mut poles: Poles = [[[0.0; 2]; 4]; 4];
+        (poles.iter_mut().flatten().zip(points)).for_each(|(to, from)| *to = *from);
+        kept.at = 0;
+        let (purse, searched) = (self.purse, &mut kept.searched);
+        let pay = |units| {
+            *searched += units;
+            purse.pay(units)
+        };
+        kept.end = kept.cells.values(&poles, self.cancel, pay)?.len();
+        let of = |corner: usize, k: usize| {
+            let k = corner * self.batch.numbers + k;
+            values.get(k).copied().unwrap_or(0.0)
+        };
+        kept.corners.clear();
+        kept.corners
+            .extend((0..self.batch.numbers).map(|k| Bilinear::new([0, 1, 2, 3].map(|c| of(c, k)))));
+        Some(())
+    }
+}
+
+/// `N` numbers at each `(u, v)`.
+fn bilinear<const N: usize>(corners: &[Bilinear], uv: &[[f32; 2]], out: &mut [f32]) -> Option<()> {
+    let corners: &[Bilinear; N] = corners.first_chunk()?;
+    for (out, &uv) in out.as_chunks_mut::<N>().0.iter_mut().zip(uv) {
+        for (v, own) in out.iter_mut().zip(corners) {
+            *v = own.at(uv);
+        }
+    }
+    Some(())
+}
+
 /// How the numbers of a pixel become the components of its colour.
 struct Recipe {
     funcs: Funcs,
-    /// The components of the space, their ranges and those of the standard
-    /// ([`super::color::Colors`]).
+    /// The components of the space and the two stages of their clamp ([`super::Limits`]).
     n: usize,
-    ranges: Vec<(f32, f32)>,
-    standard: Vec<(f32, f32)>,
+    pair: Vec<(f32, f32)>,
+    bound: Vec<(f32, f32)>,
     /// The shift of the raster of the geometry ([`super::fill::Canvas::shift`]).
     shift: (i32, i32),
     reading: Reading,
@@ -421,7 +663,7 @@ struct Met {
     /// The quirks of the calls of the functions, in a worker also of the tint functions, and how
     /// many calls gave them, in the order of their first meeting.
     quirks: Vec<(Quirks, u32)>,
-    /// A result of a function was adjusted to the space; adjusted further than by the standard.
+    /// A result of a function was adjusted to the space; the bound of the encoding changed it.
     changed: bool,
     limited: bool,
 }
@@ -502,8 +744,8 @@ impl Recipe {
         }
         let mut within = true;
         for c in c.chunks_exact(self.n.max(1)) {
-            for ((v, own), standard) in c.iter().zip(&self.ranges).zip(&self.standard) {
-                within &= (own.0 <= *v) & (*v <= own.1) & (standard.0 <= *v) & (*v <= standard.1);
+            for ((v, own), bound) in c.iter().zip(&self.pair).zip(&self.bound) {
+                within &= (own.0 <= *v) & (*v <= own.1) & (bound.0 <= *v) & (*v <= bound.1);
             }
         }
         if !within {
@@ -516,8 +758,10 @@ impl Recipe {
 
     /// The components of a pixel into the range of the space.
     fn restrict(&self, c: &mut [f32], met: &mut Met) {
-        met.changed |= (c.iter().zip(&self.ranges)).any(|(v, (lo, hi))| !(lo..=hi).contains(&v));
-        met.limited |= adjust(c, &self.ranges, &self.standard);
+        let outside = |v: &f32, (lo, hi): &(f32, f32)| !(lo..=hi).contains(&v);
+        met.changed |= (c.iter().zip(self.pair.iter().zip(&self.bound)))
+            .any(|(v, (own, bound))| outside(v, own) || outside(v, bound));
+        met.limited |= adjust(c, &self.pair, &self.bound);
     }
 
     /// The pixels a worker computes together, for a batch of `numbers` a vertex; 0: it goes one by
@@ -545,7 +789,7 @@ const ROOM: usize = 2048;
 /// The `function_ops` of a pixel, about nanoseconds, above which it is computed alone.
 const LONG: u64 = 4096;
 
-/// The painting of the elements of one mesh of types 4 and 5: the coverage of each, then its
+/// The painting of the elements of one mesh: the coverage of each, then its
 /// pixels into the batch.
 pub(super) struct Painter {
     cover: Cover,
@@ -565,13 +809,15 @@ pub(super) struct Painter {
     /// goes on (D4).
     fault: Option<&'static str>,
     refused: Option<ifpdf_color::Painted>,
+    /// The room of the calling thread for the pieces of patches it computes.
+    kept: Kept,
 }
 
 impl Painter {
     /// `numbers`: how many a vertex has; `kind`: the type of the shading.
     pub(super) fn begin(f: &mut Filler<'_, '_, '_>, numbers: usize, kind: u8) -> Painter {
         let colors = &f.colors;
-        let free = (kind == 5 || matches!(colors.funcs, Funcs::Many(_)))
+        let free = (kind == 5 || kind == 4 && matches!(colors.funcs, Funcs::Many(_)))
             && !matches!(
                 *colors.space,
                 ColorSpace::DeviceGray | ColorSpace::DeviceRGB
@@ -579,8 +825,8 @@ impl Painter {
         let recipe = Recipe {
             funcs: colors.funcs.clone(),
             n: colors.n,
-            ranges: colors.ranges.clone(),
-            standard: colors.standard.clone(),
+            pair: colors.pair.clone(),
+            bound: colors.bound.clone(),
             shift: f.canvas.shift,
             reading: colors.conv.reading(),
         };
@@ -589,7 +835,7 @@ impl Painter {
         let hands = f.hands.as_ref();
         let (limit, most) = hands.map_or((BATCH, most), |hands| hands.batch(BATCH, most));
         Painter {
-            batch: Batch::new(limit, numbers, planes, most),
+            batch: Batch::new(limit, Kind::of(kind), numbers, planes, most),
             primed: !recipe.funcs.cubic(kind),
             free,
             recipe: Arc::new(recipe),
@@ -598,24 +844,46 @@ impl Painter {
             cover: Cover::begin(f),
             fault: None,
             refused: None,
+            kept: Kept::default(),
         }
     }
 
     /// Walks the triangle `p` of the geometry. `true`: it has pixels, for [`Painter::add`].
     pub(super) fn covers(&self, f: &mut Filler<'_, '_, '_>, p: [P; 3]) -> bool {
+        self.goes(f) && self.cover.triangle(f, p) && !f.stopped()
+    }
+
+    /// [`Painter::covers`] of a patch with these poles, in `fixed` and exact. One that has pixels
+    /// pays for its cells in `shade_pieces`: the patch of a line has them too.
+    pub(super) fn covers_patch(
+        &self,
+        f: &mut Filler<'_, '_, '_>,
+        p: &[[P; 4]; 4],
+        exact: &Poles,
+    ) -> bool {
+        if !(self.goes(f) && self.cover.patch(f, p)) || f.stopped() {
+            return false;
+        }
+        let r = f.canvas.r;
+        let frame = [r.x0, r.y0, r.x1, r.y1].map(f64::from);
+        let left = f.piece_limit.saturating_sub(f.pieces);
+        f.pieces_more(Grid::new(exact).price(frame, left))
+    }
+
+    fn goes(&self, f: &mut Filler<'_, '_, '_>) -> bool {
         // An element without a segment asks nobody: a mesh outside the window stops too.
         if f.canvas.cancel.is_cancelled() && f.canvas.error.is_none() {
             f.canvas.error = Some(crate::Error::Cancelled);
         }
-        !f.stopped() && self.cover.triangle(f, p) && !f.stopped()
+        !f.stopped()
     }
 
-    /// The pixels of the triangle that [`Painter::covers`] walked, with the exact points and the
-    /// numbers of its vertices; `limited`: a component was adjusted further than by the standard.
+    /// The pixels of the element that [`Painter::covers`] walked, with the exact points and the
+    /// numbers of its corners; `limited`: the bound of the encoding changed a component.
     pub(super) fn add(
         &mut self,
         f: &mut Filler<'_, '_, '_>,
-        points: &Points,
+        points: &[Point],
         values: &[f32],
         limited: bool,
     ) {
@@ -624,11 +892,12 @@ impl Painter {
         }
         self.batch.open = false;
         Cover::take(f, |f, (row, mut x0, x1)| {
+            // Once for the segment: the size of a batch is not in the count.
+            if x0 < x1 && !f.canvas.count_computed((x1 - x0) as u64) {
+                return false;
+            }
             while x0 < x1 {
                 let taken = self.batch.push(points, values, (row, x0, x1));
-                if taken > 0 && !f.canvas.count(taken as u64) {
-                    return false;
-                }
                 x0 += taken;
                 if x0 < x1 {
                     self.close(f);
@@ -655,7 +924,7 @@ impl Painter {
     fn close(&mut self, f: &mut Filler<'_, '_, '_>) {
         let whole = self.charge(f);
         if !f.stopped() {
-            let empty = Batch::new(self.batch.limit, 0, 0, 0);
+            let empty = Batch::new(self.batch.limit, self.batch.kind, 0, 0, 0);
             let batch = std::mem::replace(&mut self.batch, empty);
             self.batch = self.paint(f, batch, whole);
             f.colors.row_end();
@@ -702,18 +971,25 @@ impl Painter {
             recipe: Arc::clone(&self.recipe),
             planes,
             cancel: f.canvas.cancel.clone(),
+            purse: Purse::new(f),
             fork: Mutex::new(fork),
         });
         let make = Arc::clone(&work);
         let Some(hands) = f.hands.as_mut() else {
             return work.end();
         };
-        let mut ahead = hands.start(f.canvas.cancel, measure(planes), first..last, make);
+        let mut ahead = hands.start(
+            f.canvas.cancel,
+            measure(planes, self.batch.kind),
+            first..last,
+            make,
+        );
         let mut counts = [0; 2];
         if let Some(batch) = &*work.batch() {
             for (j, &piece) in (first..last).zip(work.pieces.iter().skip(first as usize)) {
                 let goes = match ahead.take(j) {
-                    Some(Some(made)) => {
+                    // Over the limit: the calling thread goes to the pixel that passes it.
+                    Some(Some(made)) if made.searched <= Purse::new(f).left => {
                         counts[0] += 1;
                         self.made(f, batch, piece, made)
                     }
@@ -745,7 +1021,11 @@ impl Painter {
         }
         let colors = &mut f.colors;
         colors.row_end();
-        let fork = (colors.conv).shade_fork(&colors.space, &self.sample, colors.intent, pixels);
+        let fork = colors
+            .conv
+            .with_default_mark(colors.default_in_mask, |conv| {
+                conv.shade_fork(&colors.space, &self.sample, colors.intent, pixels)
+            });
         self.alone = fork.is_none();
         fork
     }
@@ -764,7 +1044,13 @@ impl Painter {
         }
         // The calls of the tint functions are charged here, as the converter does it at each colour
         // that is not a repeat.
-        match f.colors.conv.add_tints(&f.colors.space, made.tints) {
+        let colors = &mut f.colors;
+        let added = colors
+            .conv
+            .with_default_mark(colors.default_in_mask, |conv| {
+                conv.add_tints(&colors.space, made.tints)
+            });
+        match added {
             Ok(known) => known.into_iter().for_each(|quirks| made.met.known(quirks)),
             Err(error) => {
                 f.colors.error = Some(error.into());
@@ -777,7 +1063,7 @@ impl Painter {
         f.colors.conv.add_image_marks(made.marks);
         let planes = f.canvas.drawn.len();
         let mut left = made.values.as_slice();
-        for (s, _) in batch.parts(piece) {
+        for s in batch.cuts(piece) {
             let length = s.x1.abs_diff(s.x0) as usize * planes;
             let (own, after) = left.split_at_checked(length).unwrap_or((left, &[]));
             f.canvas.pixel_row(s.row, s.x0, s.x1, own);
@@ -787,7 +1073,7 @@ impl Painter {
             }
         }
         self.met(f, &made.met);
-        !f.stopped()
+        f.pieces_more(made.searched)
     }
 
     /// The notes of a piece after its pixels: the repeats of its quirks and the adjusted colours.
@@ -803,14 +1089,31 @@ impl Painter {
     /// Charges `function_ops` for every pixel of the batch. `false`: they do not fit, so each call
     /// is charged by itself and the error names that call.
     fn charge(&mut self, f: &mut Filler<'_, '_, '_>) -> bool {
+        let purse = Purse::new(f);
         let conv = &mut *f.colors.conv;
         let mut calls = self.batch.pixels;
-        if !std::mem::replace(&mut self.primed, true)
-            && let Some((s, plane)) = (self.batch.parts(Piece { segment: 0, at: 0 })).next()
-        {
+        if !std::mem::replace(&mut self.primed, true) && self.batch.pixels > 0 {
             // The first pixel's calls: the scan of the nodes with them.
             let mut t = [0f32];
-            plane.at(self.recipe.centre(s.x0, s.row), &mut t);
+            let first = Piece { segment: 0, at: 0 };
+            match self.batch.kind {
+                Kind::Triangle => {
+                    if let Some((s, plane)) = self.batch.parts(first).next() {
+                        plane.at(self.recipe.centre(s.x0, s.row), &mut t);
+                    }
+                }
+                Kind::Patch => {
+                    let (shift, ends) = (self.recipe.shift, (&purse, f.canvas.cancel));
+                    let mut sheets = (self.batch).sheets(first, shift, &mut self.kept, ends);
+                    if sheets.next(&mut t).is_none() {
+                        // The piece itself charges its searches; here they are only named.
+                        if f.pieces_more(self.kept.searched) {
+                            f.canvas.error = Some(crate::Error::Cancelled);
+                        }
+                        return false;
+                    }
+                }
+            }
             let mut out = vec![0f32; self.recipe.n];
             for function in self.recipe.funcs.list() {
                 if let Err(error) = conv.shading_sum(function.cost()) {
@@ -839,27 +1142,44 @@ impl Painter {
             sample,
             fault,
             refused,
+            kept,
             ..
         } = self;
+        let cancel = f.canvas.cancel;
+        // Triangles by segment, patches by the piece.
+        kept.searched = 0;
+        let purse = Purse::new(f);
+        let mut sheets = (batch.kind == Kind::Patch)
+            .then(|| batch.sheets(piece, recipe.shift, kept, (&purse, cancel)));
         let mut numbers = vec![0f32; batch.numbers];
         let mut c = vec![0f32; recipe.n];
         let mut out = vec![0u16; f.canvas.drawn.len()];
         let mut values: Vec<u16> = Vec::new();
         let mut met = Met::default();
         let mut told = 0;
-        let mut goes = true;
-        'parts: for (s, plane) in batch.parts(piece) {
+        let (mut goes, mut found_all) = (true, true);
+        'parts: for s in batch.cuts(piece) {
+            let plane = match sheets {
+                None => batch.plane(s.element),
+                Some(_) => None,
+            };
             // The run of painted pixels `[start, x)`, its values in `values`.
             values.clear();
             let mut start = s.x0;
             for x in s.x0..s.x1 {
                 // One function call may be long: the flag is asked before each.
-                if f.canvas.cancel.is_cancelled() {
-                    f.canvas.error = Some(crate::Error::Cancelled);
-                    goes = false;
+                let found = match (&plane, &mut sheets) {
+                    (Some(plane), _) => {
+                        plane.at(recipe.centre(x, s.row), &mut numbers);
+                        Some(())
+                    }
+                    (None, Some(sheets)) => sheets.next(&mut numbers),
+                    _ => None,
+                };
+                if found.is_none() || cancel.is_cancelled() {
+                    (goes, found_all) = (false, false);
                     break 'parts;
                 }
-                plane.at(recipe.centre(x, s.row), &mut numbers);
                 let colors = &mut f.colors;
                 let conv = &mut *colors.conv;
                 let result = recipe.color(&numbers, &mut c, &mut met, |function, t, out| {
@@ -905,20 +1225,32 @@ impl Painter {
                 break;
             }
         }
+        drop(sheets);
+        if !f.stopped() && f.pieces_more(kept.searched) && !found_all {
+            f.canvas.error = Some(crate::Error::Cancelled);
+        }
         self.met(f, &met);
-        goes
+        goes && !f.stopped()
     }
 }
 
 /// The measures of a piece for the workers: its plate values and what it met, at most, and what a
 /// worker keeps beside its piece.
-pub(super) fn measure(planes: usize) -> Measure {
+pub(super) fn measure(planes: usize, kind: Kind) -> Measure {
+    let kept = match kind {
+        Kind::Triangle => KEPT,
+        Kind::Patch => KEPT + PATCHES_KEPT,
+    };
     Measure {
         samples: Some(u64::from(PIECE)),
-        row: u64::from(PIECE) * 2 * planes.max(1) as u64 + KEPT,
-        worker: KEPT,
+        row: u64::from(PIECE) * 2 * planes.max(1) as u64 + kept,
+        worker: kept,
     }
 }
+
+/// What the [`Cells`] of a piece of patches hold, at most: 8 bytes of `(u, v)` and 4 of a distance a
+/// pixel, and for a piece of segments of one pixel 24 bytes a segment and 4 a row.
+const PATCHES_KEPT: u64 = PIECE as u64 * (8 + 4 + 24 + 4);
 
 /// The numbers and components of the pixels computed together ([`ROOM`], 8 KiB), those that wait in
 /// a fork for its link and what it makes of them (4 KiB); the rest, the ink of a pixel, the quirks
@@ -932,7 +1264,8 @@ struct Work {
     pieces: Vec<Piece>,
     recipe: Arc<Recipe>,
     planes: usize,
-    cancel: ifpdf_host::Cancel,
+    cancel: Cancel,
+    purse: Purse,
     /// The fork each worker clones.
     fork: Mutex<ImageFork>,
 }
@@ -944,6 +1277,8 @@ struct Made {
     marks: u16,
     tints: Tints,
     met: Met,
+    /// [`Kept::searched`].
+    searched: u64,
 }
 
 impl Work {
@@ -954,13 +1289,16 @@ impl Work {
     /// The batch back, once no piece of it is in work.
     fn end(&self) -> Batch {
         let mut batch = self.batch.write().unwrap_or_else(PoisonError::into_inner);
-        batch.take().unwrap_or_else(|| Batch::new(BATCH, 0, 0, 0))
+        batch
+            .take()
+            .unwrap_or_else(|| Batch::new(BATCH, Kind::Triangle, 0, 0, 0))
     }
 }
 
 impl Make for Arc<Work> {
-    /// The fork, the numbers and the components of up to 256 pixels, the ink of one.
-    type Worker = (ImageFork, Vec<f32>, Ink);
+    /// The fork, the numbers and the components of up to 256 pixels, the ink of one, the room for
+    /// patches.
+    type Worker = (ImageFork, Vec<f32>, Ink, Kept);
     /// `None`, an event: the piece alone is the calling thread's, which meets the fault, the note
     /// or the count at its place in the order.
     type Row = Option<Made>;
@@ -969,7 +1307,12 @@ impl Make for Arc<Work> {
         let fork = self.fork.lock().unwrap_or_else(PoisonError::into_inner);
         // Written at every pixel: beside the lists of another worker, their cache line would go from
         // core to core.
-        (fork.clone(), Vec::with_capacity(64), Ink::default())
+        (
+            fork.clone(),
+            Vec::with_capacity(64),
+            Ink::default(),
+            Kept::default(),
+        )
     }
 
     fn row(&self, worker: &mut Self::Worker, j: u32) -> Option<Option<Made>> {
@@ -987,7 +1330,7 @@ impl Work {
     /// Piece `j`, the calls of its shading function charged already; `None`: an event, or a cancelled call.
     fn piece(
         &self,
-        (fork, numbers, ink): &mut (ImageFork, Vec<f32>, Ink),
+        (fork, numbers, ink, kept): &mut (ImageFork, Vec<f32>, Ink, Kept),
         j: usize,
     ) -> Option<Made> {
         let batch = self.batch();
@@ -1003,7 +1346,9 @@ impl Work {
         let (numbers, c) = numbers.split_at_mut_checked(room * batch.numbers)?;
         let mut met = Met::default();
         let mut values = Vec::with_capacity(PIECE as usize * self.planes);
-        for (s, plane) in batch.parts(*self.pieces.get(j)?) {
+        let piece = *self.pieces.get(j)?;
+        let triangles = (batch.kind == Kind::Triangle).then(|| batch.parts(piece));
+        for (s, plane) in triangles.into_iter().flatten() {
             let mut start = s.x0;
             while together > 0 && s.x1 - start >= SHORT {
                 if self.cancel.is_cancelled() {
@@ -1026,12 +1371,35 @@ impl Work {
                     return None;
                 }
                 plane.at(recipe.centre(x, s.row), numbers);
-                (recipe.color(numbers, c, &mut met, |function, t, out| {
-                    function.eval(t, out, recipe.reading)
-                }))
-                .ok()?;
-                fork.shade_to(c, ink, self.planes, &mut values).ok()?;
-                fork.tint_quirks().iter().for_each(|&q| met.quirk(q));
+                self.pixel(fork, (numbers, c, ink), &mut met, &mut values)?;
+            }
+        }
+        if batch.kind == Kind::Patch {
+            // The runs go over the segments and the patches: a small patch has only short ones.
+            let ends = (&self.purse, &self.cancel);
+            let mut sheets = batch.sheets(piece, recipe.shift, kept, ends);
+            let mut left = batch.length(piece);
+            while together > 0 && left >= SHORT as usize {
+                if self.cancel.is_cancelled() {
+                    return None;
+                }
+                let count = left.min(together);
+                let numbers = numbers.get_mut(..count * batch.numbers)?;
+                let c = c.get_mut(..count * recipe.n)?;
+                sheets.next(numbers)?;
+                recipe.colors(numbers, c, &mut met).ok()?;
+                fork.shade_run((c, recipe.n), ink, self.planes, &mut values)
+                    .ok()?;
+                left -= count;
+            }
+            let numbers = numbers.get_mut(..batch.numbers)?;
+            let c = c.get_mut(..recipe.n)?;
+            for _ in 0..left {
+                if self.cancel.is_cancelled() {
+                    return None;
+                }
+                sheets.next(numbers)?;
+                self.pixel(fork, (numbers, c, ink), &mut met, &mut values)?;
             }
         }
         fork.shade_end(self.planes, &mut values).ok()?;
@@ -1040,7 +1408,26 @@ impl Work {
             marks: fork.take_shade_marks(),
             tints: fork.take_tints(),
             met,
+            searched: kept.searched,
         })
+    }
+
+    /// The plate values of one pixel with these numbers; `None`: an event.
+    fn pixel(
+        &self,
+        fork: &mut ImageFork,
+        (numbers, c, ink): (&[f32], &mut [f32], &mut Ink),
+        met: &mut Met,
+        values: &mut Vec<u16>,
+    ) -> Option<()> {
+        let recipe = &*self.recipe;
+        (recipe.color(numbers, c, met, |function, t, out| {
+            function.eval(t, out, recipe.reading)
+        }))
+        .ok()?;
+        fork.shade_to(c, ink, self.planes, values).ok()?;
+        fork.tint_quirks().iter().for_each(|&q| met.quirk(q));
+        Some(())
     }
 }
 
@@ -1129,40 +1516,45 @@ mod tests {
         }
     }
 
-    /// Elements of 32 components and a pixel each on one plate, whose lists hold two hundred
-    /// times what their plate values do: the batch stays within [`BATCH`].
+    /// Elements of 30 components and a pixel each on one plate, whose lists hold two hundred times what
+    /// their plate values do: the batch stays within [`BATCH`]. The capacities double: by 30 components
+    /// 16,384 patches fit without their points, 8,192 with them.
     #[test]
     fn batch_counts_its_lists() {
-        let mut batch = Batch::new(BATCH, 32, 1, MOST);
-        let (points, values) = ([[0.0; 2]; 3], [0.5; 96]);
-        let (mut held, mut closed, mut pixels) = (0, 0, 0);
-        for k in 0..100_000 {
-            batch.open = false;
-            if batch.push(&points, &values, (k, 0, 1)) == 0 {
-                pixels += batch.pixels;
-                batch.clear();
-                closed += 1;
-                assert_eq!(batch.push(&points, &values, (k, 0, 1)), 1);
+        for kind in [Kind::Triangle, Kind::Patch] {
+            let mut batch = Batch::new(BATCH, kind, 30, 1, MOST);
+            let points = vec![[0.0; 2]; kind.points()];
+            let values = vec![0.5; 30 * kind.corners()];
+            let (mut held, mut closed, mut pixels) = (0, 0, 0);
+            for k in 0..100_000 {
+                batch.open = false;
+                if batch.push(&points, &values, (k, 0, 1)) == 0 {
+                    pixels += batch.pixels;
+                    batch.clear();
+                    closed += 1;
+                    assert_eq!(batch.push(&points, &values, (k, 0, 1)), 1);
+                }
+                // Counted here apart from [`Batch::bytes`].
+                let lists = batch.points.capacity() * 16
+                    + batch.values.capacity() * 4
+                    + batch.segments.capacity() * size_of::<Segment>();
+                held = held.max(lists as u64 + 2 * batch.pixels);
             }
-            // Counted here apart from [`Batch::bytes`].
-            let lists = batch.elements.capacity() * 48
-                + batch.values.capacity() * 4
-                + batch.segments.capacity() * size_of::<Segment>();
-            held = held.max(lists as u64 + 2 * batch.pixels);
+            assert!(held <= BATCH, "{kind:?}: {held}");
+            assert!(closed > 4 && held > BATCH / 4, "{kind:?}: {closed}, {held}");
+            assert_eq!(pixels + batch.pixels, 100_000);
         }
-        assert!(held <= BATCH, "{held}");
-        assert!(closed > 4 && held > BATCH / 4, "{closed}, {held}");
-        assert_eq!(pixels + batch.pixels, 100_000);
+        let (points, values) = ([[0.0; 2]; 3], [0.5; 3]);
         // Rows of large elements on four plates: of the values only those made at a time count, so
         // the batch takes MOST pixels, or as many as its lists leave room for.
         for (width, by_lists) in [(4_000, false), (40, true)] {
-            let mut batch = Batch::new(BATCH, 1, 4, MOST);
+            let mut batch = Batch::new(BATCH, Kind::Triangle, 1, 4, MOST);
             let mut row = 0;
-            while batch.push(&points, &values[..3], (row, 0, width)) == width {
+            while batch.push(&points, &values, (row, 0, width)) == width {
                 row += 1;
                 batch.open = row % 100 != 0;
             }
-            let lists = batch.elements.capacity() * 48
+            let lists = batch.points.capacity() * 16
                 + batch.values.capacity() * 4
                 + batch.segments.capacity() * size_of::<Segment>()
                 + batch.pieces().len() * (size_of::<Piece>() + 4);

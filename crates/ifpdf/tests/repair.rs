@@ -824,6 +824,53 @@ fn opening_warnings_by_device() {
     assert_eq!(truncated, 1, "{}", ran.err);
 }
 
+/// A warning of the file stands once for the input on the devices that draw a page a call, one of a
+/// page once for each page: two pages in an object stream cut in its padding, and the same with
+/// both content streams cut, all three under one code.
+#[test]
+fn a_warning_of_the_file_stands_once() {
+    let d = dir("s1438-once");
+    // A stored block that is not the last, then the end (RFC 1950, 2.2; RFC 1951, 3.2.4).
+    let cut = |data: &[u8]| {
+        let len = u16::try_from(data.len()).expect("a short block");
+        let mut out = vec![0x78, 0x01, 0x00];
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    };
+    let members: [(u32, &[u8]); 2] = [(9, b"<< /ProcSet [/PDF] >>"), (10, b"90")];
+    let content = |number: u32| {
+        let data = cut(b"0 0 9 9 re f\n");
+        let head = format!(
+            "<< /Filter /FlateDecode /Length {} >>\nstream\n",
+            data.len()
+        );
+        let body = [head.as_bytes(), &data, b"\nendstream"].concat();
+        (number, 0, body)
+    };
+    let objstm = |raw: &[u8]| (cut(raw), String::from(" /Filter /FlateDecode"));
+    for (name, contents, of_pages) in [
+        ("file", vec![], 0),
+        ("pages", vec![content(5), content(6)], 1),
+    ] {
+        let data = cases::structural(&members, &contents, &objstm, cases::FLATE_XREF, b"");
+        let input = d.join(format!("{name}.pdf"));
+        std::fs::write(&input, data).expect("input");
+        let out = d.join("o%d.tif");
+        let args = ["-q", "-sDEVICE=tiff32nc", "-r20", "-o"];
+        let ran = run(&[&args[..], &[path(&out), path(&input)]].concat());
+        assert_eq!(ran.code, 0, "{name}: {}", ran.err);
+        let code = "Warning: pdf.flate_truncated: ";
+        let lines: Vec<&str> = (ran.err.lines()).filter(|l| l.starts_with(code)).collect();
+        assert_eq!(lines.len(), 1 + 2 * of_pages, "{name}: {}", ran.err);
+        for page in ["page 1: ", "page 2: "] {
+            let named = lines.iter().filter(|l| l.contains(page)).count();
+            assert_eq!(named, of_pages, "{name}, {page}: {}", ran.err);
+        }
+    }
+}
+
 //
 //
 fn sized(objs: &[(u32, Vec<u8>)], size: u32) -> Vec<u8> {

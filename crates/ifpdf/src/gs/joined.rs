@@ -1,8 +1,8 @@
 //! One TIFF for all pages of the run: `-sOutputFile` without a page number on the TIFF devices
 //! whose page is one file. The page writers stay as they are; `ifpdf_plates` ([`TiffPages`])
-//! puts their files into one, as gs writes it.
+//! puts their files into one, as gs writes it. The file is a new one of the run's list and takes
+//! its name at the end ([`Files`]).
 
-use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -11,8 +11,9 @@ use ifpdf_host::{HostFile, OutputSink, SinkKind};
 use ifpdf_plates::{Error, TiffPages};
 
 use super::output::Output;
-use super::raster::split;
+use super::raster::{sink_kind, split};
 use crate::CliError;
+use crate::files::{Files, NewFile};
 
 /// Where the pages of `device` go when they go into one file (D1); `None`: a page is a file of its
 /// own, or the stream of the device. Before the render. One page in all or a number in the name is
@@ -51,28 +52,31 @@ pub(super) fn path(
     ))
 }
 
-type Pages = Arc<Mutex<Option<TiffPages<File>>>>;
+type Pages = Arc<Mutex<Option<TiffPages<NewFile>>>>;
 
-fn lock(pages: &Pages) -> MutexGuard<'_, Option<TiffPages<File>>> {
+fn lock(pages: &Pages) -> MutexGuard<'_, Option<TiffPages<NewFile>>> {
     pages.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The file of all pages: a sink for `separate`, whose file is the next page, and
-/// [`Joined::add`] for a page in memory. It is created with the first page and goes to the list
-/// of the run's files (R10).
+/// [`Joined::add`] for a page in memory. It is created with the first page, in the list of the
+/// run's files, or in memory for a descriptor, which takes the bytes after the last page.
+///
 pub(super) struct Joined<'a> {
     path: PathBuf,
     total: u32,
-    created: &'a Mutex<Vec<PathBuf>>,
+    files: &'a Files,
+    kind: SinkKind,
     pages: Pages,
 }
 
 impl<'a> Joined<'a> {
-    pub(super) fn new(path: PathBuf, total: usize, created: &'a Mutex<Vec<PathBuf>>) -> Self {
+    pub(super) fn new(path: PathBuf, total: usize, files: &'a Files) -> Self {
         Joined {
+            kind: sink_kind(&path),
             path,
             total: u32::try_from(total).unwrap_or(u32::MAX),
-            created,
+            files,
             pages: Arc::default(),
         }
     }
@@ -83,17 +87,8 @@ impl<'a> Joined<'a> {
         let open = match pages.as_mut() {
             Some(open) => open,
             None => {
-                let file = File::options()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(&self.path)
+                let file = (self.files.create(&self.path.to_string_lossy()))
                     .map_err(|e| self.fail(Error::Io(e.to_string())))?;
-                self.created
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(self.path.clone());
                 let joined = TiffPages::new(file, self.total).map_err(|e| self.fail(e))?;
                 pages.insert(joined)
             }
@@ -110,12 +105,13 @@ impl<'a> Joined<'a> {
             .map_err(|e| self.fail(Error::Io(e.to_string())))
     }
 
-    /// All pages are written.
+    /// All pages are written: the file is complete.
     pub(super) fn finish(self) -> Result<(), CliError> {
         let Some(pages) = lock(&self.pages).take() else {
             return Ok(());
         };
-        pages.finish().map(drop).map_err(|e| self.fail(e))
+        let file = pages.finish().map_err(|e| self.fail(e))?;
+        file.done().map_err(|e| self.fail(Error::Io(e.to_string())))
     }
 
     fn fail(&self, error: Error) -> CliError {
@@ -139,7 +135,7 @@ impl OutputSink for Joined<'_> {
     }
 
     fn kind(&self) -> SinkKind {
-        SinkKind::Disk
+        self.kind
     }
 }
 
@@ -149,7 +145,7 @@ struct PageFile(Pages);
 impl PageFile {
     fn with<T>(
         &self,
-        act: impl FnOnce(&mut TiffPages<File>) -> std::io::Result<T>,
+        act: impl FnOnce(&mut TiffPages<NewFile>) -> std::io::Result<T>,
     ) -> std::io::Result<T> {
         match lock(&self.0).as_mut() {
             Some(pages) => act(pages),

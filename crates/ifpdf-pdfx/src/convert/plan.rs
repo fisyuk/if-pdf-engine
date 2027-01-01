@@ -277,6 +277,17 @@ fn blocking_split<'r>(
     findings.chain(unchecked)
 }
 
+/// The images the lowering decodes and writes anew, by its census: those in JPXDecode and JBIG2Decode
+/// it converts.
+fn recoded(census: &ifpdf_version::Census) -> BTreeSet<ObjId> {
+    use ifpdf_version::{Class, Feature};
+    let features = census.features.iter().filter(|found| {
+        found.class == Class::Convert && matches!(found.feature, Feature::Jpx | Feature::Jbig2)
+    });
+    let places = features.flat_map(|found| &found.places);
+    places.filter_map(|place| place.object).collect()
+}
+
 /// The plan by the reports of R0 (one per judged part): every blocking place by the class of
 /// its rule under `target.mode`.
 ///
@@ -287,13 +298,18 @@ fn blocking_split<'r>(
 /// the plan, neither `cannot` nor `remove`: R1 judges these rules on the written file. The items
 /// carry no object, so every such item goes, also those of other pages and causes.
 ///
+///
+/// The filter and the JPX rules on an image the lowering writes anew ([`recoded`]) are left to R1 too:
+/// it judges the image as it is then.
 pub(crate) fn plan(
     doc: &Document,
     reports: &[(&'static Part, Report)],
     target: &PdfxTarget,
     limits: &Limits,
+    census: &ifpdf_version::Census,
 ) -> Plan {
     let mut plan = Plan::default();
+    let recoded = recoded(census);
     let mut work = super::lzw::work(limits);
     let left_to_r1: &[&str] = if super::steps::drops_a_box(doc) {
         &PAGE_BOX_RULES
@@ -301,7 +317,13 @@ pub(crate) fn plan(
         &[]
     };
     for (part, report) in reports {
+        let mut known = Known::of(part, &plan.cannot);
         for (rule, object, reason) in blocking_split(report, left_to_r1) {
+            if (rule == crate::walk::FILTER || rule.starts_with("pdfx.jpx."))
+                && object.is_some_and(|id| recoded.contains(&id))
+            {
+                continue;
+            }
             let item = Item {
                 part: part.name,
                 rule,
@@ -340,7 +362,8 @@ pub(crate) fn plan(
                 }
                 Class::Cannot => false,
             };
-            if !given && !plan.cannot.contains(&item) {
+            // What is pushed without this question has a rule or an object of its own.
+            if !given && known.add(&item) {
                 plan.cannot.push(item);
             }
         }
@@ -361,11 +384,32 @@ fn remove(doc: &Document, plan: &mut Plan, item: Item, object: Option<ObjId>) {
     }
 }
 
+/// The items of one part a list holds, to ask for one of them without going through the list.
+pub(super) struct Known(BTreeSet<(&'static str, Option<ObjId>, String)>);
+
+impl Known {
+    pub(super) fn of<'i>(part: &Part, items: impl IntoIterator<Item = &'i Item>) -> Known {
+        let own = items.into_iter().filter(|item| item.part == part.name);
+        Known(own.map(Known::key).collect())
+    }
+
+    fn key(item: &Item) -> (&'static str, Option<ObjId>, String) {
+        (item.rule, item.object, item.reason.clone())
+    }
+
+    /// Whether `item` was not there yet.
+    pub(super) fn add(&mut self, item: &Item) -> bool {
+        crate::tally::add("items", 1);
+        self.0.insert(Known::key(item))
+    }
+}
+
 /// The items of class `Remove` of `reports` taken after the boxes step: an annotation inside
 /// a BleedBox the conversion wrote has no item in R0, which had no box to judge it by. They
 /// join `plan` as in [`plan`]; the items already there are skipped.
 pub fn boxed(doc: &Document, reports: &[(&'static Part, Report)], mode: Mode, plan: &mut Plan) {
     for (part, report) in reports {
+        let mut known = Known::of(part, plan.remove.iter().chain(&plan.cannot));
         for (rule, object, reason) in blocking(report, &[]) {
             if class(rule, mode) != Some(Class::Remove) {
                 continue;
@@ -376,7 +420,7 @@ pub fn boxed(doc: &Document, reports: &[(&'static Part, Report)], mode: Mode, pl
                 object,
                 reason,
             };
-            if !plan.remove.contains(&item) && !plan.cannot.contains(&item) {
+            if known.add(&item) {
                 remove(doc, plan, item, object);
             }
         }
@@ -437,6 +481,54 @@ pub(crate) fn cannot_conform(items: &[Item]) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kept_items_are_looked_up() {
+        use crate::tally::{counting, open, pages};
+        let doc = open(&pages("", 3, 1, ""));
+        let options = ifpdf_conform::Options {
+            part: Some(&crate::X4),
+            limits: Default::default(),
+        };
+        let mut report = crate::check(&doc, &options).expect("a report");
+        report.unchecked.clear();
+        report.findings = (0..2000)
+            .map(|index| ifpdf_conform::Finding {
+                rule: "pdfx.actions",
+                clause: "",
+                level: Level::Error,
+                place: ifpdf_conform::Place {
+                    object: Some(ObjId::new(index % 1500, 0)),
+                    ..Default::default()
+                },
+                text: "one".to_string(),
+            })
+            .collect();
+        let target = PdfxTarget {
+            mode: Mode::X4,
+            policy: Policy::Keep,
+            output_intent: None,
+            date: None,
+            title: None,
+            trapped: None,
+            fonts: None,
+            flatten: None,
+        };
+        let census = ifpdf_version::Census {
+            target: Mode::X4.version(),
+            features: Vec::new(),
+        };
+        let reports = [(&crate::X4, report)];
+        let limits = Limits::default();
+        let (plan, steps) = counting("items", || plan(&doc, &reports, &target, &limits, &census));
+        let kept: Vec<u32> = plan
+            .cannot
+            .iter()
+            .filter_map(|i| Some(i.object?.num))
+            .collect();
+        assert_eq!(kept, (0..1500).collect::<Vec<u32>>());
+        assert!(steps <= 2000, "{steps}");
+    }
 
     /// (E3 f) Every rule of `RULES` has exactly one class list, so it has a class under every
     /// mode; a rule added later without a class fails here.

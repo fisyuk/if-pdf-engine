@@ -622,14 +622,24 @@ fn told(name: &str) -> Vec<Told> {
         }
         // The missing rows, and the bytes past `EI`.
         "inl_half_eos" => vec![(InlineImage, "image_data", E1_UNIT, "BI", "BI"); 2],
-        "d1_tt_trunc" => vec![
-            (Text, "font", None, "(Ham) Tj", "(Ham) Tj"),
-            (Text, "font", None, "(burg) Tj", "(burg) Tj"),
-        ],
-        "d1_t0_trunc" => vec![
-            (Text, "font", None, "<002B0044> Tj", "<002B0044> Tj"),
-            (Text, "font", None, "<0050> Tj", "<0050> Tj"),
-        ],
+        // The font box, 0 to 1000 by -200 to 900, at 24 units from the first to the last glyph of
+        // the show; a glyph advances by 13.344.
+        "d1_tt_trunc" => {
+            let ham = Some([10.0, 35.2, 60.688, 61.6]);
+            let burg = Some([50.032000000000004, 35.2, 114.064, 61.6]);
+            vec![
+                (Text, "font", ham, "(Ham) Tj", "(Ham) Tj"),
+                (Text, "font", burg, "(burg) Tj", "(burg) Tj"),
+            ]
+        }
+        "d1_t0_trunc" => {
+            let two = Some([10.0, 35.2, 47.344, 61.6]);
+            let one = Some([36.688, 35.2, 60.688, 61.6]);
+            vec![
+                (Text, "font", two, "<002B0044> Tj", "<002B0044> Tj"),
+                (Text, "font", one, "<0050> Tj", "<0050> Tj"),
+            ]
+        }
         "mesh_flag" | "mesh_decode_odd" | "mesh_decode_no_t" | "mesh_short_table" => {
             vec![(Shading, "shading", LOW, "/S sh", "/S sh")]
         }

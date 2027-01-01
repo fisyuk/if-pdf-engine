@@ -7,9 +7,10 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use common::{Pdf, open, stream};
-use ifpdf_render::{Error, ImageFilter, Options, Rendered, Samples};
+use ifpdf_render::{Error, ImageFilter, Options, Profiles, Rendered, Samples};
 
 /// `key` where `on`, else as many spaces: the twin files differ in no offset.
 fn key(on: bool, key: &str) -> String {
@@ -853,4 +854,147 @@ fn an_opacity_channel_is_reduced_as_a_soft_mask() {
         plates(&page, ImageFilter::Greatest)
     };
     assert_eq!(drawn("/SMaskInData 1"), drawn("/SMask 6 0 R"));
+}
+
+/// T4. On a 1-bit device, as in gs, `/Interpolate` filters an image from 4 pixels a sample on and
+/// no stencil mask, also on a page composed for transparency, which is rendered with a copy of the
+/// options that has no `screen`. Catches the bound left out, the depth taken from the copy, and a
+/// mask filtered or smoothed by the key.
+#[test]
+fn a_one_bit_device_filters_from_four_pixels_a_sample() {
+    let draw = |object: Vec<u8>, side: f64, sign: &str, filter: ImageFilter| {
+        let pdf = page(
+            &format!("{sign} 0.3 g q {side} 0 0 {side} 2 2 cm /I Do Q"),
+            "/XObject << /I 5 0 R >> /ExtGState << /H << /ca 0.5 >> >>",
+            vec![object],
+        );
+        let mut pdf = pdf;
+        if sign.is_empty() {
+            pdf.resources = "/XObject << /I 5 0 R >>".into();
+        }
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).expect("the page").expect("the page reads");
+        let mut options = Options::new(144);
+        options.process = ifpdf_render::Process::Gray;
+        let [gray, rgb, cmyk] = [
+            &include_bytes!("../../ifpdf-color/profiles/sGrey-v4.icc")[..],
+            include_bytes!("../../ifpdf-color/profiles/sRGB.icc"),
+            include_bytes!("../../ifpdf-color/profiles/ISOcoated_v2_bas.ICC"),
+        ]
+        .map(Arc::<[u8]>::from);
+        options.profiles = Profiles::new(gray.clone(), rgb, cmyk, gray);
+        options.screen = true;
+        options.bits = ifpdf_render::Bits::Sixteen;
+        options.image_filter = filter;
+        let rendered = ifpdf_render::render(&doc, &page, &options).expect("the page draws");
+        format!("{:?}", rendered.plates)
+    };
+    for sign in ["", "/H gs"] {
+        for (side, filtered) in [(39.5, false), (40.0, true)] {
+            let [with, without] =
+                [true, false].map(|on| draw(gray(20, on, ""), side, sign, ImageFilter::Document));
+            assert_eq!(with != without, filtered, "{side} pt, {sign:?}");
+        }
+        let [document, off] = [ImageFilter::Document, ImageFilter::OffMasksSmoothed]
+            .map(|filter| draw(stencil(8, true), 40.0, sign, filter));
+        assert!(document == off, "the stencil mask, {sign:?}");
+    }
+}
+
+/// T5, the page: an image 20 million px wide with the key is painted, by its samples, with the
+/// note of the departure from gs. Catches a filter asked for by the size gs cuts the image to,
+/// whose rectangle ends before the page.
+#[test]
+fn an_image_past_int32_is_painted_with_the_note() {
+    let pdf = page(
+        "q 20000000 0 0 48 -9999976 0 cm /I Do Q",
+        "/XObject << /I 5 0 R >>",
+        vec![stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Interpolate true",
+            &[0, 0x66, 0x66, 0],
+        )],
+    );
+    let rendered = render(&pdf, ImageFilter::Document).expect("the page draws");
+    let notes = format!("{:?}", rendered.warnings);
+    assert!(notes.contains("pdf.by_standard"), "{notes}");
+    let black = plate_samples(Ok(rendered))
+        .pop()
+        .expect("the plate of black");
+    for (i, &value) in black.iter().enumerate() {
+        let first = (i % 48 < 24) == (i / 48 < 24);
+        assert_eq!(value, if first { 255 } else { 153 }, "pixel {i}");
+    }
+}
+
+/// T7. Tiles of a step of 10.3 px drawn 10 px wide: the pixel that a tile loses at its right or
+/// lower end is painted with its neighbour's colour in the tile by an image that `/Interpolate`
+/// draws too, and by a window that holds no pixel of that neighbour. Catches the other end
+/// repeated where the image is mirrored, and the column a window does not make.
+#[test]
+fn a_joint_of_tiles_repeats_the_last_filtered_pixel() {
+    // Lines of pixels from `at` on as tiles of the ten lines `at..at + 10`, some with their last one
+    // once more: the places of those.
+    let joints = |lines: &[Vec<u8>], at: usize| {
+        let (tile, mut v, mut found) = (&lines[at..at + 10], at, Vec::new());
+        while v < lines.len() {
+            if lines[v..].iter().zip(tile).all(|(a, b)| a == b) {
+                v += 10;
+            } else {
+                assert_eq!(lines[v], tile[9], "line {v}");
+                found.push(v);
+                v += 1;
+            }
+        }
+        found
+    };
+    for (name, put) in [
+        ("upright", "10.3 0 0 10.3 0 0"),
+        ("mirrored", "-10.3 0 0 -10.3 10.3 10.3"),
+        ("turned", "0 10.3 10.3 0 0 0"),
+    ] {
+        let cell = stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 10.3 10.3] \
+             /XStep 10.3 /YStep 10.3 /Resources << /XObject << /I 5 0 R >> /ExtGState << /G << \
+             /ca 0.5 >> >> >>",
+            format!("q {put} cm /I Do Q").as_bytes(),
+        );
+        let image = stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Interpolate true",
+            &[0x33, 0x99, 0xCC, 0x33],
+        );
+        let mut pdf = Pdf::new("0 0 100 100", "/Pattern cs /P scn 0 0 100 100 re f");
+        pdf.resources = "/Pattern << /P 6 0 R >>".into();
+        pdf.objects = vec![image, cell];
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).expect("the page").expect("the page reads");
+        let draw = |window: Option<ifpdf_render::Window>| {
+            let mut options = Options::new(72);
+            options.window = window;
+            plate_samples(ifpdf_render::render(&doc, &page, &options))
+                .pop()
+                .expect("the plate of black")
+        };
+        let whole = draw(None);
+        let bare = whole.iter().filter(|&&v| v == 0).count();
+        assert_eq!(bare, 0, "{name}: bare pixels");
+        let rows: Vec<Vec<u8>> = whole.chunks(100).map(<[u8]>::to_vec).collect();
+        let columns: Vec<Vec<u8>> = (0..100)
+            .map(|x| rows.iter().map(|row| row[x]).collect())
+            .collect();
+        // The first whole tile: at the left side, and 9 × 10.3 below the top at 7.3.
+        let x = *joints(&columns, 0).first().expect("a joint in x");
+        let y = *joints(&rows, 7).first().expect("a joint in y");
+        let part = draw(Some(ifpdf_render::Window {
+            x: x as i32,
+            y: y as i32,
+            width: 3,
+            height: 3,
+        }));
+        let same: Vec<u8> = (0..9)
+            .map(|i| whole[(y + i / 3) * 100 + x + i % 3])
+            .collect();
+        assert_eq!(part, same, "{name}: the window at the joint {x}, {y}");
+    }
 }

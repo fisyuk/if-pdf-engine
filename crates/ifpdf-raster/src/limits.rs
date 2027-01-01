@@ -41,6 +41,8 @@ pub struct Work {
     /// Pixels inside the clip painted twice by the per-row variant (a narrow cut-out): the result
     /// does not repeat them, but gs composes them twice.
     pub double: u64,
+    /// The subpaths without an area that [`crate::Coverage::Touched`] paints and gs does not.
+    pub touched: usize,
     /// The need of the walk against the limits it was given ([`Need`]).
     pub need: Need,
 }
@@ -96,6 +98,7 @@ impl Work {
             records: self.records.max(other.records),
             memory: self.memory.max(other.memory),
             double: self.double.max(other.double),
+            touched: self.touched.max(other.touched),
             need: self.need.max(other.need),
         }
     }

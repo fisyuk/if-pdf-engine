@@ -726,6 +726,27 @@ fn mesh_kept() {
     assert_eq!(flags, [0, 0, 0, 1]);
 }
 
+/// A type 5 row the data cannot hold is refused before it is allocated: of 2⁶³ − 1
+/// vertices, of 10¹², and of one more than the four in the data.
+#[test]
+fn lattice_row_longer_than_data() {
+    for per_row in [i64::MAX, 1_000_000_000_000, 5] {
+        let shading = stream(
+            &format!(
+                "/ShadingType 5 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 \
+                 /VerticesPerRow {per_row} /Decode [0 100 0 100 0 1 0 1 0 1]"
+            ),
+            &[0; 4 * 5],
+        );
+        let mut d = mesh_doc(&shading);
+        let before = saved(&d);
+        let error = run(&mut d, &plan(), &Limits::default()).expect_err("refused");
+        assert_eq!(error.code, "transform.not_ready", "{per_row}: {error}");
+        assert!(error.message.contains("mesh data"), "{per_row}: {error}");
+        assert_eq!(saved(&d), before, "{per_row}");
+    }
+}
+
 /// A pattern whose `/Shading` is a reference (`6 0 R`), drawn by a pattern fill and by the
 /// pattern of a direct pattern dictionary in the resources: the shading object itself is
 /// converted (ΔE, T13), each pattern dictionary byte for byte.

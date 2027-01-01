@@ -117,6 +117,50 @@ fn error_after_two_commits_takes_both_back() {
     assert_eq!(doc.store().changed().count(), 0);
 }
 
+/// [`Document::all_or_nothing`] puts back the view and the version of its start: after an edit of
+/// the version alone, on a file without `/Version`, then one that a page leaves too; and a call
+/// inside another one is taken back alone, or with it.
+#[test]
+fn view_and_version_come_back() {
+    let stop = || Error::new(ErrorKind::Unsupported, "stop");
+    let seen = |doc: &Document| {
+        let boxes: Vec<_> = (1..=doc.page_count())
+            .map(|number| {
+                let page = doc.page(number).unwrap().unwrap();
+                page.effective(crate::BoxKind::Media).unwrap().value
+            })
+            .collect();
+        let warnings = doc.warnings().to_vec();
+        format!("{boxes:?} {warnings:?} {:?}", doc.version())
+    };
+    let v14 = ifpdf_cos::Version { major: 1, minor: 4 };
+    let mut doc = doc();
+    let source = seen(&doc);
+    let result: Result<(), Error> = doc.all_or_nothing(|doc| {
+        doc.set_version(v14)?;
+        assert_eq!(doc.version(), v14);
+        Err(stop())
+    });
+    assert!(result.is_err());
+    assert_eq!(seen(&doc), source);
+    for inner_kept in [false, true] {
+        let result: Result<(), Error> = doc.all_or_nothing(|doc| {
+            doc.set_version(v14)?;
+            let between = seen(doc);
+            let inner: Result<(), Error> = doc.all_or_nothing(|doc| {
+                doc.keep_pages(&[2])?;
+                assert_eq!(doc.page_count(), 1);
+                if inner_kept { Ok(()) } else { Err(stop()) }
+            });
+            assert_eq!(inner.is_ok(), inner_kept);
+            assert_eq!(seen(doc) == between, !inner_kept);
+            Err(stop())
+        });
+        assert!(result.is_err());
+        assert_eq!(seen(&doc), source);
+    }
+}
+
 #[test]
 fn view_edits_rebuild() {
     // A tree key at a page and at a node.

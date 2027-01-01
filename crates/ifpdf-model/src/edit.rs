@@ -143,29 +143,29 @@ impl Document {
 
     /// Several transactions as one: `f` edits the document by any number of [`Document::batch`]
     /// and [`Document::edit_pages`] calls and reads it between them; an error of `f`, or a panic
-    /// in it, takes back all that was committed inside, the opening view included. A call inside
-    /// another one gives `Unsupported`.
+    /// in it, takes back all that was committed inside, the opening view and the version included.
+    /// A call inside another one is taken back alone, and with the outer one too; a call inside a
+    /// [`Document::batch`] is not possible.
     pub fn all_or_nothing<T, E: From<Error>>(
         &mut self,
         f: impl FnOnce(&mut Document) -> Result<T, E>,
     ) -> Result<T, E> {
-        // Built before the first edit, so putting it back cannot fail; the ends are its own, as at
-        // open.
-        let view = View::build(
-            &self.store,
-            &self.limits,
-            self.gs_reading(),
-            self.gs_stop(),
-            &Ends::default(),
-        )?;
         let held = self.store.hold()?;
+        self.put_aside();
         let mut undo = Undo {
             doc: self,
-            held: Some((held, view)),
+            held: Some(held),
         };
         let value = f(undo.doc)?;
-        if let Some((held, _)) = undo.held.take() {
+        if let Some(held) = undo.held.take() {
             undo.doc.store.release(held);
+            // What an outer call puts back is the view of its own start.
+            if let Some(aside) = undo.doc.asides.pop()
+                && let Some(outer) = undo.doc.asides.last_mut()
+                && outer.view.is_none()
+            {
+                outer.view = aside.view;
+            }
         }
         Ok(value)
     }
@@ -387,7 +387,13 @@ impl Open<'_> {
             self.doc.store.commit(txn);
         }
         if let Some(view) = view {
-            self.doc.set_view(view);
+            let before = self.doc.set_view(view);
+            // The view the first rebuild replaces is the one to put back.
+            if let Some(aside) = self.doc.asides.last_mut()
+                && aside.view.is_none()
+            {
+                aside.view = Some(before);
+            }
         }
         Ok(())
     }
@@ -407,15 +413,17 @@ impl Drop for Open<'_> {
 /// that was committed since and puts the opening view back.
 struct Undo<'a> {
     doc: &'a mut Document,
-    held: Option<(Txn, View)>,
+    held: Option<Txn>,
 }
 
 impl Drop for Undo<'_> {
     fn drop(&mut self) {
-        if let Some((held, view)) = self.held.take() {
+        if let Some(held) = self.held.take() {
             self.doc.store.undo(held);
             self.doc.ends.clear();
-            self.doc.set_view(view);
+            if let Some(aside) = self.doc.asides.pop() {
+                self.doc.put_back(aside);
+            }
         }
     }
 }

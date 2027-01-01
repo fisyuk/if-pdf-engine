@@ -111,16 +111,27 @@ fn abbreviations_read_with_a_note_each() {
         let mut opened = ifpdf_image::open_mask(&doc, &src, &Limits::default(), &mut work).unwrap();
         let shape = (opened.layout(), format!("{:?}", opened.decode()));
         let notes = opened.rows(&mut work, |_, _| Flow::Continue).unwrap();
-        (shape, notes.warnings)
+        (shape, notes.warnings, notes.standard)
     };
-    let (short, notes) = read(b"/W 2 /Height 1 /D [1 0]");
-    let (full, none) = read(b"/Width 2 /Height 1 /Decode [1 0]");
+    let (short, notes, _) = read(b"/W 2 /Height 1 /D [1 0]");
+    let (full, none, _) = read(b"/Width 2 /Height 1 /Decode [1 0]");
     assert_eq!(short, full);
     assert!(none.is_empty(), "{none:?}");
     assert_eq!(notes.len(), 2, "{notes:?}");
     for (note, key) in notes.iter().zip(["/W ", "/D "]) {
         assert!(note.contains(key) && note.contains("8.9.7"), "{note}");
     }
+    // Beside the full name: one note of what gs reads otherwise, none of an equal value.
+    //
+    let (both, notes, standard) = read(b"/Width 2 /Height 1 /Decode [1 0] /W 1 /H 1 /D [0 1]");
+    assert_eq!((both, notes), (full, none));
+    let [note] = &standard[..] else {
+        panic!("{standard:?}");
+    };
+    assert!(
+        note.contains("/Width beside /W, /Decode beside /D:") && note.contains("8.9.7"),
+        "{note}"
+    );
 }
 
 /// 'Opens' is the number 0 by `/Decode`: with [1 0] the ones open.
@@ -306,4 +317,50 @@ fn jpx_sycc_key_compares_the_coded_values() {
     assert!(want.contains(&true) && want.contains(&false));
     assert!(hidden == want, "not the pixels of the coded values");
     assert!(converted != want, "the fixture does not tell the two apart");
+}
+
+/// The missing rows of a stencil cost their bytes, beside what the reading costs without them,
+/// before the first of them is given.
+#[test]
+fn missing_rows_of_a_stencil_are_image_work() {
+    let dict = b"/Type /XObject /Subtype /Image /ImageMask true /Width 1 /Height 10000 \
+                 /Filter /FlateDecode";
+    let doc = open(&pdf(
+        b"/Im1 Do",
+        b"<</XObject <</Im1 11 0 R>>>>",
+        &[(11, stream(dict, &zlib(&[])))],
+    ));
+    let image = images(&doc).remove(0);
+    let read = |pad: bool, left: usize| {
+        let mut work = Work::new(left);
+        let mut opened =
+            ifpdf_image::open(&doc, &image, None, &Limits::default(), &mut work).unwrap();
+        let mut rows = Rows::new();
+        let row = |_: u32, row: &[u8]| {
+            rows.push(row.to_vec());
+            Flow::Continue
+        };
+        let result = match pad {
+            true => opened.rows_padded(&mut work, 0xFF, row),
+            false => opened.rows(&mut work, row),
+        };
+        (rows, left - work.left(), result.err())
+    };
+    let (_, plain, _) = read(false, 1 << 20);
+    let (rows, spent, error) = read(true, 1 << 20);
+    assert!(error.is_none(), "{error:?}");
+    assert!(rows == vec![vec![0xFFu8]; 10_000], "{} rows", rows.len());
+    assert_eq!(spent - plain, 10_000);
+    let (rows, _, error) = read(true, 5_000);
+    assert!(
+        matches!(
+            error,
+            Some(Error::Limit {
+                what: "image_work",
+                ..
+            })
+        ),
+        "{error:?}"
+    );
+    assert!(rows.is_empty(), "{} rows", rows.len());
 }

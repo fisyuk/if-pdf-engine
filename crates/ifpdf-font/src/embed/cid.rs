@@ -8,9 +8,10 @@ use ifpdf_content::{CMapKind, Font};
 use ifpdf_freetype::{Face, Library};
 use ifpdf_model::{Document, ObjId};
 
-use super::scan::Seen;
+use super::scan::{Raw, Seen};
 use super::sfnt::Slot;
-use super::{Error, PDF, Reason, refusal_error};
+use super::{Error, Lent, Reason, refusal_error};
+use crate::info::Memo;
 use crate::select::Selector;
 use crate::{Fonts, Pick, cidtable, cjk, key_of};
 
@@ -47,13 +48,8 @@ pub(crate) fn glyphs(
     seen: &Seen,
     source: &Arc<[u8]>,
     upem: f64,
+    memo: &mut Memo,
 ) -> Result<Result<Glyphs, Reason>, Error> {
-    let new_fonts = || {
-        Fonts::new(doc, library, limits).map_err(|r| {
-            refusal_error(&r, id)
-                .unwrap_or_else(|| Error::new(PDF, r.to_string(), id.into_iter().collect()))
-        })
-    };
     // The CID limit (`dict::CID_MAX`): above it — not embedded, before choosing the glyphs and
     // before allocating `CIDToGIDMap` and `CIDSet`.
     if let Some(&last) = seen.codes.last()
@@ -66,19 +62,34 @@ pub(crate) fn glyphs(
     }
     let mut cids: BTreeSet<u32> = seen.codes.clone();
     cids.insert(0);
-    let rounds = seen.firsts.values().map(BTreeSet::len).max().unwrap_or(0);
-    let mut picks: BTreeMap<u32, Pick> = BTreeMap::new();
-    let mut fonts = new_fonts()?;
-    for round in 0..rounds.max(1) {
-        if round > 0 {
-            fonts = new_fonts()?;
+    // Round `n` has the CIDs with a first code of that number, ascending; the first round has all.
+    let mut rounds: Vec<Vec<(u32, Option<Raw>)>> = vec![Vec::new()];
+    let mut later: BTreeMap<u32, usize> = BTreeMap::new();
+    for (&(cid, raw), _) in seen.raws.iter().filter(|(_, first)| **first) {
+        let round = later.entry(cid).or_insert(0);
+        if rounds.len() == *round {
+            rounds.push(Vec::new());
         }
-        for &cid in &cids {
-            let hint = seen.firsts.get(&cid).and_then(|h| h.iter().nth(round));
-            if round > 0 && hint.is_none() {
-                continue;
-            }
-            if let Some(&(raw, len)) = hint
+        if let Some(list) = rounds.get_mut(*round) {
+            list.push((cid, Some(raw)));
+        }
+        *round += 1;
+    }
+    if let Some(first) = rounds.first_mut() {
+        let more = cids.iter().filter(|cid| !later.contains_key(cid));
+        first.extend(more.map(|&cid| (cid, None)));
+        first.sort_unstable();
+    }
+    let mut picks: BTreeMap<u32, Pick> = BTreeMap::new();
+    let mut fonts = Lent::new(doc, library, limits, memo, id)?;
+    for (round, list) in rounds.into_iter().enumerate() {
+        if round > 0 {
+            fonts.renew(id)?;
+        }
+        for (cid, hint) in list {
+            #[cfg(test)]
+            crate::steps::add(crate::steps::Step::Owners, 1);
+            if let Some((raw, len)) = hint
                 && let Err(r) = fonts.cid_code(font, cid, raw, len)
             {
                 return refused(&r, id).map(Err);
@@ -219,7 +230,7 @@ fn to_unicode(
     let mut face = Face::new(library, Arc::clone(source)).ok()?;
     let mut map: BTreeMap<u64, u32> = BTreeMap::new();
     let mut lens: BTreeSet<u8> = BTreeSet::new();
-    for (cid, raws) in &seen.raws {
+    for cid in &seen.codes {
         let Some(pick) = picks.get(cid).filter(|p| p.draw && p.gid != 0) else {
             continue;
         };
@@ -238,7 +249,7 @@ fn to_unicode(
             (Some(c), None) => u32::from(c),
             _ => u,
         };
-        for &(raw, len) in raws {
+        for (raw, len) in seen.raws_of(*cid) {
             lens.insert(len);
             map.insert(raw, u);
         }

@@ -1,8 +1,13 @@
 //! Checks of CIE-based colour spaces shared by the interpreter and the converter: the CalRGB
 //! and CalGray dictionary over values already read, the Lab range of an ICC profile and the
 //! header of an ICCBased profile stream.
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Document, Value};
+use ifpdf_model::{Document, ErrorKind, ObjId, Value};
+
+use crate::memo::decode_charge;
 
 /// The Lab range of an ICC Lab profile, L\*, a\*, b\*: L\* 0…100, a\* and b\* −128…127 (the
 /// PCSLAB encoding, ICC.1:2022 §6.3.4.2, Tables 12 and 13). An ICCBased Lab `/Range` that differs
@@ -176,11 +181,32 @@ impl IccHeader {
 }
 
 /// The header of the ICCBased profile stream `profile` in `doc`, decoded within `budget` bytes:
-/// a whole decode, the first 40 bytes kept, the decode's warnings dropped. Also the decoded bytes
-/// spent (the external ones included), counted on an error too, for the caller's budget.
+/// a whole decode, the first 40 bytes kept, the decode's warnings dropped. Also what the decode cost,
+/// an error too, for the caller's budget: the decoded bytes, the external ones included, or more
+/// where the middle of the filter chain is larger than its end or the decode fails.
+///
 pub fn icc_header(doc: &Document, profile: &Value, budget: usize) -> (IccHeader, usize) {
+    let read = read_header(doc, profile, budget);
+    (read.header, read.charge)
+}
+
+/// One read of a profile's header: [`icc_header`] and what it needed.
+#[derive(Clone, Copy, Debug)]
+struct HeaderRead {
+    header: IccHeader,
+    charge: usize,
+    /// The least budget under which a read of the same profile gives the same header and charge;
+    /// `None`: not known, so the read holds for its own budget alone.
+    need: Option<usize>,
+}
+
+fn read_header(doc: &Document, profile: &Value, budget: usize) -> HeaderRead {
     let Some(stream) = profile.stream() else {
-        return (IccHeader::Unknown, 0);
+        return HeaderRead {
+            header: IccHeader::Unknown,
+            charge: 0,
+            need: None,
+        };
     };
     let mut work = Work::new(budget);
     let mut head = [0u8; HEADER];
@@ -194,8 +220,24 @@ pub fn icc_header(doc: &Document, profile: &Value, budget: usize) -> (IccHeader,
         }
         total = total.saturating_add(block.len());
     });
-    let external = decoded.as_ref().map_or(0, |decoded| decoded.external);
-    let spent = total.saturating_add(external);
+    let whole = decoded
+        .as_ref()
+        .ok()
+        .filter(|decoded| decoded.image.is_none());
+    let external = whole.map_or(0, |decoded| decoded.external);
+    let used = budget - work.left();
+    let charge = decode_charge(used, total, external, whole.is_some());
+    // Half of the bytes read is counted only up to what is left, so a read that took all of its
+    // budget may cost more under a larger one. A predictor row over the budget is refused before
+    // it is counted: where no byte came out, only the budget itself is known to be enough.
+    let limited = decoded
+        .as_ref()
+        .is_err_and(|error| error.kind == ErrorKind::Limit);
+    let kept = !limited && work.left() > 0 && stream.dict.get(b"F").is_none();
+    let need = kept.then(|| match total {
+        0 => budget,
+        _ => used.max(total),
+    });
     let header = match decoded {
         Err(_) => IccHeader::Unknown,
         Ok(decoded) if decoded.image.is_some() => IccHeader::Unknown,
@@ -207,5 +249,53 @@ pub fn icc_header(doc: &Document, profile: &Value, budget: usize) -> (IccHeader,
             _ => IccHeader::Unknown,
         },
     };
-    (header, spent)
+    HeaderRead {
+        header,
+        charge,
+        need,
+    }
+}
+
+/// The headers of the profiles read under one interpreter, by profile object: each page run asks
+/// here before it reads the profile. A kept read answers only a run that has left what the read
+/// needs, at the same charge, so neither the header nor the charge of a run depends on the runs
+/// before it or beside it.
+#[derive(Debug, Default)]
+pub(crate) struct ProfileHeaders {
+    read: Mutex<BTreeMap<ObjId, HeaderRead>>,
+    /// The profiles decoded.
+    #[cfg(test)]
+    pub(crate) decodes: std::sync::atomic::AtomicUsize,
+}
+
+impl ProfileHeaders {
+    /// [`icc_header`] of the profile object `id`. The lock is not held during a decode: two runs
+    /// at one time may decode one profile once each.
+    pub(crate) fn header(
+        &self,
+        doc: &Document,
+        id: ObjId,
+        profile: &Value,
+        budget: usize,
+    ) -> (IccHeader, usize) {
+        let kept = self
+            .read
+            .lock()
+            .ok()
+            .and_then(|read| read.get(&id).copied())
+            .filter(|kept| kept.need.is_some_and(|need| need <= budget));
+        if let Some(kept) = kept {
+            return (kept.header, kept.charge);
+        }
+        #[cfg(test)]
+        self.decodes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let found = read_header(doc, profile, budget);
+        if found.need.is_some()
+            && let Ok(mut read) = self.read.lock()
+        {
+            read.insert(id, found);
+        }
+        (found.header, found.charge)
+    }
 }

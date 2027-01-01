@@ -814,3 +814,87 @@ fn covered_text_beside_hidden_content() {
     let bare = "/P << /MCID 0 >> BDC BT /F1 12 Tf (A) Tj ET EMC /X Do";
     assert_eq!((found(covered), found(bare)), (0, 1));
 }
+
+/// The rules on Unicode of `file`, by part 2 at level A.
+fn unicode_rules(file: &[u8]) -> BTreeSet<&'static str> {
+    let findings = report(file, &A2A).findings;
+    let rules = findings.iter().map(|finding| tail_of(finding.rule));
+    rules.filter(|rule| rule.starts_with("6.2.11.7.")).collect()
+}
+
+/// A `ToUnicode` map with its base of `/UseCMap` (ISO 32000-1, 9.10.3). A code takes the value of
+/// the map before that of the base; the base alone gives a value too, and a bad one is a violation.
+/// Maps that name themselves or each other end. Catches a base that is not read, is read first or
+/// is not judged, and a loop.
+#[test]
+fn a_map_takes_from_its_base_what_it_lacks() {
+    let font: &'static str = Box::leak(format!("{OWN_FONT} /ToUnicode 10 0 R >>").into_boxed_str());
+    let based = |base: u8, entries: &str| {
+        let map = String::from_utf8(cmap(entries)).expect("ASCII");
+        map.replacen("<<", &format!("<< /UseCMap {base} 0 R"), 1)
+            .into_bytes()
+    };
+    let rules = |map: Vec<u8>, base: Vec<u8>| {
+        unicode_rules(&Text { font, ..TEXT }.file("2", vec![map, base]))
+    };
+    const NONE: &str = "6.2.11.7.2-1";
+    const BAD: &str = "6.2.11.7.2-2";
+    const PRIVATE: &str = "6.2.11.7.3-1";
+    let other = "<42> <0042>";
+    for (map, base, expected) in [
+        (other, "<41> <0041>", None),
+        ("<41> <0041>", "<41> <E000>", None),
+        ("<41> <E000>", "<41> <0041>", Some(PRIVATE)),
+        ("<41> <0041>", "<42> <FFFE>", Some(BAD)),
+    ] {
+        let found = rules(based(11, map), cmap(base));
+        assert_eq!(found, expected.into_iter().collect(), "{map} over {base}");
+    }
+    assert_eq!(
+        rules(based(10, other), cmap(other)),
+        [NONE].into(),
+        "itself"
+    );
+    let each = rules(based(11, other), based(10, other));
+    assert_eq!(each, [NONE].into(), "each other");
+}
+
+/// A marked-content sequence ends with its stream (ISO 32000-1, 14.6.1), so the `/ActualText` of
+/// one left open covers nothing after it, and what the page opened covers the text after a form.
+/// Text of a Private Use Area is a violation where nothing covers it. Catches a cover that leaks
+/// out of a form, into an appearance or out of a cell that closed the sequence of the page.
+#[test]
+fn a_sequence_covers_text_up_to_the_end_of_its_stream() {
+    const OPEN: &str = "/Span << /ActualText (x) >> BDC ";
+    const SHOW: &str = "BT /F1 12 Tf (A) Tj ET ";
+    let fonts = "/Font << /F1 6 0 R >>";
+    let found = |content: String, stream: String, annots: &str| {
+        let resources = format!(
+            "/Resources << {fonts} /XObject << /X 5 0 R >> /Pattern << /P 9 0 R >> >> {annots}"
+        );
+        let cell = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] \
+                    /XStep 9 /YStep 9 /Resources << >>";
+        let file = common::content::file(
+            "",
+            &resources,
+            content.as_bytes(),
+            vec![
+                common::content::form(&format!("/Resources << {fonts} >>"), stream.as_bytes()),
+                format!("{OWN_FONT} /ToUnicode 7 0 R >>").into_bytes(),
+                cmap("<41> <E000>"),
+                b"<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /F 4 /AP << /N 5 0 R >> >>"
+                    .to_vec(),
+                common::content::stream(cell, format!("EMC {OPEN}").as_bytes()),
+            ],
+        );
+        unicode_rules(&file).contains("6.2.11.7.3-1")
+    };
+    let open = || OPEN.to_owned();
+    assert!(found(format!("/X Do {SHOW}"), open(), ""), "after a form");
+    let inside = found(format!("{OPEN} /X Do {SHOW} EMC"), open(), "");
+    assert!(!inside, "after a form in a sequence");
+    let annots = "/Annots [8 0 R]";
+    assert!(found(open(), SHOW.to_owned(), annots), "in an appearance");
+    let cell = format!("{OPEN} /Pattern cs /P scn 0 0 9 9 re f {SHOW} EMC");
+    assert!(found(cell, "n".to_owned(), ""), "after a cell");
+}

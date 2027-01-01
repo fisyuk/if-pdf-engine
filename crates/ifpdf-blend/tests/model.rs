@@ -482,3 +482,87 @@ fn d8_iso_differs_only_by_c8() {
         shown.join("\n")
     );
 }
+
+/// A row that is made, a row of a group that is closed, a row of a mask and the free part of a row
+/// cost 64 beside their samples, a mark none. The fixed part is what a frame twice as wide does not
+/// change: `2 × narrow − wide`. 16 bits: the free part is composed there alone.
+#[test]
+fn a_row_has_a_price_and_a_mark_none() {
+    use ifpdf_blend::{D16, Depth, Ink, Layout, Mode, Params, Rect, Source, Stack, Work};
+    let layout = Layout {
+        process: 4,
+        spots: 0,
+    };
+    const ROWS: u32 = 10;
+    fn source(ink: &[u16]) -> Source<'_, D16> {
+        Source {
+            ink: Ink::Const(ink),
+            alpha: 32_768,
+            shape: u16::MAX,
+            mode: Mode::Normal,
+            overprint: None,
+        }
+    }
+    let table = D16::identity();
+    // The pixels spent on: the marks of the page, whose rows are there from the start; the marks in a
+    // group, which make its rows; the same again; its close; the marks in a mask; its end; the close
+    // of a group marked on its left half, its first row whole, under the mask in a knockout group,
+    // which makes that group's rows and goes over the right half of the others, the free part.
+    let spent = |width: u32| -> Vec<u64> {
+        let page = Rect::new(0, 0, width, ROWS);
+        let mut w = Work::new(u64::MAX, u64::MAX);
+        let mut st =
+            Stack::<D16>::with_depth(page, layout, None, Rules::ENGINE, &mut w).expect("stack");
+        let (gray, ink) = ([51_400u16], [0u16, 0, 0, 51_400]);
+        let mut at = w.pixels;
+        let mut out = Vec::new();
+        let mut note = |w: &Work| {
+            out.push(w.pixels - at);
+            at = w.pixels;
+        };
+        let mark = |st: &mut Stack<D16>, ink: &[u16], width: u32, w: &mut Work| {
+            for y in 0..ROWS {
+                st.mark(y, 0, width, &source(ink), w).expect("mark");
+            }
+        };
+        let group = |knockout| Params {
+            isolated: true,
+            knockout,
+            alpha: u16::MAX,
+            mode: Mode::Normal,
+        };
+        mark(&mut st, &ink, width, &mut w);
+        note(&w);
+        st.push_group(page, group(false), None, &mut w)
+            .expect("group");
+        for _ in 0..2 {
+            mark(&mut st, &ink, width, &mut w);
+            note(&w);
+        }
+        st.pop_group(None, None, &mut w).expect("close");
+        note(&w);
+        st.push_mask(page, None, &mut w).expect("mask");
+        mark(&mut st, &gray, width, &mut w);
+        note(&w);
+        let mask = st.pop_mask(false, &table, &mut w).expect("mask");
+        note(&w);
+        st.push_group(page, group(true), None, &mut w)
+            .expect("group");
+        st.push_group(page, group(false), None, &mut w)
+            .expect("group");
+        mark(&mut st, &ink, width / 2, &mut w);
+        st.mark(0, 0, width, &source(&ink), &mut w).expect("mark");
+        note(&w);
+        st.pop_group(Some(&mask), None, &mut w).expect("close");
+        note(&w);
+        out
+    };
+    let (narrow, wide) = (spent(8), spent(16));
+    let fixed: Vec<u64> = narrow.iter().zip(&wide).map(|(n, w)| 2 * n - w).collect();
+    let row = 64 * u64::from(ROWS);
+    assert_eq!(
+        fixed,
+        [0, row, 0, row, row, row, row, 3 * row - 64],
+        "{narrow:?}, {wide:?}"
+    );
+}

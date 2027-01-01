@@ -358,18 +358,26 @@ fn transparency_features() {
             ),
     );
     assert_eq!(t, Some(true));
-    let (t, ..) = transparency(
-        Doc::new(vec![
-            Page::new(b"", "<<>>").extra(" /MediaBox [0 0 200 200] /Annots [100 0 R]"),
-        ])
-        .header("2.0")
-        .obj(
-            100,
-            b"<</Type /Annot /Subtype /Square /Rect [10 10 60 60] /F 4 /CA 0.5 /AP <</N 101 0 R>>>>",
-        )
-        .obj(101, &form(b"0 0 10 10 re f", "<<>>", "")),
-    );
-    assert_eq!(t, Some(true));
+    // `/CA` of an annotation is transparency where the engine draws it itself; beside an appearance
+    // stream the key has no use (ISO 32000-2 Table 166).
+    for (appearance, expected) in [("/AP <</N 101 0 R>>", false), ("", true)] {
+        let (t, ..) = transparency(
+            Doc::new(vec![
+                Page::new(b"", "<<>>").extra(" /MediaBox [0 0 200 200] /Annots [100 0 R]"),
+            ])
+            .header("2.0")
+            .obj(
+                100,
+                format!(
+                    "<</Type /Annot /Subtype /Square /Rect [10 10 60 60] /F 4 /C [1 0 0] /CA 0.5 \
+                     {appearance}>>"
+                )
+                .as_bytes(),
+            )
+            .obj(101, &form(b"0 0 10 10 re f", "<<>>", "")),
+        );
+        assert_eq!(t, Some(expected), "{appearance}");
+    }
     let (_, overprint, _) = transparency(Doc::one(
         b"/G gs 0 0 0 1 k 0 0 10 10 re f",
         "<</ExtGState <</G <</OP true>>>>>>",

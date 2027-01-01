@@ -77,6 +77,10 @@ fn doc_with(op: bool, draw: &str, image: &[u8], extra: &[(u32, Vec<u8>)]) -> Vec
     doc.bytes()
 }
 
+/// The image a second time, beside the first, under another intent: a definition over an alternate
+/// other than DeviceCMYK then stays in it.
+const TWICE: &str = "/Im Do Q q /Perceptual ri 80 0 0 20 10 75 cm /Im Do";
+
 fn image(cs: &str, extra: &str, data: &[u8]) -> Vec<u8> {
     stream(
         &format!("/Type /XObject /Subtype /Image /Height 1 /ColorSpace {cs} {extra}"),
@@ -177,8 +181,9 @@ fn b5_separation_images() {
         &["X"],
     );
     let output = like_unavailable(
-        &page_doc(
+        &doc_with(
             false,
+            TWICE,
             &image(lab, "/Width 4 /BitsPerComponent 8", &[0, 85, 170, 255]),
             &[],
         ),
@@ -756,8 +761,9 @@ fn devicen_samples_over_an_iccbased_range() {
         ("/Range [0 1 0 1.0 0 1]".to_string(), SRGB, false),
     ] {
         for im in [&plain, &dct] {
-            let input = page_doc(
+            let input = doc_with(
                 false,
+                TWICE,
                 im,
                 &[
                     (40, function.clone()),
@@ -769,6 +775,7 @@ fn devicen_samples_over_an_iccbased_range() {
                 panic!("not a stream");
             };
             assert_eq!(dict.get(b"Decode").is_some(), decode, "{keys}");
+            assert!(find(&output, b"ICCBased", &[]).hits > 0, "{keys}");
         }
     }
 }
@@ -1096,4 +1103,32 @@ fn abbreviated_keys() {
         };
         assert_eq!(converted(&short), converted(&full), "{short}");
     }
+}
+
+/// A DeviceN image with two and a half rows of data of its four. The render leaves what has no
+/// whole row undrawn; the converted image has no more rows, so the backdrop stays there too.
+#[test]
+fn short_devicen_data_keeps_the_undrawn_rows() {
+    let program = b"{ 0 exch 0 }";
+    let function = stream(
+        "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+        program,
+    );
+    let data = [255, 0, 128, 64, 0, 255, 90, 200, 255, 255];
+    let image = stream(
+        "/Type /XObject /Subtype /Image /Width 2 /Height 4 /BitsPerComponent 8 \
+         /ColorSpace [/DeviceN [/X /Y] /DeviceCMYK 31 0 R]",
+        &data,
+    );
+    let input = page_doc(false, &image, &[(31, function)]);
+    let output = like_unavailable(&input, &["X", "Y"]);
+    let magenta = |bytes: &[u8]| {
+        let all = plates(bytes).concat();
+        let plate = all.into_iter().find(|(name, _)| name == "Magenta");
+        plate.expect("Magenta").1
+    };
+    let marks = magenta(&output);
+    // Rows of the page from the top: the image is 40 high from 30 above the bottom.
+    let (first, last) = (marks[35 * 100 + 20], marks[65 * 100 + 20]);
+    assert_eq!((first, last), (0, 255), "a drawn row, an undrawn one");
 }

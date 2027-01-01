@@ -1,13 +1,26 @@
 //! Placement of samples on the device (§2.2–2.8, §5.2): the matrix M, `fixed`, the pose, the DDA of
 //! the corners, the centre rule per branch, slant parallelograms, corrections for thin images.
 
+use super::interp::Interpolation;
 use crate::limits::{Error, check};
 use crate::region::PixelRect;
 
 mod met;
 pub use met::Met;
 
-/// The gs branch (§2.8) — the boundary rule along the image row.
+/// The gs branch (§2.8) — the boundary rule along the image row: which of two samples takes a pixel
+/// whose centre lies on the edge between them, where ISO 32000-2, 10.7.4, is silent. It depends on
+/// the image and on the class of the device, and the caller chooses the variant by both:
+///
+/// | image | plates | composite |
+/// |---|---|---|
+/// | 1 component up to 8 bits, a mask | `Mono` | `Mono` |
+/// | 2 or more components up to 8 bits, not DeviceN | `Color` | `Composite` |
+/// | DeviceN of 2 or more inks, 8 bits | `Color` | `Color` |
+/// | 16 bits | `Frac` | `Color` |
+/// | any of them with a colour key | as above | as on the plates |
+///
+/// Across the rows it is [a, b) for every variant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Branch {
     /// 1 component up to 8 bits, `ImageMask`, the `/Mask` mask: [a, b).
@@ -16,6 +29,9 @@ pub enum Branch {
     Color,
     /// 16 bits: (a, b] in portrait, [a, b) in landscape.
     Frac,
+    /// 2 or more components up to 8 bits on a composite device: [a, b) in portrait, (a, b] in
+    /// landscape; a slanted image tests the point 1/256 of a pixel to the right of each centre.
+    Composite,
 }
 
 /// The image kind: the image matrix and the §2.7 adjustments.
@@ -422,6 +438,16 @@ struct Side {
 }
 
 impl Side {
+    /// A tile's lost pixel `joint` is the one at `end`, where the painted pixels end, and the edges
+    /// of the side hold its centre at the tile's true place, near ≤ u < far.
+    fn holds(&self, end: i64, joint: Option<Joint>) -> bool {
+        joint.is_some_and(|joint| {
+            let (a, b) = (self.dda.at(0), self.dda.at(self.dda.n));
+            let u = joint.centre * 256.0;
+            end == joint.pixel && a.min(b) as f64 <= u && u < a.max(b) as f64
+        })
+    }
+
     /// The step at the greater device coordinate.
     fn last(&self) -> i64 {
         if self.dda.d < 0 { 0 } else { self.dda.n - 1 }
@@ -477,6 +503,9 @@ pub struct Placement {
     /// The overhang in x and in y ([`Placement::with_joints`]): one pixel more at the greater end,
     /// painted with the end sample.
     pub(crate) over: (bool, bool),
+    /// A side or the origin is past `int32` in `fixed`, cut there or not: no size of the filter
+    /// ([`Placement::interpolation`]).
+    pub(crate) far: bool,
     pub(crate) rules: Rules,
     pub(crate) context: Context,
 }
@@ -598,14 +627,35 @@ fn fit_side(t: &mut f64, s: &mut f64, n: u32) {
 }
 
 /// rnd(v) = ⌊v + 0.5⌋ in double, stored to float32, then to an integer with saturation to `int32`
-/// (§2.3).
-fn rnd(v: f64) -> i64 {
-    i64::from(((v + 0.5).floor() as f32) as i32)
+/// (§2.3), but where `far` ([`beyond`]) with none.
+fn rnd(v: f64, far: bool) -> i64 {
+    let v = (v + 0.5).floor();
+    match far && past(v) {
+        true => beyond(v),
+        false => i64::from((v as f32) as i32),
+    }
 }
 
-/// Floor of 256·v with saturation to `int32` (§2.3).
-fn floor_fixed(v: f64) -> i64 {
-    i64::from((v * 256.0).floor() as i32)
+/// Floor of 256·v with saturation to `int32` (§2.3), but where `far` with none.
+fn floor_fixed(v: f64, far: bool) -> i64 {
+    let v = (v * 256.0).floor();
+    match far && past(v) {
+        true => beyond(v),
+        false => i64::from(v as i32),
+    }
+}
+
+/// The value in `fixed` does not fit `int32`: 8.4 million px.
+fn past(v: f64) -> bool {
+    !(-2_147_483_648.0..2_147_483_648.0).contains(&v) && !v.is_nan()
+}
+
+/// The value past `int32` of [`Context::Centres`]: ISO 32000-2 has no such bound. It is held at
+/// 2⁴⁰, 4.3 · 10⁹ px: the products of three lengths of [`quad_cells`] then keep to 2¹²¹.
+///
+fn beyond(v: f64) -> i64 {
+    const MOST: f64 = (1u64 << 40) as f64;
+    v.clamp(-MOST, MOST) as i64
 }
 
 /// Shift to 1 sample (§2.7): the middle lies at the centre of the pixel it was in.
@@ -659,21 +709,32 @@ impl Placement {
             }
         }
         let (wf, hf) = (f64::from(w), f64::from(h));
+        let centres = context == Context::Centres;
+        let far = [
+            256.0 * wf * m[0],
+            256.0 * wf * m[1],
+            256.0 * hf * m[2],
+            256.0 * hf * m[3],
+            256.0 * m[4],
+            256.0 * m[5],
+        ]
+        .into_iter()
+        .any(past);
         let row = (
-            rnd(256.0 * wf * m[0]),
+            rnd(256.0 * wf * m[0], centres),
             if m[1] == 0.0 {
                 0
             } else {
-                rnd(256.0 * wf * m[1])
+                rnd(256.0 * wf * m[1], centres)
             },
         );
         let column = (
             if m[2] == 0.0 {
                 0
             } else {
-                rnd(256.0 * hf * m[2])
+                rnd(256.0 * hf * m[2], centres)
             },
-            rnd(256.0 * hf * m[3]),
+            rnd(256.0 * hf * m[3], centres),
         );
         let orientation = if rules.orientation_by_extents {
             if row.1 == 0 && column.0 == 0 {
@@ -690,8 +751,7 @@ impl Placement {
         } else {
             Orientation::Skew
         };
-        let mut origin = (floor_fixed(m[4]), floor_fixed(m[5]));
-        let centres = context == Context::Centres;
+        let mut origin = (floor_fixed(m[4], centres), floor_fixed(m[5], centres));
         if rules.shift && !centres && orientation != Orientation::Skew {
             let portrait = orientation == Orientation::Portrait;
             let thin_x = if portrait { w == 1 } else { h == 1 };
@@ -714,14 +774,20 @@ impl Placement {
             Orientation::Landscape => (origin.1, row.1),
             _ => (origin.0, row.0),
         };
+        // A slanted image of the branch tests the point 1/256 to the right of a centre: the image
+        // moves the other way. On an exact tie that is the half-open region of 10.7.4.
+        if rules.branches && branch == Branch::Composite && orientation == Orientation::Skew {
+            origin.0 -= 1;
+        }
         let on_centre = |edge: i64| edge.rem_euclid(256) == 128;
         let outer = centres
             && orientation != Orientation::Skew
             && (on_centre(from) || on_centre(from + extent));
         let along = match (rules.branches && !outer, branch, orientation) {
-            (false, _, _) | (_, Branch::Mono, _) | (_, Branch::Frac, Orientation::Landscape) => {
-                Edge::Low
-            }
+            (false, _, _)
+            | (_, Branch::Mono, _)
+            | (_, Branch::Frac, Orientation::Landscape)
+            | (_, Branch::Composite, Orientation::Portrait) => Edge::Low,
             _ => Edge::High,
         };
         Placement {
@@ -734,6 +800,7 @@ impl Placement {
             height: if width == 0 || height == 0 { 0 } else { h },
             along,
             over: (false, false),
+            far,
             rules: *rules,
             context,
         }
@@ -760,37 +827,67 @@ impl Placement {
             return self;
         }
         let [across_x, across_y] = self.device_sides();
-        let holds = |side: &Side, joint: Option<Joint>| {
-            joint.is_some_and(|joint| {
-                let (a, b) = (side.dda.at(0), side.dda.at(side.dda.n));
-                let u = joint.centre * 256.0;
-                side.all().1 == joint.pixel && a.min(b) as f64 <= u && u < a.max(b) as f64
-            })
-        };
-        self.over = (holds(&across_x, x), holds(&across_y, y));
+        self.over = (
+            across_x.holds(across_x.all().1, x),
+            across_y.holds(across_y.all().1, y),
+        );
         self
     }
 
+    /// Whether the image drawn by the filter `interp` ([`Self::interpolation`]) in one tile of a
+    /// tiling cell, whose lost pixels are `x` and `y`, paints such a pixel in x and in y with the last
+    /// column or row of the filter, by the device coordinate: the pixel is the one past the greater
+    /// end of the filter's rectangle, and the image's own edges hold its centre at the tile's true
+    /// place. The same in every [`Context`].
+    pub fn filter_joints(
+        &self,
+        interp: &Interpolation,
+        x: Option<Joint>,
+        y: Option<Joint>,
+    ) -> [bool; 2] {
+        if interp.is_empty() || self.empty() {
+            return [false; 2];
+        }
+        let [across_x, across_y] = self.device_sides();
+        [
+            across_x.holds(i64::from(interp.rect.x1), x),
+            across_y.holds(i64::from(interp.rect.y1), y),
+        ]
+    }
+
     /// Whether some tile of a cell drawn at whole pixels could give this placement the overhang
-    /// ([`Self::with_joints`]) at the pixels `x` or `y`, the first ones whose centres are past the
-    /// drawn cell: the true place of such a centre is up to a pixel below the drawn one.
-    pub fn may_overhang(&self, x: Option<i64>, y: Option<i64>) -> bool {
-        if self.context != Context::Centres || self.orientation == Orientation::Skew || self.empty()
-        {
+    /// ([`Self::with_joints`]; drawn by the filter `interp`, [`Self::filter_joints`]) at the pixels
+    /// `x` or `y`, the first ones whose centres are past the drawn cell: the true place of such a
+    /// centre is up to a pixel below the drawn one.
+    pub fn may_overhang(
+        &self,
+        interp: Option<&Interpolation>,
+        x: Option<i64>,
+        y: Option<i64>,
+    ) -> bool {
+        let none = match interp {
+            Some(interp) => interp.is_empty(),
+            None => self.context != Context::Centres,
+        };
+        if none || self.orientation == Orientation::Skew || self.empty() {
             return false;
         }
         let [across_x, across_y] = self.device_sides();
-        let may = |side: &Side, pixel: Option<i64>| {
+        let [end_x, end_y] = match interp {
+            Some(interp) => [interp.rect.x1, interp.rect.y1].map(i64::from),
+            None => [across_x.all().1, across_y.all().1],
+        };
+        let may = |side: &Side, end: i64, pixel: Option<i64>| {
             pixel.is_some_and(|pixel| {
                 let (a, b) = (side.dda.at(0), side.dda.at(side.dda.n));
                 let centre = i128::from(pixel) * 256 + 128;
-                side.all().1 == pixel
+                end == pixel
                     && a != b
                     && i128::from(a.min(b)) <= centre
                     && i128::from(a.max(b)) > centre - 256
             })
         };
-        may(&across_x, x) || may(&across_y, y)
+        may(&across_x, end_x, x) || may(&across_y, end_y, y)
     }
 
     fn empty(&self) -> bool {
@@ -1258,13 +1355,13 @@ impl Placement {
 
     /// The spans of image row `j` inside `visible`: `paint(y, x0, x1, i)` — the pixels [x0, x1) of
     /// device row y take sample i (§2.5, §2.6). The order is by y and x for portrait and landscape,
-    /// by samples for a skew. The result is the work: the spans plus the samples and rows of the
-    /// skew parallelograms examined.
+    /// by samples for a skew. The result is the work: the spans, and for a skew a sixteenth of the
+    /// samples and of the rows of their parallelograms that paint nothing ([`Looked`]).
     ///
     /// `left` is the remainder of the page work limit. A skew iterates over all `width` samples of
-    /// a row, even invisible ones, so a `width` greater than the remainder gives `Limit work`
-    /// before the walk; work beyond the remainder during the walk is also `Limit work`, at that
-    /// place.
+    /// a row, even invisible ones, so a sixteenth of `width` greater than the remainder gives
+    /// `Limit work` before the walk; work beyond the remainder during the walk is also `Limit
+    /// work`, at that place.
     pub fn row_spans(
         &self,
         j: u32,
@@ -1370,11 +1467,7 @@ impl Placement {
         left: u64,
         mut paint: impl FnMut(i32, i32, i32, u32),
     ) -> Result<u64, Error> {
-        let charge = |work: &mut u64, n: u64| -> Result<(), Error> {
-            *work = work.saturating_add(n);
-            check("work", *work, left)
-        };
-        check("work", u64::from(self.width), left)?;
+        check("work", Looked::samples(self.width).work(), left)?;
         let (top, bottom) = (&band.top, &band.bottom);
         // The rows of sample i's parallelogram before the cut (those of `parallelogram`).
         let rows = |i: u32| {
@@ -1411,27 +1504,24 @@ impl Placement {
             (first, leading(&|i| !before(i), first))
         };
         // The samples before: within the width checked above.
-        let mut work = u64::from(first);
+        let mut looked = Looked::samples(first);
         let (mut t, mut b) = (top.skip(first), bottom.skip(first));
         let (mut a, mut d) = (t.corner(), b.corner());
         for i in first..last {
-            charge(&mut work, 1)?;
+            looked.examined += 1;
+            check("work", looked.work(), left)?;
             t.advance();
             b.advance();
             let (e, c) = (t.corner(), b.corner());
             let quad = [a, e, c, d];
-            let rows = parallelogram(&quad, visible, |y, x0, x1| paint(y, x0, x1, i));
-            charge(&mut work, rows)?;
+            looked.quad(&quad, visible, |y, x0, x1| paint(y, x0, x1, i));
+            check("work", looked.work(), left)?;
             (a, d) = (e, c);
         }
-        // The samples after, 1 each: over `left` the sample walk errs at `left` + 1.
-        let rest = u64::from(self.width - last);
-        check(
-            "work",
-            work.saturating_add(rest).min(left.saturating_add(1)),
-            left,
-        )?;
-        Ok(work.saturating_add(rest))
+        // The samples after, a sixteenth each: over `left` the sample walk errs at `left` + 1.
+        looked.examined += u64::from(self.width - last);
+        check("work", looked.work().min(left.saturating_add(1)), left)?;
+        Ok(looked.work())
     }
 
     /// The skew row `j` sample by sample: every sample's parallelogram, its rows tested — the
@@ -1447,27 +1537,24 @@ impl Placement {
         if self.empty() || j >= self.height || visible.is_empty() {
             return Ok(0);
         }
-        let charge = |work: &mut u64, n: u64| -> Result<(), Error> {
-            *work = work.saturating_add(n);
-            check("work", *work, left)
-        };
-        let mut work = 0u64;
-        check("work", u64::from(self.width), left)?;
+        let mut looked = Looked::default();
+        check("work", Looked::samples(self.width).work(), left)?;
         // the corners of rows j and j + 1 by increment over i, not by division
         //
         let (mut top, mut bottom) = (self.row_corners(j), self.row_corners(j + 1));
         let (mut a, mut d) = (top.corner(), bottom.corner());
         for i in 0..self.width {
-            charge(&mut work, 1)?;
+            looked.examined += 1;
+            check("work", looked.work(), left)?;
             top.advance();
             bottom.advance();
             let (b, c) = (top.corner(), bottom.corner());
             let quad = [a, b, c, d];
-            let rows = parallelogram(&quad, visible, |y, x0, x1| paint(y, x0, x1, i));
-            charge(&mut work, rows)?;
+            looked.quad(&quad, visible, |y, x0, x1| paint(y, x0, x1, i));
+            check("work", looked.work(), left)?;
             (a, d) = (b, c);
         }
-        Ok(work)
+        Ok(looked.work())
     }
 
     /// The skew row `j` by the pixel lattice: the same paints and result as [`Self::skew_walk`],
@@ -1540,8 +1627,9 @@ impl Placement {
         })
     }
 
-    /// The lattice walk of one band: the work first, then the claims of the pixels of `visible`,
-    /// painted in ascending order of the samples.
+    /// The lattice walk of one band: the samples and rows looked at first, then the claims of the
+    /// pixels of `visible`, which tell the rows that paint and so the work, then the paints in
+    /// ascending order of the samples.
     fn lattice_walk(
         &self,
         band: &Band,
@@ -1550,28 +1638,28 @@ impl Placement {
         mut paint: impl FnMut(i32, i32, i32, u32),
     ) -> (Result<u64, Error>, SkewTrace) {
         let mut trace = SkewTrace::new(SkewRoute::Outside);
-        if let Err(e) = check("work", u64::from(self.width), left) {
+        let mut looked = Looked::samples(self.width);
+        if let Err(e) = check("work", looked.work(), left) {
             trace.route = SkewRoute::OverLeft;
             return (Err(e), trace);
         }
-        // A2: the work is the sample walk's; rows outside `visible` add nothing.
-        let mut work = u64::from(self.width);
+        // A2: the samples and rows are the sample walk's; rows outside `visible` add nothing.
         if band.cut_rows.0 < band.cut_rows.1 {
             let Some(rows) = self.band_rows(band, visible, &mut trace.wide, &mut trace.telescope)
             else {
                 trace.route = SkewRoute::Clamp;
                 return (self.skew_walk(band.j, visible, left, paint), trace);
             };
-            work = work.saturating_add(rows);
+            looked.examined = looked.examined.saturating_add(rows);
         }
-        // Over `left`, the sample walk errs at its own place.
-        if work > left {
+        // Over `left` even if no row painted: the sample walk errs at its own place.
+        if looked.work() > left {
             trace.route = SkewRoute::OverLeft;
             return (self.skew_walk(band.j, visible, left, paint), trace);
         }
         // A3: a box missing `visible` paints nothing.
         if band.misses() {
-            return (Ok(work), trace);
+            return (Ok(looked.work()), trace);
         }
         trace.route = if band.rows_minor() {
             SkewRoute::Rows
@@ -1602,8 +1690,14 @@ impl Placement {
             more.extend_from_slice(&head);
             &mut more
         };
+        // The rows that paint, one paint each: the distinct pairs of a sample and a row.
+        claims.sort_unstable_by_key(|&(i, _, y)| (i, y));
+        looked.paints(claims.chunk_by(|a, b| (a.0, a.2) == (b.0, b.2)).count() as u64);
+        if looked.work() > left {
+            trace.route = SkewRoute::OverLeft;
+            return (self.skew_walk(band.j, visible, left, paint), trace);
+        }
         // A5: in ascending order of the samples, each once.
-        claims.sort_unstable_by_key(|c| c.0);
         trace.single = self.single_cell();
         if trace.single {
             // A sample holds one centre at most: its own paint, the one of its parallelogram.
@@ -1622,7 +1716,7 @@ impl Placement {
                 parallelogram(&quad, visible, |y, x0, x1| paint(y, x0, x1, i));
             }
         }
-        (Ok(work), trace)
+        (Ok(looked.work()), trace)
     }
 
     /// The rows the parallelograms of a band examine in `visible`, summed over its samples: rows_i =
@@ -1685,6 +1779,53 @@ impl Placement {
             floor_div(i128::from(r), w).abs() + 1 + floor_div(i128::from(c), h).abs() + 1
         };
         extent(self.row.0, self.column.0) <= 256 && extent(self.row.1, self.column.1) <= 256
+    }
+}
+
+/// What the walk of one skew row looked at. A row that is examined costs about a tenth of one that
+/// is painted, so the work of an image row is `painted + ⌈examined / 16⌉`, one number whatever the
+/// walk.
+#[derive(Clone, Copy, Debug, Default)]
+struct Looked {
+    /// The calls of `paint`: a run of pixels of one device row for one sample.
+    painted: u64,
+    /// Every sample, and every row of a parallelogram inside `visible` that paints nothing.
+    examined: u64,
+}
+
+impl Looked {
+    /// `n` samples that paint nothing.
+    fn samples(n: u32) -> Looked {
+        Looked {
+            painted: 0,
+            examined: u64::from(n),
+        }
+    }
+
+    fn work(&self) -> u64 {
+        self.painted.saturating_add(self.examined.div_ceil(16))
+    }
+
+    /// `n` of the rows held as examined paint.
+    fn paints(&mut self, n: u64) {
+        self.painted = self.painted.saturating_add(n);
+        self.examined = self.examined.saturating_sub(n);
+    }
+
+    /// The rows of one parallelogram, painted by `paint`.
+    fn quad(
+        &mut self,
+        quad: &[(i64, i64); 4],
+        visible: &PixelRect,
+        mut paint: impl FnMut(i32, i32, i32),
+    ) {
+        let mut painted = 0u64;
+        let rows = parallelogram(quad, visible, |y, x0, x1| {
+            painted += 1;
+            paint(y, x0, x1);
+        });
+        self.examined = self.examined.saturating_add(rows);
+        self.paints(painted);
     }
 }
 

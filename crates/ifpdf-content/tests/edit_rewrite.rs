@@ -264,6 +264,91 @@ fn two_parts_and_a_span_across_them() {
     assert_eq!(parts(&doc, 1), [100, 101]);
 }
 
+/// An inline image over a boundary of the parts: the bytes of it are copied, an edit before `BI`
+/// and one right after `EI` are written, also where the second part lexes alone as something
+/// else; one inside the image bytes is refused.
+#[test]
+fn an_image_over_two_parts_and_edits_beside_it() {
+    let image = |width: usize, data: &str| {
+        plain(&format!("0 g BI /W {width} /H 1 /CS /G /BPC 8 ID {data}"))
+    };
+    let open_with = |first: Vec<u8>, second: &str| {
+        let pages = ["/Contents [100 0 R 101 0 R]"];
+        open(&file(&pages, &[(100, first), (101, plain(second))]))
+    };
+    let mut doc = open_with(image(5, "ab"), "(d EI 0 g");
+    let first = text(&doc, 100);
+    let mut rewrite = Rewrite::new();
+    let colour = span(part(0, 100, 0), part(0, 100, 3));
+    rewrite.replace(Scope::Object, colour, b"0.5 g".to_vec());
+    rewrite.insert(Scope::Object, part(1, 101, 5), b"1 w".to_vec());
+    apply(&mut doc, rewrite);
+    assert_eq!(text(&doc, 100), first.replacen("0 g", "0.5 g", 1));
+    assert_eq!(text(&doc, 101), "(d EI 1 w 0 g");
+    // A deletion does not glue the next operator to `EI`.
+    let mut doc = open(&file(
+        &["/Contents 100 0 R"],
+        &[(100, plain("BI /W 1 /H 1 /CS /G /BPC 8 ID a EI 1 w Q"))],
+    ));
+    let mut rewrite = Rewrite::new();
+    let end = text(&doc, 100).len() as u64;
+    rewrite.delete(
+        Scope::Object,
+        span(part(0, 100, end - 6), part(0, 100, end - 1)),
+    );
+    apply(&mut doc, rewrite);
+    assert!(text(&doc, 100).ends_with("a EI Q"));
+
+    // Alone all after `%` is a comment.
+    let comment = "ab%c EI 1 0 0 rg 0 0 9 9 re f";
+    let red = |scope: Scope| {
+        let mut rewrite = Rewrite::new();
+        let colour = span(part(1, 101, 8), part(1, 101, 16));
+        rewrite.replace(scope, colour, b"0 0 1 rg".to_vec());
+        rewrite
+    };
+    let blue = comment.replace("1 0 0 rg", "0 0 1 rg");
+    let mut doc = open_with(image(6, "x"), comment);
+    apply(&mut doc, red(Scope::Object));
+    assert_eq!(text(&doc, 101), blue);
+
+    let mut doc = open_with(image(5, "ab"), "(d EI 0 g");
+    let mut rewrite = Rewrite::new();
+    let at = first.len() as u64 - 1;
+    rewrite.insert(Scope::Object, part(0, 100, at), b"1 w".to_vec());
+    let error = rewrite.apply(&mut doc, &EditOptions::default());
+    assert_eq!(error.unwrap_err().kind, ErrorKind::Unsupported);
+
+    // The part begins inside an image at one of its places and outside one at the other: an edit in
+    // place is wrong there. A copy for one page goes by that page; twice in one page there is none.
+    for (pages, copied) in [
+        (
+            &["/Contents [100 0 R 101 0 R]", "/Contents [102 0 R 101 0 R]"][..],
+            true,
+        ),
+        (&["/Contents [100 0 R 101 0 R 101 0 R]"], false),
+    ] {
+        let objects = [
+            (100, image(6, "x")),
+            (101, plain(comment)),
+            (102, plain("q Q")),
+        ];
+        let bytes = file(pages, &objects);
+        let mut doc = open(&bytes);
+        let error = red(Scope::Object).apply(&mut doc, &EditOptions::default());
+        assert!(error.is_err() && changed(&doc).is_empty(), "{pages:?}");
+        let written = red(Scope::Page(1)).apply(&mut doc, &EditOptions::default());
+        assert_eq!(written.is_ok(), copied, "{pages:?}: {written:?}");
+        if copied {
+            let copy = parts(&doc, 1)[1];
+            assert_eq!(
+                (text(&doc, copy), text(&doc, 101)),
+                (blue.clone(), comment.into())
+            );
+        }
+    }
+}
+
 /// An edit of a form with the Object scope is seen by all its users; the page scope only the form
 /// of one page; a shared form is `Unsupported`; an unreachable one is `edit.argument`.
 #[test]

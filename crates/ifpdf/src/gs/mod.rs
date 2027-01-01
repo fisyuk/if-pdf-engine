@@ -21,6 +21,7 @@ pub mod proof;
 pub mod ps;
 pub mod raster;
 mod simulated;
+mod spot_overprint;
 pub(crate) mod stop;
 pub mod switches;
 pub mod txtwrite;
@@ -285,7 +286,7 @@ fn pdfwrite_help() -> String {
             State::NoAction => "no action".to_owned(),
             State::Ignored => "ignored with a warning".to_owned(),
             State::Cond(_) => "by file".to_owned(),
-            State::With(name, value) => format!("no action only with -d{name}=/{value}"),
+            State::With(name, value) => format!("acts only with -s{name}={value}"),
             State::Classic => "classic xref table".to_owned(),
             State::Linear => "linearized file".to_owned(),
             State::Version => "output version".to_owned(),
@@ -328,6 +329,7 @@ fn values(name: &str, when: switches::When) -> String {
         When::Res => "X and Y from 1 to 1000000".to_owned(),
         When::Levels(ns) => join(ns.iter().map(|n| milli(*n)).collect()),
         When::Range(lo, hi) => format!("{} to {}", milli(lo), milli(hi)),
+        When::IntIn(lo, hi) if lo == hi => lo.to_string(),
         When::IntIn(lo, hi) => format!("an integer {lo} to {hi}"),
     };
     format!(" (value: {list})")
@@ -367,16 +369,23 @@ pub fn help() -> String {
          pages        -dFirstPage=<n> -dLastPage=<n> or -sPageList=<list>\n  \
          quiet        -q: no banner, no progress lines\n  \
          arguments    @<file> takes more arguments from a file\n  \
-         = or #       -sDEVICE#tiffsep is the same as -sDEVICE=tiffsep\n\n",
+         = or #       -sDEVICE#tiffsep is the same as -sDEVICE=tiffsep\n  \
+         pdfmarks     -c <marks>: pdfmarks and the few operators listed in the guide; -f ends them\n  \
+         input        -: the PDF from standard input, as the last argument\n  \
+         version      -v: the first line of this help\n\n",
         banner()
     );
     s.push_str("Devices:\n");
     for (title, ready) in [("  available:", true), ("  not available yet:", false)] {
-        s.push_str(title);
-        for d in devices::DEVICES
+        let mut listed = devices::DEVICES
             .iter()
             .filter(|d| (d.ready || d.proof) == ready)
-        {
+            .peekable();
+        if listed.peek().is_none() {
+            continue;
+        }
+        s.push_str(title);
+        for d in listed {
             s.push(' ');
             s.push_str(d.name);
             if d.proof {
@@ -478,6 +487,11 @@ pub fn help() -> String {
         parse::MEMORY,
         switches::MEMORY_HINT
     ));
+    s.push_str(&format!(
+        "  {}=<name>=<count>: supported; {}\n",
+        parse::LIMIT,
+        switches::LIMIT_HINT
+    ));
     s.push_str(
         "  other documented gs switches: refused (not classified yet); \
          undocumented: ignored with a warning\n  \
@@ -498,7 +512,7 @@ pub fn help() -> String {
          -dPDFSTOPONERROR before a pdfwrite input: the written pages are checked as the raster devices read them under the switch (an annotation pdfwrite keeps: only its own entries, an undefined /F, a name its appearance misses with the category null); where gs pdfwrite stops: exit 1, nothing is written (gs writes the file up to the error, then exits 1)\n  \
          read by the standard, not as gs reads it: offsets count from %PDF- after leading junk, also with -dPDFSTOPONERROR (gs stops); an entry past /Size, of a trailer or of an xref stream's /Index, is no object, also with -dPDFSTOPONERROR (gs reads it); a body without an xref entry is not read; an entry and body of generation 1 under a reference of generation 0 are null (gs reads the last three)\n  \
          a reference with a generation above 65,535 or an object number out of range is null (gs reads the object of that number, or stops under -dPDFSTOPONERROR)\n  \
-         -dPDFSTOPONERROR before an input: a null or undefined /Kids item, or such an item of a page's /MediaBox, a content kind gs stops on (a colour operator fault, cs of a colour space that does not parse, a missing resource name, a form calling itself, a stray ] >> ) >, and the rest listed in docs/guide/codes.md), or a null or undefined page /Group, /Contents, /Annots, annotation /Rect or /AP, trailer /Info or inherited /Rotate where gs stops on it, gives exit 1 and no page (gs writes the pages before it, then exits 1), also on nullpage (not in a pattern cell), txtwrite and bbox (which prints the lines of the pages before it); inside a soft mask group set on the page or in its forms the group ends there and its soft mask is dropped, as gs paints it, and nothing stops; inside a text object or a Type 3 glyph run from the page or its forms (not from a pattern cell) the page is drawn cut there and stops only with an annotation appearance stream run after it (no own appearance, nor one hidden by its /OC); from an annotation appearance that appearance is cut there, no later annotation is drawn and nothing stops, a null annotation /Rect included (a null or undefined /AP still does)\n  \
+         -dPDFSTOPONERROR before an input: a null or undefined /Kids item, or such an item of a page's /MediaBox, a content kind gs stops on (a colour operator fault, cs of a colour space that does not parse, a missing resource name, a form calling itself, a stray ] >> ) >, and the rest listed at https://github.com/fisyuk/if-pdf-engine/blob/main/docs/guide/codes.md), or a null or undefined page /Group, /Contents, /Annots, annotation /Rect or /AP, trailer /Info or inherited /Rotate where gs stops on it, gives exit 1 and no page (gs writes the pages before it, then exits 1), also on nullpage (not in a pattern cell), txtwrite and bbox (which prints the lines of the pages before it); inside a soft mask group set on the page or in its forms the group ends there and its soft mask is dropped, as gs paints it, and nothing stops; inside a text object or a Type 3 glyph run from the page or its forms (not from a pattern cell) the page is drawn cut there and stops only with an annotation appearance stream run after it (no own appearance, nor one hidden by its /OC); from an annotation appearance that appearance is cut there, no later annotation is drawn and nothing stops, a null annotation /Rect included (a null or undefined /AP still does)\n  \
          %PDF- starting at bytes 1019 to 1023 is read (gs: not a PDF); an xref entry with offset 0 is repaired for that number only (gs rebuilds the whole table)\n  \
          pdfwrite without switches copies the selected pages: gs defaults that change content are not applied\n  \
          -dPDFSETTINGS applies what the set changes against /default, JPEG for lossless photographs included; an explicit switch wins over the set in any order; a part of the set the engine lacks is named in a warning\n  \
@@ -511,15 +525,14 @@ pub fn help() -> String {
          device switches after the first input are not applied, as in gs: a warning switch.ignored (an error in strict mode)\n  \
          errors are also printed to stdout as **** Error: ... unless stdout carries data or -sstdout=%stderr\n  \
          pdfwrite without -dCompatibilityLevel, -dPDFX and -dPDFSETTINGS=/screen or /ebook keeps the input PDF version (gs writes 1.7)\n  \
-         pdfwrite keeps /Rotate (gs bakes rotation into the content) and writes no new /ID or XMP; it writes no new dates unless the file claims PDF/X: then an edit sets ModDate, xmp:ModifyDate and xmp:MetadataDate 1 s after the latest date in the file, and a claim that the edit breaks or that cannot be checked is dropped with a warning (gs without -dPDFX or -dPDFA drops the claims and output intents)\n  \
+         pdfwrite keeps /Rotate (gs bakes rotation into the content) and the first string of /ID (the second, and both where the input has none, come from the data of the file); it writes no new dates but where an edit changes a file that claims PDF/X, and under -dPDFX=4: ModDate, xmp:ModifyDate and xmp:MetadataDate are then 1 s after the latest date in the file; -dPDFA=1 makes the dates of /Info and of the XMP agree; a claim that the edit breaks or that cannot be checked is dropped with a warning (gs without -dPDFX or -dPDFA drops the claims and output intents)\n  \
          pdfwrite: destinations, names and GoTo actions on removed pages are removed; other references to them are removed or become null\n  \
          pdfwrite merging inputs: bookmarks, page labels, named destinations, form fields and attachments of every input are kept; a field or attachment whose name is taken gets a new one (a warning; gs paints form fields into the page and keeps only the last attachment of a name); document scripts, metadata and the opening action come from the first input only\n  \
          pdfwrite: objects of removed pages are not written\n  \
          pdfwrite -dUse<Box>Box: a page without the box keeps its CropBox and is seen at the CropBox size (gs keeps the MediaBox size and clips the content by the CropBox)\n  \
          pdfwrite -dFIXEDMEDIA (any value) and -g: refused (gs clips the content to the old MediaBox)\n  \
          a page within 0.032 pt of a gs paper size, or, on the raster devices, of the -sPAPERSIZE, -dDEVICEWIDTHPOINTS, -dDEVICEWIDTH size without -dFIXEDMEDIA, -g or -dPDFFitPage, keeps its own size with a warning (gs resizes it to that size)\n  \
-         pdfwrite with %d builds each page file from the whole input: on large files it is slower than gs\n  \
-         tiff32nc, tiffscaled32, tiff64nc, psdcmyk, psdcmyk16 and jpegcmyk embed our output profile (ISO Coated v2 or -sOutputICCProfile), not the gs default profile\n  \
+         tiff32nc, tiffscaled32, tiffscaled4, tiff64nc, psdcmyk, psdcmyk16 and jpegcmyk embed our output profile (ISO Coated v2 or -sOutputICCProfile), not the gs default profile\n  \
          tiffsep and tiffsep1 with more than one page need %d in the output name (gs: the plates of page 1); the other TIFF devices write one TIFF, as in gs\n  \
          psdcmyk and psdcmyk16 with more than one page need %d in the output name, also with -o - (gs: an empty file, exit 0)\n  \
          psdcmyk and psdcmyk16: a side over 30000 px, more than 52 spot colours or a spot name over 255 bytes is an error before rendering (gs writes a file outside the PSD format)\n  \

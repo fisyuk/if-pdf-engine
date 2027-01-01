@@ -66,7 +66,7 @@ fn halftone(
 }
 
 fn kind(doc: &Document, dict: &Dict) -> Option<i64> {
-    chain::object(doc, dict.get(b"HalftoneType")?)?.as_int()
+    chain::read(doc, dict.get(b"HalftoneType")?)?.int()
 }
 
 fn uses(doc: &Document) -> Uses {
@@ -140,8 +140,8 @@ pub(crate) fn fix_for(
     if rule == "6.2.5-5" {
         return Some(vec![Change::Cut(spot, Name::new(NAME))]);
     }
-    let transfer = chain::object(doc, dict.get(TRANSFER)?)?;
-    if transfer.as_name() != Some(b"Identity") {
+    let transfer = chain::read(doc, dict.get(TRANSFER)?)?;
+    if transfer.name() != Some(b"Identity") {
         return None;
     }
     if uses.iter().all(|used| !used.needed) {

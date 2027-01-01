@@ -119,11 +119,15 @@ fn files(options: &Options) -> Result<Vec<(String, Vec<u8>)>, Error> {
             .to_vec(),
         stream,
     ];
-    files_of(&objects, options)
+    files_of(&Separate::default(), &objects, options)
 }
 
 /// The separation files of the document of `objects`, the catalog first.
-fn files_of(objects: &[Vec<u8>], options: &Options) -> Result<Vec<(String, Vec<u8>)>, Error> {
+fn files_of(
+    engine: &Separate,
+    objects: &[Vec<u8>],
+    options: &Options,
+) -> Result<Vec<(String, Vec<u8>)>, Error> {
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
@@ -152,7 +156,7 @@ fn files_of(objects: &[Vec<u8>], options: &Options) -> Result<Vec<(String, Vec<u
     )
     .unwrap();
     let sink = Recorder::default();
-    Separate::default().run(&doc, options, &sink, Resources::default())?;
+    engine.run(&doc, options, &sink, Resources::default())?;
     let names = sink.names.lock().unwrap().clone();
     Ok(names
         .into_iter()
@@ -218,7 +222,7 @@ fn axes_out_of_range_are_ticket() {
 }
 
 /// The census reads the layers of the render. The only ink of the page is in a form whose layer is
-/// off in `/D` and on in a viewer.
+/// off in `/D` and on in a viewer; the limit of samples leaves room for no spot ink.
 #[test]
 fn census_reads_the_screen_layers() {
     let stream = |dict: &str, data: &str| {
@@ -243,13 +247,18 @@ fn census_reads_the_screen_layers() {
         b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.5 1 0] /N 1 >>".to_vec(),
     ];
     let composite = |layers: LayerChoice| Options {
+        ppi: 72,
         bits: Bits::Sixteen,
         plates: false,
         compression: Compression::None,
         layers,
         ..Options::default()
     };
-    assert!(files_of(&objects, &composite(LayerChoice::Document)).is_ok());
-    let refused = files_of(&objects, &composite(LayerChoice::Screen)).unwrap_err();
-    assert_eq!(refused.code, "separate.ticket", "{refused:?}");
+    let mut engine = Separate::default();
+    // Four plates and the composite, two bytes a sample.
+    engine.limits.samples = 72 * 36 * 8 * 2;
+    assert!(files_of(&engine, &objects, &composite(LayerChoice::Document)).is_ok());
+    let refused = files_of(&engine, &objects, &composite(LayerChoice::Screen)).unwrap_err();
+    assert_eq!(refused.code, "separate.limit", "{refused:?}");
+    assert!(refused.text.starts_with("after the census"), "{refused:?}");
 }

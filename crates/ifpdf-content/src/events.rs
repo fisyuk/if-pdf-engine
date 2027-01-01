@@ -335,6 +335,11 @@ pub struct Paint<'r> {
     /// The layers in effect, under [`crate::Interpreter::set_census_layers`]; `None` without
     /// it.
     pub layers: Option<PaintLayers<'r>>,
+    /// The space of a shading of `sh` is a default space applied in the content of a soft mask
+    /// group: a luminosity mask takes it by its own profile. Of the other kinds the colour, the
+    /// pattern or the image has the mark.
+    #[doc(hidden)]
+    pub default_in_mask: bool,
 }
 
 /// The optional content in effect at a paint: the groups of every `BDC /OC` open on the run's
@@ -416,32 +421,10 @@ impl Paint<'_> {
 /// The bounds of a show's glyphs: the font's `/FontBBox` (ISO 32000-2 9.8.1;
 /// a Type 3 font's own, 9.6.4) through glyph space to text space (`/FontMatrix` of a Type 3
 /// font, else 1/1000, 9.2.4) and each placed glyph's `Trm` of the exact chain (9.4.4); None
-/// where the box has no area or no glyph was placed.
+/// where the font gives no box with an area or no glyph was placed.
 pub(crate) fn text_bounds(font: &Font, glyphs: &[Glyph]) -> Option<Rect> {
     use crate::run::{apply, box_of, corners};
-    let holder = match font.kind {
-        crate::font::FontKind::Type0 => font.value.key(b"DescendantFonts")?.item(0)?,
-        _ => font.value.clone(),
-    };
-    let bbox = match font.type3 {
-        Some(_) => holder.key(b"FontBBox")?,
-        None => holder.key(b"FontDescriptor")?.key(b"FontBBox")?,
-    };
-    let number = |index: usize| match bbox.item(index)?.object()? {
-        Object::Int(v) => Some(*v as f64),
-        Object::Real(v) => Some(v.value()),
-        _ => None,
-    };
-    let (x0, y0, x1, y1) = (number(0)?, number(1)?, number(2)?, number(3)?);
-    let bbox = Rect {
-        left: x0.min(x1),
-        bottom: y0.min(y1),
-        right: x0.max(x1),
-        top: y0.max(y1),
-    };
-    if bbox.right <= bbox.left || bbox.top <= bbox.bottom {
-        return None;
-    }
+    let bbox = font.bbox?;
     let to_text = Matrix {
         exact: font
             .type3
@@ -477,7 +460,9 @@ pub enum PaintKind<'r> {
     Image(&'r Image),
     Shading {
         shading: &'r Value,
-        space: &'r ColorSpace,
+        /// Where a sink knows the space by its address, it holds this `Arc`: the run can release the
+        /// space and give its address to another.
+        space: &'r Arc<ColorSpace>,
     },
 }
 
@@ -683,7 +668,7 @@ pub enum PaintKindOwned {
     Image(Box<Image>),
     Shading {
         shading: Value,
-        space: Box<ColorSpace>,
+        space: Arc<ColorSpace>,
     },
 }
 
@@ -697,6 +682,8 @@ pub struct PaintOwned {
     pub kind: PaintKindOwned,
     pub visible: bool,
     pub spans: Vec<Span>,
+    /// [`Paint::default_in_mask`].
+    pub default_in_mask: bool,
 }
 
 impl Paint<'_> {
@@ -723,13 +710,14 @@ impl Paint<'_> {
             PaintKind::Image(image) => PaintKindOwned::Image(Box::new((*image).clone())),
             PaintKind::Shading { shading, space } => PaintKindOwned::Shading {
                 shading: (*shading).clone(),
-                space: Box::new((*space).clone()),
+                space: Arc::clone(space),
             },
         };
         PaintOwned {
             kind,
             visible: self.visible,
             spans: self.spans.to_vec(),
+            default_in_mask: self.default_in_mask,
         }
     }
 }
@@ -759,6 +747,7 @@ impl PaintOwned {
             state,
             visible: self.visible,
             spans: &self.spans,
+            default_in_mask: self.default_in_mask,
             layers: None,
             resources,
         }

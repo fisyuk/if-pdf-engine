@@ -635,9 +635,48 @@ fn kind_result(job: &Job<'_>, row: &KindRow, file: &str) -> Result<(), String> {
     kind_row_check(row, &mine.hash, &mine.spent, &gs.hash, file)
 }
 
+/// The row of the job in `cases::GS_MODE`.
+fn gs_mode_row<'c>(job: &Job<'c>) -> Option<&'c (u32, Option<Vec<u8>>)> {
+    job.case.gs_mode.iter().find(|(ppi, _)| *ppi == job.ppi)
+}
+
+/// The options of the job with the rules of gs for paths ([`Options::gs_mode`]).
+fn gs_mode_options(job: &Job<'_>) -> Options {
+    let mut options = job.options();
+    options.gs_mode = true;
+    options
+}
+
+/// The result of a job of `cases::GS_MODE`: that of the gs mode. By default the picture is another,
+/// counted, and that of the page `equal`, which is 'matched' itself.
+fn gs_mode_result(job: &Job<'_>, equal: Option<&[u8]>) -> Result<(String, String), String> {
+    let render =
+        |pdf: &[u8], options: &Options| own(pdf, options).map_err(|e| format!("рендер: {e}"));
+    let gs = render(&job.case.pdf, &gs_mode_options(job))?;
+    let mine = render(&job.case.pdf, &job.options())?;
+    if (mine.hash == gs.hash) != cases::gs_mode_same(&job.case.name, job.ppi) {
+        return Err("by the standard = the gs mode, or not, against GS_MODE_SAME".into());
+    }
+    if mine.spent.fill_gs_differs == 0 && mine.spent.stroke_gs_differs == 0 {
+        return Err("the difference from gs is not counted".into());
+    }
+    if gs.spent.fill_gs_differs != 0 || gs.spent.stroke_gs_differs != 0 {
+        return Err("a difference counted in the gs mode".into());
+    }
+    if let Some(equal) = equal
+        && render(equal, &job.options())?.hash != mine.hash
+    {
+        return Err("by the standard ≠ the page on which gs draws so".into());
+    }
+    Ok((gs.hash.clone(), gs.size()))
+}
+
 /// The result of the own side for a job: a hash or an expectation.
 fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
     let options = job.options();
+    if let Some((_, equal)) = gs_mode_row(job) {
+        return gs_mode_result(job, equal.as_deref());
+    }
     match &job.case.expect {
         //
         //
@@ -847,8 +886,14 @@ fn with_gs() {
         let kind = kind_of(job);
         let options = match kind {
             Some(row) => with_kind(&job.options(), row),
+            None if gs_mode_row(job).is_some() => gs_mode_options(job),
             None => job.options(),
         };
+        if gs_mode_row(job).is_some()
+            && let Err(e) = own_result(job)
+        {
+            errors.push(e);
+        }
         if kind.is_some() && own(&job.case.pdf, &job.options()).is_ok_and(|s| s.hash == gs_hash) {
             errors.push("by the standard = gs, but the row is in KIND_ROWS".into());
         }
@@ -942,8 +987,9 @@ impl Plate {
     }
 }
 
-fn plates(pdf: &[u8], ppi: u32, bits: Bits) -> Vec<Plate> {
+fn plates(pdf: &[u8], (ppi, gs_mode): (u32, bool), bits: Bits) -> Vec<Plate> {
     let mut options = common::gs_options(ppi);
+    options.gs_mode = gs_mode;
     options.bits = bits;
     let r = ours(pdf, &options).expect("render");
     r.plates
@@ -995,8 +1041,8 @@ fn region(text: &str) -> std::collections::BTreeSet<(usize, usize)> {
     set
 }
 
-/// The check of one result; `Err` says how they differed.
-fn check_outcome(pdf: &[u8], ppi: u32, outcome: &str) -> Result<(), String> {
+/// The check of one result at a resolution, in the gs mode or not; `Err` says how they differed.
+fn check_outcome(pdf: &[u8], ppi: (u32, bool), outcome: &str) -> Result<(), String> {
     let eight = plates(pdf, ppi, Bits::Eight);
     let index = |name: &str| match name {
         "C" => 0,
@@ -1086,12 +1132,14 @@ fn check_outcome(pdf: &[u8], ppi: u32, outcome: &str) -> Result<(), String> {
 
 //
 //
+//
 #[test]
 fn research21_table() {
     let rows = cases::table21();
     let mut errors = Vec::new();
     for (name, pdf, ppi, outcome) in &rows {
-        if let Err(e) = check_outcome(pdf, *ppi, outcome) {
+        let gs_mode = cases::gs_mode(name, *ppi);
+        if let Err(e) = check_outcome(pdf, (*ppi, gs_mode), outcome) {
             errors.push(format!("{name} ({ppi} ppi, «{outcome}»): {e}"));
         }
     }

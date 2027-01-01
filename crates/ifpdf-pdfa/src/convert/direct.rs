@@ -196,7 +196,7 @@ pub(crate) fn attachments(doc: &Document, id: ObjId) -> Option<Vec<Entry>> {
             continue;
         }
         let kind = item.as_dict()?.get(b"Subtype")?;
-        if chain::object(doc, kind)?.as_name() != Some(b"FileAttachment".as_slice()) {
+        if chain::read(doc, kind)?.name() != Some(b"FileAttachment".as_slice()) {
             return None;
         }
         found.push(Entry {

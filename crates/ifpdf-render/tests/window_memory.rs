@@ -154,7 +154,7 @@ fn page(content: &str) -> Vec<u8> {
          /Pattern << /P2 << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceCMYK \
          /Coords [0 0 576 576] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] \
          /C0 [1 0 0 0] /C1 [0 1 0.5 0] /N 1 >> >> >> /T 11 0 R /TB 12 0 R \
-         /TS 16 0 R /TO 17 0 R /TR 18 0 R /TN 19 0 R /TI 20 0 R /TC 21 0 R /TW 22 0 R /TP 23 0 R /TX 24 0 R \
+         /TS 16 0 R /TO 17 0 R /TR 18 0 R /TN 19 0 R /TI 20 0 R /TC 21 0 R /TW 22 0 R /TP 23 0 R /TX 24 0 R /TM 25 0 R \
          /PB << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceCMYK \
          /BBox [10 10 566 566] /Coords [0 0 576 576] /Extend [true true] \
          /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0 0] /C1 [0 1 0.5 0] /N 1 >> \
@@ -224,7 +224,8 @@ fn page(content: &str) -> Vec<u8> {
         stream("", format!("1000 0 0 0 1000 1000 d1 {glyph} f").as_bytes()),
         stream("", format!("1000 0 d0 {glyph} f").as_bytes()),
         // 16 to 19, for `exceptions`: a cell of 12 pt; one that turns overprint on; one over the page
-        // in a turned lattice; one as tall as the page and 1/50 pt wide.
+        // in a turned lattice; one as tall as the page and 1/50 pt wide, which the shading it names
+        // keeps from being drawn once and repeated.
         stream(
             "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 12 12] \
              /XStep 12 /YStep 12 /Resources << >>",
@@ -242,7 +243,7 @@ fn page(content: &str) -> Vec<u8> {
         ),
         stream(
             "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 0.02 576] \
-             /XStep 0.02 /YStep 576 /Resources << >>",
+             /XStep 0.02 /YStep 576 /Resources << /Shading << /S << /ShadingType 2 >> >> >>",
             b"1 0 0 0 k 0 0 1 400 re f",
         ),
         // 20 to 23: a cell over the page with the image; cells of 8 pt and over the page with a clip;
@@ -279,6 +280,12 @@ fn page(content: &str) -> Vec<u8> {
                  /BaseFont /PdfeTestSans /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >> >> >>"
             ),
             b"1 0 0 0 k BT /F1 300 Tf 0 200 Td (Win) Tj ET",
+        ),
+        // 25: the narrow cell of 19, repeated.
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 0.02 576] \
+             /XStep 0.02 /YStep 576 /Resources << >>",
+            b"1 0 0 0 k 0 0 1 400 re f",
         ),
     ];
     pdf.bytes()
@@ -349,6 +356,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("cell image", format!("/Pattern cs /TI scn {c} f")),
         ("cell clip", format!("/Pattern cs /TC scn {c} f")),
         ("cell text", format!("/Pattern cs /TX scn {c} f")),
+        ("narrow cell", format!("/A gs /Pattern cs /TM scn {c} f")),
         ("turned", format!("/Pattern cs /TW scn {c} f")),
         ("text ca", format!("/A gs 1 0 0 0 k {}", show(""))),
         (
@@ -403,11 +411,11 @@ fn cases() -> Vec<(&'static str, String)> {
 /// The exceptions E5 to E8 of the rule (`docs/guide/embedding.md`). For a tiling: E5, the area
 /// under a cell that may turn overprint on, before any object with overprint, and in the gs mode
 /// after one or under a soft mask; E6, the area under a cell taller than a block, in the rows of a
-/// tile for a turned lattice or a clip in the cell, or with more than 64 tiles in the window. E7:
-/// under a tall cell a stroke that a soft mask covers and a stencil that is turned; glyphs that
-/// overlap, whose rows in the window fill the box of them all. E8, a `d1` glyph under a tall clip
-/// that is no rectangle: a tall one, and one past the window that a later object may read; and a
-/// tall one painted by a tiling.
+/// tile for a turned lattice or a clip in the cell, or with more than 64 tiles in the window of a
+/// cell that is not drawn once and repeated. E7: under a tall cell a stroke that a soft mask covers
+/// and a stencil that is turned; glyphs that overlap, whose rows in the window fill the box of them
+/// all. E8, a `d1` glyph under a tall clip that is no rectangle: a tall one, and one past the
+/// window that a later object may read; and a tall one painted by a tiling.
 fn exceptions() -> Vec<(&'static str, String)> {
     let c = comb(0, 0, SIDE as i32);
     let tiled = |name: &str| format!("/Pattern cs /{name} scn {c} f");

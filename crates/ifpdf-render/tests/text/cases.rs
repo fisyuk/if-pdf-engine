@@ -251,6 +251,8 @@ pub const T1_NAMED: &str = "ISO 32000-1 Table 111";
 pub const T1_NOTDEF: &str = "ISO 32000-1 §9.6.6.2";
 pub const T1_BUILTIN: &str = "ISO 32000-2 9.6.5.1, Table 112, Annex D.1";
 pub const T3_NO_PROC: &str = "ISO 32000-1 §9.6.5";
+/// A Font DICT without a FontMatrix after one with it, none at the top.
+pub const FD_MATRIX: &str = "Adobe Technical Note 5176, Table 9";
 /// A hidden show shifts the position, its glyphs enter the clip.
 pub const OC_HIDDEN: &str = "ISO 32000-1 §8.11.3.1";
 /// A code outside FirstChar…LastChar in a Type 3 has width 0.

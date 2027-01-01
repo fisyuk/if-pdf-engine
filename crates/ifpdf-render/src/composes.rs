@@ -1,9 +1,9 @@
 //! The render's compositor decision for placing a page as a form, the same as in [`crate::render`]:
 //! the gs sign by the page resources (and by every `/Annots` entry with any `annotations` but
 //! [`AnnotationChoice::None`]), a `/BM` array in what is painted, a transparency that an
-//! annotation's appearance or a state after a missing `/ExtGState` entry brings
-//! (`annotation_composes`, `state_after_missing`), or a page group colour space not equal to the
-//! output: a page placed on a sheet keeps its `/Group` then.
+//! annotation's appearance or the rest of the content paints (`annotation_composes`,
+//! `content_composes`), or a page group colour space not equal to the output: a page placed on a
+//! sheet keeps its `/Group` then.
 use ifpdf_content::Interpreter;
 use ifpdf_host::Cancel;
 use ifpdf_model::{AnnotationChoice, Document, Page};
@@ -68,9 +68,10 @@ impl<'d> Composes<'d> {
     /// looks for the compositor's signs. Both end by the limits of the page: 256 MiB of decoded
     /// data and 4,000,000 items.
     ///
-    /// The limits hold for one page, and nothing is kept between the calls: pages that share one
-    /// content run it once each. The sum over the pages is the caller's to bound, by the same flag
-    /// for all of them, set by its own timer or by the user.
+    /// The limits hold for one page, and nothing is kept between the calls but the headers of the
+    /// ICC profiles, each charged to every page that asks for it as if that page had read it: pages
+    /// that share one content run it once each. The sum over the pages is the caller's to bound, by
+    /// the same flag for all of them, set by its own timer or by the user.
     pub fn page_cancellable(&self, page: &Page<'d>, cancel: &Cancel) -> Result<bool, Error> {
         Error::cancel_wins(cancel, self.composes(page, cancel))
     }

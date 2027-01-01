@@ -6,9 +6,10 @@
 use std::sync::Arc;
 
 use ifpdf_cos::lexer::{Lexer, Token, TokenKind, whitespace};
-use ifpdf_model::{Dict, Object};
+use ifpdf_model::{Dict, Limits, Object};
 
 use crate::events::{Pos, Span, StreamRef};
+use crate::inline_end::{Coding, WALKS, is_image};
 
 /// The stream for execution: the bytes and the starts of the parts.
 #[derive(Debug)]
@@ -64,6 +65,13 @@ impl Content {
         self.bytes.len()
     }
 
+    /// The bytes `from..to` of each part, without the LF that joins it to the next one.
+    pub(crate) fn part_bounds(&self) -> impl Iterator<Item = (usize, usize)> {
+        let starts = self.parts.iter().map(|(start, _)| *start);
+        let ends = self.parts.iter().skip(1).map(|(start, _)| start - 1);
+        starts.zip(ends.chain([self.len()]))
+    }
+
     /// The number of the part where `offset` lies.
     fn part(&self, offset: usize) -> Option<usize> {
         let at = self.parts.partition_point(|(start, _)| *start <= offset);
@@ -111,18 +119,27 @@ impl Content {
 /// them is an error. The rows are tried in this order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Row {
-    /// `EI` follows the data: the W·H bytes of an unfiltered image whatever `/L` says, or the
-    /// bytes of a filtered image or one of unknown length up to the place its `/L` names where
-    /// that holds ([`length_place`]), else before the first `EI`.
+    /// `EI` follows the data: the W·H bytes of an unfiltered image whatever `/L` says, or the coded
+    /// data of a filtered one up to their end-of-data code; where that is not found, and for an
+    /// image of unknown length, the bytes up to the place its `/L` names where that holds
+    /// ([`length_place`]), else before the first `EI`.
     Whole,
-    /// `EI` after the W·H bytes is glued to an operator without operands, the span of that
-    /// operator (gs reads `EIQ` as `EI Q`).
-    Glued { from: usize, to: usize },
+    /// `EI` after the data is glued to an operator without operands, `from..to`. `EIQ` is one
+    /// other token by ISO 32000-2 8.9.7; the form is read whatever the reading, so the interpreter
+    /// and the edit scanner go on at one place, `from`. `skipped`: the bytes between the
+    /// end-of-data code and this `EI`, as [`Row::Excess`] counts them.
+    ///
+    Glued {
+        from: usize,
+        to: usize,
+        skipped: usize,
+    },
     /// `/L` holds (`EI` after optional white-space at its end) and is less than W·H: the data are
     /// those bytes, drawn as short data.
     Short,
     /// This many bytes between the W·H bytes and `EI`, no `BI` among them unless `/L` holds: they
-    /// are data and not run as operators, as gs does.
+    /// are data and not run as operators, as gs does. With a filter, this many bytes between the
+    /// end-of-data code and the first `EI`, for the codings whose decoder refuses them.
     Excess(usize),
     /// The first `EI` comes before the W·H bytes: they are taken past it, or up to the end of the
     /// stream.
@@ -155,7 +172,7 @@ const LONG_RUN: usize = 64;
 
 /// What the ends of the earlier inline images of one stream have already told: the images of a
 /// hostile stream do not scan the same far bytes once each.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct EndSearch {
     /// The last search for `EI`: its start and what it found. The place answers every start up to
     /// it, "none" every later start.
@@ -163,9 +180,30 @@ pub(crate) struct EndSearch {
     /// The white-space runs of [`LONG_RUN`] bytes and more in order, built at the first walk that
     /// is longer.
     runs: Option<Vec<(usize, usize)>>,
+    /// The last search for a `BI` that begins an image, as `ei`.
+    bi: Option<(usize, Option<usize>)>,
+    /// The first two `EI` from the start of their search on, whatever byte stands before them,
+    /// those glued to an operator included.
+    pairs: Option<(usize, Option<usize>, Option<usize>)>,
+    /// What is left of [`WALKS`].
+    work: usize,
     /// The bytes looked at, for the test of the linear search.
     #[cfg(test)]
     looked: usize,
+}
+
+impl Default for EndSearch {
+    fn default() -> Self {
+        Self {
+            ei: None,
+            runs: None,
+            bi: None,
+            pairs: None,
+            work: WALKS,
+            #[cfg(test)]
+            looked: 0,
+        }
+    }
 }
 
 impl EndSearch {
@@ -205,6 +243,13 @@ impl EndSearch {
         ei_token(bytes, start).then_some(start + 2)
     }
 
+    /// The place after `EI` at `at` after optional white-space, a token or glued to an operator, and
+    /// its row.
+    fn end_at(&mut self, bytes: &[u8], at: usize) -> Option<(usize, Row)> {
+        let start = self.skip_white(bytes, at);
+        ei_row(bytes, start, 0).map(|row| (start + 2, row))
+    }
+
     /// The first `EI` from `start`: at `start` itself or after white-space, then a token boundary.
     fn ei(&mut self, bytes: &[u8], start: usize) -> Option<usize> {
         if ei_token(bytes, start) {
@@ -217,22 +262,129 @@ impl EndSearch {
             return at;
         }
         let mut index = start;
-        let mut found = None;
-        while let Some(offset) = bytes
-            .get(index..)
-            .and_then(|rest| rest.windows(2).position(|pair| pair == b"EI"))
-        {
-            let at = index + offset;
-            let before = at.checked_sub(1).and_then(|prior| bytes.get(prior));
-            if before.copied().is_some_and(whitespace) && ei_token(bytes, at) {
-                found = Some(at);
-                break;
+        let found = loop {
+            match next_ei(bytes, index) {
+                Some(at) if !ei_after_white(bytes, at) => index = at + 1,
+                found => break found,
             }
-            index = at + 1;
-        }
+        };
         self.look(found.unwrap_or(bytes.len()).saturating_sub(start));
         self.ei = Some((start, found));
         found
+    }
+
+    /// What the walks of this stream have read and inflated ([`Self::coded`]).
+    pub(crate) fn walked(&self) -> usize {
+        WALKS.saturating_sub(self.work)
+    }
+
+    /// The first `BI` from `start` on that begins an image, or the end of the stream.
+    fn limit(&mut self, bytes: &[u8], start: usize) -> usize {
+        if let Some((from, at)) = self.bi
+            && start >= from
+            && at.is_none_or(|at| start <= at)
+        {
+            return at.unwrap_or(bytes.len());
+        }
+        let mut index = start;
+        let found = loop {
+            match next_pair(bytes, index, *b"BI") {
+                Some(at) if !is_image(bytes, at) => index = at + 1,
+                found => break found,
+            }
+        };
+        self.look(found.unwrap_or(bytes.len()).saturating_sub(start));
+        self.bi = Some((start, found));
+        found.unwrap_or(bytes.len())
+    }
+
+    /// Whether the first `EI` is not the end of the coded data `start..limit` for certain: another
+    /// one follows it, no white-space stands before it, or it is glued to an operator.
+    fn doubtful(&mut self, bytes: &[u8], start: usize, limit: usize) -> bool {
+        let (first, second) = match self.pairs {
+            Some((from, first, second))
+                if start >= from && first.is_none_or(|first| start <= first) =>
+            {
+                (first, second)
+            }
+            known => {
+                let first = match known {
+                    Some((from, _, second))
+                        if start >= from && second.is_none_or(|second| start <= second) =>
+                    {
+                        second
+                    }
+                    _ => next_end(bytes, start),
+                };
+                let second = first.and_then(|first| next_end(bytes, first + 1));
+                let seen = |found: Option<usize>| found.unwrap_or(bytes.len());
+                self.look(seen(second).saturating_sub(start));
+                self.pairs = Some((start, first, second));
+                (first, second)
+            }
+        };
+        match first.filter(|first| *first < limit) {
+            Some(first) => {
+                second.is_some_and(|second| second < limit)
+                    || !ei_token(bytes, first)
+                    || (first != start && !ei_after_white(bytes, first))
+            }
+            None => false,
+        }
+    }
+
+    /// The end of the coded data from `data_start` of an image with the dictionary `dict`, where the
+    /// walk of its first filter gives one: the end of the data, the place after `EI`, the row.
+    /// `None`: [`inline_end`] goes by `/L` and the first `EI`.
+    fn coded(
+        &mut self,
+        bytes: &[u8],
+        dict: &Dict,
+        data_start: usize,
+    ) -> Option<(usize, usize, Row)> {
+        let coding = Coding::of(dict)?;
+        // The data of this image end before the next one: without an end-of-data code they would
+        // take that of a later one.
+        let limit = self.limit(bytes, data_start);
+        if !coding.is_bytewise() && !self.doubtful(bytes, data_start, limit) {
+            return None;
+        }
+        let data = bytes.get(data_start..limit)?;
+        let mut work = self.work;
+        let end = coding.end(dict, data, &mut work, |end| {
+            self.end_at(bytes, data_start + end).is_some()
+        });
+        self.look(self.work - work);
+        self.work = work;
+        let end = data_start + end?;
+        if let Some((next, row)) = self.end_at(bytes, end) {
+            return Some((end, next, row));
+        }
+        // The bytes up to `EI` are looked at as those of the walk: behind a `BI` that `limit` does not
+        // see the images share them.
+        let to = limit.min(end.saturating_add(self.work));
+        let mut index = end;
+        let ei = loop {
+            match next_end(bytes, index).filter(|at| *at < to) {
+                Some(at) if !ei_after_white(bytes, at) => index = at + 1,
+                found => break found,
+            }
+        };
+        let seen = ei.unwrap_or(to) - end;
+        self.look(seen);
+        self.work -= seen;
+        let ei = ei?;
+        // One byte of white-space before `EI` is not data.
+        let more = ei - 1 - end;
+        let (data_end, skipped) = match coding.is_bytewise() {
+            true => (end, more),
+            false => (ei - 1, 0),
+        };
+        let row = match ei_row(bytes, ei, skipped)? {
+            Row::Whole if coding.is_bytewise() => Row::Excess(skipped),
+            row => row,
+        };
+        Some((data_end, ei + 2, row))
     }
 
     /// Whether the token `BI` stands in `from..to`.
@@ -268,6 +420,67 @@ fn long_runs(bytes: &[u8]) -> Vec<(usize, usize)> {
         start = end;
     }
     runs
+}
+
+/// The first `pair` at or after `start`. A stretch without it is passed over 64 places at a time,
+/// which the compiler does with vector instructions.
+fn next_pair(bytes: &[u8], start: usize, pair: [u8; 2]) -> Option<usize> {
+    let rest = bytes.get(start..)?;
+    let [first, second] = pair;
+    let (places, _) = rest.as_chunks::<64>();
+    let (after, _) = rest.get(1..)?.as_chunks::<64>();
+    let without = (places.iter().zip(after))
+        .take_while(|(places, after)| {
+            let pairs = places.iter().zip(*after);
+            !pairs.fold(false, |found, (a, b)| {
+                found | ((*a == first) & (*b == second))
+            })
+        })
+        .count()
+        * 64;
+    let mut near = rest.get(without..)?.windows(2);
+    Some(start + without + near.position(|near| near == pair)?)
+}
+
+/// The first `EI` at or after `start` that `ends` accepts.
+fn next_where(bytes: &[u8], start: usize, ends: impl Fn(usize) -> bool) -> Option<usize> {
+    let mut index = start;
+    loop {
+        index = next_pair(bytes, index, *b"EI")?;
+        if ends(index) {
+            return Some(index);
+        }
+        index += 1;
+    }
+}
+
+/// The first `EI` at or after `start` before a token boundary.
+fn next_ei(bytes: &[u8], start: usize) -> Option<usize> {
+    next_where(bytes, start, |at| ei_token(bytes, at))
+}
+
+/// The first `EI` at or after `start` before a token boundary or glued to an operator.
+fn next_end(bytes: &[u8], start: usize) -> Option<usize> {
+    next_where(bytes, start, |at| ei_row(bytes, at, 0).is_some())
+}
+
+/// How `EI` at `at` ends an image: a token, or glued to an operator without operands behind
+/// `skipped` bytes; `None`: no such `EI`.
+fn ei_row(bytes: &[u8], at: usize, skipped: usize) -> Option<Row> {
+    if ei_token(bytes, at) {
+        return Some(Row::Whole);
+    }
+    if bytes.get(at..at + 2) != Some(b"EI") {
+        return None;
+    }
+    let from = at + 2;
+    glued_operator(bytes, from).map(|to| Row::Glued { from, to, skipped })
+}
+
+/// Whether white-space stands before `at`.
+fn ei_after_white(bytes: &[u8], at: usize) -> bool {
+    let before = at.checked_sub(1).and_then(|prior| bytes.get(prior));
+    before.copied().is_some_and(whitespace)
 }
 
 /// `EI` at `at`, then white-space, a delimiter or the end.
@@ -316,6 +529,43 @@ pub(crate) fn inline_id(content: &Content, from: usize) -> Option<(Token, usize)
     }
 }
 
+/// The dictionary of an inline image from the bytes between `BI` and `ID` under the gs reading, without
+/// its null entries; `None`: it does not parse. The editor and the interpreter find the end of the
+/// image by it ([`inline_end`]), however the interpreter reads the image to draw.
+pub(crate) fn inline_dict(region: &[u8], limits: &Limits) -> Option<Dict> {
+    let source = [b"<<", region, b" >>"].concat();
+    let mut lexer = Lexer::new(&source, 0);
+    let open = lexer.next().ok()??;
+    if open.kind != TokenKind::DictOpen {
+        return None;
+    }
+    match Object::inline_dict_gs(&mut lexer, open, limits) {
+        Ok((Object::Dict(dict), _)) if lexer.position() == source.len() => {
+            Some(without_nulls(dict))
+        }
+        _ => None,
+    }
+}
+
+/// The entries that are not null: a null entry "shall be treated the same as if the entry does not
+/// exist" (ISO 32000-2 7.3.7), so the other name of its key speaks. Every reader of the dictionary of
+/// an inline image gets this one.
+pub(crate) fn without_nulls(dict: Dict) -> Dict {
+    if !dict.iter().any(|(_, value)| matches!(value, Object::Null)) {
+        return dict;
+    }
+    let kept = dict
+        .iter()
+        .filter(|(_, value)| !matches!(value, Object::Null));
+    let kept = kept.map(|(key, value)| (key.clone(), value.clone()));
+    Dict::from_pairs(kept.collect()).unwrap_or(dict)
+}
+
+/// An inline image key: the abbreviation and the full name (Table 91).
+pub(crate) fn inline_get<'o>(dict: &'o Dict, short: &[u8], long: &[u8]) -> Option<&'o Object> {
+    dict.get(short).or_else(|| dict.get(long))
+}
+
 /// The place where `L` or `Length` of an inline image ends its data from `data_start` (§8.9.7):
 /// anything but an integer from 0 up is no length. With ASCIIHexDecode or ASCII85Decode as the
 /// first filter of the array, by the full name or the abbreviation, the length counts from the
@@ -346,21 +596,25 @@ pub(crate) fn length_place(bytes: &[u8], dict: &Dict, data_start: usize) -> Opti
 }
 
 /// The end of the inline image with its data from `data_start`; a boundary of the `/Contents`
-/// parts between `refuses` ([`inline_id`]) and the end of the data cuts it. `expected` is the
-/// length without a filter (`H · ⌈W · components · BPC / 8⌉`), `None` with a filter or an unknown
-/// length; `stop` is [`length_place`]; `glued` admits [`Row::Glued`] (the gs reading). The
-/// interpreter (`ops.rs`) and the edit scanner (`edit/scan.rs`) both go on at `next`, so an edit
-/// never reads image bytes as operators.
+/// parts between `refuses` ([`inline_id`]) and the end of the data cuts it. `dict` is that of
+/// [`inline_dict`], for the filter and `/L`; `expected` is the length without a filter
+/// (`H · ⌈W · components · BPC / 8⌉`), `None` with a filter or an unknown length. With a filter the
+/// coded data end where the first filter ends them ([`EndSearch::coded`]), else by `/L` where it
+/// holds and by the first `EI`. The end does not depend on the reading: the interpreter (`ops.rs`)
+/// and the edit scanner (`edit/scan.rs`) both go on at `next`, right after `EI`, so an edit never
+/// reads image bytes as operators. An operator glued to `EI` ([`Row::Glued`]) is read after the end
+/// of the data, after `/L` that holds and after the W·H bytes; not by the search for the first `EI`,
+/// where no place in the data is certain.
 pub(crate) fn inline_end(
     content: &Content,
     search: &mut EndSearch,
     refuses: usize,
     data_start: usize,
+    dict: Option<&Dict>,
     expected: Option<u128>,
-    stop: Option<usize>,
-    glued: bool,
 ) -> InlineEnd {
     let bytes: &[u8] = &content.bytes;
+    let stop = dict.and_then(|dict| length_place(bytes, dict, data_start));
     let ends = |data_end: usize, next: usize, row: Row| InlineEnd {
         data_end,
         next,
@@ -370,9 +624,15 @@ pub(crate) fn inline_end(
     // The search strips one byte of white-space before `EI`.
     let before = |ei: usize| ei.saturating_sub(1).max(data_start);
     let Some(expected) = expected else {
-        let held = stop.and_then(|stop| Some((stop, search.ei_at(bytes, stop)?)));
-        let mut end = match held {
-            Some((stop, next)) => ends(stop, next, Row::Whole),
+        let coded = dict.and_then(|dict| search.coded(bytes, dict, data_start));
+        let mut held = || {
+            let stop = stop?;
+            search
+                .end_at(bytes, stop)
+                .map(|(next, row)| (stop, next, row))
+        };
+        let mut end = match coded.or_else(&mut held) {
+            Some((data_end, next, row)) => ends(data_end, next, row),
             None => match search.ei(bytes, data_start) {
                 Some(ei) => ends(before(ei), ei + 2, Row::Whole),
                 None => ends(bytes.len(), bytes.len(), Row::Missing),
@@ -397,15 +657,8 @@ pub(crate) fn inline_end(
     };
     // The first byte after the W·H bytes that is not white-space.
     let after = search.skip_white(bytes, whole);
-    if ei_token(bytes, after) {
-        return ends(whole, after + 2, Row::Whole);
-    }
-    if glued
-        && bytes.get(after..).is_some_and(|b| b.starts_with(b"EI"))
-        && let Some(to) = glued_operator(bytes, after + 2)
-    {
-        let from = after + 2;
-        return ends(whole, from, Row::Glued { from, to });
+    if let Some(row) = ei_row(bytes, after, 0) {
+        return ends(whole, after + 2, row);
     }
     if let Some(stop) = stop
         && let Some(next) = search.ei_at(bytes, stop)
@@ -469,13 +722,7 @@ mod tests {
     /// The dictionary of the image whose `BI` is at byte 0.
     fn dict(bytes: &[u8], id: &Token) -> Dict {
         let region = bytes.get(2..id.span.start).unwrap_or_default();
-        let source = [b"<<", region, b">>"].concat();
-        let mut lexer = Lexer::new(&source, 0);
-        let open = lexer.next().unwrap().unwrap();
-        match ifpdf_cos::operand(&mut lexer, open, &ifpdf_model::Limits::default()) {
-            Ok((Object::Dict(dict), _)) => dict,
-            other => panic!("{other:?}"),
-        }
+        inline_dict(region, &Limits::default()).unwrap()
     }
 
     /// The parts of a page whose image starts at byte 0, W·H, and how the image ends: the data and
@@ -488,10 +735,45 @@ mod tests {
         Row,
     );
 
+    /// Whole coded data with ` EI ` inside, for each coding a walk reads: a comment segment for
+    /// DCTDecode, eight rows of ITU-T T.6 for CCITTFaxDecode, a stored block for FlateDecode.
+    const CODED: [(&str, &[u8]); 7] = [
+        ("/F/RL", b"\x04a EI \x80"),
+        ("/F/LZW", b"\x80 EI \x09\x04\x82A \xc0@"),
+        ("/F/A85", b"ab EI c~>"),
+        ("/F[/A85/Fl]", b"ab EI c~>"),
+        ("/F/Fl", b"x\x01\x01\x06\x00\xf9\xffa EI b\x05}\x01\x92"),
+        ("/F/DCT", b"\xff\xd8\xff\xfe\x00\x08a EI b\xff\xd9"),
+        (
+            "/F/CCF/DP<</K -1/Columns 128>>/H 8",
+            b"38\xc9Q\x1e#\xc5 EI \xe2\x223\xf4f\x8e\x00 \x02",
+        ),
+    ];
+
+    /// The end of the image `BI <keys> ID <data><tail>` with a filter: the length of its data, the
+    /// row, the content after it.
+    fn coded(keys: &str, data: &[u8], tail: &[u8]) -> (usize, Row, String) {
+        let bytes = [b"BI ", keys.as_bytes(), b" ID ", data, tail].concat();
+        let content = Content::single(bytes.into(), stream(4));
+        let bytes: &[u8] = &content.bytes;
+        let (id, refuses) = inline_id(&content, 2).unwrap();
+        let start = id.span.end + 1;
+        let dict = dict(bytes, &id);
+        let mut search = EndSearch::default();
+        let end = inline_end(&content, &mut search, refuses, start, Some(&dict), None);
+        let rest = bytes.get(end.next..).unwrap();
+        let rest = String::from_utf8_lossy(rest).into_owned();
+        (end.data_end - start, end.row, rest)
+    }
+
     /// One line for each row of [`Row`], and the places of a boundary of the parts.
     #[test]
     fn inline_end_by_length_and_by_search() {
-        let glued = Row::Glued { from: 12, to: 13 };
+        let glued = Row::Glued {
+            from: 12,
+            to: 13,
+            skipped: 0,
+        };
         let whole: &[Shape] = &[
             // `EI` follows the W·H bytes; an `EI` and an `/L` that holds inside them say nothing.
             (&[b"BI ID abcd EI Q"], Some(4), b"abcd", b" Q", Row::Whole),
@@ -621,7 +903,11 @@ mod tests {
             ),
         ];
         // A boundary inside the data, right after `ID` or in a string of the dictionary; the image that is not drawn ends at its `EI`.
-        let glued = Row::Glued { from: 13, to: 14 };
+        let glued = Row::Glued {
+            from: 13,
+            to: 14,
+            skipped: 0,
+        };
         let cut: &[Shape] = &[
             (
                 &[b"BI ID ab", b"cd EI Q"],
@@ -675,53 +961,131 @@ mod tests {
                 let name = String::from_utf8_lossy(bytes);
                 let (id, refuses) = inline_id(&content, 2).unwrap();
                 let start = id.span.end + 1;
-                let stop = length_place(bytes, &dict(bytes, &id), start);
+                let dict = dict(bytes, &id);
                 let mut search = EndSearch::default();
-                let end = inline_end(&content, &mut search, refuses, start, *expected, stop, true);
+                let end = inline_end(
+                    &content,
+                    &mut search,
+                    refuses,
+                    start,
+                    Some(&dict),
+                    *expected,
+                );
                 assert_eq!((end.row, end.cut), (*row, cut), "{name}");
                 assert_eq!(bytes.get(start..end.data_end), Some(*data), "{name}");
                 assert_eq!(bytes.get(end.next..), Some(*rest), "{name}");
             }
         }
-        // Outside the gs reading nothing is glued.
-        let content = Content::single(Arc::from(&b"BI ID abcdEIQ"[..]), stream(4));
-        let mut search = EndSearch::default();
-        let end = inline_end(&content, &mut search, 3, 6, Some(4), None, false);
-        assert_eq!((end.row, end.next), (Row::NoEi, 10));
+        // The coded data end where their first filter ends them, whatever `/L` and an inner `EI` say.
+        for (keys, data) in &CODED {
+            let inner = data.windows(4).position(|bytes| bytes == b" EI ").unwrap();
+            for keys in [keys.to_string(), format!("{keys}/L {inner}")] {
+                let end = coded(&keys, data, b" EI Q");
+                assert_eq!(end, (data.len(), Row::Whole, " Q".into()), "{keys}");
+            }
+        }
+        // `EI` right after them, last in the stream and before a second image.
+        let flate: &[u8] = b"x\x01\x01\x02\x00\xfd\xffab\x01&\x00\xc4";
+        for (keys, data) in [
+            ("/F/RL", &b"\x01ab\x80"[..]),
+            ("/F/A85", b"ab~>"),
+            ("/F/Fl", flate),
+        ] {
+            let second = [b" BI ", keys.as_bytes(), b" ID ", data, b"\nEI Q"].concat();
+            for rest in [&b""[..], &second] {
+                let end = coded(keys, data, &[b"EI", rest].concat());
+                let rest = String::from_utf8_lossy(rest).into_owned();
+                assert_eq!(end, (data.len(), Row::Whole, rest), "{keys}");
+            }
+        }
+        // Bytes between them and `EI`: skipped, or left to the decoder of FlateDecode.
+        let end = coded("/F/RL", b"\x01ab\x80", b"xyz EI Q");
+        assert_eq!(end, (4, Row::Excess(3), " Q".into()));
+        let end = coded("/F/Fl", flate, b"xyz EI Q");
+        assert_eq!(end, (flate.len() + 3, Row::Whole, " Q".into()));
+        // Glued to an operator (gs reads `EI Q` in each of these, measure `glued`): right after the
+        // data with an ` EI ` inside, after white-space, after other bytes.
+        for (keys, data) in &CODED {
+            let bytewise = !matches!(*keys, "/F/Fl" | "/F/DCT") && !keys.starts_with("/F/CCF");
+            for (gap, junk) in [("", 0), ("\r\n ", 0), ("xyz ", 3)] {
+                let tail = format!("{gap}EIQ 1 g");
+                let from = "BI  ID EI".len() + keys.len() + data.len() + gap.len();
+                let glued = |skipped| Row::Glued {
+                    from,
+                    to: from + 1,
+                    skipped,
+                };
+                let (more, skipped) = if bytewise { (0, junk) } else { (junk, 0) };
+                let end = coded(keys, data, tail.as_bytes());
+                let expected = (data.len() + more, glued(skipped), "Q 1 g".into());
+                assert_eq!(end, expected, "{keys} {gap:?}");
+            }
+        }
+        // Not to an operator with operands: the next `EI`. Without an end-of-data code by `/L` that
+        // holds only: else no place in the data is certain.
+        let end = coded("/F/RL", b"\x01ab\x80", b" EIrg EI Q");
+        assert_eq!(end, (4, Row::Excess(5), " Q".into()));
+        let end = coded("/F/RL/L 3", b"\x01ab", b" EIQ");
+        let glued = Row::Glued {
+            from: 22,
+            to: 23,
+            skipped: 0,
+        };
+        assert_eq!(end, (3, glued, "Q".into()));
+        let end = coded("/F/RL", b"\x01ab", b" EIQ EI Q");
+        assert_eq!(end, (7, Row::Whole, " Q".into()));
+        // Without their end-of-data code they take no later image: the space before `EI`, read as
+        // the length of a run, leads to the code of the next one.
+        let more = b" EI BI/W 7/F/RL ID \x0dabcdefghijklmn\x80\nEI".repeat(4);
+        assert_eq!(more.get(usize::from(b' ') + 2), Some(&0x80));
+        let end = coded("/F/RL", b"\x01ab", &more);
+        let rest = String::from_utf8_lossy(more.get(3..).unwrap()).into_owned();
+        assert_eq!(end, (3, Row::Whole, rest));
     }
 
     /// The images of a hostile stream look at its bytes a fixed number of times, not once each:
-    /// for `EI`, and over far white-space that ends their `/L` or their W·H bytes.
+    /// for `EI`, over far white-space that ends their `/L` or their W·H bytes, and in the walks of
+    /// coded data without an end-of-data code; behind a `BI` that the walks do not see as the next
+    /// image, within the bound of the walks.
     #[test]
     fn inline_ends_are_searched_once() {
         const IMAGES: usize = 20_000;
-        let looked = |tail: &[u8], image: &[u8], ends: &dyn Fn(usize, usize) -> (u128, usize)| {
+        type Ends<'a> = &'a dyn Fn(usize, usize) -> (Option<u128>, String);
+        let looked = |tail: &[u8], image: &[u8], work: usize, ends: Ends| {
             let head = image.len() * IMAGES;
             let mut bytes = image.repeat(IMAGES);
             bytes.extend_from_slice(tail);
             let content = Content::single(bytes.into(), stream(4));
-            let mut search = EndSearch::default();
+            let mut search = EndSearch {
+                work,
+                ..EndSearch::default()
+            };
+            let data = image.windows(3).position(|bytes| bytes == b"ID ").unwrap() + 3;
             let mut rows = Vec::new();
             for index in 0..IMAGES {
                 let bi = index * image.len();
-                let (expected, length) = ends(index, head - bi - 6);
+                let (expected, keys) = ends(index, head - bi - data);
+                let dict = inline_dict(keys.as_bytes(), &Limits::default());
                 let end = inline_end(
                     &content,
                     &mut search,
-                    bi + 3,
-                    bi + 6,
-                    Some(expected),
-                    Some(bi + 6 + length),
-                    true,
+                    bi + data - 3,
+                    bi + data,
+                    dict.as_ref(),
+                    expected,
                 );
-                if !rows.contains(&end.row) {
+                // `Row::Glued` holds places: rows of one kind are one.
+                let kind = std::mem::discriminant(&end.row);
+                if !rows.iter().any(|row| std::mem::discriminant(row) == kind) {
                     rows.push(end.row);
                 }
             }
             (rows, search.looked, content.len())
         };
         // No `EI` at all.
-        let (rows, count, len) = looked(b"Q", b"BI ID ab x\n", &|_, _| (2, 0));
+        let (rows, count, len) = looked(b"Q", b"BI ID ab x\n", WALKS, &|_, _| {
+            (Some(2), "/L 0".into())
+        });
         assert_eq!(rows, [Row::NoEi]);
         assert!(count <= 2 * len, "{count} of {len}");
         // An `EI` of their own; in turn `/L` ends in one far run of white-space, and `/L` holds
@@ -731,15 +1095,38 @@ mod tests {
         tail.push(b'x');
         tail.extend(vec![b' '; run]);
         tail.push(b'x');
-        let (rows, count, len) = looked(&tail, b"BI ID abcd EI\n", &|index, far| {
+        let (rows, count, len) = looked(&tail, b"BI ID abcd EI\n", WALKS, &|index, far| {
             if index % 2 == 0 {
-                (2, far)
+                (Some(2), format!("/L {far}"))
             } else {
-                ((far + run + 1) as u128, 4)
+                (Some((far + run + 1) as u128), "/L 4".into())
             }
         });
         assert_eq!(rows, [Row::Excess(2), Row::Short]);
         assert!(count <= 4 * len, "{count} of {len}");
+        // Coded data without an end-of-data code: the next image seen, `/L` that holds at a glued
+        // `EI`, and the next image not seen.
+        let bound = 1 << 21;
+        for (image, keys, work, times, most) in [
+            (&b"BI/W 1/F/RL ID \x05ab EI\n"[..], "/W 1/F/RL", WALKS, 5, 0),
+            (b"BI/F/A85/L 3 ID abcEI\n", "/F/A85/L 3", WALKS, 5, 0),
+            (
+                b"BI ]/W 1/F/RL ID \x05ab EI\n",
+                "]/W 1/F/RL",
+                bound,
+                5,
+                bound,
+            ),
+        ] {
+            let (rows, count, len) = looked(b"Q", image, work, &|_, _| (None, keys.into()));
+            assert_eq!(rows, [Row::Whole], "{keys}");
+            assert!(count <= times * len + most, "{keys}: {count} of {len}");
+        }
+        // Coded data ended by `EIQ`, which alone makes the walk of FlateDecode run.
+        let image = b"BI/F/Fl ID x\x01\x01\x02\x00\xfd\xffab\x01&\x00\xc4EIQ\n";
+        let (rows, count, len) = looked(b"Q", image, WALKS, &|_, _| (None, "/F/Fl".into()));
+        assert!(matches!(rows[..], [Row::Glued { .. }]), "{rows:?}");
+        assert!(count <= 5 * len, "{count} of {len}");
     }
 
     /// A search that starts at the `EI` an earlier one found: the data are empty, not from the
@@ -748,9 +1135,9 @@ mod tests {
     fn inline_end_at_the_ei_already_found() {
         let content = Content::single(Arc::from(&b"BI ID ab BI ID EI Q"[..]), stream(4));
         let mut search = EndSearch::default();
-        let first = inline_end(&content, &mut search, 3, 6, Some(2), None, true);
+        let first = inline_end(&content, &mut search, 3, 6, None, Some(2));
         assert_eq!((first.row, first.next), (Row::NoEi, 8));
-        let second = inline_end(&content, &mut search, 12, 15, None, None, true);
+        let second = inline_end(&content, &mut search, 12, 15, None, None);
         assert_eq!((second.data_end, second.next), (15, 17));
     }
 }

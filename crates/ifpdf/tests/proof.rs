@@ -548,6 +548,86 @@ fn page_under_one_pixel_is_skipped() {
     assert!(files.is_empty(), "{:?}", files.keys());
 }
 
+/// A page left out leaves the run before the keys with a condition on the file are checked: a font
+/// without a program there refuses no `-sFONTPATH` on the CMYK and the RGB devices, on a page of
+/// ordinary size it does. The count of `-dMaxSpots` is read before `-dNoUserUnit` edits the
+/// document. An input with no page to draw is not asked for its output intent.
+///
+#[test]
+fn a_page_left_out_meets_no_condition() {
+    let d = dir("s1438-conditions");
+    let page = |media: &str, more: &str| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {media}] {more} >>")
+    };
+    let file = |name: &str, catalog: &str, pages: &[String], more: &[String]| {
+        let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", 3 + i)).collect();
+        let mut objects = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {} >>",
+                kids.join(" "),
+                kids.len()
+            ),
+        ];
+        objects.extend_from_slice(pages);
+        objects.extend_from_slice(more);
+        std::fs::write(d.join(name), raw_pdf(&objects)).expect("input");
+    };
+    let text = "/Contents 5 0 R /Resources << /Font << /F << /Type /Font /Subtype /Type1 \
+                /BaseFont /Helvetica >> >> >>";
+    let word = [stream("", "BT /F 9 Tf (a) Tj ET")];
+    file(
+        "tiny.pdf",
+        "",
+        &[page("72 36", ""), page("2 2", text)],
+        &word,
+    );
+    file(
+        "large.pdf",
+        "",
+        &[page("72 36", ""), page("72 36", text)],
+        &word,
+    );
+    file("unit.pdf", "", &[page("72 36", "/UserUnit 2")], &[]);
+    let intent = "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX \
+                  /OutputConditionIdentifier (X) /DestOutputProfile 4 0 R >>]";
+    let profile = "(a profile that nothing asks for) Tj";
+    file(
+        "intent.pdf",
+        intent,
+        &[page("2 2", "")],
+        &[stream("/N 4", profile)],
+    );
+
+    let run = |args: &[&str]| {
+        let _ = std::fs::remove_dir_all(d.join("out"));
+        std::fs::create_dir_all(d.join("out")).expect("folder");
+        let o = call(
+            &bin(),
+            &[&["-q", "-r10", "-o", "out/o%d"][..], args].concat(),
+            &d,
+        );
+        let files = std::fs::read_dir(d.join("out")).expect("folder").count();
+        (code(&o), files, stderr(&o))
+    };
+    for device in ["-sDEVICE=tiff32nc", "-sDEVICE=png16m"] {
+        let (code, files, err) = run(&[device, "-sFONTPATH=.", "tiny.pdf"]);
+        assert_eq!((code, files), (0, 1), "{device}: {err}");
+        let (code, files, err) = run(&[device, "-sFONTPATH=.", "large.pdf"]);
+        assert_eq!((code, files), (1, 0), "{device}: {err}");
+        assert!(err.contains("switch.unsupported: -sFONTPATH"), "{err}");
+    }
+    let (code, files, err) = run(&[
+        "-sDEVICE=tiffsep",
+        "-dNoUserUnit",
+        "-dMaxSpots=4",
+        "unit.pdf",
+    ]);
+    assert_eq!((code, files), (0, 5), "{err}");
+    let (code, files, err) = run(&["-sDEVICE=png16m", "-dUsePDFX3Profile", "intent.pdf"]);
+    assert_eq!((code, files), (0, 0), "{err}");
+}
+
 /// Small text keeps its stems on a page with transparency (ISO 32000-2, 10.7.4): 5 pt at 100 ppi
 /// without anti-aliasing gives the same file with a transparency sign in the resources and without
 /// it.

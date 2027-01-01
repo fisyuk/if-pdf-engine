@@ -845,6 +845,42 @@ fn check_identifies_once() {
 
 // --- 9. Re-check of the output ---
 
+/// The output is reopened with the limits as given. A small source is edited up to the value of
+/// `file_bytes` in force for it, so its output is longer than that value.
+#[test]
+#[ignore = "256 MiB of stream data: release, one by one"]
+fn an_output_over_the_value_in_force_is_checked() {
+    let filler = stream_object(&[b' '; 1000], "");
+    let mut doc = open(&source("", "/LayoutPart (Layout-1)", &[filler]));
+    let bound = doc.store().limits().file_bytes;
+    // The edit memory takes 64 bytes for a dictionary pair besides the data: eight pairs here.
+    let data = vec![b' '; bound - 8 * 64];
+    doc.batch(|batch| {
+        let added = batch.add(Put::Stream {
+            dict: Dict::default(),
+            data: StreamData::Plain(Bytes::from(data)),
+        })?;
+        let root = batch.store().root().unwrap();
+        batch.edit(root, |put| {
+            let Put::Object(Object::Dict(catalog)) = put else {
+                panic!("a catalog dictionary");
+            };
+            catalog.insert(Name::new("Filler"), Object::Ref(added));
+            Ok(())
+        })
+    })
+    .unwrap();
+    let options = SaveOptions {
+        layout: Layout::Classic,
+        compress: false,
+        ..SaveOptions::default()
+    };
+    let sets: [&dyn RuleSet; 1] = [&LAYOUT_SET];
+    let expect = Expect::Conforms(&[&LAYOUT]);
+    let written = write_checked(&doc, &sets, &expect, &options, &Limits::default()).unwrap();
+    assert!(written.saved.bytes.len() > bound);
+}
+
 #[test]
 fn written_layout_is_checked() {
     let bytes = source("", "/LayoutPart (Layout-1)", &[]);

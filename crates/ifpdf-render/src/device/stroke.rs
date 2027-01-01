@@ -63,7 +63,18 @@ pub(super) struct Strokes {
     /// A stroke that can write the memory (stroke adjustment with a butt cap, the only case
     /// §5.4's write takes) was met on the page: until then the memory is surely empty.
     written: bool,
+    /// The last answer of [`Device::cell_clip_box`] and what it was asked about.
+    cell_clip: Option<(CellClip, PixelRect)>,
 }
+
+/// A clip in a pattern cell: the node, the cell's frame, its offset and the rectangle that the
+/// frames of the open `d1` glyphs cut by.
+type CellClip = (
+    Arc<ifpdf_content::Clip>,
+    PixelRect,
+    (i32, i32),
+    Option<PixelRect>,
+);
 
 /// The pen of a glyph path stroke (ISO 32000-1 §9.3.6): the pen matrix is in the path
 /// ([`ifpdf_raster::Path::with_pen`]), here the width and the dash multiplier.
@@ -126,6 +137,7 @@ impl Strokes {
             dash: None,
             text_differs: 0,
             written: false,
+            cell_clip: None,
         }
     }
 
@@ -143,25 +155,45 @@ impl Strokes {
 
     /// The pixels a stroke of the width `width` in `state` can be moved by where its lines are
     /// placed on the finished picture's ([`Strokes::grid`]): one of those, otherwise 0. `tile`:
-    /// [`Device::in_tile`].
+    /// [`Device::in_tile`]. Where the raster is the picture the lines of a [`Strokes::thick`] stroke
+    /// are placed everywhere.
     fn step(&self, state: &GState<'_>, width: f32, tile: bool) -> u8 {
         match self.side(state, width) {
             side if side > 1 && self.placing(tile) => side,
+            1 => u8::from(self.thick(state, width, state.ctm.gs)),
             _ => 0,
         }
     }
 
-    /// Whether strokes stand on the page's grid: not in a Type 3 glyph nor in a pattern cell, whose
-    /// copies must look the same at steps that are not whole pixels.
+    /// Whether strokes stand on the page's grid with their ends and corners: not in a Type 3 glyph
+    /// nor in a pattern cell, whose copies must look the same at steps that are not whole pixels.
     fn placing(&self, tile: bool) -> bool {
-        self.output_pixel > 1 && self.glyphs == 0 && !tile
+        self.glyphs == 0 && !tile
+    }
+
+    /// Where the raster is the picture, a stroke with `/SA true` of the width `width` under the pen
+    /// matrix `m` of a pixel and wider in some direction: its lines along an axis are placed. The
+    /// stroker decides ([`ifpdf_raster::Stroke::grid`]); a hair under a pixel is a yes here.
+    ///
+    fn thick(&self, state: &GState<'_>, width: f32, m: [f32; 6]) -> bool {
+        self.output_pixel == 1
+            && !self.gs
+            && self.adjust(state)
+            && f64::from(width) / 2.0 * stretch(m) >= 0.5 - 1e-6
     }
 
     /// The pixels of the finished picture for a stroke under a clip of the outer box `clip`. A side
     /// of it on the raster's own, or on that of the page beside it, is no edge: it goes past the
-    /// picture.
+    /// picture. Where the raster is the picture no side is an edge, and the box goes as it is.
     fn grid(&self, clip: PixelRect, tile: bool) -> Option<ifpdf_raster::Grid> {
         let (picture, sides) = self.picture;
+        if self.output_pixel == 1 {
+            return self.placing(tile).then_some(ifpdf_raster::Grid {
+                picture,
+                clip,
+                whole: true,
+            });
+        }
         let low = |v: i32, edge: i32| if v <= edge { i32::MIN } else { v };
         let high = |v: i32, edge: i32| if v >= edge { i32::MAX } else { v };
         self.placing(tile).then_some(ifpdf_raster::Grid {
@@ -172,6 +204,7 @@ impl Strokes {
                 x1: high(clip.x1, sides.x1),
                 y1: high(clip.y1, sides.y1),
             },
+            whole: true,
         })
     }
 
@@ -189,9 +222,10 @@ impl Strokes {
     }
 
     /// Whether a stroke in `state` can leave the memory written: one that adjusts, with a butt cap
-    /// or, placed on the page's grid, with any. `tile`: [`Device::in_tile`].
+    /// or, with placed lines, with any. `tile`: [`Device::in_tile`].
     fn writes(&self, state: &GState<'_>, tile: bool) -> bool {
-        self.adjust(state) && (state.line.cap == 0 || self.placing(tile))
+        let placed = !self.gs && (self.output_pixel == 1 || self.placing(tile));
+        self.adjust(state) && (state.line.cap == 0 || placed)
     }
 
     /// No paint met so far can have written the §5.4 memory ([`Strokes::note_writer`]): it is
@@ -274,14 +308,7 @@ impl Scalars {
     /// The margin of this stroke for [`ifpdf_raster::stroke_reaches`].
     fn margin(&self) -> f64 {
         let side = ifpdf_raster::thin_side(self.width, self.adjust, self.gs, self.output_pixel);
-        margin(
-            side,
-            if side > 1 && self.grid.is_some() {
-                side
-            } else {
-                0
-            },
-        )
+        margin(side, if self.grid.is_some() { side } else { 0 })
     }
 }
 
@@ -350,16 +377,59 @@ fn stroke_reach(
     (side, step): (u8, u8),
     m: [f32; 6],
 ) -> f64 {
-    let [a, b, c, d] = [m[0], m[1], m[2], m[3]].map(f64::from);
-    let sum = a * a + b * b + c * c + d * d;
-    let root = ((a * a + b * b - c * c - d * d).powi(2) + 4.0 * (a * c + b * d).powi(2)).sqrt();
-    let stretch = ((sum + root) / 2.0).sqrt();
+    let stretch = stretch(m);
     let factor = match join {
         Join::Miter => f64::from(miter).max(std::f64::consts::SQRT_2),
         Join::Triangle => 2.0,
         _ => std::f64::consts::SQRT_2,
     };
     (f64::from(width) / 2.0 * stretch * factor).max(f64::from(side)) + f64::from(step)
+}
+
+/// The largest stretch of the matrix `m`.
+fn stretch(m: [f32; 6]) -> f64 {
+    let [a, b, c, d] = [m[0], m[1], m[2], m[3]].map(f64::from);
+    let sum = a * a + b * b + c * c + d * d;
+    let root = ((a * a + b * b - c * c - d * d).powi(2) + 4.0 * (a * c + b * d).powi(2)).sqrt();
+    ((sum + root) / 2.0).sqrt()
+}
+
+/// Whether a stroke of `raster` with the line `line` can have a line along an axis or a dot,
+/// the only ones placed by themselves; one that is not told from its segments, yes.
+fn has_axial(raster: &super::Geometry<'_>, line: &ifpdf_content::Line, m: [f32; 6]) -> bool {
+    let super::Geometry::Lazy { segments, .. } = raster else {
+        return true;
+    };
+    // Two units of 1/256 pixel: both ends are rounded to them.
+    let near = |x: f64, y: f64| {
+        let [a, b, c, d] = [m[0], m[1], m[2], m[3]].map(f64::from);
+        let (dx, dy) = (a * x + c * y, b * x + d * y);
+        dx.abs().min(dy.abs()) <= 2.0 / 256.0
+    };
+    let (mut at, mut start) = ((0.0, 0.0), (0.0, 0.0));
+    line.cap == 1
+        || segments.iter().any(|segment| {
+            let mut to = |x: f64, y: f64| {
+                let from = std::mem::replace(&mut at, (x, y));
+                near(x - from.0, y - from.1)
+            };
+            match *segment {
+                ifpdf_content::Segment::Move(x, y) => {
+                    (at, start) = ((x, y), (x, y));
+                    false
+                }
+                ifpdf_content::Segment::Line(x, y) => to(x, y),
+                ifpdf_content::Segment::Curve(.., x, y) => {
+                    at = (x, y);
+                    false
+                }
+                ifpdf_content::Segment::Rect(x, y, w, h) => {
+                    (at, start) = ((x, y), (x, y));
+                    near(w, 0.0) || near(0.0, h)
+                }
+                ifpdf_content::Segment::Close => to(start.0, start.1),
+            }
+        })
 }
 
 /// The reach of a stroke of the line `line` under the pen matrix `m` ([`stroke_reach`]); `side`:
@@ -507,6 +577,40 @@ impl Device<'_> {
             })
         });
         found.map(|(outer, _)| outer)
+    }
+
+    /// The outer box of the clip `node` in the pattern cell whose frame is `cell`, over the whole
+    /// frame: the part of it that the pattern paints is not that of the cell's other copies, which
+    /// one raster serves. The chain is built past the cache of clips, so the last box is kept for a
+    /// run of strokes under one clip.
+    fn cell_clip_box(
+        &mut self,
+        node: &Arc<ifpdf_content::Clip>,
+        cell: PixelRect,
+    ) -> Result<PixelRect, Error> {
+        let key = (Arc::clone(node), cell, self.offset(), self.frame_rect());
+        if let Some(((clip, cell, offset, frame), found)) = &self.strokes.cell_clip
+            && Arc::ptr_eq(clip, node)
+            && (*cell, *offset, *frame) == (key.1, key.2, key.3)
+        {
+            return Ok(*found);
+        }
+        // Clips that change in turn walk the chain each time, and a clip by text without an outline
+        // has no work of its own.
+        let walked: usize = std::iter::successors(Some(node), |clip| clip.parent())
+            .map(|clip| match &**clip {
+                ifpdf_content::Clip::Text { glyphs, .. } => 1 + glyphs.len(),
+                _ => 1,
+            })
+            .sum();
+        crate::image::charge(
+            self,
+            (walked as u64).saturating_mul(super::tiles::WALK_WORK),
+        )?;
+        let over = self.area_over(node, Arc::new(ifpdf_raster::Area::Rect(cell)))?;
+        let found = self.glyph_cut(over).outer();
+        self.strokes.cell_clip = Some((key, found));
+        Ok(found)
     }
 
     /// The stroke of `path` with a tiling pattern: its area into the queue.
@@ -901,6 +1005,15 @@ impl Device<'_> {
         self.spent.text_stroke_gs_differs = text;
     }
 
+    /// The coverage of a path that is filled or clips: ISO 32000-2 10.7.4, in the gs mode the rule
+    /// of gs.
+    pub(crate) fn path_coverage(&self) -> ifpdf_raster::Coverage {
+        match self.gs_mode() {
+            true => ifpdf_raster::Coverage::AnyPart,
+            false => ifpdf_raster::Coverage::Touched,
+        }
+    }
+
     /// The gs mode ([`Options::gs_mode`]).
     pub(crate) fn gs_mode(&self) -> bool {
         self.strokes.gs
@@ -965,10 +1078,11 @@ impl Device<'_> {
         let width = pen.map_or(line.width.abs() as f32, |pen| pen.width);
         let side = self.strokes.side(state, width);
         // A glyph's outline stays where it is: each side of a stem would go to a pixel of its own,
-        // the fill not.
+        // the fill not. Where the raster is the picture its lines go there as any other's, but for
+        // their ends.
         let step = match pen {
             None => self.strokes.step(state, width, self.in_tile()),
-            Some(_) => 0,
+            Some(_) => u8::from(self.strokes.thick(state, width, raster.get().matrix())),
         };
         // A cut stroke's box widened by its reach, its rows and columns. One whose box misses the
         // held area's rows or columns builds no row (`rows`), so every piece of it is left out and
@@ -1086,6 +1200,29 @@ impl Device<'_> {
         };
         let grid = match step {
             0 => None,
+            // The glyph's own frame has cut `area`; a cell's clip is that of all its copies.
+            1 if self.strokes.output_pixel == 1
+                && (pen.is_some() || !self.strokes.placing(self.in_tile())) =>
+            {
+                let clip = match self.tile_cell() {
+                    Some(_)
+                        if empty || area.is_empty() || !has_axial(raster, line, state.ctm.gs) =>
+                    {
+                        area.outer()
+                    }
+                    Some(cell) => self.cell_clip_box(&state.clip, cell)?,
+                    None => area.outer(),
+                };
+                let picture = match self.in_tile() {
+                    true => clip,
+                    false => self.strokes.picture.0,
+                };
+                Some(ifpdf_raster::Grid {
+                    picture,
+                    clip,
+                    whole: false,
+                })
+            }
             _ => self.strokes.grid(area.outer(), self.in_tile()),
         };
         let strokes = &mut self.strokes;
@@ -1426,8 +1563,8 @@ impl Device<'_> {
     /// A path under the compositor: a fill (`f`), a stroke (`S`) or both by one operator (`B`, `b`,
     /// ISO 32000-1 §11.7.4.4). A stroke is the union of the pieces, composed once (§11.6.2). In a
     /// Type 3 glyph with a cache (`d1`) the stroke is part of the glyph: it goes into its union and
-    /// is painted with the fill colour of the text (measurement Z1–Z3). With `Keys::no_glyph_cache`
-    /// a `d1` glyph collects its fills but not its strokes, and `cached` is false.
+    /// is painted with the fill colour of the text (measurement Z1–Z3), with `Keys::no_glyph_cache`
+    /// too but under a tiling pattern as nonstroking colour ([`Device::strokes_by_fill`]).
     ///
     pub(super) fn compose_path(
         &mut self,
@@ -1442,12 +1579,13 @@ impl Device<'_> {
             {
                 self.fill(path, rule, state)?;
             }
-            // With `Keys::no_glyph_cache` (`-dNOCACHE`) the stroke is not joined into the union:
-            // it is painted where it stands in the stroke colour, with the cut of a refused
-            // cache, as on a page without the compositor (gs 10.08 measured). The fills collected
-            // before it are painted first, and the fill ink is back after it: gs paints the
-            // stroke over the fill.
-            if stroke && self.no_glyph_cache {
+            // With `Keys::no_glyph_cache` (`-dNOCACHE`) the stroke under a tiling pattern as
+            // nonstroking colour is not joined into the union: it is painted where it stands in the
+            // stroke colour, with the cut of a refused cache, as on a page without the compositor
+            // (gs 10.08 measured). The fills collected before it are painted first, and the fill ink
+            // is back after it: gs paints the stroke over the fill.
+            //
+            if stroke && self.no_glyph_cache && !self.strokes_by_fill(state) {
                 self.paint_glyph_union()?;
                 let fill_ink = (self.ink.clone(), self.mask.clone());
                 let drawn = match self.stroke_color(state)? {

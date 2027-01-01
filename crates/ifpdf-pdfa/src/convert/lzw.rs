@@ -11,10 +11,11 @@ use std::collections::BTreeSet;
 
 use ifpdf_conform::{Error, Limits};
 use ifpdf_cos::filter::Work;
-use ifpdf_cos::{Body, Bytes, Dict, ObjId, Object, Put, Store, Stream, StreamData};
+use ifpdf_cos::{Body, Bytes, ObjId, Object, Put, Store, Stream, StreamData};
 use ifpdf_model::{Batch, Document};
 
 use crate::chain;
+use crate::checks::Got;
 
 /// Codecs this step decodes (ISO 32000-1, 7.4, Table 6: the general, lossless ones).
 const GENERAL: [&[u8]; 5] = [
@@ -30,46 +31,35 @@ pub(crate) fn rule(number: u8) -> &'static str {
     if number == 1 { "6.1.10-1" } else { "6.1.7.2-1" }
 }
 
-/// Names of the filters of `dict`, references resolved through `get`; a value
-/// that is not a name or an array of names — `None`.
-fn chain(get: &dyn Fn(ObjId) -> Option<Object>, dict: &Dict) -> Option<Vec<Vec<u8>>> {
-    let resolve = |value: &Object| match value {
-        Object::Ref(id) => get(*id),
-        other => Some(other.clone()),
-    };
-    let filter = resolve(dict.get(b"Filter")?)?;
-    let items = match filter {
-        Object::Array(items) => items,
-        name @ Object::Name(_) => vec![name],
-        _ => return None,
-    };
-    items
-        .iter()
-        .map(|item| resolve(item)?.as_name().map(<[u8]>::to_vec))
-        .collect()
-}
-
-/// Why the stream `id` cannot be decoded by this step; `None` — it can.
+/// Why the stream cannot be decoded by this step; `None` — it can. The names of the filters are looked
+/// at where they lie: many streams can share one long chain.
 fn refusal(doc: &Document, stream: &Stream) -> Option<String> {
-    let get = |id: ObjId| chain::object(doc, &Object::Ref(id));
     if stream.dict.get(b"F").is_some() {
         return Some("the stream data is in an external file (/F)".into());
     }
-    let Some(names) = chain(&get, &stream.dict) else {
-        return Some("the /Filter chain cannot be read".into());
+    let unread = || Some("the /Filter chain cannot be read".to_owned());
+    let filter = stream.dict.get(b"Filter");
+    let filter = filter.and_then(|filter| chain::read(doc, filter));
+    let items = match filter.as_ref().and_then(Got::object) {
+        Some(Object::Array(items)) => items.as_slice(),
+        Some(name @ Object::Name(_)) => std::slice::from_ref(name),
+        _ => return unread(),
     };
-    if !names.iter().any(|name| name == b"LZWDecode") {
+    let (mut lzw, mut other) = (false, None);
+    for item in items {
+        let item = chain::read(doc, item);
+        let Some(name) = item.as_ref().and_then(Got::name) else {
+            return unread();
+        };
+        lzw |= name == b"LZWDecode";
+        if other.is_none() && !GENERAL.contains(&name) {
+            other = Some(String::from_utf8_lossy(name).into_owned());
+        }
+    }
+    if !lzw {
         return Some("the stream has no LZWDecode filter".into());
     }
-    names
-        .iter()
-        .find(|name| !GENERAL.contains(&name.as_slice()))
-        .map(|name| {
-            format!(
-                "the /Filter chain holds {}: only general codecs are decoded",
-                String::from_utf8_lossy(name)
-            )
-        })
+    other.map(|name| format!("the /Filter chain holds {name}: only general codecs are decoded"))
 }
 
 /// The decoded data of `stream` within the budgets of `limits`.

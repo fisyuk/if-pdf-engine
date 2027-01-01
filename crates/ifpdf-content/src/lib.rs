@@ -47,6 +47,7 @@ mod font;
 mod force;
 mod image;
 mod inks;
+mod inline_end;
 mod left_out;
 mod matrix;
 mod memo;
@@ -62,6 +63,7 @@ mod space;
 mod state;
 pub mod substitute;
 mod text;
+mod visibility;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -133,6 +135,12 @@ pub use font::{
 };
 pub use force::Force;
 pub use ifpdf_model::AnnotationChoice;
+/// The bytes of a copy of `dict` (an estimate, names and strings counted), for the crates of the engine:
+/// what it costs to keep one.
+#[doc(hidden)]
+pub fn dict_bytes(dict: &ifpdf_model::Dict) -> usize {
+    read::subtree(dict).1
+}
 /// The record of an object a page leaves out, handed to [`Sink::omitted`].
 pub use ifpdf_model::Omitted;
 /// The record of an object drawn with a repair, handed to [`Sink::repaired`].
@@ -144,9 +152,13 @@ pub fn clause_of(text: &str) -> Option<&'static str> {
     run::clause_in(text)
 }
 pub use image::{Image, Masks};
+#[doc(hidden)]
+pub use inks::INLINE_STEPS;
 pub use inks::{First, Further, colorant_entries};
 pub use left_out::{PaintName, PaintNames};
 pub use matrix::Matrix;
+#[doc(hidden)]
+pub use memo::decode_charge;
 pub use ops::{
     BLACK_POINT_UNKNOWN, INTENT_UNKNOWN, black_point_read, blend_effective, intent_read,
 };
@@ -159,6 +171,7 @@ pub use state::{
 };
 pub use substitute::Substitute;
 pub use text::{CLIP_NO_GLYPHS, CMAP_CODE_TEXT, cid_gx, keeps_text};
+pub use visibility::{Unread, Visibility};
 
 /// The limits of a page run. All are inclusive: the limit value is `Ok`, one more is
 /// `ErrorKind::Limit`.
@@ -169,10 +182,14 @@ pub struct Limits {
     /// The items read: `Parsed::items` of each object that the run read in full, the subtree of a
     /// direct page value in a foreign holder (the dictionary of a direct page in `/Kids`, an
     /// inherited direct `/Resources`), the lengths of the `/OCGs` and `/VE` arrays read at
-    /// `visible` memory misses and, under the census layers, the lengths of the layer sets a new
-    /// set is built from: 4 000 000.
+    /// `visible` memory misses, under the census layers, the lengths of the layer sets a new set is
+    /// built from and, each time a DeviceN space held in objects of the file is read, the elements
+    /// of its names array and of its `/Colorants` past 64 and of `/Components` of its `/Process`
+    /// past 4: 4 000 000.
     pub items: usize,
-    /// The bytes of decompressed streams, each once: 256 MiB.
+    /// The bytes of decompressed streams, each once: 256 MiB. A stream whose filters before the last
+    /// give more than its data counts what they gave; one that fails to decode counts what its
+    /// filters did and is not decoded again.
     pub decoded: usize,
     /// The segments in open paths, clip chains and text clip glyphs of all regions of the run
     /// together: 2^20. A repeated `W`/`W*` in one path is a segment (item 6). It was 2^22: a clip
@@ -213,9 +230,11 @@ pub struct Limits {
     /// the contexts and found resources, the caches of what was parsed (spaces, ExtGState, fonts,
     /// patterns, shadings, forms, images), the `visible` and repeat-skip keys, the registration of
     /// colourants. The plan of a content edit has the same bound for what one call keeps for its
-    /// pages: the tails, the sets of names, the lists of reachable streams, the passes over them.
-    /// The parsed objects (`items`), decompressed streams (`decoded`), segments and stacks are not
-    /// included: they have their own limits. 256 MiB.
+    /// pages: the tails, the sets of names, the lists of reachable streams, the passes over them. An
+    /// embedding of fonts has it for what it keeps of the fonts of the document, with 512 bytes more
+    /// for each byte of the sources of the document, at most 2^31 more. The parsed objects
+    /// (`items`), decompressed streams (`decoded`), segments and stacks are not included: they have
+    /// their own limits. 256 MiB.
     ///
     pub held: usize,
     /// The executions of tiling pattern cells per page: 2^24. The number of fill tiles is
@@ -324,8 +343,8 @@ pub struct Inks {
     /// for each space the page sets, at its first setting, its colourants that another space
     /// registered before, in the order of the settings. Empty without the switch.
     pub further: Vec<Further>,
-    /// Recording ended at a bound of [`Interpreter::set_ink_definitions`]: `further` lists the
-    /// spaces set before it.
+    /// Recording ended at a bound of [`Interpreter::set_ink_definitions`] (the bytes, the spaces
+    /// of inline images or the steps to compare them): `further` lists the spaces set before it.
     pub further_cut: bool,
 }
 
@@ -541,6 +560,8 @@ pub struct Interpreter<'d> {
     pub(crate) ink_definitions: Option<usize>,
     /// Every named `BDC` property list searched ([`Interpreter::set_marked_properties`]).
     pub(crate) marked_properties: bool,
+    /// The headers of the ICCBased profiles its runs read.
+    pub(crate) profiles: std::sync::Arc<cie::ProfileHeaders>,
 }
 
 /// The tint check of a target: whether a Separation or DeviceN space of the document, at these
@@ -658,6 +679,7 @@ impl<'d> Interpreter<'d> {
             census_values: false,
             ink_definitions: None,
             marked_properties: false,
+            profiles: std::sync::Arc::default(),
         }
     }
 
@@ -763,19 +785,20 @@ impl<'d> Interpreter<'d> {
     }
 
     /// The words of the inherited state in each census, off by default: on, the run asks
-    /// [`Sink::inherited`] before each repeatable region, and a repeat is skipped only when
-    /// every bit of its words was in a run of the region under the same key. The key also holds
-    /// which start each inherited colour pattern begins with. Off, no key and no skip changes.
-    /// Only [`Interpreter::census`], [`Interpreter::census_measured`] and
+    /// [`Sink::inherited`] before each repeatable region, and a repeat is skipped only when every
+    /// bit of its words was in a run of the region under the same key. Off, no key and no skip
+    /// changes. Only [`Interpreter::census`], [`Interpreter::census_measured`] and
     /// [`Interpreter::census_measured_with`] read it.
+    ///
     pub fn set_census_values(&mut self, on: bool) {
         self.census_values = on;
     }
 
     /// The further ink definitions of every run, off (`None`) by default: on, the run records in
     /// [`Inks::further`] each space it sets whose colourants other spaces registered before, up to
-    /// `bound` bytes per run (an estimate, apart from [`Limits::held`]), and up to 256 different
-    /// spaces written in inline images; past either, [`Inks::further_cut`]. Nothing else of the
+    /// `bound` bytes per run (an estimate, apart from [`Limits::held`]), up to 256 different spaces
+    /// written in inline images, and up to 2^24 steps to compare them (an object of a space, or 64
+    /// bytes of a name, is one); past any of the three, [`Inks::further_cut`]. Nothing else of the
     /// outcome changes: no work, no note, no failure.
     pub fn set_ink_definitions(&mut self, bound: Option<usize>) {
         self.ink_definitions = bound;

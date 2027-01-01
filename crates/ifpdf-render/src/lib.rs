@@ -70,6 +70,7 @@ mod kept_identity;
 mod kept_key;
 mod kept_record;
 mod keys;
+mod limits;
 mod list;
 mod prepared;
 mod shading;
@@ -78,6 +79,7 @@ mod spots;
 //
 mod tiling;
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
@@ -147,6 +149,12 @@ pub enum Process {
 
 /// The render limits of a page, inclusive. On a hit, [`Error::Limit`] with the estimate
 /// and the limit, except [`Limits::cut_page_bytes`], which refuses nothing.
+///
+/// How far production pages at 600 ppi stay below: `image_work` 2.7 times, `work` 4.7, `pixels`
+/// 9.5, `shade_pieces` 3,134; of the limits beside these, `operators` of [`Options::content`] 226
+/// times and its `work` 235, `function_ops` of [`ColorLimits`] 29,238. A sheet of about 1,000 ×
+/// 1,500 mm with ten plates or more is 1.8 times below `pixels`: raise that for larger ones.
+///
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
     /// The estimate of the render memory, bytes: the planes, the clip cache and the working
@@ -155,19 +163,49 @@ pub struct Limits {
     /// of live bytes of the call (the passes, the joined copy of a pass, the compositor and its
     /// group stack, the fills) is at most this; below that only the counted budgets hold it.
     ///
+    ///
+    /// A page in memory ([`render`], [`render_measured`]) is refused before anything is allocated
+    /// when its buffers do not fit. The `need` of that refusal is these buffers and nothing else:
+    /// the plates or the compositor's page buffer that holds them, the mask of
+    /// [`Options::smooth_mask`], the plates of a window. A page composed in another space than the
+    /// device's, that of its page group or of a proof profile, has the buffer of that space and the
+    /// output planes of its conversion in it. Such a page may be refused under a `memory` below its
+    /// `need` only when it is converted, after its content is drawn. Images, fonts, colours and
+    /// the caches come on top and are not known before the page is walked: at most the sum of
+    /// `clip_cache`, `image_cache`, `image_bytes`, `codec_memory`, the `cache` and `memory` of the
+    /// fonts and the `cache` of the colours. For a page without transparency groups and soft masks
+    /// inside it, who raises `memory` gives `need` and that room.
+    ///
+    /// The rows of the transparency groups open at one time and the soft masks count here too. They
+    /// come on top of `need`, are not known before the page is walked, and none of those limits
+    /// bounds them: one group as large as the page takes about one more page buffer, and a group
+    /// inside it another one. For such a page give the `memory` of
+    /// `ifpdf_host::Resources::for_machine`, or draw it with [`render_rows`], which draws a page
+    /// that does not fit in passes.
     pub memory: u64,
     /// The edges of one fill or clip area after flattening: 2^22.
     pub edges: usize,
     /// The line records of one fill or clip area: 2^25.
     pub records: u64,
-    /// The samples written per page (a pixel is one sample for all plates): 2^38.
+    /// The samples written per page (a pixel is one sample for all plates; under the compositor one
+    /// for each plane), a sample being about a nanosecond or less: 2^38. What is done once for a
+    /// span or a row counts beside its samples: 8 for a span of a fill, a stroke or a glyph that the
+    /// raster writes, 64 for a segment of a shading, for a mark of the compositor that is not an
+    /// image's and for a row of a group or a mask; a pixel of a shading of types 1 and 4 to 7 counts
+    /// 64 more and one under a mode of ISO 32000-2, 11.3.5.3 32 more. The raster and the compositor
+    /// are held to it apart as they go and together at the end of the page.
     pub pixels: u64,
-    /// The page work: the sum of the edges and records of all fills and clip areas. 2^34:
-    /// a margin of 114× over the heavy synthetic page A8 (10 000 fills with curves on A4
-    /// at 600 ppi: 1.5·10⁸), 437 804× over the largest on the ready pages of the corpus at
-    /// 600 ppi. Images add the sampling work here (spans, slope samples) and the
-    /// `/Interpolate` filter.
-    ///
+    /// The page work, a unit being 13 to 190 ns of one core: 2^32. An edge and a record of a fill or
+    /// a clip area, those of the pieces of a stroke included, and a painted span of an image count
+    /// one. An image or a stencil mask counts 128, the mask of an image another 128, a shading
+    /// operator 64 and a glyph shown 64, on the page or not; an image or a stencil under a clip
+    /// that is no rectangle one more for each segment of the clip in its box beyond the first on a
+    /// device row. What a skewed image examines and does not paint counts a sixteenth, one drawn by
+    /// [`ImageFilter::Greatest`] a quarter for all it examines, a multiplication of the
+    /// `/Interpolate` filter a 128th along the rows and an eighth down the columns, a pixel of a
+    /// repeated tiling cell a sixteenth. The passes of a page that each interpret it again may
+    /// together take four times this. The largest production page at 600 ppi takes about a fifth
+    /// of it.
     pub work: u64,
     /// The data or codec output of one image, bytes: 1 GiB.
     pub image_bytes: u64,
@@ -202,7 +240,9 @@ pub struct Limits {
     /// MiB.
     pub shade_bytes: u64,
     /// The shading pieces per page: quadrilaterals, triangles, edge strips,
-    /// wedges. 2^28.
+    /// wedges, and for a patch of types 6 and 7 one for each 16 cells of its surface that come
+    /// within 2 pixels of the drawn part, and one for each 16 steps of the search that a pixel far
+    /// from its cells and its border needs. 2^28.
     pub shade_pieces: u64,
     /// The plate samples of a page: W × H × the number of planes, before the pass. 2^40 ≈ 1.1·10¹²,
     /// independent of ppi.
@@ -240,7 +280,7 @@ impl Default for Limits {
             edges: 1 << 22,
             records: 1 << 25,
             pixels: 1 << 38,
-            work: 1 << 34,
+            work: 1 << 32,
             image_bytes: 1 << 30,
             codec_memory: 1 << 30,
             image_work: 1 << 35,
@@ -262,10 +302,11 @@ impl Default for Limits {
 impl Limits {
     /// The limits at the resolution `ppi`: up to 600 ppi, [`Limits::default`]; above it the area
     /// limits (`pixels`) grow as (ppi / 600)², the line limits are counted by length (`work`,
-    /// `records`, `shade_pieces`, `stroke_thin_pixels`) as ppi / 600; the decompressed bytes
+    /// `records`, `shade_pieces`, `stroke_thin_pixels`) as ppi / 600 (the prices of objects in `work`
+    /// do not grow with the resolution, so there is more room for them); the decompressed bytes
     /// (`image_work`), the limits of one fill (`edges`), memory and the rest stay as before. The
-    /// resolution is in the ticket: the limits do not depend on the machine. The colour
-    /// `function_ops` grows as `pixels` by [`ColorLimits::for_ppi`].
+    /// resolution is in the ticket: the limits do not depend on the machine. The colour `function_ops`
+    /// grows as `pixels` by [`ColorLimits::for_ppi`].
     ///
     pub fn for_ppi(ppi: u32) -> Limits {
         let base = Limits::default();
@@ -286,6 +327,42 @@ impl Limits {
     }
 }
 
+/// Values that replace those of [`Limits`] wherever a caller above the render makes them itself, as
+/// a separation does from its resolution. `None` leaves the value as made; [`Default`] sets
+/// nothing. A value is taken as given: [`Limits::for_ppi`] does not raise it above 600 ppi.
+///
+/// # Examples
+///
+/// ```
+/// use ifpdf_render::{Limits, SetLimits};
+///
+/// let mut limits = Limits::for_ppi(1200);
+/// let set = SetLimits { pixels: Some(1 << 40), ..SetLimits::default() };
+/// set.apply(&mut limits);
+/// assert_eq!(limits, Limits { pixels: 1 << 40, ..Limits::for_ppi(1200) });
+/// ```
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SetLimits {
+    /// [`Limits::work`].
+    pub work: Option<u64>,
+    /// [`Limits::pixels`].
+    pub pixels: Option<u64>,
+    /// [`Limits::image_work`].
+    pub image_work: Option<u64>,
+    /// [`Limits::shade_pieces`].
+    pub shade_pieces: Option<u64>,
+}
+
+impl SetLimits {
+    /// The values set here go into `limits`; its other fields stay.
+    pub fn apply(&self, limits: &mut Limits) {
+        limits.work = self.work.unwrap_or(limits.work);
+        limits.pixels = self.pixels.unwrap_or(limits.pixels);
+        limits.image_work = self.image_work.unwrap_or(limits.image_work);
+        limits.shade_pieces = self.shade_pieces.unwrap_or(limits.shade_pieces);
+    }
+}
+
 /// The colour conversion limits of a page, inclusive. On a hit, [`Error::Limit`]
 /// with `what` being the field name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -301,11 +378,11 @@ pub struct ColorLimits {
     /// The link builds per page, with repeats after eviction; default links are
     /// not counted. 128.
     pub links: u32,
-    /// The function steps per page: an area limit, since a type 1 shading calls its function once
-    /// per pixel, one of types 4 and 5 once per painted pixel of each triangle, and an image in a
-    /// DeviceN or Separation space its tint function for each sample at every draw. 2^39 leaves
-    /// room for large images of this kind; above 600 ppi [`ColorLimits::for_ppi`] raises it as
-    /// `pixels`.
+    /// The function steps per page: an area limit, since a type 1 shading calls its function once per
+    /// pixel, one of types 4 to 7 once per painted pixel of each triangle or patch, and an image in a
+    /// DeviceN or Separation space its tint function for each sample at every draw. 2^39 leaves room
+    /// for large images of this kind; above 600 ppi [`ColorLimits::for_ppi`] raises it as `pixels`.
+    ///
     pub function_ops: u64,
     /// The decompressed bytes of one function or Indexed table. 64 MiB.
     pub function_bytes: usize,
@@ -402,7 +479,7 @@ pub struct FontLimits {
     pub outline_work: u64,
     /// The glyph requests per page. 2^22.
     pub loads: u64,
-    /// The changes of the (font, symbol matrix) pair per page. 2^16.
+    /// The changes of the character matrix of a font per page. 2^20.
     pub sizes: u64,
     /// The program bytes decompressed per page, with repeats. 2^30.
     pub programs: u64,
@@ -783,6 +860,43 @@ pub struct Options {
     /// Anything else is not allowed with `page_space` (`render.options`).
     ///
     pub media: Media,
+    /// The page drawn turned by this angle: degrees clockwise as seen, from -45 to 45, 0.0 by
+    /// default, which draws the page as without the option. For a viewer that lays a page over
+    /// another: the content is drawn at the angle itself, no finished raster is turned.
+    ///
+    /// The turn stands between the page as seen (its box after `/Rotate` and `/UserUnit`, w × h pt)
+    /// and the resolution (rx, ry). With s = sin `turn`, c = cos `turn`, the box about the turned
+    /// page has its least x and y at left = min(0, h·s), bottom = min(0, −w·s) and the sides
+    ///
+    /// W′ = w·c + h·|s|, H′ = w·|s| + h·c pt.
+    ///
+    /// The raster is that box by the rule of an upright page: ⌊W′·rx/72 + ½⌋ × ⌊H′·ry/72 + ½⌋
+    /// pixels, or with [`Options::output_pixel`] k the same of rx/k and ry/k, times k. The lower
+    /// left corner of the box is that of the raster, so what the rounding of the height H adds or
+    /// takes lies at the top, as on an upright page. [`Geometry::default`] is then
+    ///
+    /// [c·rx/72, s·ry/72, s·rx/72, −c·ry/72, −left·rx/72, H + bottom·ry/72]
+    ///
+    /// and [`Geometry::device`] that matrix after `/Rotate`, the shift to the box origin and
+    /// `/UserUnit`: at another resolution its first five numbers, and the sixth less H, go in
+    /// proportion. A [`Window`] is a part of this raster. w × h is the `size` of
+    /// [`Geometry::media`].
+    ///
+    /// The page box, and the CropBox where it clips ([`Options::crop_clip`]), clip as paths: a pixel
+    /// the turned box touches is painted (ISO 32000-2, 10.7.4), a pixel past it is zero on every
+    /// plate, the alpha too. With [`Options::output_pixel`] these slanted edges are clipped on the
+    /// pixels of the raster, and the averaging smooths them.
+    ///
+    /// Annotations turn with the page: `NoRotate` speaks of `/Rotate` alone (12.5.3), and a
+    /// `/FixedPrint` watermark keeps its place on the sheet. The page is drawn by the rules for
+    /// slanted objects, as under a slanted `cm`. So an image with `/Interpolate true` goes without
+    /// its filter, which has no slanted form: a caller that compares an upright page with a turned
+    /// one sets [`ImageFilter::Off`] for both. An image that stands upright on the page takes more
+    /// time at any angle but 0.
+    ///
+    /// Not finite, past 45 degrees either way, or, when not 0, with `page_space`, `translate` or a
+    /// `media` other than [`Media::Page`]: `render.options`.
+    pub turn: f64,
     /// The page box, as `-dUse<Box>Box` of gs; MediaBox by default. The corners of the box are any
     /// two diagonally opposite ones (ISO 32000-2 7.9.5), so an inverted box is the box with its
     /// corners in order, within the MediaBox. gs takes them in the order of the file: where that
@@ -876,8 +990,9 @@ pub struct Options {
     /// draw, on the fill list and under a window ([`Options::rough_window`] included), where its
     /// decoded rows are in memory. Under the compositor they also make the rows of a large `Skew`
     /// draw whose decoded rows are in memory, in blocks of up to 512, in place of its walks. They
-    /// compute the pixels of a large mesh shading of types 4 and 5 on every target. The commands
-    /// and the paints by span stay on the calling thread in content order.
+    /// compute the pixels of a large mesh shading on every target, and there too the pass along the
+    /// rows of a large image or stencil mask with `/Interpolate`. The commands and the paints by
+    /// span stay on the calling thread in content order.
     ///
     ///
     ///
@@ -989,8 +1104,15 @@ pub struct Options {
     /// with the compositor on the same bitmap as without it, the gs CMYK composite class
     /// (`tiff32nc`, `pamcmyk32`, `tiffscaled32`, `jpegcmyk`, …); `false` (the default) is the
     /// glyph-path fill of compositor rule T1, the separation class (`tiffsep`, `tiffsep1`,
-    /// `psdcmyk`, `psdcmyk16`). Read only with [`Process::Cmyk`]: on `Rgb` and `Gray` a glyph is
-    /// always the bitmap.
+    /// `psdcmyk`, `psdcmyk16`). On a page that only the engine composes, where gs turns no
+    /// compositor on, every class keeps the bitmap. Read only with [`Process::Cmyk`]: on `Rgb` and
+    /// `Gray` a glyph is always the bitmap.
+    ///
+    /// The option names the class for images too: which of two image samples takes a pixel whose
+    /// centre lies on the edge between them, and whether an image that `/Interpolate` enlarges is
+    /// converted before the filter or after it. `Rgb` and `Gray` are always of the composite class;
+    /// a caller that shows a [`Process::Cmyk`] page as a composite gets the pixels of the gs
+    /// composite devices with `true` and those of the plates with `false`.
     pub glyph_bitmap_in_compositor: bool,
     /// Printer's keys: all off — the plates are the bytes of a render without them.
     ///
@@ -1058,9 +1180,12 @@ pub struct Options {
     /// width, stand on whole pixels of the finished picture, a whole number of them thick (10.7.5):
     /// the nearest place, on a tie the one to the right and down. The blocks start at column 0 and
     /// row 0 of the whole page's raster; a caller whose blocks start elsewhere sees a line spread
-    /// over two pixels. A path with a slant, a curve or an edge of its clip along one of its lines
-    /// stays where it is, and so do Type 3 glyphs, stroked text and pattern cells. With
-    /// [`Options::gs_mode`] strokes do not read it; the raster and the clips do.
+    /// over two pixels. Above 1 a path with a slant, a curve or an edge of its clip along one of
+    /// its lines stays where it is, and so do Type 3 glyphs, stroked text and pattern cells. At 1
+    /// every horizontal and vertical line with `/SA true` is that thick, in those too, and one on
+    /// an edge of its clip or of the page stands on the pixel inside; slanted and curved pieces
+    /// mark every pixel they touch. With [`Options::gs_mode`] strokes do not read it; the raster
+    /// and the clips do.
     pub output_pixel: u8,
     /// The paints of the page left out, by name ([`ifpdf_content::PaintName`]): empty by default. An
     /// explicit choice of the caller, such as an object hidden to show what lies under it. The names
@@ -1434,8 +1559,16 @@ pub const GS_MODE_RECORDS: &[GsModeRecord] = &[
         text: ANNOTATION_COMPOSES_BY_STANDARD,
     },
     GsModeRecord {
-        code: "state_after_missing",
-        text: STATE_AFTER_MISSING_BY_STANDARD,
+        code: "content_composes",
+        text: CONTENT_COMPOSES_BY_STANDARD,
+    },
+    GsModeRecord {
+        code: "blend_array",
+        text: BLEND_ARRAY_BY_STANDARD,
+    },
+    GsModeRecord {
+        code: "far_chain",
+        text: FAR_CHAIN_BY_STANDARD,
     },
 ];
 
@@ -1618,14 +1751,16 @@ fn default_applied(
 }
 
 /// The comparison gate in the gs mode: the 'by the standard' count of the page and the kinds that
-/// gave it, in order — strokes by the standard ([`Spent::stroke_gs_differs`], kind `stroke`), gs
-/// errors O1–O12 ([`Spent::compose_gs_differs`], the kind — the error code), `/DefaultGray`,
+/// gave it, in order — strokes by the standard ([`Spent::stroke_gs_differs`], kind `stroke`), the
+/// page's clip and shapes without an area ([`Spent::fill_gs_differs`], kind `fill`), gs errors
+/// O1–O12 ([`Spent::compose_gs_differs`], the kind — the error code), `/DefaultGray`,
 /// `/DefaultRGB`, `/DefaultCMYK` by the standard ([`Spent::default_gs_differs`]), a pattern colour
 /// at the start of a cell of the same object ([`Spent::pattern_nested`], kind `pattern_nested`) and
 /// `pdf.by_standard` records of the kinds [`GS_MODE_RECORDS`] (the text byte for byte, the kind —
 /// its code). Records of other kinds do not open the gate. `TK` set by `gs` inside a text object
 /// opens the gate by its count [`Spent::tk_in_text`], kind `tk_in_text`, right after
 /// `pattern_nested`; its record [`TK_IN_TEXT_BY_STANDARD`] is not in [`GS_MODE_RECORDS`].
+///
 ///
 ///
 #[doc(hidden)]
@@ -1635,6 +1770,11 @@ pub fn gs_mode_gate(rendered: &Rendered) -> (u64, Vec<&'static str>) {
     if rendered.spent.stroke_gs_differs > 0 {
         count = rendered.spent.stroke_gs_differs;
         kinds.push("stroke");
+    }
+    // The page's clip and shapes without an area by the standard.
+    if rendered.spent.fill_gs_differs > 0 {
+        count = count.saturating_add(rendered.spent.fill_gs_differs);
+        kinds.push("fill");
     }
     let errors: &[u64; GS_ERROR_CODES.len()] = &rendered.spent.compose_gs_differs;
     for (&n, code) in errors.iter().zip(GS_ERROR_CODES) {
@@ -1711,6 +1851,7 @@ impl Default for Options {
             ppi: 72,
             resolution: None,
             media: Media::Page,
+            turn: 0.0,
             page_box: BoxKind::Media,
             crop_clip: true,
             page_space: false,
@@ -1879,13 +2020,14 @@ impl Plates {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Spent {
-    /// The samples written per page.
+    /// The samples written per page and the prices beside them ([`Limits::pixels`]): the raster's
+    /// and the compositor's together.
     pub pixels: u64,
     /// The largest number of edges of one fill or clip area.
     pub edges: usize,
     /// The largest number of line records of one fill or clip area.
     pub records: u64,
-    /// The page work: the sum of the edges and records ([`Limits::work`]).
+    /// The page work: edges, records, spans of images and the prices of objects ([`Limits::work`]).
     pub work: u64,
     /// The largest render memory estimate, bytes: the planes, the clip cache, the working
     /// structures of the fill and the colour caches.
@@ -1921,6 +2063,12 @@ pub struct Spent {
     /// by glyph. An upper estimate: the order of fill and stroke is counted by the intersection
     /// of boxes, not of pixels.
     pub text_stroke_gs_differs: u64,
+    /// The page whose clip holds the row that it covers by half at its top, and the fills and clips
+    /// with a part without an area on a whole pixel coordinate, which paints the pixels it touches
+    /// ([`ifpdf_raster::Coverage::Touched`]; ISO 32000-2 10.7.4): gs leaves both out. Not 0 where the
+    /// pixels may differ from the reference; the number itself promises nothing, and may depend on the
+    /// window. The gate kind `fill` ([`gs_mode_gate`]). In the gs mode ([`Options::gs_mode`]) 0.
+    pub fill_gs_differs: u64,
     /// The font work.
     pub fonts: FontSpent,
     /// The soft masks built.
@@ -1974,7 +2122,7 @@ pub struct Spent {
     pub color_gs_differs: [u64; ifpdf_color::COLOR_KINDS],
     /// The decompressed bytes of shading mesh streams ([`Limits::shade_bytes`]).
     pub shade_bytes: u64,
-    /// The shading pieces ([`Limits::shade_pieces`]).
+    /// The shading pieces and the cells of patches ([`Limits::shade_pieces`]).
     pub shade_pieces: u64,
     /// The executions of tiling pattern cells ([`Limits::tiles`]).
     pub tiles: u64,
@@ -1987,7 +2135,7 @@ pub struct Spent {
 pub struct FontSpent {
     /// The glyph requests.
     pub loads: u64,
-    /// The changes of the (font, symbol matrix) pair.
+    /// The changes of the character matrix of a font.
     pub sizes: u64,
     /// The program bytes with repeats.
     pub programs: u64,
@@ -2252,6 +2400,11 @@ fn stroke_by_standard(count: u64, kinds: ifpdf_raster::StrokeKinds, text: u64) -
     if kinds.dash {
         items.push("8.4.3.6, dashes at any length and the array in order".into());
     }
+    if kinds.width {
+        items.push(
+            "10.7.5, a line under /SA true is as thick as whole pixels allow, at least one".into(),
+        );
+    }
     // A stroke of a glyph path: an upper estimate
     // (`Spent::text_stroke_gs_differs`), 'up to N'.
     if text > 0 {
@@ -2319,16 +2472,18 @@ const _: fn() = || {
 const BLEND_ARRAY_BY_STANDARD: &str =
     "by the standard (ISO 32000-1 §11.3.5, §11.6.3): /BM as an array blends";
 const ANNOTATION_COMPOSES_BY_STANDARD: &str = "by the standard (ISO 32000-2 §12.5.5, §11.6): the transparency of an annotation composes the page";
-const STATE_AFTER_MISSING_BY_STANDARD: &str = "by the standard (ISO 32000-2 §7.3.10, §7.3.7): an /ExtGState entry that refers to a missing object is null, and the transparency of an entry after it composes";
-const BLEND_UNFOUND_BY_STANDARD: &str = "by the standard (ISO 32000-2 §11.6.3): a blend mode of the content that the page resources do not show composes the page";
+const CONTENT_COMPOSES_BY_STANDARD: &str = "by the standard (ISO 32000-2 §11.6, §7.3.10): the content paints transparency that the page resources do not show, as behind an entry that refers to a missing object: it composes the page";
+
+/// The record of a page whose every sign lies past a reference chain longer than gs follows.
+const FAR_CHAIN_BY_STANDARD: &str = "by the standard (ISO 32000-2 §7.3.10): a transparency value at the end of a chain of three or more references composes";
 
 /// Whether the compositor is on for a page: a transparency sign in the resources by the gs rule,
 /// or by the standard a `/BM` array in what is painted (`features`, the page's census signs), or
 /// by the standard a page group colour space not equal to the output (the page group is read by
 /// an `Interpreter::inks` run of the page when the other signs are absent). `features` hold too
-/// the transparency of an appearance and of a state after a missing entry, which gs does not
-/// find ([`ifpdf_content::compositor::content_composes`]). For the corpus census; the render
-/// decides the same way.
+/// the transparency of an appearance and of the rest of the content, which gs may not find
+/// ([`ifpdf_content::compositor::content_composes`]). For the corpus census; the render decides
+/// the same way.
 ///
 pub fn compositor_enabled(
     doc: &Document,
@@ -2481,11 +2636,36 @@ fn device_planes(options: &Options) -> Option<usize> {
 
 /// The geometry of the options: the resolution axes are finite and at least 1; the page space —
 /// only with an integer `ppi` and without a canvas; the canvas sides are finite and greater than
-/// 0, for `Fixed` and `Fit` a side in pixels — no more than `MAX_SIDE`. Then [`check_translate`].
-/// Otherwise `render.options`.
+/// 0, for `Fixed` and `Fit` a side in pixels — no more than `MAX_SIDE`. Then [`check_turn`] and
+/// [`check_translate`]. Otherwise `render.options`.
 pub(crate) fn check_geometry(options: &Options) -> Result<(), Error> {
     check_canvas(options)?;
+    check_turn(options)?;
     check_translate(options)
+}
+
+/// The turn: finite, from -45 to 45 degrees; other than 0 none with `page_space`,
+/// `translate` or a medium of its own. Otherwise `render.options`.
+fn check_turn(options: &Options) -> Result<(), Error> {
+    let turn = options.turn;
+    if !(turn.is_finite() && turn.abs() <= 45.0) {
+        return Err(Error::Options(format!(
+            "turn {turn}: a finite number of degrees from -45 to 45"
+        )));
+    }
+    if turn == 0.0 {
+        return Ok(());
+    }
+    let with = if options.page_space {
+        "page_space".to_string()
+    } else if options.translate.is_some() {
+        "translate".to_string()
+    } else if options.media != Media::Page {
+        format!("the media {:?}", options.media)
+    } else {
+        return Ok(());
+    };
+    Err(Error::Options(format!("turn {turn}: not with {with}")))
 }
 
 fn check_canvas(options: &Options) -> Result<(), Error> {
@@ -3434,16 +3614,21 @@ fn pad_rows(head: &Plates, window: &Window, rows: u32, unpainted: &[u16]) -> Pla
     )
 }
 
+/// The process channels of the device.
+fn output_channels(options: &Options) -> usize {
+    match options.process {
+        Process::Cmyk => 4,
+        Process::Rgb => 3,
+        Process::Gray => 1,
+    }
+}
+
 /// Channels of the compositor page buffer for the pass plan:
 /// [`device::compose::page_channels`] of the page group bound by [`page_group_channels`]
 /// (not below the output: a group space without a model falls back to the output) and of
 /// [`device::compose::spot_channels`] — the buffers the compositor allocates.
 fn compose_channels(options: &Options, page: &Page<'_>, planes: &ifpdf_color::Planes) -> usize {
-    let output = match options.process {
-        Process::Cmyk => 4,
-        Process::Rgb => 3,
-        Process::Gray => 1,
-    };
+    let output = output_channels(options);
     let spots = device::compose::spot_channels(
         planes.spots().len(),
         planes.free(),
@@ -3451,6 +3636,96 @@ fn compose_channels(options: &Options, page: &Page<'_>, planes: &ifpdf_color::Pl
     );
     let group = page_group_channels(page).map(|group| group.max(output));
     device::compose::page_channels(group, output, spots)
+}
+
+/// The bytes of the compositor's page buffer for the refusal of a page in memory, never more than
+/// the compositor takes: [`compose_channels`] with the space of the page group from below, as a
+/// space without a model gives way to that of the output. `space`: the space the census read.
+fn compositor_memory(
+    options: &Options,
+    page: &Page<'_>,
+    planes: &ifpdf_color::Planes,
+    space: Option<&ifpdf_content::ColorSpace>,
+    held: &Geometry,
+) -> u64 {
+    use ifpdf_content::ColorSpace;
+    let output = output_channels(options);
+    let group = page_group_channels(page).map(|_| {
+        let own = match space {
+            Some(ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_)) => 4,
+            Some(ColorSpace::DeviceRGB | ColorSpace::CalRGB(_) | ColorSpace::Lab(_)) => 3,
+            Some(ColorSpace::IccBased { n, p, .. }) => usize::from(p.unwrap_or(*n).min(*n)),
+            _ => 1,
+        };
+        own.min(output)
+    });
+    let sixteen = options.bits == Bits::Sixteen;
+    let spots = device::compose::spot_channels(planes.spots().len(), planes.free(), sixteen);
+    let channels = device::compose::page_channels(group, output, spots);
+    u64::from(held.width)
+        .saturating_mul(u64::from(held.height))
+        .saturating_mul(device::compose::pixel_bytes(channels, sixteen))
+}
+
+/// The bytes the compositor of a page in memory holds at its peak, for the `need` of a refusal: its
+/// page buffer or, where the page is composed in another space than the device's (that of the page
+/// group or of a proof profile), what the conversion of the finished page holds with the output
+/// planes. The space and the conversion are those the device takes ([`device::compose`], the page
+/// group). `None`: the colour engine refuses the space or the profiles.
+fn compositor_peak(
+    doc: &Document,
+    page: &Page<'_>,
+    options: &Options,
+    color: &ifpdf_color::Options,
+    planes: &ifpdf_color::Planes,
+    space: Option<&ifpdf_content::ColorSpace>,
+    held: &Geometry,
+) -> Option<u64> {
+    use ifpdf_content::ColorSpace;
+    let output = output_channels(options);
+    let mut converter = ifpdf_color::Converter::new(doc, planes, color).ok()?;
+    let mut converts = converter.compose_under_proof().ok()?.is_some();
+    let mut own = converter.output_space().channels();
+    // The census leaves out the space of a group that is not a transparency group; the device
+    // takes it.
+    let named = page_group_channels(page).map(|channels| match channels {
+        1 => ColorSpace::DeviceGray,
+        3 => ColorSpace::DeviceRGB,
+        _ => ColorSpace::DeviceCMYK,
+    });
+    if let Some(space) = space.or(named.as_ref())
+        && !converter.cal_broken(space).ok()?
+    {
+        let mut from = 0;
+        while let Some(taken) = converter.group_walk(space, from).ok()?.taken {
+            if converter.is_page_space(&taken.group) {
+                break;
+            }
+            if converter.page_convert(&taken.group).ok()?.is_ok() {
+                own = taken.group.channels();
+                converts = true;
+                break;
+            }
+            from = taken.at + 1;
+        }
+    }
+    let sixteen = options.bits == Bits::Sixteen;
+    let spots = device::compose::spot_channels(planes.spots().len(), planes.free(), sixteen);
+    let buffer = device::compose::page_channels(Some(own), output, spots);
+    let channels = match options.process {
+        // A CMYK buffer is converted in place.
+        _ if !converts => buffer,
+        Process::Cmyk if own == output => buffer,
+        // The plates come when the alpha of the buffer is gone.
+        Process::Cmyk => buffer + output - 1,
+        // The alpha stays to the end.
+        Process::Rgb | Process::Gray => buffer + output,
+    };
+    Some(
+        u64::from(held.width)
+            .saturating_mul(u64::from(held.height))
+            .saturating_mul(device::compose::pixel_bytes(channels, sixteen)),
+    )
 }
 
 /// Process channels of the page group for the plan: `/CS` (else `/ColorSpace`) of the page
@@ -3493,29 +3768,35 @@ pub fn passes(
 ) -> Result<u32, Error> {
     check_options(options)?;
     let layout = geometry::layout(page, options)?.value;
-    // The plan does not account for `unavailable`, the render ([`run`]) does. An RGB or gray
-    // device: no spot colourant planes.
+    // The planes of the render ([`fresh_head`]): a colourant of `unavailable` has none. An RGB or
+    // gray device: no spot colourant planes.
     let planes = match device_planes(options) {
         Some(_) => ifpdf_color::Planes::default(),
-        None => ifpdf_color::planes(&census.inks, &options.color.color())?,
+        None => {
+            ifpdf_color::planes_status(&census.inks, &options.color.color(), &options.unavailable)?
+        }
     };
     let count = device_planes(options).unwrap_or_else(|| planes.count());
-    let channels = compose_channels(options, page, &planes);
     let geometry = plan_geometry(options, &layout.geometry);
     let height = geometry.height;
     // A page in memory and with a compositor buffer — one pass without a resource walk (otherwise
     // the compositor decides whether it is one pass). One pass only when the plan without the
     // compositor is one pass too: in the fallback below two rows the plan with the compositor can
     // be one pass (fewer than two rows of `memory`, the page buffers fit) while the plan without
-    // it has two rows or more.
+    // it has two rows or more. By both answers to what the page is composed for, as its options
+    // depend on it.
     //
-    let one_pass = |compose: Option<usize>| {
-        plan_rows(options, &geometry, count, compose).is_ok_and(|rows| rows >= height)
+    let one_pass = |gs_composing: bool| {
+        let options: &Options = &drawn_options(options, gs_composing);
+        let channels = compose_channels(options, page, &planes);
+        [Some(channels), None].into_iter().all(|compose| {
+            plan_rows(options, &geometry, count, compose).is_ok_and(|rows| rows >= height)
+        })
     };
-    if one_pass(Some(channels)) && one_pass(None) {
+    if one_pass(true) && one_pass(false) {
         return Ok(1);
     }
-    let walked = gs_compositor::enabled(
+    let (walked, by_gs) = gs_compositor::enabled_and_gs(
         doc,
         page,
         options.annotations,
@@ -3523,15 +3804,10 @@ pub fn passes(
         options.keys.force.opaque,
         &options.content,
     )?;
-    let found = if options.rollback.by_drawn {
-        census.features.iter().any(|f| drawn_transparency(*f))
-    } else {
-        walked.found
-    };
-    let blend = content_composes(&census.features);
+    let (found, by_standard) = composed_by(options, &census.features, walked.found, by_gs);
     // As the render ([`run`]) decides.
     let page_cs = !found
-        && !blend
+        && !by_standard
         && !options
             .color_gs
             .union(options.rollback.color_gs)
@@ -3542,8 +3818,11 @@ pub fn passes(
             census.page_cs.as_deref(),
             &color_options(options),
         )?;
-    let composing = found || blend || page_cs || device_planes(options).is_some();
-    let compose = composing.then_some(channels);
+    let gs_composing = found || by_standard || page_cs;
+    let options = drawn_options(options, gs_composing);
+    let options: &Options = &options;
+    let composing = gs_composing || device_planes(options).is_some();
+    let compose = composing.then(|| compose_channels(options, page, &planes));
     if served_options(options)
         && plan_of(options, &geometry, count, compose)?.kind != PlanKind::Today
     {
@@ -3551,6 +3830,42 @@ pub fn passes(
     }
     let rows = plan_rows(options, &geometry, count, compose)?;
     Ok(height.div_ceil(rows.max(1)).max(1))
+}
+
+/// The options a page is drawn with. The screen input ([`Options::screen`], gray or CMYK) on a
+/// page the render composes for gs (`gs_composing`) is its 8-bit composite: the page renders at 8
+/// bits and comes back `U8`. One function for the render ([`run_attempt`]) and its estimate
+/// ([`passes`]).
+fn drawn_options(options: &Options, gs_composing: bool) -> Cow<'_, Options> {
+    if gs_composing && options.screen {
+        Cow::Owned(Options {
+            bits: Bits::Eight,
+            screen: false,
+            ..options.clone()
+        })
+    } else {
+        Cow::Borrowed(options)
+    }
+}
+
+/// Whether the page is composed for a sign of its resources, and whether by the standard alone, for
+/// what the content run finds beside it (`features`). `found` and `by_gs`: the two answers of
+/// [`gs_compositor::enabled_and_gs`]. The gs mode composes what gs finds, nothing else.
+fn composed_by(
+    options: &Options,
+    features: &BTreeSet<Feature>,
+    found: bool,
+    by_gs: bool,
+) -> (bool, bool) {
+    let found = if options.rollback.by_drawn {
+        features.iter().any(|feature| drawn_transparency(*feature))
+    } else if options.gs_mode {
+        by_gs
+    } else {
+        found
+    };
+    let by_standard = !found && !options.gs_mode && content_composes(features);
+    (found, by_standard)
 }
 
 /// The raster the pass plan sizes: the page, or the page rows a window holds
@@ -3607,6 +3922,7 @@ fn pass_sum(a: &Spent, b: &Spent) -> Spent {
         text_stroke_gs_differs: a
             .text_stroke_gs_differs
             .saturating_add(b.text_stroke_gs_differs),
+        fill_gs_differs: a.fill_gs_differs.saturating_add(b.fill_gs_differs),
         fonts: FontSpent {
             loads: a.fonts.loads.saturating_add(b.fonts.loads),
             sizes: a.fonts.sizes.saturating_add(b.fonts.sizes),
@@ -3682,6 +3998,7 @@ fn pass_max(a: &Spent, b: &Spent) -> Spent {
         stroke_gs_differs: max(a.stroke_gs_differs, b.stroke_gs_differs),
         stroke_kinds: a.stroke_kinds.union(b.stroke_kinds),
         text_stroke_gs_differs: max(a.text_stroke_gs_differs, b.text_stroke_gs_differs),
+        fill_gs_differs: max(a.fill_gs_differs, b.fill_gs_differs),
         fonts: FontSpent {
             loads: max(a.fonts.loads, b.fonts.loads),
             sizes: max(a.fonts.sizes, b.fonts.sizes),
@@ -3722,6 +4039,11 @@ fn content_sum(a: &ifpdf_content::Spent, b: &ifpdf_content::Spent) -> ifpdf_cont
     }
 }
 
+/// How many times [`Limits::work`] the passes of a page may take together: a pass that interprets
+/// the page again counts all of its work again, and a production sheet in seven passes takes over
+/// one limit.
+const PASSES_WORK: u64 = 4;
+
 /// The first quantity of the work of all passes beyond the page limit: name, sum, limit.
 fn pass_work_over(
     options: &Options,
@@ -3739,7 +4061,7 @@ fn pass_work_over(
         ("bytes", content.bytes, c.bytes),
         ("glyphs", content.glyphs, c.glyphs),
         ("decoded", content.decoded as u64, c.decoded as u64),
-        ("work", spent.work, l.work),
+        ("work", spent.work, l.work.saturating_mul(PASSES_WORK)),
         ("image_work", spent.image_work, l.image_work),
         ("stroke_segments", spent.stroke_segments, l.stroke_segments),
         ("stroke_edges", spent.stroke_edges, l.stroke_edges),
@@ -3812,7 +4134,14 @@ struct Head {
     layout: geometry::Layout,
     planes: ifpdf_color::Planes,
     composing: bool,
+    /// The space of the page group as the census read it ([`compositor_memory`]).
+    space: Option<Arc<ifpdf_content::ColorSpace>>,
     gs_composing: bool,
+    /// gs itself turns its compositor on for the page ([`gs_compositor::enabled_and_gs`], the
+    /// second value): the raster rules that act only under it. False also where only the engine
+    /// composes: a page group space alone, a sign the gs walk does not find, one behind three or
+    /// more references.
+    gs_raster: bool,
     /// The content `Spent` that [`fresh_head`] leaves: the census with the walk's items and
     /// held.
     content: ifpdf_content::Spent,
@@ -4190,28 +4519,21 @@ fn fresh_head<'d>(
         }
     };
     // Each sign of the page lies past a reference chain longer than gs follows.
-    let by_chain = walked.found && !by_gs;
-    let walked = if options.rollback.by_drawn {
-        gs_compositor::Walked {
-            found: census.features.iter().any(|f| drawn_transparency(*f)),
-            ..walked
-        }
-    } else {
-        walked
-    };
+    let by_chain = walked.found && !by_gs && !options.gs_mode;
     content.items = content.items.max(walked.items);
     content.held = content.held.max(walked.held);
     // By the standard: what the content run finds and the walk does not, as `/BM` as an array (ISO
     // 32000-1 §11.3.5, §11.6.3; gs does not enable the compositor for it; measurement R2), the
-    // transparency of an appearance or of a state after a missing entry. Without any of it there is
-    // no other transparency on the page: `/AIS`, `/TK`, `/I` and `/K` of groups without alpha and
-    // mode change nothing by the standard (V1, V11, P6).
-    let by_standard = !walked.found && content_composes(&census.features);
+    // transparency of an appearance or of what stands behind a missing entry. Without any of it
+    // there is no other transparency on the page: `/AIS`, `/TK`, `/I` and `/K` of groups without
+    // alpha and mode change nothing by the standard (V1, V11, P6).
+    //
+    let (found, by_standard) = composed_by(options, &census.features, walked.found, by_gs);
     // The page group colour space acts by itself ([`page_cs_composes`]); kind `page_cs` in
     // the set — the gs rule, only with transparency in the resources. With another reason
     // to compose the device marks the space as it opens the page group.
     //
-    let page_cs = if !walked.found && !by_standard {
+    let page_cs = if !found && !by_standard {
         let space = census.page_cs.as_deref();
         let (composes, marks) = ifpdf_color::page_group_dependence(doc, page, space, color)?;
         dependence.join(&marks);
@@ -4219,7 +4541,7 @@ fn fresh_head<'d>(
     } else {
         false
     };
-    let composing = walked.found || by_standard || page_cs;
+    let composing = found || by_standard || page_cs;
     if composing {
         census.features.insert(Feature::GsCompositor);
     }
@@ -4245,14 +4567,13 @@ fn fresh_head<'d>(
             )?
             .found;
         let annotation = census.features.contains(&Feature::AnnotationComposes);
-        let missing_entry = census.features.contains(&Feature::StateAfterMissing);
+        let content = census.features.contains(&Feature::ContentComposes);
         for (on, text) in [
             (array, BLEND_ARRAY_BY_STANDARD),
             (!array && annotation, ANNOTATION_COMPOSES_BY_STANDARD),
-            (!array && missing_entry, STATE_AFTER_MISSING_BY_STANDARD),
             (
-                !(array || annotation || missing_entry),
-                BLEND_UNFOUND_BY_STANDARD,
+                !array && (content || !annotation),
+                CONTENT_COMPOSES_BY_STANDARD,
             ),
         ] {
             if on {
@@ -4263,8 +4584,7 @@ fn fresh_head<'d>(
     if by_chain && composing {
         warnings.push(warning(
             ifpdf_content::BY_STANDARD,
-            "by the standard (ISO 32000-2 §7.3.10): a transparency value at the end of a chain of three or more references composes"
-                .into(),
+            FAR_CHAIN_BY_STANDARD.into(),
         ));
     }
     // A transfer function of an ExtGState (`/TR`, `/TR2`, alone or in an array) is deprecated in
@@ -4296,7 +4616,9 @@ fn fresh_head<'d>(
             layout,
             planes,
             composing,
+            space: census.page_cs,
             gs_composing,
+            gs_raster: by_gs,
             content: *content,
         },
         interpreter,
@@ -4421,10 +4743,12 @@ fn run_attempt(
         layout,
         planes,
         composing,
+        space,
         gs_composing,
+        gs_raster,
         ..
     } = &head;
-    let (composing, gs_composing) = (*composing, *gs_composing);
+    let (composing, gs_composing, gs_raster) = (*composing, *gs_composing, *gs_raster);
     // The spot ceiling is in no key of the store: a head from a page record or a prepared page is
     // checked here as `fresh_head` checks its planes.
     let own = planes.count().saturating_sub(4);
@@ -4436,19 +4760,8 @@ fn run_attempt(
         });
     }
     let first = options;
-    // The screen input (`Options::screen`, gray or CMYK) on a page the render composes for gs
-    // is its 8-bit composite — the page renders at 8 bits and comes back `U8`.
-    let eight_bit;
-    let options = if gs_composing && options.screen {
-        eight_bit = Options {
-            bits: Bits::Eight,
-            screen: false,
-            ..options.clone()
-        };
-        &eight_bit
-    } else {
-        options
-    };
+    let options = drawn_options(options, gs_composing);
+    let options: &Options = &options;
     let count = device_planes.unwrap_or_else(|| planes.count());
     // A window: the rows it holds, its output size.
     let cut = options
@@ -4550,10 +4863,40 @@ fn run_attempt(
     let planes_memory =
         device::planes_memory(&rows_geometry, options.bits, count).saturating_add(window_memory);
     spent.memory = planes_memory;
-    if planes_memory > options.limits.memory {
+    // A page in memory: every buffer the page takes, in one refusal. The parts are held to the
+    // limit as the device and the compositor hold them, so that no page they draw is refused here;
+    // `need` is their sum: the plates or the page buffer that holds them, with the output planes of
+    // its conversion, the mask, the window's plates.
+    let shape = device::shape(&layout.geometry, options, planes, composing, pass);
+    let compositor = match composing && !pass.streaming {
+        true => compositor_memory(options, page, planes, space.as_deref(), &rows_geometry),
+        false => 0,
+    };
+    let held = match pass.streaming {
+        true => planes_memory,
+        false => planes_memory.max(shape.memory.saturating_add(compositor)),
+    };
+    if held > options.limits.memory {
+        let need = if pass.streaming {
+            planes_memory
+        } else {
+            let peak = match composing {
+                true => {
+                    let space = space.as_deref();
+                    compositor_peak(doc, page, options, &color, planes, space, &rows_geometry)
+                        .unwrap_or(compositor)
+                }
+                false => 0,
+            };
+            planes_memory.max(
+                (shape.memory)
+                    .saturating_add(peak.max(compositor))
+                    .saturating_add(window_memory),
+            )
+        };
         return Err(Error::Limit {
             what: "memory",
-            need: planes_memory,
+            need,
             limit: options.limits.memory,
         });
     }
@@ -4561,7 +4904,6 @@ fn run_attempt(
     // planes' memory with the record's phase A need is within the limit, under a limit that
     // passes phase A's checks.
     let one_pass = pass.rows.as_ref().is_none_or(|rows| *rows == held_rows);
-    let shape = device::shape(&layout.geometry, options, planes, composing, pass);
     // A later pass of a served plan is served from its pass-local record: its planes, phase A's
     // need and the record within the limit, else a refusal the caller retries with R / 2.
     //
@@ -4624,11 +4966,13 @@ fn run_attempt(
         &color,
         library.as_ref(),
         composing,
-        gs_composing,
+        gs_raster,
         pass,
         kept.clone(),
     )?;
     device.media = page.media_box();
+    // The device's own depth, not the 8 bits of a composed page.
+    device.samples.one_bit = first.screen;
     device.resources = Some(page.resources().clone());
     device.images.cache = Some(&mut pass.cache);
     device.walks = std::mem::take(&mut pass.walks).pass(!one_pass);

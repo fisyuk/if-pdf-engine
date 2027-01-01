@@ -86,6 +86,10 @@ fn intents_and_inline_images() {
     pair(&base, &[FILTER], content(&image("/F /LZW")));
     pair(&base, &[], content(&image("/F /AHx")));
     pair(&base, &[], content(&image("/F [/Fl /AHx]")));
+    // `EIQ` is read as `EI Q` and is one operator outside tab. A.1.
+    let glued = format!("q {}Q", image("/F /AHx"));
+    let report = pair(&base, &[UNKNOWN_OPERATOR], content(&glued));
+    assert!(report.findings.iter().any(|f| f.text.contains("EIQ")));
     // In the appearance of a Widget with Print (non-printing in X-4, 6.2): nothing.
     pair(&widget_gs(), &[], |m| {
         m.extra[1] = stream("/Type /XObject /Subtype /Form /BBox [0 0 1 1]", "/Foo ri")

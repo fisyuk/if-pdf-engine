@@ -277,6 +277,13 @@ pub struct ResourceCategory<'a> {
 }
 
 impl<'a> ResourceCategory<'a> {
+    /// The items of the object that is the sub-dictionary ([`Value::items`]); 0 for a direct one,
+    /// which is part of its holder.
+    #[doc(hidden)]
+    pub fn items(&self) -> usize {
+        self.sub.id().map_or(0, |_| self.sub.items())
+    }
+
     /// A resource by name; no name — `None`.
     pub fn lookup(&self, name: &[u8]) -> Result<Read<Option<Value>>, Error> {
         let mut reader = self.resources.doc.reader();

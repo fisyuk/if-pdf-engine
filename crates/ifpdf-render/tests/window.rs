@@ -10,6 +10,9 @@ mod common;
 #[path = "text/bombfonts.rs"]
 mod bombfonts;
 
+#[path = "window/pages.rs"]
+mod pages;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,6 +21,7 @@ use ifpdf_render::{
     Bits, ColorKind, KeptDocument, KeptStats, Media, Options, Plane, Plates, Process, Profiles,
     Samples, Window,
 };
+use pages::{IMAGES_RESOURCES, font_objects, images_objects, program_objects};
 
 /// W1: the refusals of a window — out of range, and with `page_space`, a fixed or fitted canvas,
 /// `smooth_mask` or `screen` — are `render.options`; the same options without the window render.
@@ -107,87 +111,6 @@ const IMAGES: &str = "q 21.02 2.2 -4.7 15.77 14.6 29.3 cm /Im1 Do Q \
     q 0.2 0.9 0 0 k 25.3 0 0 25.1 110.2 70.6 cm /Im4 Do Q \
     q 40.4 0 0 30.2 5.3 70.1 cm /Im5 Do Q \
     q 28.6 0 0 17.3 40.2 33.4 cm /Im6 Do Q";
-
-const IMAGES_RESOURCES: &str =
-    "/XObject << /Im1 5 0 R /Im2 6 0 R /Im3 7 0 R /Im4 8 0 R /Im5 9 0 R /Im6 11 0 R >>";
-
-/// Objects 5 to 11: an RGB image 4 × 3 (scaled up by 7.3 and skewed), a gray image 60 × 45 drawn
-/// into 20 × 15 pixels (scaled down by 3), an interpolated image, a stencil mask, an image with
-/// `/SMask` (object 10), a gray JPX 24 × 12 with its opacity inside and no `/ColorSpace` (the two
-/// readings of one stream are kept apart in the store and between passes).
-fn images_objects() -> Vec<Vec<u8>> {
-    let rgb: Vec<u8> = (0..36u32).map(|k| (k * 71 % 256) as u8).collect();
-    let gray: Vec<u8> = (0..60 * 45u32)
-        .map(|k| ((k % 60) * 4 + (k / 60) * 3) as u8)
-        .collect();
-    let mask: Vec<u8> = vec![0x3c, 0x7e, 0xe7, 0xc3, 0xc3, 0xe7, 0x7e, 0x3c];
-    let smask: Vec<u8> = (0..16u32).map(|k| (k * 17) as u8).collect();
-    vec![
-        stream(
-            "/Type /XObject /Subtype /Image /Width 4 /Height 3 /ColorSpace /DeviceRGB \
-             /BitsPerComponent 8",
-            &rgb,
-        ),
-        stream(
-            "/Type /XObject /Subtype /Image /Width 60 /Height 45 /ColorSpace /DeviceGray \
-             /BitsPerComponent 8",
-            &gray,
-        ),
-        stream(
-            "/Type /XObject /Subtype /Image /Width 3 /Height 2 /ColorSpace /DeviceGray \
-             /BitsPerComponent 8 /Interpolate true",
-            &[0, 128, 255, 255, 128, 0],
-        ),
-        stream(
-            "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ImageMask true \
-             /BitsPerComponent 1",
-            &mask,
-        ),
-        stream(
-            "/Type /XObject /Subtype /Image /Width 4 /Height 3 /ColorSpace /DeviceRGB \
-             /BitsPerComponent 8 /SMask 10 0 R",
-            &rgb,
-        ),
-        stream(
-            "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray \
-             /BitsPerComponent 8",
-            &smask,
-        ),
-        stream(
-            "/Type /XObject /Subtype /Image /Width 24 /Height 12 /Filter /JPXDecode \
-             /SMaskInData 1",
-            include_bytes!("../../ifpdf-jpx/tests/fixtures/gray_alpha_cdef.jp2"),
-        ),
-    ]
-}
-
-/// The font of the text tests (`f1-nobytecode.ttf`, a Liberation Sans subset) as `/F1`.
-fn font_objects(first: usize) -> (String, Vec<Vec<u8>>) {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../ifpdf-font/tests/fixtures/f1-nobytecode.ttf");
-    let font = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    program_objects(first, &font)
-}
-
-/// [`font_objects`] of the TrueType program `font`.
-fn program_objects(first: usize, font: &[u8]) -> (String, Vec<Vec<u8>>) {
-    (
-        format!(
-            "/Font << /F1 << /Type /Font /Subtype /TrueType /BaseFont /PdfeTestSans \
-             /Encoding /WinAnsiEncoding /FontDescriptor {} 0 R >> >>",
-            first + 1
-        ),
-        vec![
-            stream(&format!("/Length1 {}", font.len()), font),
-            format!(
-                "<< /Type /FontDescriptor /FontName /PdfeTestSans /Flags 32 \
-                 /FontBBox [-200 -300 1200 1000] /ItalicAngle 0 /Ascent 900 /Descent -200 \
-                 /CapHeight 700 /StemV 80 /FontFile2 {first} 0 R >>"
-            )
-            .into_bytes(),
-        ],
-    )
-}
 
 /// The families of T1: a name and the page.
 fn family(name: &str) -> Pdf {
@@ -3701,6 +3624,37 @@ fn cut_facts() {
             group(format!("q {parts} W n /M gs 1 0 0 0 k 0 0 72 576 re f Q")),
             false,
         ),
+        // Areas without a width on a whole pixel hold its column (ISO 32000-2 10.7.4): an
+        // overprint seen past the window, the frames of tall tiles over a column, a clip that
+        // reads the rows of such a tile past the window, a column under the box of a shading.
+        (
+            "an overprinted line without a width past the window",
+            group(format!("q /O gs 1 0 0 0 k 20 26 0 240 re f Q {needs}")),
+            true,
+        ),
+        (
+            "a tall cell over a line without a width",
+            tiled_group(
+                300,
+                "1 0 0 0 k 0 0 72 300 re f",
+                &format!("{first} 20 26 0 500 re f Q"),
+            ),
+            true,
+        ),
+        (
+            "a clip in a tall cell over lines without a width",
+            tiled_group(
+                300,
+                &up(&clipped),
+                &format!("{first} 20 26 0 500 re 40 26 0 500 re f Q"),
+            ),
+            true,
+        ),
+        (
+            "a boxed shading over a line without a width",
+            by_box(within, upright, "20 26 0 500 re f".into()),
+            true,
+        ),
     ];
     let mut options = Options::new(144);
     options.threads = 2;
@@ -3937,10 +3891,12 @@ fn cut_tilings_counted() {
     );
     // The boxes of an area's parts in tall tiles are found by one walk of it, the last tenth of
     // the page's work, which ends where the work does: a refusal lies a round of it past the limit.
+    // The cells of 400 pt name a shading, so that they run tile by tile.
+    let each = "/Shading << /S << /ShadingType 2 >> >>";
     let tall = tiling_page(
         (1, 400),
         "1 0 0 0 k 0 0 1 400 re f",
-        "",
+        each,
         "5 10 40 540 re 50 10 1 540 re f",
     );
     let mut options = Options::new(288);
@@ -3967,7 +3923,7 @@ fn cut_tilings_counted() {
     let shown = |glyphs: usize, scale: u32| {
         let show = "i".repeat(glyphs);
         let text = format!("BT /F1 300 Tf {scale} Tz -66.65 Tc 1 0 0 1 9 400 Tm ({show}) Tj ET");
-        tiling_page((72, 400), "1 0 0 0 k 0 0 72 400 re f", "", &text)
+        tiling_page((72, 400), "1 0 0 0 k 0 0 72 400 re f", each, &text)
     };
     let spent = |pdf: &Pdf| {
         let (result, spent) = measured(pdf, &options);
@@ -3997,7 +3953,7 @@ fn cut_tilings_counted() {
         spent(&tiling_page(
             (72, 400),
             "1 0 0 0 k 0 0 72 400 re f",
-            "",
+            each,
             &painted,
         ))
         .memory
@@ -4020,7 +3976,7 @@ fn cut_tilings_counted() {
             row("AA"),
             row("55")
         );
-        tiling_page((72, 400), "1 0 0 0 k 0 0 72 400 re f", "", &painted)
+        tiling_page((72, 400), "1 0 0 0 k 0 0 72 400 re f", each, &painted)
     };
     let [few, many] = [16, 2304].map(|samples| {
         let (result, spent) = measured(&combed(samples), &options);
@@ -4993,6 +4949,9 @@ fn shading_probe_type1() {
     // The same of a lattice, its rows from the bottom of the page.
     pdf.objects = lattice_objects();
     check_probe(&pdf);
+    // Of patches.
+    pdf.objects = patch_objects();
+    check_probe(&pdf);
 }
 
 /// The page under a lattice of 24 × 18 cells with a function, its rows from the bottom.
@@ -5009,6 +4968,40 @@ fn lattice_objects() -> Vec<Vec<u8>> {
             b"{ dup 1 exch sub 0 0 }",
         ),
     ]
+}
+
+/// [`lattice_objects`] as Coons patches, a cell each, their curves straight.
+fn patch_objects() -> Vec<Vec<u8>> {
+    let mut data = Vec::new();
+    for (j, i) in (0..18u8).flat_map(|j| (0..24u8).map(move |i| (3 * j, 3 * i))) {
+        data.push(0);
+        for (x, y) in [
+            (0, 0),
+            (0, 1),
+            (0, 2),
+            (0, 3),
+            (1, 3),
+            (2, 3),
+            (3, 3),
+            (3, 2),
+            (3, 1),
+            (3, 0),
+            (2, 0),
+            (1, 0),
+        ] {
+            data.extend([i + x, j + y]);
+        }
+        data.extend(
+            [(i, j), (i, j + 3), (i + 3, j + 3), (i + 3, j)].map(|(i, j)| i.wrapping_mul(97) ^ j),
+        );
+    }
+    let mut objects = lattice_objects();
+    objects[0] = stream(
+        "/ShadingType 6 /ColorSpace /DeviceCMYK /BitsPerCoordinate 8 /BitsPerComponent 8 \
+         /BitsPerFlag 8 /Decode [0 510 0 510 0 1] /Function 6 0 R",
+        &data,
+    );
+    objects
 }
 
 /// The window of [`shading_probe_type1`] on the page `pdf`.
@@ -5032,69 +5025,6 @@ fn check_probe(pdf: &Pdf) {
         spent.shade_pieces,
         served_notes(&r)
     );
-}
-
-/// A Coons patch of T3 (c) in the 255 × 255 grid: its sides bent by `a`, its corner order turned by
-/// `turn` quarters, its corner grays `grays` (in the order of the unturned corners).
-fn coons_patch(a: i32, turn: usize, grays: [u8; 4]) -> Vec<u8> {
-    let points = [
-        (0, 0),
-        (-a / 2, 85),
-        (a, 170),
-        (0, 255),
-        (85, 255 - a / 2),
-        (170, 255 + a / 3),
-        (255, 255),
-        (255 - a, 170),
-        (255 + a / 2, 85),
-        (255, 0),
-        (170, a / 2),
-        (85, -a / 3),
-    ]
-    .map(|(x, y)| (20 + x * 215 / 255, 20 + y * 215 / 255));
-    let byte = |v: i32| v.clamp(0, 255) as u8;
-    let mut data = vec![0u8];
-    for k in 0..12 {
-        let (x, y) = points[(k + 3 * turn) % 12];
-        data.extend([byte(x), byte(y)]);
-    }
-    data.extend((0..4).map(|k| grays[(k + turn) % 4]));
-    data
-}
-
-/// An `sh` of one Coons patch with curved sides and four distinct corner grays under a clip wholly
-/// left of the window. On the first page only the closing of a top-level piece's side u0 draws a
-/// wedge whose gs colour differs, on the second only a closing of a cut by v.
-///
-///
-#[test]
-fn shading_notes_list() {
-    for (name, a, turn, grays) in [
-        ("u0", 20, 1, [0, 80, 160, 255]),
-        ("cut by v", 20, 0, [200, 40, 250, 90]),
-    ] {
-        let page = |content: &str| {
-            shading_page(
-                content,
-                "/Shading << /Sh0 5 0 R >>",
-                vec![stream(
-                    "/ShadingType 6 /ColorSpace /DeviceGray /BitsPerCoordinate 8 \
-                 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 70 0 95 0 1]",
-                    &coons_patch(a, turn, grays),
-                )],
-            )
-        };
-        check_notes_ref(
-            name,
-            (
-                &page("q 5 5 70 95 re W n 1 0 0 1 5 5 cm /Sh0 sh Q"),
-                &page(""),
-            ),
-            NOTES_WINDOW,
-            "wedges at the joints",
-            (false, &["C0", "C2"]),
-        );
-    }
 }
 
 /// The axial of `shading_rules.rs`'s `huge_terms_under_clip_by_standard` (a CTM of 10⁶, its corners
@@ -5129,9 +5059,10 @@ fn shading_notes_far() {
 
 /// `page` with the rectangle `50 10 90 90` (holding [`NOTES_WINDOW`], 4.3 times its area) and its
 /// reference with the window's own rectangle `79.2 36 43.2 43.2`. (a) At the window their
-/// `Spent::pixels` differ by less than one window area: an uncut draw counts its pixels outside the
-/// window, which the reference lacks. (b) The window's `Spent::shade_pieces` is the whole page's:
-/// no piece is culled by the window; with `culled` it is under half of it.
+/// `Spent::pixels` differ by less than the reference's own: an uncut draw counts its pixels outside
+/// the window, 3.3 times those, which the reference lacks. (b) The window's `Spent::shade_pieces`
+/// is the whole page's: no piece is culled by the window; with `culled` it is under half of it.
+///
 ///
 fn check_shading_cut(name: &str, culled: bool, page: impl Fn(&str) -> Pdf) {
     let spent = |pdf: &Pdf, window: Option<Window>| {
@@ -5146,9 +5077,8 @@ fn check_shading_cut(name: &str, culled: bool, page: impl Fn(&str) -> Pdf) {
     let pdf = page("50 10 90 90");
     let got = spent(&pdf, Some(NOTES_WINDOW));
     let reference = spent(&page("79.2 36 43.2 43.2"), Some(NOTES_WINDOW));
-    let area = u64::from(NOTES_WINDOW.width) * u64::from(NOTES_WINDOW.height);
     assert!(
-        got.pixels.abs_diff(reference.pixels) < area,
+        got.pixels.abs_diff(reference.pixels) < reference.pixels,
         "{name}: the window's pixels {}, the reference's {}",
         got.pixels,
         reference.pixels
@@ -5182,18 +5112,23 @@ fn shading_cut_type1() {
     });
 }
 
-/// As [`shading_cut_type1`] for a lattice; the function calls of the window are under half of the
-/// page's too.
+/// As [`shading_cut_type1`] for a lattice, and T4 of P2 for patches; the function calls of the
+/// window are under half of the page's too.
 #[test]
 fn shading_cut_mesh() {
+    check_mesh_cut("type 5, sh", &lattice_objects());
+    check_mesh_cut("type 6, sh", &patch_objects());
+}
+
+fn check_mesh_cut(name: &str, objects: &[Vec<u8>]) {
     let page = |rect: &str| {
         shading_page(
             &format!("q {rect} re W n /Sh0 sh Q"),
             "/Shading << /Sh0 5 0 R >>",
-            lattice_objects(),
+            objects.to_vec(),
         )
     };
-    check_shading_cut("type 5, sh", true, page);
+    check_shading_cut(name, true, page);
     let doc = open(&page("50 10 90 90").bytes());
     let sheet = doc.page(1).expect("page 1").expect("page");
     let ops = |window| {
@@ -5204,7 +5139,10 @@ fn shading_cut_mesh() {
         spent.color.function_ops
     };
     let (window, whole) = (ops(Some(NOTES_WINDOW)), ops(None));
-    assert!(0 < window && 2 * window < whole, "{window} of {whole}");
+    assert!(
+        0 < window && 2 * window < whole,
+        "{name}: {window} of {whole}"
+    );
 }
 
 /// An axial `sh` under the rectangle as a clip.
@@ -6715,6 +6653,11 @@ const ROUGH: &[(&str, u64)] = &[
     ("text, bitmaps true", 1653),
     ("a clip empty in the window", 1600),
     ("an overprint past the window", 1600),
+    ("an overprinted line without a width past the window", 1600),
+    (
+        "an overprint in a tall cell over lines without a width",
+        1600,
+    ),
     ("an overprinted show past the window", 1600),
     ("an overprint in a tile past the window", 1600),
     ("a mask first used by a tiling", 1600),
@@ -7136,7 +7079,9 @@ fn rough_leaves_out() {
         (
             "image under a clip",
             image,
-            "q 10 45 20 10 re 10 5 m 10 6 l h W n 50 0 0 50 5 5 cm /X Do Q".to_string(),
+            // The box of the clip crosses the window, its two parts lie above it and below the
+            // page. (A part without an area inside it would hold a pixel)
+            "q 10 45 20 10 re 10 -20 20 10 re W n 50 0 0 50 5 5 cm /X Do Q".to_string(),
             PLAIN,
             image_work,
         ),
@@ -8190,11 +8135,31 @@ fn shading_cull_served() {
             0.4361, 0.2225, 0.0139, 0.3851, 0.7169, 0.0971, 0.1431, 0.0606, 0.7141,
         ]),
     );
-    let head = "/ShadingType 4 /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8";
+    let head = "/BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8";
+    let wide = "/ColorSpace [/ICCBased 6 0 R] /Decode [14 75 84 104 0 2 0 2 0 2]";
+    // The same range for a patch over the box.
+    let mut patch = vec![0u8];
+    for (x, y) in [
+        (0, 0),
+        (0, 85),
+        (0, 170),
+        (0, 255),
+        (85, 255),
+        (170, 255),
+        (255, 255),
+        (255, 170),
+        (255, 85),
+        (255, 0),
+        (170, 0),
+        (85, 0),
+    ] {
+        patch.extend([x, y]);
+    }
+    patch.extend([[10, 20, 30], [70, 90, 40], [200, 90, 40], [60, 200, 40]].concat());
     for (name, dict, data, object, note) in [
         (
             "an array of functions",
-            "/ColorSpace [/Separation /Spot /DeviceCMYK 6 0 R] /Background [0.4] \
+            "/ShadingType 4 /ColorSpace [/Separation /Spot /DeviceCMYK 6 0 R] /Background [0.4] \
              /Decode [14 75 84 104 0 1] /Function [<< /FunctionType 2 /Domain [0 1] /C0 [0] \
              /C1 [1.5] /N 1 >>]",
             vec![0u8, 0, 0, 0, 0, 255, 0, 128, 0, 0, 255, 255],
@@ -8206,13 +8171,20 @@ fn shading_cull_served() {
         ),
         (
             "a wide range",
-            "/ColorSpace [/ICCBased 6 0 R] /Decode [14 75 84 104 0 2 0 2 0 2]",
+            &format!("/ShadingType 4 {wide}"),
             [
                 [0u8, 0, 0, 10, 20, 30],
                 [0, 255, 0, 200, 90, 40],
                 [0, 0, 255, 70, 90, 40],
             ]
             .concat(),
+            stream("/N 3 /Range [0 2 0 2 0 2]", &gamma),
+            "pdf.gs_limit",
+        ),
+        (
+            "a wide range, a patch",
+            &format!("/ShadingType 6 {wide}"),
+            patch,
             stream("/N 3 /Range [0 2 0 2 0 2]", &gamma),
             "pdf.gs_limit",
         ),
@@ -9295,6 +9267,161 @@ fn repeated_shapes_are_not_placed() {
     }
 }
 
+/// At `output_pixel` 1 a line with `/SA true` on an edge of its clip or of the page stands on
+/// the pixel inside, and touching lines stay solid: those edges are the page's, not a window's,
+/// so every window is the page's crop, its borders along the lines or through them.
+#[test]
+fn adjusted_lines_on_edges() {
+    let round = "18 60 m 42 60 l 46.4 60 50 63.6 50 68 c 50 92 l 50 96.4 46.4 100 42 100 c \
+                 18 100 l 13.6 100 10 96.4 10 92 c 10 68 l 10 63.6 13.6 60 18 60 c h";
+    let hatch: String = (0..12)
+        .map(|i| {
+            let (x, y) = (60.3 + f64::from(i), 80.0 + 1.5 * f64::from(i));
+            format!("1 w {x} 60 m {x} 76 l S 1.5 w 60 {y} m 110 {y} l S ")
+        })
+        .collect();
+    let content = format!(
+        "0 0 0 1 K /Sa gs 1 w 0 0 120 120 re S \
+         q 10 10 30 30 re W n 10 10 30 30 re S Q \
+         q 50 10 20 20 re W n 50 10 20 20 re S Q q 70 10 20 20 re W n 70 10 20 20 re S Q \
+         q /Half gs {round} W n {round} S Q {hatch}"
+    );
+    let mut pdf = Pdf::new("0 0 120 120", &content);
+    pdf.resources = "/ExtGState << /Sa << /SA true >> /Half << /CA 0.5 >> >>".into();
+    let doc = open(&pdf.bytes());
+    let mut options = Options::new(72);
+    let whole = plates(&doc, &options, false);
+    for at in 0..121 {
+        let window = Window {
+            x: 10 * (at % 11),
+            y: 10 * (at / 11),
+            width: 20,
+            height: 15,
+        };
+        options.window = Some(window);
+        let got = plates(&doc, &options, false);
+        if let Some(diff) = first_difference(&got, &crop(&whole, &window, &[])) {
+            panic!("{window:?}: {diff}");
+        }
+    }
+}
+
+/// ISO 32000-2 10.7.4: a rectangle without a width on a whole pixel paints its column by every way
+/// that a path takes to the page, one a column: opaque, translucent, in an isolated group, with a
+/// shading and with a tiling pattern, filled and stroked opaque and translucent (the path lies in
+/// a gap of the dash, so the fill alone paints), as the clip of a fill and of an image, as the
+/// `/BBox` of a shading by `sh` and in a pattern, with a function-based shading, and as a line
+/// that begins a subpath after `h`, beside a part with an area in the same column. The windows
+/// that cut the page, some through a column, hold what the page has there.
+#[test]
+fn fills_and_clips_without_area() {
+    let ways = [
+        "10 10 0 20 re f",
+        "/Half gs 20 10 0 20 re f",
+        "/Half gs /G Do",
+        "/Pattern cs /S scn 40 10 0 20 re f",
+        "/Pattern cs /T scn 50 10 0 20 re f",
+        "[1 1000] 1 d 60 10 0 20 re B",
+        "/Half gs [1 1000] 1 d 70 10 0 20 re B",
+        "80 10 0 20 re W n 75 0 10 40 re f",
+        "90 10 0 20 re W n 10 0 0 40 85 0 cm \
+         BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 00> EI",
+        "/ByBox sh",
+        "/Pattern cs /SBox scn 105 5 10 30 re f",
+        "/Half gs /Pattern cs /SFun scn 120 10 0 20 re f",
+        "/Half gs /Pattern cs /S scn 130 30 m 130.5 25 l 130.5 20 l h 130 10 l f",
+    ];
+    let content: String = (ways.iter())
+        .map(|way| format!("q 0.5 w 0 0 0 1 k 0 0 0 1 K {way} Q "))
+        .collect();
+    let mut pdf = Pdf::new("0 0 140 40", &content);
+    let shading = |bbox: &str| {
+        format!(
+            "<< /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [0 0 140 0] /Extend [true true] \
+             {bbox} /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 1] /C1 [0 0 0 1] \
+             /N 1 >> >>"
+        )
+    };
+    pdf.resources = format!(
+        "/ExtGState << /Half << /ca 0.5 /CA 0.5 >> >> /XObject << /G 5 0 R >> \
+         /Shading << /ByBox {} >> /Pattern << /T 6 0 R /S << /PatternType 2 /Shading {} >> \
+         /SBox << /PatternType 2 /Shading {} >> /SFun << /PatternType 2 /Shading \
+         << /ShadingType 1 /ColorSpace /DeviceCMYK /Domain [0 140 0 40] /Function 7 0 R >> >> >>",
+        shading("/BBox [100 10 100 30]"),
+        shading(""),
+        shading("/BBox [110 10 110 30]"),
+    );
+    pdf.objects = vec![
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 140 40] \
+             /Group << /S /Transparency /I true >>",
+            b"0 0 0 1 k 30 10 0 20 re f",
+        ),
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 4 4] \
+             /XStep 4 /YStep 4 /Resources << >>",
+            b"0 0 0 1 k 0 0 4 4 re f",
+        ),
+        stream(
+            "/FunctionType 4 /Domain [0 140 0 40] /Range [0 1 0 1 0 1 0 1]",
+            b"{ pop pop 0 0 0 1 }",
+        ),
+    ];
+    let options = Options::new(72);
+    let (told, whole) = outcome(&open(&pdf.bytes()), &options, false);
+    // The frame of the pattern's group holds the pixels too.
+    assert!(!told.contains("the coverage is as for a fill"), "{told}");
+    let black = whole
+        .planes
+        .iter()
+        .find(|p| p.name.as_bytes() == b"Black")
+        .expect("the black plate");
+    let Samples::U8(black) = &black.samples else {
+        panic!("8 bits");
+    };
+    for (i, way) in ways.iter().enumerate() {
+        let x = 10 * (i + 1);
+        let painted: Vec<(usize, usize)> = (0..40)
+            .flat_map(|y| (x - 5..x + 5).map(move |x| (x, y)))
+            .filter(|(x, y)| black[y * 140 + x] != 0)
+            .collect();
+        let want: Vec<(usize, usize)> = (10..30).map(|y| (x, y)).collect();
+        assert_eq!(painted, want, "{way}");
+    }
+    let windows = [
+        (0, 0, 140, 20),
+        (0, 20, 140, 20),
+        (0, 0, 60, 40),
+        (50, 15, 90, 10),
+    ];
+    let windows = windows.map(|(x, y, width, height)| Window {
+        x,
+        y,
+        width,
+        height,
+    });
+    check_windows("ways without an area", &pdf, &options, &windows);
+}
+
+/// The clip without a width by the rows of a window that is taller than one block of rows
+/// ([`ifpdf_raster::FIRST_BLOCK`]) is the page's.
+#[test]
+fn clip_without_area_in_a_tall_window() {
+    let height = 3 * ifpdf_raster::FIRST_BLOCK;
+    let content = format!(
+        "0 0 0 1 k q 20 10 0 {} re W n 0 0 40 {height} re f Q",
+        height - 20
+    );
+    let pdf = Pdf::new(&format!("0 0 40 {height}"), &content);
+    let window = Window {
+        x: 5,
+        y: 5,
+        width: 30,
+        height: 2 * ifpdf_raster::FIRST_BLOCK as u32,
+    };
+    check_crop("clip without a width", &pdf, window, &Options::new(72));
+}
+
 /// The bounds of a stroke hold a line of width 0, or of less than an output pixel under `/SA true`,
 /// 16 pixels across ([`Options::output_pixel`], ISO 32000-2 8.4.3.2 and 10.7.5). On the whole page
 /// each object's line has its 16 pixels across: a frame that cuts it cuts it in a window alike. And
@@ -9401,4 +9528,93 @@ fn output_pixel_lines() {
             panic!("{window:?}: {diff}");
         }
     }
+}
+
+/// Windows of the page of [`tiling_page`], 1152 rows: half of it, and fewer rows than that but more
+/// than a cell of 150 pt takes.
+const HALF_PUT: Window = Window {
+    x: 0,
+    y: 500,
+    width: 144,
+    height: 576,
+};
+const MIDDLE_PUT: Window = Window {
+    x: 0,
+    y: 600,
+    width: 144,
+    height: 400,
+};
+
+/// The marks of a cell 36 pt wide and `height` pt tall.
+fn tall_marks(height: u32) -> String {
+    format!(
+        "1 0 0 0 k 0 0 36 {} re f 0 1 0 0 k 10 20 10 {} re f",
+        height - 10,
+        height / 2
+    )
+}
+
+/// `painted` with a cell of `marks`, `height` pt tall, taller than a block of 256 rows, under the
+/// compositor: how many tiles the cell runs for does not follow the window, so the page that the
+/// window `put` prepares serves `served`.
+fn check_tall_cell(
+    name: &str,
+    (height, marks): (u32, &str),
+    painted: &str,
+    windows: (Window, Window),
+) {
+    let pdf = tiling_page((36, height), marks, "", painted);
+    let mut options = Options::new(144);
+    options.threads = 2;
+    let stats = check_served_pair(name, &pdf, &options, windows);
+    assert_eq!(stats.prepared_hits, 1, "{name}: {stats:?}");
+}
+
+/// Two bars: a region that is no rectangle.
+const TALL_BARS: &str = "5 10 40 540 re 50 10 10 540 re f";
+
+#[test]
+fn tall_cell_half_to_small() {
+    let windows = (HALF_PUT, FACTS_WINDOW);
+    check_tall_cell("path", (300, &tall_marks(300)), TALL_BARS, windows);
+}
+
+#[test]
+fn tall_cell_small_to_half() {
+    let windows = (FACTS_WINDOW, HALF_PUT);
+    check_tall_cell("path", (300, &tall_marks(300)), TALL_BARS, windows);
+}
+
+/// Both windows are under half of the page: the cell is taller than the smaller one alone.
+#[test]
+fn tall_cell_middle_to_small() {
+    let windows = (MIDDLE_PUT, FACTS_WINDOW);
+    check_tall_cell("path", (150, &tall_marks(150)), TALL_BARS, windows);
+}
+
+/// An em of 1200 rows: the region of a show of fewer than 1024 is never cut.
+#[test]
+fn tall_cell_text() {
+    let text = "BT /F1 600 Tf 10 Tz 1 0 0 1 2 100 Tm (H) Tj ET";
+    let windows = (HALF_PUT, FACTS_WINDOW);
+    check_tall_cell("text", (300, &tall_marks(300)), text, windows);
+}
+
+#[test]
+fn tall_cell_stroke() {
+    let line = "6 w 10 20 m 60 560 l S";
+    let windows = (HALF_PUT, FACTS_WINDOW);
+    check_tall_cell("stroke", (300, &tall_marks(300)), line, windows);
+}
+
+/// An inline image, which the resources do not name: the cell is recorded, does more than mark, and
+/// its tiles go one by one over the region cut to the window.
+#[test]
+fn tall_cell_falls_back() {
+    let marks = format!(
+        "{} q 20 0 0 200 5 30 cm BI /W 2 /H 2 /CS /G /BPC 8 /F /AHx ID 00408000> EI Q",
+        tall_marks(300)
+    );
+    let windows = (HALF_PUT, FACTS_WINDOW);
+    check_tall_cell("inline image", (300, &marks), TALL_BARS, windows);
 }

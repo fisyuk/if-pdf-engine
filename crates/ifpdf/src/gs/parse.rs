@@ -69,6 +69,9 @@ pub enum Form {
     /// Own key `--memory=<size>`: the render memory limit; the value is in bytes
     /// (`Value::Int`).
     Memory,
+    /// Own key `--limit=<name>=<count>`: `Switch::name` is one of [`LIMITS`], the value the count
+    /// (`Value::Int`).
+    Limit,
 }
 
 /// A command-line key.
@@ -136,6 +139,12 @@ pub const REPAIR: &str = "--repair";
 /// Own key of the render memory limit: `--memory=<size>`, the size as in
 /// `Resources::parse_memory` (`4GiB`, `512MiB`).
 pub const MEMORY: &str = "--memory";
+
+/// Own key of the other render limits: `--limit=<name>=<count>`, a name of [`LIMITS`].
+pub const LIMIT: &str = "--limit";
+
+/// The names of `--limit`: the words by which the refusals of `render.limit` name the quantity.
+pub const LIMITS: [&str; 4] = ["work", "pixels", "image_work", "shade_pieces"];
 
 /// Nesting of `@` files.
 const AT_FILE_NESTING: usize = 16;
@@ -279,6 +288,9 @@ fn switch(arg: &str) -> Result<Switch, CliError> {
                 ..simple(Form::Memory, "memory")
             });
         }
+        if arg == LIMIT || arg.starts_with("--limit=") {
+            return limit(arg);
+        }
         // The paths a definition file may read: the value is kept.
         if let Some(path) = super::pdfmark::PERMIT_READ
             .iter()
@@ -400,6 +412,42 @@ fn number(s: &str) -> Option<f64> {
     s.parse::<f64>().ok().filter(|v| ok && v.is_finite())
 }
 
+/// `--limit=<name>=<count>`; a wrong name or count is a refusal, like a wrong `--memory`.
+fn limit(arg: &str) -> Result<Switch, CliError> {
+    let error = |why: String| {
+        CliError::new(
+            "switch.value",
+            format!("invalid value for option {arg}: {why}"),
+        )
+    };
+    let form = || {
+        format!(
+            "use {LIMIT}=<name>=<count> with a name of {} and a count above 0",
+            LIMITS.join(", ")
+        )
+    };
+    let value = arg.strip_prefix("--limit=").unwrap_or_default();
+    let (name, count) = value.split_once('=').unwrap_or((value, ""));
+    if name == "memory" {
+        return Err(error(format!("use {MEMORY}=<size>")));
+    }
+    if !LIMITS.contains(&name) {
+        return Err(error(form()));
+    }
+    // Digits only: `i64::from_str` takes a sign too.
+    let count = Some(count)
+        .filter(|count| count.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|count| count.parse::<i64>().ok())
+        .filter(|&count| count > 0)
+        .ok_or_else(|| error(form()))?;
+    Ok(Switch {
+        raw: arg.to_owned(),
+        name: name.to_owned(),
+        value: Value::Int(count),
+        form: Form::Limit,
+    })
+}
+
 fn value_error(arg: &str) -> CliError {
     CliError::new(
         "switch.value",
@@ -472,5 +520,38 @@ mod tests {
             assert_eq!(error.code, wrong, "{arg}");
         }
         assert_eq!(switch("-dFirstPage=x").expect_err("-d").code, wrong);
+    }
+
+    /// `--limit=<name>=<count>`: every name with its count; a wrong name, a wrong count and
+    /// `memory` are `switch.value` refusals, the first two with the names.
+    #[test]
+    fn limit_switch() {
+        for name in LIMITS {
+            let arg = format!("--limit={name}=17179869184");
+            let parsed = switch(&arg).expect("key");
+            assert_eq!(parsed.form, Form::Limit, "{arg}");
+            assert_eq!(parsed.name, name, "{arg}");
+            assert_eq!(parsed.value, Value::Int(1 << 34), "{arg}");
+        }
+        for arg in [
+            "--limit",
+            "--limit=",
+            "--limit=pixels",
+            "--limit=pixels=",
+            "--limit=pixels=0",
+            "--limit=pixels=+1",
+            "--limit=pixels=1.5",
+            "--limit=pixels=1GiB",
+            "--limit=pixels=99999999999999999999",
+            "--limit=Pixels=1",
+            "--limit=edges=1",
+        ] {
+            let error = switch(arg).expect_err(arg);
+            assert_eq!(error.code, "switch.value", "{arg}");
+            assert!(error.text.contains(&LIMITS.join(", ")), "{arg}: {error:?}");
+        }
+        let error = switch("--limit=memory=4GiB").expect_err("memory");
+        assert_eq!(error.code, "switch.value");
+        assert!(error.text.contains("--memory=<size>"), "{error:?}");
     }
 }

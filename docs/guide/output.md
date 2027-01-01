@@ -23,23 +23,54 @@ output as well. The other devices write the pages one after another into the sam
 or to standard output. TIFF devices cannot write to standard output (`output.stdout`):
 the file is finished by going back to its header.
 
-When a run fails, the files it has written are removed; the targets of a `pdfwrite` run are
-then [as they were](#how-the-files-reach-their-names).
-
-On Unix, a raster run interrupted by SIGINT or SIGTERM stops within a fraction of a
-second, removes the files it has written and ends by the same signal, with no message,
-as Ghostscript 10.08 ends (measured). A signal that is ignored when the run
-starts stays ignored, and the run goes on to its end, as with Ghostscript.
+A file takes its name when the whole run has succeeded: a run that fails or is interrupted leaves
+the files that were there [as they were](#how-the-files-reach-their-names), and none of its own.
 
 Resolution is the pixel density of a raster, in ppi (pixels per inch): the density of PNG
 `pHYs` (per metre, converted), TIFF `XResolution` and JFIF `Xdensity`, and the value of
 `-r` (`gs -h`: "pixels/inch resolution").
 
 Raster devices render at `-r<ppi>`, which may have a fraction and one value per axis
-(`-r100.5`, `-r150x300`). Without `-r` the devices render at 72 ppi, `inkcov` and
-`ink_cov` at 75 ppi, and `tiffscaled32`, `tiffscaled24`, `tiffscaled8`, `tiffscaled` and
-`tiffscaled4` at 600 ppi, as in gs. The raster covers the MediaBox,
-or the box chosen with `-dUseCropBox`, `-dUseTrimBox`, `-dUseBleedBox` or `-dUseArtBox`.
+(`-r100.5`, `-r150x300`). Without `-r` the devices render at 72 ppi, `inkcov` and `ink_cov` at
+75 ppi, `bbox` at 4000 ppi, and `tiffscaled32`, `tiffscaled24`, `tiffscaled8`, `tiffscaled`
+and `tiffscaled4` at 600 ppi, as in gs. The raster covers the MediaBox, or the box chosen with
+`-dUseCropBox`, `-dUseTrimBox`, `-dUseBleedBox` or `-dUseArtBox`.
+
+## How the files reach their names
+
+This holds for every device that writes files.
+
+- Each file is written beside its target, as `.ifpdf-<process>-<number>.part` in the same folder,
+  and renamed to the target when the whole run has succeeded; `pdfwrite` checks its file there
+  first. A full disk, a page that cannot be drawn, any other error, SIGINT or SIGTERM leaves an old
+  file at the target with its old bytes, and the new files are removed.
+- The folder must therefore allow a new file, and the target must allow being replaced. A folder
+  that allows no new file, or a target that cannot be renamed over (a file bind-mounted into a
+  container), is an `output.write` error; there is no fallback to writing in place.
+- With a page number in the name every file is finished before the first is renamed, in page order:
+  a program that waits for the files sees none of them until the end, and the disk holds the old
+  files and the new ones together for that time. If a rename fails midway, the files renamed before
+  it stay and the rest are removed.
+- The new file has the permission bits of the file it replaces. The owner, access lists, extended
+  attributes and hard links of the old file are not kept. A symbolic link stays a link: the file it
+  leads to is replaced.
+- A target that is not a regular file (`/dev/null`, a named pipe), or whose path names a descriptor
+  of the process (`/dev/stdout`, `/dev/fd/3`, anything under `/proc/`), is written directly, once
+  the output file is complete, and is never removed.
+- `pdfwrite` on a local disk writes the output to the file as it is made, and the memory of the run
+  does not hold a second copy of it. On a volume not known to be local, and for standard output, it
+  is complete in memory first. On such a volume every device also waits until the system has sent
+  the file there, since a full disk or a quota may be told only then.
+- On Unix the first SIGINT or SIGTERM stops the run at the next piece written, or before the next
+  page, and the run ends by the same signal without a message, as Ghostscript 10.08 ends
+  (measured); a raster run stops within a fraction of a second. `pdfwrite` and `txtwrite` take the
+  signal so from their first new file on, and before it a signal ends them at once. A signal that
+  is ignored when the run starts stays ignored, and the run goes on to its end, as with
+  Ghostscript.
+- A second signal ends the process at once and leaves the hidden `.part` files of the finished pages
+  and of the one being written. So do SIGKILL and a power cut, and on Windows every end of the
+  process from outside, Ctrl-C included. The targets are unchanged in every case, and the engine
+  removes no `.part` file of an earlier run, since another run may be writing it.
 
 ## Several pages in one TIFF
 
@@ -56,9 +87,10 @@ over all inputs.
 - A run of one page, or a number in the name, writes files without these two tags.
 - The output must be a regular file or not exist yet; `/dev/null` with more than one
   page is an `output.template` error.
-- Pages are added to the file as they are done, so memory does not grow with the number
-  of pages. A failed or cancelled run removes the file. A process that is killed leaves a
-  file whose header points to no page.
+- Pages are added to the new file as they are done, so memory does not grow with the number
+  of pages; the file takes its [name](#how-the-files-reach-their-names) after the last one.
+  An output named by a descriptor (`-o /dev/fd/3` that leads to a file) is held in memory
+  whole instead, and written after the last page.
 
 ```sh
 # every page in one CMYK TIFF with LZW compression
@@ -103,14 +135,15 @@ and every spot ink the page uses.
 - More than one page needs a number in the output name.
 
 ```sh
-# page 1 as a composite and five plates: four process inks and the spot ink Orange
+# every page as a composite and five plates: four process inks and the spot ink Orange
 ifpdf -q -sDEVICE=tiffsep -r72 -o sep%d.tif input.pdf
 ```
 
 ### `tiff32nc`
 
 - One CMYK image per page, four 8-bit channels, without plates. Spot colours are drawn
-  through their alternate colour space.
+  through their alternate colour space, and as in print in a document with
+  [overprint of a spot ink](#overprint-of-a-spot-ink).
 - An ink value is the nearest of the 256 levels to the 16-bit ink amount, as gs on this
   device: 7 % gives 18 where a `tiffsep` plate's ink amount is 17; shadings on a page
   without transparency keep the `tiffsep` values.
@@ -120,7 +153,7 @@ ifpdf -q -sDEVICE=tiffsep -r72 -o sep%d.tif input.pdf
   claims PDF/X or, with `-dUsePDFX3Profile`, of any file. It records its resolution in ppi.
 
 ```sh
-# page 1 as one CMYK TIFF with LZW compression
+# every page as a CMYK TIFF with LZW compression
 ifpdf -q -sDEVICE=tiff32nc -r72 -sCompression=lzw -o cmyk%d.tif input.pdf
 ```
 
@@ -132,14 +165,14 @@ ifpdf -q -sDEVICE=tiff32nc -r72 -sCompression=lzw -o cmyk%d.tif input.pdf
 - Without `-r` it renders at 600 ppi, as gs; `tiff32nc` renders at 72.
 
 ```sh
-# page 1 rendered at 144 ppi and reduced to 72 ppi
+# every page rendered at 144 ppi and reduced to 72 ppi
 ifpdf -q -sDEVICE=tiffscaled32 -r144 -dDownScaleFactor=2 -o cmyk%d.tif input.pdf
 ```
 
 ### `tiff64nc`
 
 - One CMYK image per page, four 16-bit channels, without plates. Spot colours are drawn
-  through their alternate colour space.
+  as on `tiff32nc`.
 - The files are uncompressed; `-sCompression=lzw` writes LZW.
 - The file carries the output profile, as on `tiff32nc`, and records its resolution in
   ppi.
@@ -151,12 +184,12 @@ ifpdf -q -sDEVICE=tiffscaled32 -r144 -dDownScaleFactor=2 -o cmyk%d.tif input.pdf
   per pixel, row by row, where 255 is full ink; the samples are those of `tiff32nc`.
   There is no compression.
 - The header has no comment line, and the file records no resolution.
-- Spot colours are drawn through their alternate colour space.
+- Spot colours are drawn as on `tiff32nc`.
 - Without a number in the output name, the images of all pages follow each other in one
   file or on standard output.
 
 ```sh
-# page 1 as a PAM image
+# every page as a PAM image
 ifpdf -q -sDEVICE=pamcmyk32 -r72 -o page%d.pam input.pdf
 ```
 
@@ -178,15 +211,14 @@ ifpdf -q -sDEVICE=pamcmyk32 -r72 -o page%d.pam input.pdf
   is refused with `separate.size` before anything is rendered.
 
 ```sh
-# page 1 as a PSD file with five channels: four process inks and the spot ink Orange
+# every page as a PSD file with five channels: four process inks and the spot ink Orange
 ifpdf -q -sDEVICE=psdcmyk -r72 -o page%d.psd input.pdf
 ```
 
 ### `jpegcmyk`
 
 - One CMYK JPEG per page with four 8-bit components, none of them subsampled, without
-  plates; the samples it compresses are those of `tiff32nc`. Spot colours are drawn
-  through their alternate colour space.
+  plates; the samples it compresses are those of `tiff32nc`.
 - Full ink is stored as 0 and no ink as 255. The file has an Adobe segment that marks
   the colours as not transformed, and no JFIF segment.
 - The quality is set as on `jpeg`; `-sCompression` has no effect.
@@ -209,8 +241,8 @@ ifpdf -q -sDEVICE=psdcmyk -r72 -o page%d.psd input.pdf
 ### `tiffscaled4`
 
 - One 1-bit CMYK image per page: the `tiff32nc` composite of the page put through the
-  error diffusion (see 1-bit output below), 1 is ink. Spot colours are drawn through
-  their alternate colour space.
+  error diffusion (see 1-bit output below), 1 is ink. Spot colours are drawn as on
+  `tiff32nc`.
 - `-sCompression` takes `none` (the default), `lzw` and `pack`; CCITT `g3`, `g4` and
   `crle` are refused, because TIFF 6.0 defines them for bilevel images only.
 - The file carries the output profile, as on `tiff32nc`.
@@ -222,14 +254,65 @@ ifpdf -q -sDEVICE=psdcmyk -r72 -o page%d.psd input.pdf
 - `inkcov` gives the share of pixels where the ink is not zero, from 0 to 1. `ink_cov`
   gives the mean ink amount in percent, from 0 to 100.
 - The numbers are counted on the CMYK image of the page at the resolution of the run,
-  whose samples are those of `tiff32nc`; spot colours are drawn through their alternate
-  colour space.
+  whose samples are those of `tiff32nc`.
 - Without a number in the output name, the lines of all pages go into one file or to
   standard output; with a number, each page has its own file.
 
 ```sh
 # ink coverage of each page, one line per page, into a text file
 ifpdf -q -sDEVICE=inkcov -o coverage.txt input.pdf
+```
+
+### Overprint of a spot ink
+
+`tiff32nc`, `tiffscaled32`, `tiff64nc`, `tiffscaled4`, `pamcmyk32`, `jpegcmyk`, `inkcov` and
+`ink_cov` have no plate for a spot ink, so its colour goes into the four process inks. This
+happens in one of two ways, one input at a time:
+
+- **Through the alternate colour space**, object by object. An object that overprints a spot ink
+  then knocks it out, because its colour is in the process inks (ISO 32000-2, 8.6.7).
+- **As in print**, for a document in which a spot ink takes part in overprint: each spot ink is
+  kept as a plane of its own, overprint works on the planes as on the plates of `tiffsep`, and the
+  planes are then added into the four channels by the CMYK of the solid ink, cut at 100 %.
+
+A spot ink takes part in overprint if, on any page of the document, an object is painted with
+overprint on, and either its own colour names a spot ink or a spot ink was painted before it on
+the page. One case of the second kind does not count, because it comes out the same both ways: a
+path or text in process inks alone, each ink it paints at 100 %, such as `0 0 0 1 k` under overprint
+mode 1. It counts all the same where the process inks can change on their way to the output:
+
+- on a page with transparency;
+- on a page whose own group, or an isolated group on it, has a `/CS` other than DeviceCMYK, or
+  DeviceCMYK replaced by `/DefaultCMYK`;
+- in a run with `-dBlackText` or `-dBlackVector`;
+- in a run with `-sOutputICCProfile`, `-sDefaultCMYKProfile`, `-sProofProfile`, `-sVectorICCProfile`
+  or `-sTextICCProfile`, whatever the profile.
+
+On a page with a spot ink, an overprinting object whose inks cannot be told without drawing it, such
+as a tiling pattern, can count too. So does a page with too much content to look through.
+
+All pages of a document are looked at, not only the selected ones, so a tint looks the same on all
+its pages. A document drawn as in print gets a line, with the first such page:
+
+```text
+Warning: pdf.by_standard: input.pdf: drawn as in print: overprint of a spot ink on page 3; -difPDFProof=false draws spot inks through their alternate colours
+```
+
+- `-difPDFProof=false`, before the first input, gives the first way for every document, and no
+  line.
+- `-dOverprint=/disable` turns overprint off, so no document is drawn the second way.
+  `-dOverprint=/simulate` asks for what the default does.
+- As in print, a tint of a spot ink goes straight towards the CMYK of its solid ink, as in the
+  composite of `tiffsep`. Where the tint function is not a straight line from paper to the solid
+  ink, the tint differs from the one through the alternate, on every page of the document.
+- Text and images are sampled as the first way samples them, not as `tiffsep` does, so their edges
+  can differ from its composite.
+- `-dDownScaleFactor` and `-sDeviceLinkProfile` act on the four channels with the spot inks added.
+- Each spot ink takes memory for its plane.
+
+```sh
+# every page; spot inks always through their alternate colours
+ifpdf -q -sDEVICE=tiff32nc -difPDFProof=false -r72 -o cmyk%d.tif input.pdf
 ```
 
 ### Downscaling
@@ -249,8 +332,8 @@ the block instead (see 1-bit output below).
   proof. On `pngalpha` and `png16malpha` each colour counts by
   its alpha, so an edge keeps the colour of its object, and the alpha is the mean of the
   block, an exact half rounded down.
-- Spot plates are reduced the same way, and the composite is built from the reduced
-  plates.
+- Spot plates are reduced the same way, and the composite of `tiffsep` is built from the reduced
+  plates. On `tiffscaled32` the spot inks are in the four channels before the reduction.
 - N is a whole number from 1 to 8 written as one (`2`, not `2.0`), and the resolution
   divided by N is at least 1 on both axes; otherwise the run stops with `switch.value`,
   exit code 1, before anything is written. A page with a side of 1 to N - 1 pixels
@@ -386,7 +469,7 @@ resolution in ppi.
   `-dDownScaleFactor=1`, it writes the bytes of `tiff24nc` at the same `-r`.
 
 ```sh
-# page 1 rendered at 144 ppi and reduced to 72 ppi
+# every page rendered at 144 ppi and reduced to 72 ppi
 ifpdf -q -sDEVICE=tiffscaled24 -r144 -dDownScaleFactor=2 -o rgb%d.tif input.pdf
 ```
 
@@ -498,6 +581,9 @@ Every other 8-bit image goes as above.
   the input is written with the same bytes, and the PDF version of the input is kept.
 - When pages are left out or several inputs are joined, objects that nothing in the
   output refers to are not written.
+- When pages of the first input are left out and more object numbers would be free than used,
+  the objects get new numbers from 1, generation 0, and a reference to no object becomes `null`.
+  Stream data are copied as they are. In the Rust API: `SaveOptions::dense`.
 - A colour conversion (`-sColorConversionStrategy`, `/screen`, `/ebook`) converts the
   tables of tint functions and large images on all cores of the machine, and the output does
   not depend on their number. `-dNumRenderingThreads` has no action here, as in
@@ -507,14 +593,18 @@ Every other 8-bit image goes as above.
   built-in print profile. The output intent with that profile stays in the output;
   `-dUsePDFX3Profile` takes the output intent of any file, `=false` the built-in profile
   ([Ghostscript compatibility](compatibility.md)).
-- Under a colour conversion a `Separation` space, or a `DeviceN` space without `/Colorants`,
-  painted under several rendering intents, each `cs` or `CS` operator under one, gets a new
-  colour space `/CV<n>` for each further result of its tint function, and the operators of
-  that result select it. Two arrays of one ink name then differ, which PDF/X-4 and PDF/A-2 do
-  not allow. Where the results differ and no operator can select them, the run stops with
-  `transform.context`: one `cs` or `CS` painted under several intents; images, shadings,
-  `Indexed` spaces or uncoloured patterns that use the space under several; a `DeviceN` whose
-  `/Colorants` entries are converted.
+- `-sColorConversionStrategy=RGB`, also as part of `-dPDFSETTINGS=/screen` and `/ebook`, and
+  `=Gray` read the colours of a first input that claims PDF/X through the profile of its output
+  intent, unless `-sDefaultCMYKProfile`, or for DeviceRGB `-sDefaultRGBProfile`, is given;
+  `-dBlackText` and `-dBlackVector` judge by the same profiles. `-dUsePDFX3Profile=false` gives
+  the built-in ones.
+- Under a colour conversion a `Separation` or `DeviceN` space painted under several rendering
+  intents, each `cs` or `CS` operator under one, gets a new colour space `/CV<n>` for each
+  further result of its tint function, and the operators of that result select it; a `DeviceN`
+  gets `/Colorants` entries of that result too. Two arrays of one ink name then differ, which
+  PDF/X-4 and PDF/A-2 do not allow. Where the results differ and no operator can select them,
+  the run stops with `transform.context`: one `cs` or `CS` painted under several intents;
+  images, shadings, `Indexed` spaces or uncoloured patterns that use the space under several.
 - Under a colour conversion an alpha soft mask that paints in the colour space of its caller
   converts. Where the conversion makes that space a Device space, an operator of the mask
   that sets a colour in it is left out: an alpha mask ignores colour.
@@ -523,9 +613,9 @@ Every other 8-bit image goes as above.
   - below 1.4 transparency is flattened as by
     [`-dHaveTransparency=false`](#-dhavetransparencyfalse), with the same colour, the same
     keys and the annotations drawn in; of an uneven `-r<x>x<y>` the image takes the larger
-    value. The same holds for a file that is already PDF 1.3. Under `-dPDFX=1`, `=3` and `-dPDFA=1` the image is DeviceCMYK of the output
-    condition; the same section lists what else differs there. In a file with no
-    transparent page the keys of transparency are removed where a page, a kept
+    value. The same holds for a file that is already PDF 1.3. Under `-dPDFX=1`, `=3` and `-dPDFA=1` the image is
+    DeviceCMYK of the output condition; the same section lists what else differs there. In a file
+    with no transparent page the keys of transparency are removed where a page, a kept
     annotation or the default resources of the form (`/DR`) reach them. An annotation
     that is not printed and has a transparent appearance keeps them, except a form field
     or a popup, which loses them with the warning `flatten.annotation_view`, and one
@@ -535,32 +625,61 @@ Every other 8-bit image goes as above.
   - JBIG2 images below 1.4, JPEG 2000 and 16-bit images below 1.5 are written with
     Flate, or CCITT for 1 bit per pixel. Samples deeper than 8 bits are rounded to 8;
     nothing else is lost, so the file grows, several times where the images of the input
-    are lossy;
+    are lossy. The opacity in the data of a JPEG 2000 image (`/SMaskInData`) becomes its
+    `/SMask` at 1.4, where an image that has an `/SMask` of its own keeps that one; at 1.3
+    the pages that draw such an image are flattened, and the image itself is written opaque;
+  - a font with a predefined CMap that the version does not know yet gets the CMap as a
+    stream in the file: `GBKp-EUC`, `GBK2K` and `HKscs-B5` below 1.4, `UniGB-UTF16`,
+    `UniCNS-UTF16`, `UniJIS-UTF16` and `UniKS-UTF16` below 1.5, each with `-H` and `-V`
+    (ISO 32000-2, 9.7.5.2);
   - below 1.5 optional content is resolved, its hidden content removed;
   - below 1.6 an OpenType font program is written as what it holds: a TrueType program
     (`/FontFile2`) or a bare CFF program (`/FontFile3` with `/Type1C` or
     `/CIDFontType0C`);
-  - a PDF 2.0 input is lowered by what it uses; its UTF-8 text strings become UTF-16BE.
-    Text kept in a stream (the rich text `/RV` of a field, a script `/JS`) keeps its
-    encoding, without a warning; an older reader may show UTF-8 there incorrectly.
+  - a PDF 2.0 input is lowered by what it uses; its UTF-8 text strings become UTF-16BE,
+    also those kept in a stream (the rich text `/RV` of a field, a script `/JS`) and those in
+    the property lists of marked content on the pages.
 
   The warning `version.changed` reports lost sample depth and what stays in the file for
   an older reader to ignore: `/VE` at 1.5; `/UseBlackPtComp`, `/HTO` and a page's
-  `/OutputIntents` of a PDF 2.0 file; keys of transparency that could not be removed.
+  `/OutputIntents` of a PDF 2.0 file; keys of transparency that could not be removed; UTF-8
+  text in a marked-content sequence that could not be rewritten, and content that could not be
+  read and so was not searched for such text. At 1.3 it also gives the
+  number of images whose opacity in the data is not written: only a flattened page keeps
+  it. It names the page and the object, where there
+  is one, and so does `version.lower`: `(page 3, object 5 0)`.
   What cannot be converted stops the run with `version.lower`, which gives the reason:
   - `/UserUnit` below 1.6;
-  - in a PDF 2.0 file, an annotation with a blend mode other than Normal or Compatible;
-  - below 1.4 in a PDF 1.x file, a printed annotation with such a blend mode that is kept,
-    with an appearance stream or without; `-dPreserveAnnots=false` paints it into the page;
-  - an image with opacity in its JPEG 2000 data (`/SMaskInData`), with a colour key
+  - in a PDF 2.0 file, an annotation with a blend mode other than Normal or Compatible, with an
+    appearance stream or without. A printed one passes where its page becomes an image before the
+    image keys run: below 1.4 without `-dPDFA`, unless a strategy stands beside
+    `-difPDFKeepUnconverted=true`, and under `-dPDFA=1` with an output condition, except in
+    [the cases where the image is made after them](#-dhavetransparencyfalse);
+  - below 1.4 in a PDF 1.x file, a printed annotation with such a blend mode under `-dPDFX=1`,
+    `=3` or `-dPDFA` without an output condition;
+  - below 1.4 in a PDF 1.x file, a printed annotation with such a blend mode and no appearance
+    stream, on a page without other transparency, also where the page is not made an image before
+    the image keys run: beside a strategy with `-difPDFKeepUnconverted=true`, in the other cases
+    of that section, and beside `-dPDFA=2` or `=3`. With an appearance stream its page becomes an
+    image there;
+  - neither stops the run for its blend mode with `-dPreserveAnnots=false`, where a printed one is
+    painted into the page and another one leaves, or with `-dHaveTransparency=false` without
+    `-dPDFX` and `-dPDFA`;
+  - at 1.4, a JPEG 2000 image with opacity in its data that is itself used as a soft mask,
+    whose opacity channels are arranged in a way the engine does not read, or that is
+    indexed with `/SMaskInData` 2 over a base colour space whose value range the engine
+    cannot take for `/Matte` (such as an `ICCBased` one with a `/Range` of its own);
+  - an image with a colour key
     `/Mask` whose values would no longer fit the new samples, with data in an external
-    file, or with data that do not decode or are damaged; an indexed image of 16 bits;
+    file, or with data that do not decode or are damaged (a JPEG 2000 image whose header declares
+    tiles the data do not hold among them); an indexed image of 16 bits;
     a 16-bit inline image;
   - a JPEG 2000 image without `/ColorSpace` used as a soft mask that has more than one
     component, or that is used as an image too while its data name a colour space;
   - an OpenType program with a `CFF2` table, with tables that do not fit the type of its
     font, that cannot be read, or in an external file;
-  - hidden optional content that cannot be removed.
+  - hidden optional content that cannot be removed, or membership dictionaries with more than
+    16,777,216 elements to read.
 
   Below 1.5 the file has a cross-reference table. `2` writes the PDF 2.0 header and
   changes nothing else; a graphics state with transfer functions stops the run with
@@ -598,6 +717,13 @@ Every other 8-bit image goes as above.
 - `-dPDFX=4` names a default optional content configuration without a name `Default` and
   adds the groups its `/Order` lacks to the end, so a viewer lists layers it hid. It adds
   to a DeviceN the `/Colorants` entries it lacks from the Separations of the file.
+- `-dPDFX=4` writes a property that the XMP gives twice with one value once, and of several
+  `pdfxid:GTS_PDFXVersion` only `PDF/X-4`; another known claim among them is dropped with a
+  warning, and refused under `-dPDFACompatibilityPolicy=2`. Two different values of a property
+  that the conversion does not set keep the file from the claim.
+- An `xmp:CreateDate` or `xmp:ModifyDate` that is not a date is replaced from `/CreationDate`
+  or `/ModDate` under `-dPDFX=4`. An `xmp:MetadataDate` that is not a date keeps the file from
+  the claim, and no key mends it.
 - `-dPDFX=4` never invents `/Trapped`, and has no date to write when the file has none.
   When only the author can state what is missing, the warning (or, under
   `-dPDFACompatibilityPolicy=1` and `=2`, the error) names the keys. Give them in the
@@ -611,8 +737,8 @@ Every other 8-bit image goes as above.
 
   Without a file: `in.pdf -c "[ /Trapped /False … /DOCINFO pdfmark"`, the mark behind the
   input (see [Marks in `-c`](cli.md#marks-in--c)).
-- With a number in the output name, each page is its own PDF; `-` writes to standard
-  output.
+- With a number in the output name, each page is its own PDF, without the bookmarks of an
+  input of more than one page (`pdfwrite.outline_dropped`); `-` writes to standard output.
 - Several inputs are joined in their order, with the bookmarks, page labels, named
   destinations, form fields and attachments of every input:
   - the bookmarks of a later input follow at the top level, open or closed as in their
@@ -628,16 +754,41 @@ Every other 8-bit image goes as above.
     have fields (`pdfwrite.join_form`);
   - attachments come whatever pages are taken; the same file under the same key stays one
     entry, another file under a taken key gets a new key (`pdfwrite.join_files`);
+  - a destination on a structure element becomes one on the page of the element;
+  - an embedded go-to action into the file itself names the page and the place of the
+    attachment's annotation in the output, and is removed where that page is not taken;
+  - an annotation without `/Subtype`, and a shown widget without a field type or name, are
+    left out (`pdf.gs_repair`);
   - a stream with data in an external file is copied as it is; its file is not read for a
     later input of another folder or with other file-access keys than the first
     (`pdf.external_file`);
-  - document scripts, metadata, the opening action, the page mode, the viewer preferences
-    and the structure tree are those of the first input only.
+  - document scripts, metadata, the opening action, the page mode, the viewer preferences,
+    the structure tree and the trees of `/Names` other than destinations and attachments are
+    those of the first input only; those trees of a later input are named by
+    `pdfwrite.join_names`.
 - When pages of one input are left out, each page that stays keeps its label, and names,
   destinations and GoTo actions that lead to a page left out are removed; an outline item
-  keeps its title.
-- Form fields are not carried for pages that a page list takes after going back to an
-  earlier page of the first input (`-sPageList=3,even:4-`, `transfer.widget_dropped`).
+  keeps its title. A page number in place of the page reference in a destination of the file
+  itself counts the pages of the input (`pdf.gs_repair`). The structure of the pages that stay
+  is kept; a structure element whose content is all on pages left out is removed, with its
+  `/ActualText`, `/Alt` and `/E`.
+- A page list of one input may go back to an earlier page (`-sPageList=3,even:4-` on three
+  pages: pages 3, 2) or take a page again (`-sPageList=1-3,5-` on three pages: pages 1, 2,
+  3, 3):
+  - a page that only comes later keeps its form fields, links, bookmarks, names and
+    structure;
+  - a page taken again has annotations and form fields of its own; its fields get a new
+    name (`two_2`, `pdfwrite.join_fields`), for two fields of one name would be one field,
+    and where fields are copied, `/XFA` and `/NeedsRendering` go (`pdfwrite.join_form`);
+  - links of the other pages, names and bookmarks lead to the first of the two pages; a link of
+    the second page to itself, given by a page reference, stays on it;
+  - the second page is not in the structure tree and has no article beads (`/B`);
+  - such a list is refused (`pdf.unsupported`) where the last page of the part that rises
+    from its start is one page object that stands twice in that part, or lies below a page
+    tree node written directly in `/Kids`.
+- Files made for different print conditions give an output without an output intent and without a
+  PDF/X or PDF/A claim, with the warnings `pdf.output_intent` and `conform.dropped`; the colours
+  keep their numbers ([Ghostscript compatibility](compatibility.md)).
 - A PDF/X or PDF/A claim of the first input that the joined file breaks is removed
   (`conform.dropped`).
 - The help lists the rest: what happens to dates, `/ID` and `/Rotate`.
@@ -646,36 +797,6 @@ Every other 8-bit image goes as above.
 # copy the pages of input.pdf into a new file
 ifpdf -q -sDEVICE=pdfwrite -o copy.pdf input.pdf
 ```
-
-#### How the files reach their names
-
-- `pdfwrite` writes each file beside its target, as `.ifpdf-<process>-<number>.part` in the same
-  folder, checks it there and renames it to the target when the whole run has succeeded. A full
-  disk, any other error, SIGINT or SIGTERM leaves an old file at the target with its old bytes, and
-  the new file is removed.
-- The folder must therefore allow a new file, and the target must allow being replaced. A folder
-  that allows no new file, or a target that cannot be renamed over (a file bind-mounted into a
-  container), is an `output.write` error; there is no fallback to writing in place.
-- With a page number in the name every file is finished before the first is renamed, in page order:
-  a program that waits for the files sees none of them until the end, and the disk holds the old
-  files and the new ones together for that time. If a rename fails midway, the files renamed before
-  it stay and the rest are removed.
-- The new file has the permission bits of the file it replaces. The owner, access lists, extended
-  attributes and hard links of the old file are not kept. A symbolic link stays a link: the file it
-  leads to is replaced.
-- A target that is not a regular file (`/dev/null`, a named pipe), or whose path names a descriptor
-  of the process (`/dev/stdout`, `/dev/fd/3`, anything under `/proc/`), is written directly, once
-  the output is complete.
-- On a local disk the output goes to the file as it is written, and the memory of the run does not
-  hold a second copy of it. On a volume not known to be local, and for standard output, it is
-  complete in memory first. On such a volume the engine also waits until the system has sent the
-  file there, since a full disk or a quota may be told only then.
-- On Unix the first SIGINT or SIGTERM after the first new file is created stops the run at the next
-  piece written, or before the next page, and the run ends by the same signal without a message.
-  A second one ends the process at once and leaves the hidden `.part` files of the finished pages
-  and of the one being written. So do SIGKILL and a power cut, and on Windows every end of the
-  process from outside, Ctrl-C included. The targets are unchanged in every case, and the engine
-  removes no `.part` file of an earlier run, since another run may be writing it.
 
 #### Removing device settings
 
@@ -708,8 +829,8 @@ Each transparent page becomes one image of the whole page; opaque pages stay as 
   are refused with `switch.unsupported`.
 - The colour of the image is the first of these that applies:
   1. the space of `-sColorConversionStrategy=CMYK`, `Gray` or `RGB`;
-  2. DeviceCMYK through the CMYK profile of an output intent of the file (Ghostscript
-     writes DeviceRGB here);
+  2. DeviceCMYK through the CMYK profile of an output intent of the file: the first with
+     `/S /GTS_PDFX` that has one, else the first that has one (Ghostscript writes DeviceRGB here);
   3. DeviceRGB, through `-sOutputICCProfile` when it is an RGB profile, else
      `-sDefaultRGBProfile`, else the engine's RGB profile.
 - A CMYK image keeps the spot inks as plates of their own, in a `/DeviceN` image
@@ -723,12 +844,14 @@ Each transparent page becomes one image of the whole page; opaque pages stay as 
   8.6.5.9).
 - `-dRenderIntent` replaces the rendering intents of the page, without it they stand.
   `-dVectorIntent`, `-dTextIntent` and `-dImageIntent` come before it for the marks of their
-  kind; beside `-sColorConversionStrategy` they are refused.
-- `-dKPreserve=1` and `=2` act in a CMYK image only.
+  kind, and so do `-dVectorBlackPt`, `-dTextBlackPt` and `-dImageBlackPt` before
+  `-dBlackPtComp`, `-dVectorKPreserve`, `-dTextKPreserve` and `-dImageKPreserve` before
+  `-dKPreserve`; beside `-sColorConversionStrategy` they are refused.
+- `-dKPreserve=1` and `=2` act in a CMYK image only, those of the kinds too.
 - `-dOverrideICC=true` without a strategy and `-dUseFastColor=true` do not act on the image: the
-  warning `switch.ignored` names them where a page was flattened. The compensation,
-  black-keeping and profile keys of the kinds (`-dVectorBlackPt`, `-dVectorKPreserve`,
-  `-sVectorICCProfile` and the like) do not act on it either, without a message.
+  warning `switch.ignored` names them where a page was flattened. `-sVectorICCProfile`,
+  `-sTextICCProfile` and `-sImageICCProfile` do not act on it either, with the same warning:
+  an image has one colour space.
 - The image keys and `-dPDFSETTINGS` act on the image as on any other, except beside a
   strategy with `-difPDFKeepUnconverted=true` at a version below 1.4.
 - The annotations that print are drawn into the image and leave `/Annots`. A link whose
@@ -741,7 +864,8 @@ Each transparent page becomes one image of the whole page; opaque pages stay as 
   so do more spot inks than a CMYK image can hold (`flatten.spots`): four in a PDF below 1.5.
 - Under `-dPDFX=4`, `-dPDFA=2` and `=3` the rules above hold.
 - Rule 2 counts an output intent of a definition file or of `-c` too; it replaces those of
-  the input.
+  the input. In a join of files for different print conditions it counts the intent of the first
+  input, though the output has none.
 
 Under `-dPDFX=1`, `=3` and `-dPDFA=1` the key changes nothing: these flatten to their output
 condition themselves. The rules above hold for that image too, with these differences:
@@ -753,9 +877,12 @@ condition themselves. The rules above hold for that image too, with these differ
   transparency and writes no claim; under `-dPDFACompatibilityPolicy=1` and `=2` the run stops.
 - Of an uneven `-r<x>x<y>` it takes the larger value on both axes, with the warning
   `switch.ignored`.
-- It is made after the image keys have run, so they and `-dPDFSETTINGS` leave it as it is.
 - `-dPDFA=1` also makes an image of an opaque page with a transparency group; such a page
-  keeps its annotations and form fields.
+  keeps its annotations and form fields. That image is made after the image keys have run, so
+  they and `-dPDFSETTINGS` leave it as it is.
+- They leave the image as it is too beside a strategy with `-difPDFKeepUnconverted=true`, and
+  where a definition file or `-c` brings the output intent beside a strategy whose colours go to
+  another profile.
 
 ```sh
 # every transparent page as one image at 150 ppi
@@ -784,8 +911,9 @@ changes: page boxes and content stay as they are.
 - A page whose content ends in an error neither counts nor turns, with a
   `switch.ignored` warning that names it.
 - With `-dNoOutputFonts` no page is turned, as in Ghostscript. A page flattened by
-  `-dHaveTransparency=false`, or by a `-dCompatibilityLevel` below 1.4 without `-dPDFX` and
-  `-dPDFA`, has no text left.
+  `-dHaveTransparency=false`, by a `-dCompatibilityLevel` below 1.4 without `-dPDFX` and
+  `-dPDFA`, or by `-dPDFX=1`, `=3` and `-dPDFA=1` before the image keys run
+  ([the cases where it is made after them](#-dhavetransparencyfalse)), has no text left.
 
 ```sh
 # turn each page to the direction of its text
@@ -912,18 +1040,21 @@ reader of a BigTIFF file must support it.
 
 ## Colour profiles in files
 
-`tiff32nc`, `tiffscaled32`, `tiff64nc`, `psdcmyk`, `psdcmyk16` and `jpegcmyk` carry the
-output profile. The RGB and gray devices carry the profile of their pixels: TIFF files
-as their ICC profile tag, JPEG files in APP2 markers, PNG files in an `iCCP` chunk, or
-with the built-in sRGB as an `sRGB` chunk. `tiffsep` and `pamcmyk32` carry no profile.
+`tiff32nc`, `tiffscaled32`, `tiffscaled4`, `tiff64nc`, `psdcmyk`, `psdcmyk16` and `jpegcmyk`
+carry the output profile. The RGB and gray devices carry the profile of their pixels: TIFF
+files as their ICC profile tag, JPEG files in APP2 markers, PNG files in an `iCCP` chunk, or
+with the built-in sRGB as an `sRGB` chunk. `tiffsep`, `tiffsep1`, `pamcmyk32` and `pbmraw`
+carry no profile.
 
 ## Determinism
 
 The same build of the engine, the same input and the same switches give the same bytes
 in every output file and the same standard output. TIFF files have no software or date
-tags, PAM files no comment line, PNG files no time or text chunks, and `pdfwrite` writes
-no new dates, `/ID` or XMP. The tests run every example on these guide pages twice and
-compare the files and the standard output byte for byte.
+tags, PAM files no comment line, PNG files no time or text chunks, and `pdfwrite` takes no
+date and no `/ID` from the clock or at random: where an edit changes a file that claims PDF/X,
+or `-dPDFX=4` converts it, the new date is one second after the latest date in the file. A PDF/A
+claim needs none. The tests run every example on these guide pages twice and compare the files
+and the standard output byte for byte.
 
 Output of another build, for example on another operating system or processor, is not
 promised to be the same bytes.

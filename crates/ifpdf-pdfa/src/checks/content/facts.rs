@@ -12,8 +12,11 @@
 //! The judges — after the pass (`checks/color.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use ifpdf_content::{Color, ColorSpace, GState, Group, Image, Paint, PaintKind, Span, StreamRef};
+use ifpdf_content::{
+    Color, ColorSpace, GState, Group, Image, Paint, PaintKind, Span, Src, StreamRef,
+};
 use ifpdf_cos::{ObjId, Object};
 use ifpdf_model::{Category, Document, Resources, Step, Value};
 
@@ -171,8 +174,14 @@ pub(crate) struct Colors {
     pub spread: BTreeMap<(Category, Key), Spread>,
     /// OPM 1 with overprint and painting of ICCBased with 4 components (6.2.4.2-2).
     pub opm: BTreeMap<Target, Hit>,
-    /// Pages with transparency (T66).
+    /// Pages with transparency (T66, T87).
     pub transparent: BTreeSet<usize>,
+    /// The appearance streams the second censuses found transparent (T87): each is run once, and every
+    /// page whose printed annotation names it has transparency.
+    pub appearances: BTreeSet<ObjId>,
+    /// The entries of [`Spread::covered`] and the pairs of `Pass::pairs` together: both grow with the
+    /// product of what is used and the dictionaries it is used with.
+    pub kept: Kept,
 }
 
 impl Colors {
@@ -189,6 +198,48 @@ impl Colors {
             *reads += 1;
             read_defaults(doc, number, resources)
         })
+    }
+
+    /// The parsed `/Default*`, the transparent appearances and the count of what is held go to `other`,
+    /// which has none: a dictionary is parsed once, an appearance judged until it is known to be
+    /// transparent, and the bound is one for the document.
+    pub(super) fn lend(&mut self, other: &mut Colors) {
+        other.defaults = std::mem::take(&mut self.defaults);
+        other.default_reads = std::mem::take(&mut self.default_reads);
+        other.appearances = std::mem::take(&mut self.appearances);
+        other.kept = std::mem::take(&mut self.kept);
+    }
+
+    /// The facts of content that is not shown: a place of a stream only where the shown content has
+    /// none, so nothing is counted twice; the uses, which are no count, all. The transparency of
+    /// `other` is that of the annotations alone ([`Watch`]).
+    pub(super) fn fill(&mut self, other: Colors) {
+        self.transparent.extend(other.transparent);
+        for (target, families) in other.device {
+            let mine = self.device.entry(target).or_default();
+            for family in Family::ALL {
+                let hit = mine.get_mut(family);
+                if hit.count == 0 {
+                    *hit = *families.get(family);
+                }
+            }
+        }
+        for (target, hit) in other.opm {
+            self.opm.entry(target).or_insert(hit);
+        }
+        for (key, spread) in other.spread {
+            let mine = self.spread.entry(key).or_default();
+            for family in Family::ALL {
+                if spread.mask & !mine.mask & family.bit() != 0 {
+                    *mine.first.get_mut(family) = *spread.first.get(family);
+                }
+            }
+            mine.mask |= spread.mask;
+            // What both have was counted twice.
+            let counted = mine.covered.len() + spread.covered.len();
+            mine.covered.extend(spread.covered);
+            self.kept.count -= counted - mine.covered.len();
+        }
     }
 
     /// The key of dictionary `resources`, its `/Default*` parsed.
@@ -303,7 +354,10 @@ impl Colors {
         if independent != 0
             && let Some(spread) = self.spread.get_mut(&key)
         {
-            spread.covered.insert(res_key(resources));
+            let dictionary = res_key(resources);
+            if !spread.covered.contains(&dictionary) && self.kept.take() {
+                spread.covered.insert(dictionary);
+            }
         }
     }
 
@@ -428,11 +482,11 @@ fn device_of(space: &ColorSpace) -> Option<Family> {
     }
 }
 
-/// Whether the node equals the `/Default*` entry `entry` (`Src::same` of the source): ICC — the
-/// profile, Cal*/Lab — the dictionary, Separation and DeviceN — the `tintTransform`; the family —
-/// the same.
-pub(crate) fn same_as(doc: &Document, space: &ColorSpace, entry: &Value) -> bool {
-    let (name, index, src): (&[u8], usize, _) = match space {
+/// What tells a space by its place in the file: the family name, the element of its array and the
+/// source of that — ICC — the profile, Cal*/Lab — the dictionary, Separation and DeviceN — the
+/// `tintTransform`.
+fn source(space: &ColorSpace) -> Option<(&'static [u8], usize, &Src)> {
+    Some(match space {
         ColorSpace::IccBased { profile, .. } => (b"ICCBased", 1, profile),
         ColorSpace::CalGray(src) => (b"CalGray", 1, src),
         ColorSpace::CalRGB(src) => (b"CalRGB", 1, src),
@@ -440,7 +494,15 @@ pub(crate) fn same_as(doc: &Document, space: &ColorSpace, entry: &Value) -> bool
         ColorSpace::Lab(src) => (b"Lab", 1, src),
         ColorSpace::Separation { tint, .. } => (b"Separation", 3, tint),
         ColorSpace::DeviceN { tint, .. } => (b"DeviceN", 3, tint),
-        _ => return false,
+        _ => return None,
+    })
+}
+
+/// Whether the node equals the `/Default*` entry `entry` (`Src::same` of its [`source`]); the family
+/// — the same.
+pub(crate) fn same_as(doc: &Document, space: &ColorSpace, entry: &Value) -> bool {
+    let Some((name, index, src)) = source(space) else {
+        return false;
     };
     if family_name(doc, entry).as_deref() != Some(name) {
         return false;
@@ -457,17 +519,106 @@ pub(crate) fn same_as(doc: &Document, space: &ColorSpace, entry: &Value) -> bool
     }
 }
 
-/// A colour selected in another stream (`set_by`): restored after the page lexis if the lexis of
-/// that stream has a Device operator of the family and the node equals the `/Default*` entry of the
-/// painting stream or of the selecting stream.
-#[derive(Clone, Debug)]
-pub(crate) struct Pending {
+/// What is held for the document or for one census: how much, the most of it, and whether something
+/// was left out for that.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Kept {
+    pub count: usize,
+    pub most: usize,
+    pub over: bool,
+}
+
+impl Kept {
+    pub fn up_to(most: usize) -> Self {
+        Self {
+            most,
+            ..Self::default()
+        }
+    }
+
+    /// Room for one more; without it nothing is to be held, and the page is not judged to the end.
+    pub fn take(&mut self) -> bool {
+        if self.count >= self.most {
+            self.over = true;
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+}
+
+/// A space by its place in the file: the family name and the key of its [`source`].
+pub(crate) type SpaceKey = (&'static [u8], Key);
+
+/// One place of painting in a colour selected in another stream: equal ones are one record.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) struct Painted {
     pub target: Target,
     pub resources: ResKey,
     pub chosen: Target,
     pub family: Family,
-    pub space: std::sync::Arc<ColorSpace>,
+    pub space: SpaceKey,
+}
+
+/// A colour selected in another stream (`set_by`): restored after the page lexis if the lexis of
+/// that stream has a Device operator of the family and the node equals the `/Default*` entry of the
+/// painting stream or of the selecting stream. The space itself is kept: a direct one is compared
+/// by its content, which no key tells.
+#[derive(Clone, Debug)]
+pub(crate) struct Pending {
+    pub painted: Arc<Painted>,
+    pub space: ColorSpace,
     pub hit: Hit,
+}
+
+/// The records of one census of a page, in the order of the first paint of each.
+#[derive(Debug, Default)]
+pub(crate) struct Pendings {
+    pub list: Vec<Pending>,
+    places: BTreeMap<Arc<Painted>, usize>,
+    pub kept: Kept,
+}
+
+impl Pendings {
+    /// At most `most` different records.
+    pub fn up_to(most: usize) -> Self {
+        Self {
+            kept: Kept::up_to(most),
+            ..Self::default()
+        }
+    }
+
+    fn add(&mut self, painted: Painted, space: &ColorSpace, hit: Hit) {
+        if let Some(known) = self.places.get(&painted) {
+            if let Some(pending) = self.list.get_mut(*known) {
+                merge(&mut pending.hit, hit);
+            }
+            return;
+        }
+        if !self.kept.take() {
+            return;
+        }
+        crate::tally::add("pending", 1);
+        let painted = Arc::new(painted);
+        self.places.insert(painted.clone(), self.list.len());
+        self.list.push(Pending {
+            painted,
+            space: space.clone(),
+            hit,
+        });
+    }
+}
+
+/// The content whose transparency is looked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Watch {
+    /// What is shown: all of it, until the page has transparency.
+    Shown,
+    /// The second census outside annotations: nothing, hidden content is not rendered (T83).
+    Nothing,
+    /// The second census in the appearance of an annotation, by its stream (T87): until this stream has
+    /// transparency, whether or not the page has.
+    Appearance(Option<ObjId>),
 }
 
 /// The sink of the colour facts of one page — a part of `Collect`.
@@ -477,16 +628,56 @@ pub(crate) struct Painter<'s> {
     pub page: usize,
     pub page_resources: &'s Resources<'s>,
     pub colors: &'s mut Colors,
-    pub pending: Vec<Pending>,
+    pub pending: Pendings,
     /// Device colour painted after a setter in the painting stream, by stream, resource dictionary
     /// and family (T60 (b), T85): judged after the page lexis.
     pub unselected: BTreeMap<(Target, ResKey, Family), Hit>,
     /// The depth of soft mask groups: inside them page transparency is not looked for (the mask
     /// counts at the painting it is applied to).
     pub mask_depth: usize,
+    pub watch: Watch,
 }
 
 impl Painter<'_> {
+    /// The annotation with the appearance stream `stream` begins. In the second census a stream known
+    /// to be transparent marks the page at once.
+    pub(crate) fn annotation(&mut self, stream: Option<ObjId>) {
+        if self.watch == Watch::Shown {
+            return;
+        }
+        self.watch = Watch::Appearance(stream);
+        if stream.is_some_and(|stream| self.colors.appearances.contains(&stream)) {
+            self.colors.transparent.insert(self.page);
+        }
+    }
+
+    /// The annotation is over.
+    pub(crate) fn annotation_over(&mut self) {
+        if self.watch != Watch::Shown {
+            self.watch = Watch::Nothing;
+        }
+    }
+
+    /// Whether transparency here would tell something new.
+    fn watching(&self) -> bool {
+        self.mask_depth == 0
+            && match self.watch {
+                Watch::Nothing => false,
+                Watch::Appearance(Some(stream)) => !self.colors.appearances.contains(&stream),
+                Watch::Shown | Watch::Appearance(None) => {
+                    !self.colors.transparent.contains(&self.page)
+                }
+            }
+    }
+
+    /// Transparency is found where [`Painter::watching`] holds.
+    fn found(&mut self) {
+        self.colors.transparent.insert(self.page);
+        if let Watch::Appearance(Some(stream)) = self.watch {
+            self.colors.appearances.insert(stream);
+        }
+    }
+
     /// Painting (T60 (b), T66, 6.2.4.2-2). Hidden content is not painted — skipped.
     pub(crate) fn paint(&mut self, paint: &Paint<'_>, used: &mut BTreeMap<(Category, Key), Used>) {
         if !paint.visible {
@@ -497,11 +688,8 @@ impl Painter<'_> {
         };
         let target = target_of(span.from.stream, self.page);
         let state = paint.state;
-        if self.mask_depth == 0
-            && !self.colors.transparent.contains(&self.page)
-            && transparent(self.doc, state, &paint.kind)
-        {
-            self.colors.transparent.insert(self.page);
+        if self.watching() && transparent(self.doc, state, &paint.kind) {
+            self.found();
         }
         let (fill, stroke, own) = match &paint.kind {
             PaintKind::Path { fill, stroke, .. } => (fill.is_some(), *stroke, None),
@@ -515,7 +703,7 @@ impl Painter<'_> {
             }
             PaintKind::Image(image) if image.masks.stencil => (true, false, None),
             PaintKind::Image(image) => (false, false, image.space.as_deref()),
-            PaintKind::Shading { space, .. } => (false, false, Some(*space)),
+            PaintKind::Shading { space, .. } => (false, false, Some(space.as_ref())),
         };
         let overprint = state.overprint;
         if overprint.mode == 1 && (overprint.fill || overprint.stroke) {
@@ -591,15 +779,20 @@ impl Painter<'_> {
         let Some(family) = Family::of_components(node.components()) else {
             return;
         };
-        let resources = self.colors.parsed(doc, number, resources);
-        self.pending.push(Pending {
+        // A space without a place in the file equals no `/Default*` entry ([`same_as`]).
+        let Some((name, _, Some(value))) =
+            source(node).map(|(name, at, src)| (name, at, src.value()))
+        else {
+            return;
+        };
+        let painted = Painted {
             target,
-            resources,
+            resources: self.colors.parsed(doc, number, resources),
             chosen,
             family,
-            space: std::sync::Arc::new(node.clone()),
-            hit: one(Some(span)),
-        });
+            space: (name, Key::of(value)),
+        };
+        self.pending.add(painted, node, one(Some(span)));
     }
 
     /// The `/CS` of a transparency group (T60 (v)): a Device name — a Device colour of the group's
@@ -662,8 +855,8 @@ impl Painter<'_> {
         let Some(group) = group else {
             return;
         };
-        if group.transparency && self.mask_depth == 0 {
-            self.colors.transparent.insert(self.page);
+        if group.transparency && self.watching() {
+            self.found();
         }
         self.form_group(form, &group.value, used);
     }
@@ -694,7 +887,7 @@ fn transparent(doc: &Document, state: &GState<'_>, kind: &PaintKind<'_>) -> bool
     let normal = match &*state.blend {
         Object::Name(name) => name.as_bytes() == b"Normal",
         Object::Array(items) => {
-            blend_taken(items, |item| chain::object(doc, item)) == b"Normal".as_slice()
+            blend_taken(items, |item| chain::read(doc, item)) == b"Normal".as_slice()
         }
         _ => true,
     };

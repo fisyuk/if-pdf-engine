@@ -287,6 +287,8 @@ impl Dict {
     fn new(entries: Vec<(Name, Object)>) -> Self {
         let mut index = Vec::new();
         if entries.len() >= INDEXED {
+            #[cfg(any(test, feature = "testing"))]
+            crate::testing::steps::add(entries.len());
             // At most `Limits::items` pairs, the pair number fits in `u32`.
             index = (0..entries.len())
                 .filter_map(|position| u32::try_from(position).ok())
@@ -373,13 +375,35 @@ impl Dict {
         None
     }
 
-    /// Remove a key; the previous value. The index of a dictionary of `INDEXED` pairs or more is
-    /// recomputed.
+    /// Remove a key; the previous value.
     pub fn remove(&mut self, key: &[u8]) -> Option<Object> {
         let position = self.position(key)?;
         let (_, value) = self.entries.remove(position);
-        *self = Dict::new(std::mem::take(&mut self.entries));
+        #[cfg(any(test, feature = "testing"))]
+        crate::testing::steps::add(self.entries.len() - position);
+        // `position` and `insert` tell a dictionary without an index by an empty one.
+        if self.entries.len() < INDEXED {
+            self.index = Vec::new();
+        } else if let Ok(position) = u32::try_from(position) {
+            self.index.retain_mut(|at| {
+                let stays = *at != position;
+                *at -= u32::from(*at > position);
+                stays
+            });
+        }
         Some(value)
+    }
+
+    /// Keep the pairs for which `keep` is `true`, in their order; it is asked of each pair once, in
+    /// dictionary order. To remove many keys: [`Dict::remove`] moves the pairs behind each.
+    pub fn retain(&mut self, mut keep: impl FnMut(&Name, &Object) -> bool) {
+        let before = self.entries.len();
+        self.entries.retain(|(name, value)| keep(name, value));
+        if self.entries.len() < before {
+            #[cfg(any(test, feature = "testing"))]
+            crate::testing::steps::add(before);
+            *self = Dict::new(std::mem::take(&mut self.entries));
+        }
     }
 
     /// The number of the pair with key `key` in dictionary order ([`Dict::pair`]).

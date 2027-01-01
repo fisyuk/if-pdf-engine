@@ -94,8 +94,13 @@ impl Interpolation {
 }
 
 impl Placement {
-    /// The interpolation rectangle (§4.2); for a skew there is none.
+    /// The interpolation rectangle (§4.2); for a skew there is none, nor for an image whose sides or
+    /// origin pass 8.4 million px: gs cuts them there, so the size is not the image's.
+    ///
     pub fn interpolation(&self) -> Option<Interpolation> {
+        if self.far {
+            return None;
+        }
         let width = |v: i64| ((v.abs() + 127) >> 8).clamp(0, i64::from(u32::MAX)) as u32;
         let (ox, oy) = self.origin;
         let (rx, ry) = self.row;

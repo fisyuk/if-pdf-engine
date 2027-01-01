@@ -112,38 +112,110 @@ fn own_defect(fields: &[Property]) -> bool {
         })
 }
 
-/// The descriptions a finding of `rule` (local id) at the bytes `span` of the packet names;
-/// none — the step cannot name them.
-pub(crate) fn named(
-    packet: &Packet,
-    number: u8,
-    rule: &str,
-    span: &Range<usize>,
-) -> Vec<Description> {
-    let Some((index, container)) = containers(packet)
-        .enumerate()
-        .find(|(_, container)| inside(span, &container.whole))
-    else {
-        return Vec::new();
-    };
-    let at_container = *span == container.whole;
-    if at_container && rule == container_rule(number) {
-        return vec![(index, None)];
+/// Places of a packet, each in another one or apart from it, and what stands at them.
+struct Spans(Vec<Span>);
+
+struct Span {
+    place: Range<usize>,
+    at: usize,
+    /// The smallest place around this one.
+    around: Option<usize>,
+}
+
+impl Spans {
+    fn of(places: impl Iterator<Item = (Range<usize>, usize)>) -> Self {
+        let mut list: Vec<_> = places.collect();
+        // One around another comes before it.
+        list.sort_by_key(|(place, _)| (place.start, std::cmp::Reverse(place.end)));
+        let mut spans: Vec<Span> = Vec::with_capacity(list.len());
+        let mut open: Vec<usize> = Vec::new();
+        for (place, at) in list {
+            crate::tally::add("descriptions", 1);
+            let holds = |index: usize| {
+                spans
+                    .get(index)
+                    .is_some_and(|one| inside(&place, &one.place))
+            };
+            while open.last().is_some_and(|index| !holds(*index)) {
+                open.pop();
+            }
+            let around = open.last().copied();
+            open.push(spans.len());
+            spans.push(Span { place, at, around });
+        }
+        Self(spans)
     }
-    items(&container.value)
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            fields(item).is_some_and(|fields| {
-                if at_container {
-                    own_defect(fields)
-                } else {
-                    fields.iter().any(|field| inside(span, &field.whole))
-                }
-            })
-        })
-        .map(|(item, _)| (index, Some(item)))
-        .collect()
+
+    /// What stands at the places around `span`.
+    fn around(&self, span: &Range<usize>) -> impl Iterator<Item = usize> {
+        let before = self.0.partition_point(|one| one.place.start <= span.start);
+        let last = before.checked_sub(1).and_then(|index| self.0.get(index));
+        let places = std::iter::successors(last, |one| self.0.get(one.around?));
+        places
+            .inspect(|_| crate::tally::add("descriptions", 1))
+            .filter(|one| inside(span, &one.place))
+            .map(|one| one.at)
+    }
+}
+
+/// The description containers of a packet with the places of their items' fields.
+pub(crate) struct Named<'p> {
+    number: u8,
+    containers: Vec<(&'p Property, Spans)>,
+    places: Spans,
+    /// The containers whose wrong items a finding named, and whether there are any.
+    wrong: BTreeMap<usize, bool>,
+}
+
+impl<'p> Named<'p> {
+    pub(crate) fn of(packet: &'p Packet, number: u8) -> Self {
+        let fields = |container: &'p Property| {
+            let items = items(&container.value).iter().enumerate();
+            Spans::of(items.flat_map(|(at, item)| {
+                let fields = fields(item).unwrap_or_default().iter();
+                fields.map(move |field| (field.whole.clone(), at))
+            }))
+        };
+        let containers: Vec<_> = containers(packet)
+            .map(|container| (container, fields(container)))
+            .collect();
+        let places = containers.iter().enumerate();
+        let places = Spans::of(places.map(|(at, (container, _))| (container.whole.clone(), at)));
+        Self {
+            number,
+            containers,
+            places,
+            wrong: BTreeMap::new(),
+        }
+    }
+
+    /// The descriptions a finding of `rule` (local id) at the bytes `span` of the packet names, without
+    /// those an earlier finding at the same container named; `None` — the step cannot name them.
+    pub(crate) fn by(&mut self, rule: &str, span: &Range<usize>) -> Option<Vec<Description>> {
+        // The first in packet order.
+        let index = self.places.around(span).min()?;
+        let (container, spans) = self.containers.get(index)?;
+        if *span == container.whole {
+            if rule == container_rule(self.number) {
+                return Some(vec![(index, None)]);
+            }
+            if let Some(any) = self.wrong.get(&index) {
+                return any.then(Vec::new);
+            }
+            let found: Vec<Description> = items(&container.value)
+                .iter()
+                .enumerate()
+                .inspect(|_| crate::tally::add("descriptions", 1))
+                .filter(|(_, item)| fields(item).is_some_and(own_defect))
+                .map(|(item, _)| (index, Some(item)))
+                .collect();
+            self.wrong.insert(index, !found.is_empty());
+            return (!found.is_empty()).then_some(found);
+        }
+        let items: BTreeSet<usize> = spans.around(span).collect();
+        let found = items.into_iter().map(|item| (index, Some(item)));
+        Some(found.collect::<Vec<_>>()).filter(|found| !found.is_empty())
+    }
 }
 
 /// Whether description `(container, item)` is removed.
@@ -177,11 +249,11 @@ fn described(item: &Value) -> Vec<&str> {
 
 /// Top properties (namespace URI, name) that leave with the descriptions `gone`; part
 /// `number` gives the predefined ones, which stay.
-pub(crate) fn drops(
-    packet: &Packet,
+pub(crate) fn drops<'p>(
+    packet: &'p Packet,
     number: u8,
     gone: &BTreeSet<Description>,
-) -> Vec<(String, String)> {
+) -> Vec<(&'p str, &'p str)> {
     let mut lost = BTreeSet::new();
     let mut kept: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (index, container) in containers(packet).enumerate() {
@@ -207,7 +279,7 @@ pub(crate) fn drops(
                     .get(property.uri.as_str())
                     .is_some_and(|names| names.contains(property.name.as_str()))
         })
-        .map(|property| (property.uri.clone(), property.name.clone()))
+        .map(|property| (property.uri.as_str(), property.name.as_str()))
         .collect()
 }
 

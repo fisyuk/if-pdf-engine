@@ -410,6 +410,18 @@ fn cases() -> Vec<Case> {
             file: page("", b"BI /W 3 /H 1 /CS /G /BPC 8 ID <A(\nEI 0 g", vec![]),
             groups: all(&[]),
         },
+        // `EIQ` is read as `EI Q` and is one operator outside Table A.1; an operand right after
+        // `EI` starts a token of its own.
+        Case {
+            name: "inline_ei_glued",
+            file: page("", b"q BI /W 1 /H 1 /CS /G /BPC 8 ID AEIQ", vec![]),
+            groups: all(&[G::Op]),
+        },
+        Case {
+            name: "inline_ei_and_an_operand",
+            file: page("", b"BI /W 1 /H 1 /CS /G /BPC 8 ID AEI[] 0 d", vec![]),
+            groups: all(&[]),
+        },
         Case {
             name: "name_128",
             file: page("", format!("/{} MP", "a".repeat(128)).as_bytes(), vec![]),
@@ -568,6 +580,11 @@ fn exceptions() -> Vec<(&'static str, u8, &'static str, &'static str)> {
     out.push(("smask_form_q29", 1, "6.1.12-8", "Т49"));
     for part in [2, 3] {
         out.push(("smask_form_q29", part, "6.1.13-8", "Т49"));
+    }
+    // veraPDF ends the image at `EIQ` and gives no finding. By ISO 32000-1 7.2 it is one token, an
+    // operator outside Table A.1 (ISO 19005-2, 6.2.2).
+    for (part, rule) in [(1, "6.2.10-1"), (2, "6.2.2-1"), (3, "6.2.2-1")] {
+        out.push(("inline_ei_glued", part, rule, "EIQ"));
     }
     out
 }

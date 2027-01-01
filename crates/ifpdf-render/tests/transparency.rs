@@ -251,7 +251,21 @@ impl Job<'_> {
         format!("{}\t{}\t{}", self.case.name, self.device.name(), self.ppi)
     }
 
+    /// Whether the row is in [`WIDTH_ROWS`].
+    fn by_gs_mode(&self) -> bool {
+        WIDTH_ROWS.contains(&self.case.name.as_str())
+    }
+
+    /// The options of the job; the rules of gs for a row of [`WIDTH_ROWS`].
     fn options(&self) -> Options {
+        let mut o = self.standard_options();
+        if self.by_gs_mode() {
+            common::gs_rules(&mut o, true);
+        }
+        o
+    }
+
+    fn standard_options(&self) -> Options {
         let mut o = common::gs_options(self.ppi);
         o.bits = self.device.bits();
         o.annotations = self.case.annotations;
@@ -282,6 +296,9 @@ impl Job<'_> {
 
     /// The expectation of this job.
     fn expect(&self) -> Expect {
+        if self.by_gs_mode() {
+            return Expect::Match;
+        }
         if self.mask_fit()
             && !matches!(
                 self.case.expect,
@@ -334,6 +351,49 @@ impl Job<'_> {
             r.annots = gsref::Annots::None;
         }
         r
+    }
+}
+
+/// The cases with a line along an axis under `/SA true`. By the standard it is as thick as its
+/// width asks (ISO 32000-2 10.7.5), in gs up to a pixel thicker, and what the case tests (the frame
+/// of an implicit group) is of the thicker line. So the case is 'matched' in the gs mode, and by
+/// default gives another picture with its record ([`by_width`]).
+///
+const WIDTH_ROWS: [&str; 10] = [
+    "О-градиент-память",
+    "О-B-SA-ca-CA",
+    "О-B-SA-multiply",
+    "О-B-SA-op-OP",
+    "О-B-SA-маска",
+    "О-B-SA-маска-multiply",
+    "О-B-SA-угол",
+    "О-B-SA-квадратный-конец",
+    "О-B-SA-плоский-конец",
+    "О-закраска-распознаватель-маска",
+];
+
+/// The row of [`WIDTH_ROWS`] whose picture is that of gs all the same, and its resolution: the row
+/// that gs' line has more is the one that its frame cuts.
+const WIDTH_SAME: (&str, u32) = ("О-B-SA-плоский-конец", 72);
+
+/// A row of [`WIDTH_ROWS`] by default: not the picture of the gs mode, with a record, and that of
+/// its twin, if there is one.
+fn by_width(job: &Job<'_>) -> Result<(), String> {
+    let render =
+        |pdf: &[u8], options: &Options| own_seen(pdf, options).map_err(|e| format!("render: {e}"));
+    let (mine, codes, ..) = render(&job.case.pdf, &job.standard_options())?;
+    let same = mine.hash == render(&job.case.pdf, &job.options())?.0.hash;
+    if same != ((job.case.name.as_str(), job.ppi) == WIDTH_SAME) {
+        return Err("by the standard = the gs mode, or not, against WIDTH_SAME".into());
+    }
+    if !codes.contains(&ifpdf_color::BY_STANDARD) {
+        return Err("by the standard without pdf.by_standard".into());
+    }
+    match job.twin() {
+        Some(twin) if render(twin, &job.standard_options())?.0.hash != mine.hash => {
+            Err("by the standard ≠ its twin by the standard".into())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1482,6 +1542,9 @@ fn kind_same_result(job: &Job<'_>, kind: ColorKind) -> Result<(String, String), 
 fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
     if c8_same_of(job).is_some() {
         return c8_same_result(job);
+    }
+    if job.by_gs_mode() {
+        by_width(job)?;
     }
     let result = own_seen(&job.case.pdf, &job.options());
     if let (Expect::StandardBy(kind, _), Ok((_, _, counts, _, _))) = (job.expect(), &result)
@@ -4841,6 +4904,29 @@ fn gs_mode_gate_kinds() {
     let ((count, kinds), _) = gate(&thin_pattern_b(true), 72);
     assert!(count > 0, "expected a stroke count");
     assert_eq!(kinds, ["stroke"]);
+    // What the standard draws and gs does not, and in the gs mode none of it.
+    let by_standard = |pdf: &[u8], kind: &str| {
+        let ((count, kinds), _) = gate(pdf, 72);
+        assert!(count > 0, "{kind}");
+        assert_eq!(kinds, [kind]);
+        let doc = open(pdf);
+        let page = doc.page(1).expect("page 1").expect("page");
+        let mut options = common::gs_options(72);
+        let notes = render(&doc, &page, &options).expect("render").warnings;
+        options.gs_mode = true;
+        let gs = render(&doc, &page, &options).expect("render");
+        assert_eq!(ifpdf_render::gs_mode_gate(&gs), (0, vec![]), "{kind}");
+        notes
+    };
+    // A line with `/SA true` as thick as it is wide.
+    let mut line = Pdf::new("0 0 60 40", "/Sa gs 1 w 10 5 m 10 35 l S");
+    line.resources = "/ExtGState << /Sa << /SA true >> >>".into();
+    let notes = by_standard(&line.bytes(), "stroke");
+    assert!(notes.iter().any(|w| w.text.contains("10.7.5, a line")));
+    // A page of k + ½ pixels: the row at its top.
+    by_standard(&Pdf::new("0 0 60 100.5", "0 0 60 101 re f").bytes(), "fill");
+    // A rectangle without a width at a whole pixel.
+    by_standard(&Pdf::new("0 0 60 40", "10 10 0 20 re f").bytes(), "fill");
     // Each record of the list on its own case.
     //
     let own: &[(&str, &str)] = &[
@@ -5003,7 +5089,9 @@ fn gs_mode_gate_kinds() {
     for (code, states, annotation) in [
         ("annotation_blend", "", "/C [1 0 0] /BM /Multiply"),
         ("annotation_composes", "", "/AP << /N 5 0 R >>"),
-        ("state_after_missing", "/A 99 0 R /G << /ca 0.5 >>", "/F 2"),
+        ("content_composes", "/A 99 0 R /G << /ca 0.5 >>", "/F 2"),
+        ("blend_array", "/G << /BM [/Multiply] >>", "/F 2"),
+        ("far_chain", "/G 6 0 R", "/F 2"),
     ] {
         covered.push(code);
         let mut composed = Pdf::new("0 0 60 40", "/G gs 0 1 0 0 k 5 5 20 20 re f");
@@ -5015,6 +5103,8 @@ fn gs_mode_gate_kinds() {
             "/Type /XObject /Subtype /Form /BBox [0 0 40 20] /Group << /S /Transparency /I true >>",
             b"1 0 0 0 k 0 0 9 9 re f",
         ));
+        let chain = [&b"7 0 R"[..], b"8 0 R", b"<< /ca 0.5 >>"];
+        composed.objects.extend(chain.map(<[u8]>::to_vec));
         let ((count, kinds), _) = gate(&composed.bytes(), 72);
         assert!(
             count > 0 && kinds.contains(&code),
@@ -11644,4 +11734,92 @@ fn glyph_d0_mask_by_standard() {
             .count();
         assert_eq!(standard, 1, "{name}: {:?}", rendered.warnings);
     }
+}
+
+/// A fill and a stroke by one operator with both overprint flags are one object in a knockout
+/// group, that of the file, of the page or of the engine's own for a Type 3 glyph at `/TK false`.
+/// Each page is its twin with the operator in a plain group (for the glyph at `/TK true`, where it
+/// opens no knockout group), and not the page with two paints. A row per path: the solid `B`, the
+/// page group, a pattern fill of a path and of text, the arm of `/CompatibleOverprint`, the glyph.
+/// Catches the stroke that knocks out the fill of its own operator.
+///
+#[test]
+fn fill_and_stroke_is_one_object_in_a_knockout_group() {
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
+    let tiling = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] \
+                  /XStep 20 /YStep 20 /Resources << >>";
+    let resources = |blend: &str| {
+        format!(
+            "/ExtGState << /O << /OP true /op true /OPM 1 {blend} >> /U << /TK false >> \
+             /V << /TK true >> /N << /ca 0.5 >> >> \
+             /XObject << /K 5 0 R /P 6 0 R >> /Font << /F 8 0 R /T 9 0 R >> \
+             /Pattern << /T 7 0 R /S << /PatternType 2 /Shading << /ShadingType 2 \
+             /ColorSpace /DeviceCMYK /Coords [0 0 100 0] /Extend [true true] \
+             /Function << /FunctionType 2 /N 1 /Domain [0 1] /C0 [0.7 0 0 0] /C1 [0.7 0 0 0] >> \
+             >> >> >>"
+        )
+    };
+    let paint = |content: &str, page_group: &str, blend: &str, inner: &str, plain: &str| {
+        let resources = resources(blend);
+        let of = |dict: &str, data: &str| {
+            let dict = format!("{dict} /Resources << {resources} >>");
+            stream(&dict, data.as_bytes())
+        };
+        let group = |knockout: &str| format!("{form} /Group << /S /Transparency {knockout} >>");
+        let mut pdf = Pdf::new("0 0 100 100", content);
+        pdf.resources = resources.clone();
+        pdf.page.push_str(page_group);
+        pdf.objects = vec![
+            of(&group("/K true"), inner),
+            of(&group(""), plain),
+            stream(tiling, b"0.7 0 0 0 k 0 0 20 20 re f"),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            format!(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix \
+                 [0.01 0 0 0.01 0 0] /CharProcs << /a 10 0 R >> /Encoding << /Differences \
+                 [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] /Resources << {resources} >> >>"
+            )
+            .into_bytes(),
+            stream("", format!("100 0 d0 {inner}").as_bytes()),
+        ];
+        let doc = open(&pdf.bytes());
+        let page = doc.page(1).expect("page 1").expect("page");
+        let rendered = render(&doc, &page, &common::gs_options(72)).expect("render");
+        plates_hash(&to_gsref(&rendered.plates))
+    };
+    let path = ["25 25 50 50 re B", "25 25 50 50 re f 25 25 50 50 re S"];
+    let text = [
+        "BT /F 60 Tf 15 25 Td 2 Tr (H) Tj ET",
+        "BT /F 60 Tf 15 25 Td (H) Tj ET BT /F 60 Tf 15 25 Td 1 Tr (H) Tj ET",
+    ];
+    let solid = "0.7 0 0 0 k";
+    let [shading, tiles] = ["/S", "/T"].map(|name| format!("/Pattern cs {name} scn"));
+    let ground = "0.4 0.2 0 0 k 0 0 100 100 re f";
+    let page_group = " /Group << /S /Transparency /K true >>";
+    for (name, color, [one, two], page_group, blend) in [
+        ("B", solid, path, "", ""),
+        ("the page group", solid, path, page_group, ""),
+        ("a shading fill", &shading, path, "", ""),
+        ("a tiling fill", &tiles, path, "", ""),
+        ("text, a shading fill", &shading, text, "", ""),
+        ("text, a tiling fill", &tiles, text, "", ""),
+        ("a mode", solid, path, "", "/BM /CompatibleOverprint"),
+    ] {
+        let [one, two] = [one, two].map(|ops| format!("{color} /O gs 0 0.7 0 0 K 8 w {ops}"));
+        let of = |inner: &str, plain: &str| match page_group {
+            "" => paint(&format!("{ground} /K Do"), "", blend, inner, plain),
+            group => paint(inner, group, blend, "", plain),
+        };
+        let drawn = of(&one, "");
+        assert_eq!(drawn, of("/P Do", &one), "{name}: the twin");
+        assert_ne!(drawn, of(&two, ""), "{name}: two paints");
+    }
+    let glyph = |knockout: &str, ops: &str| {
+        let content = format!("{ground} {knockout} gs BT /T 100 Tf (a) Tj ET");
+        let inner = format!("{solid} /O gs 0 0.7 0 0 K 8 w {ops}");
+        paint(&content, "", "", &inner, "")
+    };
+    let drawn = glyph("/U", path[0]);
+    assert_eq!(drawn, glyph("/V", path[0]), "a glyph: the twin");
+    assert_ne!(drawn, glyph("/U", path[1]), "a glyph: two paints");
 }

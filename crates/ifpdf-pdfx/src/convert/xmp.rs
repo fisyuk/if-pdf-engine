@@ -1,14 +1,16 @@
 //! The catalog XMP packet under `X4` (ISO 15930-7, 6.10, 6.11): the packet is edited through the
 //! `ifpdf-xmp` model and laid without a filter; `/Info` and the packet are brought to the same
 //! values for the keys of 15930-7 Table 3.
-use ifpdf_conform::{Date, Error};
+use std::collections::BTreeSet;
+
+use ifpdf_conform::{Date, Error, Limits};
 use ifpdf_cos::{Bytes, Dict, Name, ObjId, Object, Put, StreamData};
-use ifpdf_model::Batch;
+use ifpdf_model::{Batch, Document};
 use ifpdf_xmp::{Packet, Value};
 use sha2::{Digest, Sha256};
 
 use super::CANNOT_CONFORM;
-use crate::facts::{DC, PDF, PDFXID, XMP, XMP_MM};
+use crate::facts::{DATES, DC, PDF, PDFXID, XMP, XMP_MM, pdf_date};
 use crate::keep;
 
 fn fail(text: impl Into<String>) -> Error {
@@ -121,7 +123,7 @@ fn info_date(batch: &Batch<'_>, dict: &Dict, key: &str) -> Option<String> {
     let Some(Object::Str(raw)) = value(batch, dict, key) else {
         return None;
     };
-    let date = Date::parse_pdf(&raw).ok()?;
+    let date = pdf_date(&raw).ok()?;
     if date.zone.is_some() {
         return date.xmp().ok();
     }
@@ -151,29 +153,43 @@ fn title(packet: &Packet) -> Option<(String, bool)> {
 }
 
 /// The date keys of `/Info` the author has to give when no date of the edit can be told from the
-/// file. A date of the packet that is no date is none of them: `/DOCINFO` would leave it in the
-/// packet. Else every date key of `/Info` that is no PDF date; else, with no date at all,
-/// `/CreationDate`.
+/// file. A key of `/Info` that is there and no date is one of them.
+///
+/// Where the packet has a date that is none, `/DOCINFO` mends `xmp:CreateDate` and
+/// `xmp:ModifyDate` by their keys, so a key that is absent joins where its property is absent or no
+/// date; nothing mends `xmp:MetadataDate`, and where it is absent or no date no key helps. Else,
+/// with no date at all, `/CreationDate`.
 pub(crate) fn undated(batch: &Batch<'_>) -> Result<Vec<&'static str>, Error> {
-    let mut found = false;
+    // By [`DATES`]: absent, or whether every one given is a date.
+    let mut dates: [Option<bool>; 3] = [None; 3];
     if let Some(Ok(metadata)) = keep::metadata(batch)? {
         for property in metadata.packet.properties() {
-            let names = ["CreateDate", "ModifyDate", "MetadataDate"];
-            if property.uri != XMP || !names.contains(&property.name.as_str()) {
-                continue;
-            }
-            found = true;
-            if !matches!(&property.value, Value::Text(text) if Date::parse_xmp(text).is_ok()) {
-                return Ok(Vec::new());
+            let at = DATES.iter().position(|name| property.name == *name);
+            if let Some(date) = at.and_then(|at| dates.get_mut(at))
+                && property.uri == XMP
+            {
+                let good =
+                    matches!(&property.value, Value::Text(text) if Date::parse_xmp(text).is_ok());
+                *date = Some(good && *date != Some(false));
             }
         }
     }
+    let [create, modify, own] = dates;
+    let broken = dates.contains(&Some(false));
+    if broken && own != Some(true) {
+        return Ok(Vec::new());
+    }
+    let mut found = dates.contains(&Some(true));
     let info = keep::info(batch)?.map(|(_, dict)| dict).unwrap_or_default();
     let mut bad = Vec::new();
-    for (key, shown) in [("CreationDate", "/CreationDate"), ("ModDate", "/ModDate")] {
+    for (key, shown, date) in [
+        ("CreationDate", "/CreationDate", create),
+        ("ModDate", "/ModDate", modify),
+    ] {
         match keep::resolved(batch, info.get(key.as_bytes())) {
+            Ok(None | Some(Object::Null)) if broken && date != Some(true) => bad.push(shown),
             Ok(None | Some(Object::Null)) => {}
-            Ok(Some(Object::Str(raw))) if Date::parse_pdf(&raw).is_ok() => found = true,
+            Ok(Some(Object::Str(raw))) if pdf_date(&raw).is_ok() => found = true,
             _ => bad.push(shown),
         }
     }
@@ -235,6 +251,44 @@ fn packet(batch: &Batch<'_>) -> Result<(Option<keep::Metadata>, Packet), Error> 
     }
 }
 
+/// The name of the claim property of the packet.
+const VERSION: &str = "GTS_PDFXVersion";
+
+/// The values the metadata step takes out of a packet that states `pdfxid:GTS_PDFXVersion` more than
+/// once: all but that of PDF/X-4. A packet that states it once keeps its value.
+pub(crate) fn taken(doc: &Document, limits: &Limits) -> BTreeSet<String> {
+    let crate::facts::Xmp::Read(read) = crate::facts::metadata(doc, limits) else {
+        return BTreeSet::new();
+    };
+    let mut stated = 0;
+    let mut values = BTreeSet::new();
+    for property in read.packet.properties() {
+        if property.uri != PDFXID || property.name != VERSION {
+            continue;
+        }
+        stated += 1;
+        if let Value::Text(value) = &property.value
+            && value != crate::X4.name
+        {
+            values.insert(value.clone());
+        }
+    }
+    if stated > 1 { values } else { BTreeSet::new() }
+}
+
+/// The bytes of `packet`, each name once. An attribute and an element are two forms of one property
+/// (ISO 16684-1, 7.9.2.2), and the writer gives every one as an element, so equal repeats are found
+/// in the packet read again. Where the repeats differ the packet stays as it is: nothing says which
+/// value is right, and the check after the conversion finds them.
+fn once(packet: &Packet) -> Result<Vec<u8>, ifpdf_xmp::Error> {
+    let bytes = ifpdf_xmp::write(packet)?;
+    let single = ifpdf_xmp::within_model(&bytes).and_then(|mut packet| {
+        packet.single("")?;
+        ifpdf_xmp::write(&packet)
+    });
+    Ok(single.unwrap_or(bytes))
+}
+
 /// D6: the properties of the `X4` packet and the `/Info` keys brought to the same values.
 /// Returns the number of objects written (the packet and `/Info`).
 pub(crate) fn metadata(batch: &mut Batch<'_>, fields: &Fields<'_>) -> Result<usize, Error> {
@@ -286,12 +340,23 @@ pub(crate) fn metadata(batch: &mut Batch<'_>, fields: &Fields<'_>) -> Result<usi
         }
         dict.insert(Name::new("Title"), crate::output_intents::text(title));
     }
+    // A date in UTF-16BE or UTF-8 is laid as its text, which is ASCII: right by "text string" (ISO
+    // 32000-2, 7.9.4) and by "ASCII string" (Table 35) alike.
+    for key in ["CreationDate", "ModDate"] {
+        if let Some(Object::Str(raw)) = value(batch, &dict, key)
+            && Date::parse_pdf(&raw).is_err()
+            && pdf_date(&raw).is_ok()
+        {
+            let text = ifpdf_info::text(&raw).into_bytes();
+            dict.insert(Name::new(key), Object::Str(text));
+        }
+    }
     // Dates: CreateDate from `/Info`, else the date; ModifyDate and MetadataDate by T31
     // (the content was edited) with the date; `/ModDate` only when present.
     let stamp = fields.date.map(Date::xmp).transpose()?;
     if let Some(created) = info_date(batch, &dict, "CreationDate").or_else(|| {
         text(&packet, XMP, "CreateDate")
-            .is_none()
+            .is_none_or(|text| Date::parse_xmp(text).is_err())
             .then(|| stamp.clone())
             .flatten()
     }) {
@@ -379,8 +444,23 @@ pub(crate) fn metadata(batch: &mut Batch<'_>, fields: &Fields<'_>) -> Result<usi
             Value::Text("default".into()),
         )?;
     }
-    let bytes =
-        ifpdf_xmp::write(&packet).map_err(|error| fail(format!("XMP: {}", error.message)))?;
+    // One `GTS_PDFXVersion` (6.10.2): of several only that of PDF/X-4 stays.
+    let mut versions = 0;
+    let mut own = false;
+    for property in packet.properties() {
+        if property.uri == PDFXID && property.name == VERSION {
+            versions += 1;
+            own |= matches!(&property.value, Value::Text(value) if value == crate::X4.name);
+        }
+    }
+    if versions > 1 {
+        packet.remove_property(PDFXID, VERSION);
+        if own {
+            let name = Value::Text(crate::X4.name.to_owned());
+            set(&mut packet, PDFXID, "pdfxid", VERSION, name)?;
+        }
+    }
+    let bytes = once(&packet).map_err(|error| fail(format!("XMP: {}", error.message)))?;
     let mut written = 0;
     if before.as_ref() != Some(&bytes) || at.is_none() {
         lay(batch, at.as_ref(), bytes)?;
@@ -402,7 +482,7 @@ pub(crate) fn claim(batch: &mut Batch<'_>, name: &str) -> Result<(), Error> {
         &mut packet,
         PDFXID,
         "pdfxid",
-        "GTS_PDFXVersion",
+        VERSION,
         Value::Text(name.to_owned()),
     )?;
     let bytes =

@@ -11,13 +11,14 @@ use crate::convert::{self, Converted, xmp};
 /// Save options by part: a full write; part 1 — a classic table (no xref streams, no `/ObjStm`),
 /// parts 2 and 3 — `layout`; compression, unreachable objects left out, the output verified.
 ///
-fn options(number: u8, layout: Layout, linearized: bool) -> SaveOptions {
+fn options(number: u8, layout: Layout, asked: SaveOptions) -> SaveOptions {
     SaveOptions {
         layout: if number == 1 { Layout::Classic } else { layout },
         compress: true,
         strip_unreachable: true,
         verify: true,
-        linearized,
+        linearized: asked.linearized,
+        dense: asked.dense,
     }
 }
 
@@ -68,8 +69,9 @@ pub fn write_with(
     let part = converted.part;
     let number = crate::parts::number(part)
         .ok_or_else(|| Error::new(convert::TARGET, part.name.to_owned()))?;
-    // The caller asks for a linearized file through the document.
-    let options = options(number, layout, doc.save_options().linearized);
+    // The caller asks for a linearized file and for numbers without gaps through the document.
+    //
+    let options = options(number, layout, *doc.save_options());
     let letter = part
         .name
         .chars()

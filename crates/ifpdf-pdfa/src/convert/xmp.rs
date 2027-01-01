@@ -2,7 +2,9 @@
 //! part 1 `/Info` and XMP are brought together, the dates of the `date` field.
 //! [`info_into_packet`] carries `/Info` keys into a packet in place, outside a conversion.
 //!
-use ifpdf_conform::{Date, Error};
+use std::collections::{BTreeMap, BTreeSet};
+
+use ifpdf_conform::{Date, Error, Finding};
 use ifpdf_cos::filter::Work;
 use ifpdf_cos::{
     Body, Bytes, Dict, ErrorKind, Name, ObjId, Object, Put, Store, Stream, StreamData,
@@ -88,6 +90,41 @@ fn stream_state(store: &Store, id: ObjId, stream: &Stream) -> State {
     }
 }
 
+/// The top properties of the catalog packet by the bytes they take: a finding names one by them.
+pub(crate) struct Places<'s> {
+    id: Option<ObjId>,
+    properties: BTreeMap<(usize, usize), &'s Property>,
+}
+
+impl<'s> Places<'s> {
+    pub(crate) fn of(state: &'s State) -> Self {
+        let mut places = Self {
+            id: None,
+            properties: BTreeMap::new(),
+        };
+        if let State::Within { id, packet } = state {
+            places.id = Some(*id);
+            for property in packet.properties() {
+                crate::tally::add("properties", 1);
+                let whole = &property.whole;
+                let place = places.properties.entry((whole.start, whole.end));
+                place.or_insert(property);
+            }
+        }
+        places
+    }
+
+    /// The property at the place of `finding`; none in another stream.
+    pub(crate) fn property(&self, finding: &Finding) -> Option<&'s Property> {
+        crate::tally::add("properties", 1);
+        let span = finding.place.span.as_ref()?;
+        if finding.place.object != self.id {
+            return None;
+        }
+        self.properties.get(&(span.start, span.end)).copied()
+    }
+}
+
 /// `packet` without the descriptions `gone` and the properties `drop`, a repeated property written
 /// once. Repeats that differ are an error, nothing says which is right; those of the claim leave
 /// with it.
@@ -98,8 +135,11 @@ pub(crate) fn single(
 ) -> Result<Packet, ifpdf_xmp::Error> {
     let mut packet = packet.clone();
     super::schemas::apply(&mut packet, gone)?;
-    for (uri, name) in drop {
-        packet.remove_property(uri, name);
+    if !drop.is_empty() {
+        let names = drop.iter().map(|(uri, name)| (uri.as_str(), name.as_str()));
+        let names: BTreeSet<(&str, &str)> = names.collect();
+        crate::tally::add("properties", drop.len() + packet.properties().len());
+        packet.retain(|property| !names.contains(&(property.uri.as_str(), property.name.as_str())));
     }
     packet.single(crate::PDFAID)?;
     Ok(packet)
@@ -338,6 +378,22 @@ fn lay(batch: &mut Batch<'_>, id: Option<ObjId>, bytes: Vec<u8>) -> Result<ObjId
     }
 }
 
+/// Whether the packet of `state` binds the prefix of the claim to a namespace of its own. Where none
+/// does, no edit of the conversion makes one, and the output needs no look of [`claimable`].
+pub(crate) fn taken(state: &State) -> bool {
+    let State::Within { packet, .. } = state else {
+        return false;
+    };
+    let mut bound = packet.namespaces().iter();
+    bound.any(|(prefix, uri)| prefix == "pdfaid" && uri != crate::PDFAID)
+}
+
+/// Whether the claim of `write` can stand in `packet` under the prefix the standard asks for (ISO
+/// 19005-2, 6.6.4): the reason why it cannot.
+pub(crate) fn claimable(packet: &Packet) -> Result<(), ifpdf_xmp::Error> {
+    packet.clone().declare("pdfaid", crate::PDFAID)
+}
+
 /// Write the packet of a metadata stream other than the catalog's anew (fixes of row 44).
 pub(crate) fn rewrite_other(
     batch: &mut Batch<'_>,
@@ -376,7 +432,11 @@ pub(crate) fn rewrite_catalog(
     // A new packet takes every key of /Info; part 1 brings the two together (T18): XMP first unless
     // /ModDate is later than xmp:MetadataDate.
     if fresh || (one && edits.reconcile) {
-        let text = |dict: &Dict, key: &str| ends.object(batch.store(), dict.get(key.as_bytes())?);
+        // The value itself: it can go into `/Info`.
+        let text = |dict: &Dict, key: &str| {
+            let value = ends.read(batch.store(), dict.get(key.as_bytes())?)?;
+            value.object().cloned()
+        };
         let xmp_first = !fresh && !info_later(&packet, text(&dict, "ModDate"));
         for entry in INFO {
             let raw = text(&dict, entry.0);
@@ -404,6 +464,9 @@ pub(crate) fn rewrite_catalog(
     }
     if let Some((part, conformance)) = edits.claim {
         let uri = crate::PDFAID;
+        packet
+            .declare("pdfaid", uri)
+            .map_err(|error| Error::new(XMP, format!("XMP: {}", error.message)))?;
         packet.remove_property(uri, "amd");
         packet.remove_property(uri, "corr");
         set(

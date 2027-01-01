@@ -445,24 +445,23 @@ fn icc_row(page: &str, content: &[u8], extra: &str) -> Doc {
     .catalog(&format!(" /OutputIntents [{}]", intent(100)))
 }
 
-/// On page 1, the process inks of `inks[]`, of the screening and of the layer inks of the `[]`
-/// set, from one `info_request` call.
-fn process_lists(bytes: &[u8]) -> (ifpdf_info::Data, [BTreeSet<String>; 3]) {
+/// On page 1, the inks of `inks[]` painted, of the screening and of the layer inks of the `[]` set,
+/// from one `info_request` call.
+fn ink_lists(bytes: &[u8]) -> (ifpdf_info::Report, [BTreeSet<String>; 3]) {
     let doc = open(bytes);
     let mut request = Request::default();
     request.screening = Screening::Pages;
     request.layer_inks = true;
     let report = info_request(&doc, &request, &ifpdf_host::Cancel::new()).expect("no refusal");
     schema::check(&report.data);
-    let data = report.data;
+    let data = &report.data;
     let on_page1 = |pages: &Pages| pages.iter().any(|&[first, last]| first <= 1 && 1 <= last);
     let list: BTreeSet<String> = data
         .inks
         .iter()
-        .filter(|ink| ink.kind == InkKind::Process && ink.painted.as_ref().is_some_and(on_page1))
+        .filter(|ink| ink.painted.as_ref().is_some_and(on_page1))
         .map(|ink| ink.name.clone())
         .collect();
-    let process = process_set("CMYK");
     let screening: BTreeSet<String> = data
         .screening
         .iter()
@@ -471,7 +470,6 @@ fn process_lists(bytes: &[u8]) -> (ifpdf_info::Data, [BTreeSet<String>; 3]) {
         .filter(|page| page.page == 1)
         .flat_map(|page| &page.inks)
         .map(|ink| ink.name.clone())
-        .filter(|name| process.contains(name))
         .collect();
     let layers: BTreeSet<String> = data
         .layer_inks
@@ -481,9 +479,142 @@ fn process_lists(bytes: &[u8]) -> (ifpdf_info::Data, [BTreeSet<String>; 3]) {
         .flat_map(|set| &set.inks)
         .filter(|ink| on_page1(&ink.pages))
         .map(|ink| ink.name.clone())
-        .filter(|name| process.contains(name))
         .collect();
-    (data, [list, screening, layers])
+    (report, [list, screening, layers])
+}
+
+/// The process inks of [`ink_lists`].
+fn process_lists(bytes: &[u8]) -> (ifpdf_info::Data, [BTreeSet<String>; 3]) {
+    let process = process_set("CMYK");
+    let (report, mut lists) = ink_lists(bytes);
+    for list in &mut lists {
+        list.retain(|name| process.contains(name));
+    }
+    (report.data, lists)
+}
+
+/// Each row of `rows` paints its inks and no others, by each of the three lists.
+fn rows_paint(rows: fn(&[u8], &[u8]) -> Vec<painted::Row>) {
+    let mut wrong = Vec::new();
+    for row in rows(
+        &Icc::v4().bytes(&[]),
+        &Icc::v4().bytes(&[(b"desc", desc_tag(b"Z"))]),
+    ) {
+        let mut expected = BTreeSet::new();
+        for ink in row.inks.split(' ') {
+            match ink.trim_matches(['C', 'M', 'Y', 'K']) {
+                "" => expected.extend(process_set(ink)),
+                _ => expected.extend([ink.to_string()]),
+            }
+        }
+        let (_, lists) = ink_lists(&row.bytes);
+        for (list, found) in ["inks", "screening", "layer_inks"].iter().zip(&lists) {
+            if found != &expected {
+                wrong.push(format!("{}: {list} {found:?}, not {}", row.name, row.inks));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The groups and the modes a painting stands in.
+#[test]
+fn painted_in_groups() {
+    rows_paint(painted::group_rows);
+}
+
+/// Its T4: no ink is lost where a region is painted again.
+#[test]
+fn painted_of_repeats() {
+    rows_paint(painted::repeat_rows);
+}
+
+/// The spaces a run keeps by address hold a bounded number of names. Forms that each parse anew one
+/// space of 2,000 names (21 each by their length) come before a DeviceN and a Separation: 3 pass no
+/// bound, 30 the one of what is kept, and the names are still told; 60 the one of what is gone
+/// through again, and the DeviceN is not told, by a note of the page and one of the layer inks.
+/// Spaces written in inline images are neither kept nor counted: 600 of 1,800 names hide none.
+#[test]
+fn held_spaces_are_bounded() {
+    let tail = format!("{}#00", "n".repeat(1280));
+    let then = "/LN cs 1 1 scn 0 0 9 9 re f /LS cs 1 scn 0 0 9 9 re f";
+    let told = |count: usize| {
+        let bytes = common::values::alternating_then(count, false, &tail, then, "");
+        let (report, lists) = ink_lists(&bytes);
+        let notes: Vec<String> = (report.notes.iter())
+            .filter(|note| note.code == "info.limit")
+            .filter_map(|note| note.text.split_once("the colour spaces of"))
+            .map(|(before, _)| before.to_string())
+            .collect();
+        let last = (report.data.inks.iter()).find(|ink| ink.name == "LastC");
+        let last = last.expect("LastC").definitions.clone();
+        (lists, last, notes)
+    };
+    let few = told(3);
+    assert_eq!(few.0[0].len(), 2003);
+    assert_eq!([&few.0[1], &few.0[2]], [&few.0[0]; 2]);
+    assert!(few.2.is_empty(), "{:?}", few.2);
+    assert_eq!(told(30), few);
+    let (mut lists, last, notes) = told(60);
+    for list in &mut lists {
+        assert!(list.insert("LastA".into()) && list.insert("LastB".into()));
+    }
+    assert_eq!((lists, last), (few.0, few.1));
+    assert_eq!(notes, ["page 1: inks: ", "layer inks: "]);
+
+    let image = |names: &str, data: usize| {
+        let tint = "<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1>>";
+        format!(
+            "BI /W 1 /H 1 /BPC 1 /CS [/DeviceN [{names}] /DeviceCMYK {tint}] ID {} EI ",
+            "a".repeat(data)
+        )
+    };
+    let wide: String = (0..1800).map(|at| format!("/{at:x} ")).collect();
+    let then = image(&wide, 225).repeat(600) + &image("/LastA /LastB", 1);
+    let bytes = common::values::alternating_then(0, false, "", &then, "");
+    let (report, lists) = ink_lists(&bytes);
+    for list in lists {
+        assert_eq!(list.len(), 1802);
+    }
+    assert!((report.notes.iter()).all(|note| note.code != "info.limit"));
+}
+
+/// The Separation bases of a page are compared by content within a bound, and a note tells its end.
+/// The tint function holds 5,000 numbers, so some 200 comparisons pass it. After 30 forms, as in
+/// [`held_spaces_are_bounded`], a run keeps no further space, and every `cs` compares: 600 of one
+/// space take no steps, 600 in turn of two that write the same function pass the bound, 100 do not.
+/// Inline images compare in every file: a function of their own takes no steps, those of two
+/// resources that are their bases do.
+#[test]
+fn bases_are_compared_within_a_bound() {
+    let tail = format!("{}#00", "n".repeat(1280));
+    let big = format!(
+        "[/Separation /Big /DeviceCMYK <</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 /Pad [{}]>>]",
+        "1 ".repeat(5000)
+    );
+    let spaces = format!("/A {big} /B {big}");
+    let image = |space: &str| format!("BI /W 1 /H 1 /BPC 1 /CS {space} ID a EI ");
+    let [a, b] = ["/A", "/B"].map(|base| image(&format!("[/Indexed {base} 1 <00ff>]")));
+    for (what, forms, then, passed) in [
+        ("one space", 30, "/A cs ".repeat(600), 0),
+        ("two, few", 30, "/A cs /B cs ".repeat(50), 0),
+        ("two, many", 30, "/A cs /B cs ".repeat(300), 1),
+        ("two, kept", 0, "/A cs /B cs ".repeat(300), 0),
+        ("written in the images", 0, image(&big).repeat(600), 0),
+        ("one base of images", 0, a.repeat(600), 0),
+        ("two bases of images", 0, (a + &b).repeat(300), 1),
+    ] {
+        let bytes = common::values::alternating_then(forms, false, &tail, &then, &spaces);
+        let (report, _) = ink_lists(&bytes);
+        let limits: Vec<_> = (report.notes.iter())
+            .filter(|note| note.code == "info.limit")
+            .collect();
+        assert_eq!(limits.len(), passed, "{what}: {limits:?}");
+        assert!(
+            limits.iter().all(|note| note.text.contains("to compare")),
+            "{what}: {limits:?}"
+        );
+    }
 }
 
 /// Rows 29 to 33: a page paints one JPEG 2000 image without `/ColorSpace`; the process inks and
@@ -533,8 +664,9 @@ fn process_routes() {
         |space: &str| format!(" /MediaBox [0 0 200 200] /Group <</S /Transparency /CS {space}>>");
     let icc_paint = b"/G gs /X cs 0 0 0 1 scn 0 0 10 10 re f".as_slice();
     let icc_res = format!("<<{op} /ColorSpace <</X [/ICCBased 100 0 R]>>>>");
-    let icc_group =
-        |profile: u32| format!(" /Group <</S /Transparency /CS [/ICCBased {profile} 0 R]>>");
+    let icc_group = |profile: u32| {
+        format!(" /Group <</S /Transparency /I true /CS [/ICCBased {profile} 0 R]>>")
+    };
     let rows: Vec<(u32, Doc, &str)> = vec![
         (1, Doc::one(b"1 0 0 rg 0 0 10 10 re f", "<<>>"), "CMYK"),
         (
@@ -688,7 +820,7 @@ fn process_routes() {
                 Page::new(fill_k, &format!("<<{op}>>")).extra(&group("[/ICCBased 100 0 R]")),
             ])
             .obj(100, &profile_x()),
-            "K",
+            "CMYK",
         ),
         (
             19,
@@ -699,9 +831,9 @@ fn process_routes() {
             .obj(
                 100,
                 &form(
-                    b"0.5 g 0 0 4 4 re f",
-                    "",
-                    " /Group <</S /Transparency /CS /DeviceRGB>>",
+                    b"/S cs 1 scn 0 0 4 4 re f",
+                    &spot_res(""),
+                    " /Group <</S /Transparency /I true /CS /DeviceRGB>>",
                 ),
             ),
             "K",
@@ -726,6 +858,18 @@ fn process_routes() {
                 .obj(102, &profile_z())
                 .catalog(&format!(" /OutputIntents [{} {}]", intent(102), intent(100))),
             "CMYK",
+        ),
+        // The PDF/X intent counts, whatever stands before it.
+        (
+            22,
+            icc_row("", b"", "")
+                .obj(102, &profile_z())
+                .catalog(&format!(
+                    " /OutputIntents [{} {}]",
+                    intent(102).replace("GTS_PDFX", "GTS_PDFA1"),
+                    intent(100)
+                )),
+            "K",
         ),
         (
             23,
@@ -752,8 +896,8 @@ fn process_routes() {
             )),
             "K",
         ),
-        // The `cie` entries a `leave` pops. In 26 the second form's group Z is asked anew; in
-        // 27 the hidden form's unequal Z ends with the form.
+        // `leave` restores the place. In 26 the second form's group Z is asked anew; in 27 the
+        // hidden form's unequal Z ends with the form.
         (
             26,
             icc_row(
@@ -787,7 +931,7 @@ fn process_routes() {
             )),
             "K",
         ),
-        // A group `/CS` that gives no space counts in `foreign` (D2).
+        // A group whose `/CS` gives no space converts.
         (
             28,
             Doc::new(vec![
@@ -936,7 +1080,8 @@ fn intent_ceiling() {
         limit[0].starts_with("call work limit: 1 ICCBased profile objects were not compared"),
         "{limit:?}"
     );
-    // Row 23 with a DeviceCMYK paint: the ICCBased group around it is never asked.
+    // Row 23 with a DeviceCMYK paint: the group is compared when it is entered, finds no room and
+    // counts as one of another profile.
     let (process, limit) = run(Doc::new(vec![
         Page::new(
             b"/G gs 0 0 0 1 k 0 0 10 10 re f",
@@ -947,8 +1092,8 @@ fn intent_ceiling() {
     .obj(100, &profile_x())
     .obj(102, &profile_z())
     .catalog(&format!(" /OutputIntents [{}]", intent(100))));
-    assert_eq!(process, process_set("K"));
-    assert!(limit.is_empty(), "{limit:?}");
+    assert_eq!(process, process_set("CMYK"));
+    assert_eq!(limit.len(), 1, "{limit:?}");
 }
 
 /// What `Data::ink_values` tells of page 1 of each file of `values::rule_rows`.

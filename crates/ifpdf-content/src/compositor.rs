@@ -56,13 +56,13 @@ pub fn signs(
 
 /// Whether the content run found a reason to compose the page that the walk of [`signs`] need not
 /// find (`features` of the page's census): a blend mode, the transparency an annotation's
-/// appearance paints, a state after a missing entry. The render and the transform ask it alike.
-///
+/// appearance paints, any other the content paints, wherever it stands in the resources. The
+/// render and the transform ask it alike.
 pub fn content_composes(features: &BTreeSet<Feature>) -> bool {
     [
         Feature::BlendMode,
         Feature::AnnotationComposes,
-        Feature::StateAfterMissing,
+        Feature::ContentComposes,
     ]
     .iter()
     .any(|feature| features.contains(feature))
@@ -148,7 +148,7 @@ pub struct Exceeded {
 }
 
 /// The object at the end of the reference chain of `id` ([`Walk::end`]).
-pub(crate) fn chain_end(doc: &Document, id: ObjId) -> Option<Value> {
+fn chain_end(doc: &Document, id: ObjId) -> Option<Value> {
     match doc.follow(id) {
         Ok(Chain::End(end)) => doc.value(end).ok().flatten(),
         _ => None,
@@ -158,7 +158,7 @@ pub(crate) fn chain_end(doc: &Document, id: ObjId) -> Option<Value> {
 /// The place, in file order, of the first entry of a resource sub-dictionary that refers to an
 /// undefined object: gs reads no entry after it; by the standard it is null, as if absent, and the
 /// others apply (ISO 32000-2 7.3.10, 7.3.7).
-pub(crate) fn first_missing(doc: &Document, sub: &Dict) -> Option<usize> {
+fn first_missing(doc: &Document, sub: &Dict) -> Option<usize> {
     sub.iter().position(|(_, object)| {
         let value = object.as_ref_id().map(|id| doc.value(id));
         matches!(value, Some(Ok(None)))

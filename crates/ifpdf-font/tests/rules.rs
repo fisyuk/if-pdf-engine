@@ -6,7 +6,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::fd_matrix::with_matrices;
+use common::fd_matrix::{with_fd_matrices, with_matrices};
 use common::{
     Embed, FontSpec, cid_descendant, double_run_length, first_font, fixture, liberation, open,
     page_fonts, pdf, pdf_fonts, pdf_with, post3, shared_program, type0_with,
@@ -630,6 +630,72 @@ fn gid_past_num_glyphs() {
     }
 }
 
+/// A CID that a CIDFontType0 does not have is the glyph of CID 0 without a note, as gs draws it;
+/// with a notdef range in the CMap it is that CID, by the standard, if the program has it. A
+/// CID-keyed program is asked by its charset, a CID above its glyph count is an ordinary one; a
+/// program without a ROS by its glyph count.
+#[test]
+fn cid_absent_from_a_cff() {
+    let keyed = fixture("cid-fdarray.cff");
+    let bare = fixture("type1c-2048.cff");
+    let glyphs = {
+        let limits = Limits::default();
+        let lib = Library::new(&limits.freetype).unwrap();
+        ifpdf_freetype::Face::new(&lib, bare.clone().into())
+            .unwrap()
+            .num_glyphs()
+    };
+    assert!((2..0x7000).contains(&glyphs));
+    // The CIDs of the first: 3…97, 102, 130, 967, 999 and 2088, 101 glyphs in all.
+    let rows = [
+        (&keyed, 2, None, 0, false),
+        (&keyed, 2, Some(967), 967, true),
+        (&keyed, 2, Some(98), 0, false),
+        (&keyed, 967, Some(36), 967, false),
+        (&bare, 0x7000, None, 0, false),
+        (&bare, 0x7000, Some(glyphs - 1), glyphs - 1, true),
+        (&bare, 0x7000, Some(glyphs), 0, false),
+        (&bare, glyphs - 1, Some(0), glyphs - 1, false),
+    ];
+    for (program, cid, notdef, gid, clause) in rows {
+        let ranges = notdef.map_or(String::new(), |notdef| {
+            format!("1 beginnotdefrange <0000> <FFFF> {notdef} endnotdefrange ")
+        });
+        let cmap = format!(
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange \
+             <0000> <FFFF> endcodespacerange 1 begincidrange <{cid:04X}> <{cid:04X}> {cid} \
+             endcidrange {ranges}endcmap"
+        );
+        let mut spec = FontSpec::type0(
+            "PdfeTestCid",
+            "/Subtype /CIDFontType0",
+            Some(Embed::new(
+                "FontFile3",
+                "/Subtype /CIDFontType0C",
+                program.clone(),
+            )),
+        );
+        spec.dict = "/Subtype /Type0 /BaseFont /PdfeTestCid /Encoding 9 0 R".into();
+        let content = format!("BT /F1 12 Tf 10 15 Td <{cid:04X}> Tj ET");
+        let extra = [(9, common::stream("", cmap.as_bytes()))];
+        let doc = open(&pdf_with(&spec, &content, 200, 100, &extra));
+        let font = first_font(&doc);
+        let lib = Library::new(&Limits::default().freetype).unwrap();
+        let mut fonts = Fonts::new(&doc, &lib, &Limits::default()).unwrap();
+        fonts.cid_code(&font, cid, cid.into(), 2).unwrap();
+        assert_eq!(
+            fonts.pick_glyph(&font, cid).unwrap(),
+            Pick { gid, draw: true },
+            "CID {cid}, notdef {notdef:?}"
+        );
+        assert_eq!(
+            !fonts.by_standard().is_empty(),
+            clause,
+            "CID {cid}, notdef {notdef:?}"
+        );
+    }
+}
+
 /// `program` with `maxp.numGlyphs` = `n`, nothing else changed.
 fn with_num_glyphs(program: &[u8], n: u16) -> Vec<u8> {
     let be = |at: usize, n: usize| {
@@ -852,6 +918,57 @@ fn widths_by_the_matrix_of_the_fd() {
     }
 }
 
+/// A glyph of a CID-keyed CFF is drawn by the product of the matrices of its FD and of the top
+/// dictionary, in the bitmap, in the path of a stroke and in the outline for writing: as in the
+/// font with that product at the top alone. Under a flat matrix in one FD its glyph is refused and
+/// has no outline, the other stays.
+#[test]
+fn shapes_by_the_matrix_of_the_fd() {
+    let source = fixture("cid-fdarray.cff");
+    let scale = |k: f64| [k, 0.0, 0.0, k, 0.0, 0.0];
+    let shapes = |program: Vec<u8>, cid: u32| {
+        let spec = FontSpec::type0(
+            "PdfeTestCid",
+            "/Subtype /CIDFontType0 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) \
+             /Supplement 0 >>",
+            Some(Embed::new("FontFile3", "/Subtype /CIDFontType0C", program)),
+        );
+        let doc = open(&pdf(&spec, "BT /F1 12 Tf <0003> Tj ET", 200, 100));
+        let font = first_font(&doc);
+        let lib = Library::new(&Limits::default().freetype).unwrap();
+        let mut fonts = Fonts::new(&doc, &lib, &Limits::default()).unwrap();
+        let show = [40.0, 0.0, 0.0, -40.0, 0.0, 0.0];
+        let glyph = fonts.glyph(&font, cid, show, 72);
+        let path = fonts.charpath(&font, cid, show, 72, [0, 0]);
+        (glyph, path, fonts.outline(&font, cid))
+    };
+    // CID 36 (`A`) is GID 34 of FD 0, CID 35 GID 33 of FD 1.
+    let flat = [0.001, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let two = with_fd_matrices(
+        &source,
+        Some(scale(0.5)),
+        [Some(scale(0.002)), Some(scale(0.0012))],
+    );
+    let one = with_fd_matrices(&source, None, [Some(scale(0.001)), Some(flat)]);
+    for (program, cid, k) in [(&two, 36, 0.001), (&two, 35, 0.0006), (&one, 36, 0.001)] {
+        let twin = with_fd_matrices(&source, Some(scale(k)), [None; 2]);
+        let (got, want) = (shapes(program.clone(), cid), shapes(twin, cid));
+        assert!(matches!(want.0, Ok(GlyphImage::Bitmap(_))), "{:?}", want.0);
+        assert_eq!(got.0, want.0, "the bitmap of CID {cid}");
+        assert_eq!(got.1, want.1, "the path of CID {cid}");
+        let (got, want) = (got.2.unwrap().unwrap(), want.2.unwrap().unwrap());
+        assert_eq!(got.segments, want.segments, "the outline of CID {cid}");
+        for (g, w) in got.matrix.into_iter().zip(want.matrix) {
+            assert!((g - w).abs() < 1e-9, "{:?}, {:?}", got.matrix, want.matrix);
+        }
+    }
+    let (glyph, path, outline) = shapes(one, 35);
+    let refused = Refusal::Broken("CFF: FontMatrix without an inverse");
+    assert_eq!(glyph, Err(refused.clone()));
+    assert_eq!(path, Err(refused));
+    assert_eq!(outline, Ok(None));
+}
+
 /// Substitution of Symbol and ZapfDingbats: without `/Widths` the width is from the Type 1
 /// program in 1/1000 em — the WX of the code in the built-in encoding by the AFM `fonts/symbol/`
 /// (the program's FontMatrix, as for an embedded Type 1, not an identity one). ZapfDingbats 0x80
@@ -962,7 +1079,7 @@ fn limits_and_cache_capacity() {
     assert_eq!(
         (spent.loads, spent.sizes),
         (20, 4),
-        "sizes — pair changes in page order"
+        "sizes — changes of the matrix of the font"
     );
     let (tiny, tiny_spent) = render(&Limits {
         cache: 0,
@@ -1054,7 +1171,7 @@ fn char_tm_assembly() {
 }
 
 /// The `sizes` limit of `charpath`: 10⁵ glyph paths alternating two point sizes at `sizes` = 100
-/// — `Limit` at the 101st pair change; `charpath` and `glyph_at` count with one counter.
+/// — `Limit` at the 101st change; `charpath` and `glyph_at` count with one counter.
 ///
 #[test]
 fn charpath_counts_sizes() {
@@ -1087,11 +1204,33 @@ fn charpath_counts_sizes() {
             }
         ))
     );
-    // The same counter for glyph_at: the next pair change is also a refusal.
+    // The same counter for glyph_at: the next change is also a refusal.
     assert!(matches!(
         fonts.glyph_at(&font, u32::from(b'H'), [9 << 16, 0, 0, 9 << 16], 72),
         Err(Refusal::Limit { what: "sizes", .. })
     ));
+}
+
+/// `sizes` counts the changes of the matrix of each font, not those of the font: 1,000 glyphs of
+/// two fonts in turn, each at one size, cost 2.
+#[test]
+fn fonts_in_turn_cost_no_sizes() {
+    let spec = tt("pdfetest-sans.ttf", 32, "PdfeTestSans", WIN);
+    let doc = open(&pdf(&spec, "BT /F1 12 Tf 10 15 Td (H) Tj ET", 200, 100));
+    // Each call makes a font of its own: for `Fonts` they are different.
+    let list = [first_font(&doc), first_font(&doc)];
+    let lib = Library::new(&Limits::default().freetype).unwrap();
+    let limits = Limits {
+        sizes: 100,
+        ..Limits::default()
+    };
+    let mut fonts = Fonts::new(&doc, &lib, &limits).unwrap();
+    for i in 0..1000 {
+        let pt = if i % 2 == 0 { 9 << 16 } else { 12 << 16 };
+        let glyph = fonts.glyph_at(&list[i % 2], u32::from(b'H'), [pt, 0, 0, pt], 72);
+        assert!(glyph.is_ok(), "glyph {i}: {glyph:?}");
+    }
+    assert_eq!(fonts.spent().sizes, 2);
 }
 
 /// Reopening a face after eviction counts into `programs`: two fonts in turn with a cache for one

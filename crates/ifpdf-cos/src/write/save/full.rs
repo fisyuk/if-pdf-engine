@@ -7,12 +7,13 @@ use std::sync::Arc;
 use sha2::Digest as _;
 
 use crate::error::{Error, STRUCTURAL_BASE, Warning, limit, malformed, unsupported};
-use crate::file::{Entry, File, SectionKind, ZeroFound};
+use crate::file::{Entry, File, Index, SectionKind, ZeroFound};
 use crate::ledger::{self, Ledger};
 use crate::object::{Body, Dict, Name, ObjId, Object, Parsed, Version};
-use crate::store::{Change, Store};
+use crate::store::{Change, Facts, Store, StreamData};
 use crate::write::Spools;
 
+use super::renumber;
 use super::verify::{self, Expect, Kind};
 use super::{
     Dropped, Expected, Layout, Output, SaveOptions, Saved, Summary, effective_version, file_id_of,
@@ -21,7 +22,7 @@ use super::{
 
 /// What is written under a number.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Item {
+pub(super) enum Item {
     /// An untouched direct body — by the source bytes.
     Raw(u16),
     /// An untouched compressed object of the source `/ObjStm`.
@@ -67,6 +68,76 @@ fn repaired_refusal(what: impl std::fmt::Display) -> Error {
 /// trailer).
 type Referrers = BTreeMap<u32, Vec<(ObjId, Option<u32>)>>;
 
+/// Source entries that the plan classifies and objects read for their references outside the walk
+/// of `strip`, as a test sees them.
+#[cfg(test)]
+mod steps {
+    use std::cell::Cell;
+
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+
+    pub(super) fn one() {
+        COUNT.set(COUNT.get() + 1);
+    }
+
+    pub(super) fn take() -> usize {
+        COUNT.take()
+    }
+}
+
+/// What an entry of the source is for a save without edits of its number.
+enum Class {
+    Object(Item),
+    /// A container of live compressed objects: the layout of the bytes (§7.5.7).
+    Container,
+    /// Not live because of a defect.
+    Defect,
+    None,
+}
+
+impl Class {
+    fn of(store: &Store, file: &File, number: u32, entry: &Entry) -> Self {
+        #[cfg(test)]
+        steps::one();
+        match entry {
+            Entry::Direct { .. } if store.is_service(number) => Self::Container,
+            Entry::Direct { r#gen, .. } => {
+                // A body with body repair is T11; a body with two generations (T2) too: the
+                // output header is written anew (T10).
+                let fix = file.body_fix(ObjId::new(number, *r#gen)).ok().flatten();
+                Self::Object(match fix {
+                    Some(fix) => Item::Repaired(*r#gen, fix.frame),
+                    None if file.generations(number).is_some() => Item::Repaired(*r#gen, false),
+                    None => Item::Raw(*r#gen),
+                })
+            }
+            Entry::Packed { .. } if file.dropped_member(number) => Self::Defect,
+            Entry::Packed { .. } => Self::Object(Item::Member),
+            Entry::ZeroOffset { .. } => Self::Defect,
+            Entry::Service { .. } | Entry::Free { .. } => Self::None,
+        }
+    }
+}
+
+/// The candidates of the linearization of a source (R4).
+#[derive(Default)]
+struct Candidates {
+    dict: Option<ObjId>,
+    /// The hint streams and whether it is the primary one without `/S`.
+    hints: Vec<(ObjId, bool)>,
+    /// The `/Length` objects, each with its hint stream.
+    lengths: Vec<(ObjId, ObjId)>,
+}
+
+impl Candidates {
+    fn numbers(&self) -> BTreeSet<u32> {
+        let hints = self.hints.iter().map(|(id, _)| id.num);
+        let lengths = self.lengths.iter().map(|(id, _)| id.num);
+        let dict = self.dict.iter().map(|id| id.num);
+        dict.chain(hints).chain(lengths).collect()
+    }
+}
+
 /// The output objects and what is dropped.
 pub(super) struct Plan<'a> {
     store: &'a Store,
@@ -90,6 +161,24 @@ pub(super) struct Plan<'a> {
 struct Container {
     number: u32,
     members: Vec<(u32, Vec<u8>, Arc<Parsed>)>,
+}
+
+/// The new numbers of a save with `SaveOptions::dense`: the old ones, ascending; the new number of
+/// each is its place from 1.
+struct Dense(Vec<u32>);
+
+impl Dense {
+    /// `None`: the numbers below `size` without an object are not the larger part.
+    fn of(plan: &Plan<'_>, size: u32) -> Option<Self> {
+        let live = plan.items.len();
+        let missing = (size as usize).saturating_sub(live + 1);
+        (missing > live).then(|| Self(plan.numbers().collect()))
+    }
+
+    fn id(&self, number: u32) -> Option<ObjId> {
+        let place = self.0.binary_search(&number).ok()?;
+        Some(ObjId::new(u32::try_from(place + 1).ok()?, 0))
+    }
 }
 
 /// A version as written in a header: `1.4`.
@@ -198,20 +287,37 @@ fn attempt(
         .max(1);
     // Compact: the new `/ObjStm` and the xref stream get numbers after the added ones (§7.5.7) and
     // after the `/Size` of the input; `Size` is after them.
+    let dense = match options.dense {
+        true => Dense::of(&plan, size),
+        false => None,
+    };
+    if let Some(dense) = &dense {
+        size = u32::try_from(dense.0.len() + 1).unwrap_or(u32::MAX);
+    }
+    let of = dense.as_ref();
+    // The reference of the output for one of the source.
+    let to = |id: ObjId| match of {
+        Some(dense) if plan.id(id.num) == Some(id) => dense.id(id.num),
+        Some(_) => None,
+        None => Some(id),
+    };
+    let root = to(root).ok_or_else(|| internal("no number for the /Root"))?;
     let containers = if compact {
-        plan.pack(size, budget)?
+        plan.pack(size, budget, of)?
     } else {
         Vec::new()
     };
     // And after every number the source refers to.
-    let base = if compact {
-        store.next_number()
-    } else {
-        store.next
-    }
-    .max(source_size);
+    let base = match (of, compact) {
+        (Some(_), _) => size,
+        (None, true) => store.next_number().max(source_size),
+        (None, false) => store.next.max(source_size),
+    };
     // `base` is not below the `/Size` of the source, so only a reference not below it can be met.
-    let referenced = compact.then(|| store.referenced_above()).flatten();
+    // Under new numbers a reference to no object is `null`.
+    let referenced = (compact && of.is_none())
+        .then(|| store.referenced_above())
+        .flatten();
     let xref_number = base
         .checked_add(u32::try_from(containers.len()).unwrap_or(u32::MAX))
         .filter(|number| *number < u32::MAX - 1)
@@ -250,7 +356,7 @@ fn attempt(
         members.extend(slots.map(|(index, (number, ..))| (*number, (container.number, index))));
     }
 
-    let mut out = Output::of(store.limits.file_bytes, spools)?;
+    let mut out = Output::of(store.limits_given().file_bytes, spools)?;
     out.header(version);
     // By ascending number: the objects of the plan, then the containers, numbered after them.
     let mut offsets: Vec<(u32, (u16, usize))> = Vec::new();
@@ -260,11 +366,34 @@ fn attempt(
     let mut packed = members.iter().peekable();
     let (mut raw, mut rewritten) = (0, 0);
     for (&number, &item) in &plan.items {
-        if packed.next_if(|(member, _)| *member == number).is_some() {
+        let renewed = of.and_then(|dense| dense.id(number));
+        let place = renewed.map_or(number, |id| id.num);
+        if packed.next_if(|(member, _)| *member == place).is_some() {
             match item {
+                _ if renewed.is_some() => rewritten += 1,
                 Item::Value(_) | Item::Repaired(..) => rewritten += 1,
                 _ => raw += 1,
             }
+            continue;
+        }
+        if let Some(id) = renewed {
+            rewritten += 1;
+            let packed = match renumber::edited(store, number) {
+                Some(StreamData::Plain(bytes)) if compress => Some(pack::flate(bytes)?),
+                _ => None,
+            };
+            let parsed = plan.parsed(number)?;
+            let (at, expected) = renumber::write(
+                &mut out,
+                store,
+                (number, id),
+                &parsed,
+                packed.as_deref(),
+                &to,
+            )?;
+            composed.push((id, expected));
+            offsets.push((id.num, (0, at)));
+            out.settle()?;
             continue;
         }
         let id = ObjId::new(number, item.r#gen());
@@ -404,6 +533,9 @@ fn attempt(
     let head = chain.next().unwrap_or(0);
     let xref = out.length();
     let mut dict = trailer(store, size)?;
+    if of.is_some() {
+        dict = renumber::mapped_dict(&dict, &to)?;
+    }
     // `/ID` (R6): the digest of the output up to the section and of the trailer without `/ID`.
     let mut digest = out.digest();
     let mut without_id = Vec::new();
@@ -672,82 +804,42 @@ fn object_stream_data(container: &Container) -> (Vec<u8>, Vec<u8>) {
 }
 
 impl<'a> Plan<'a> {
-    pub(super) fn new(store: &'a Store) -> Self {
-        let file = store.file();
-        let mut plan = Plan {
+    fn empty(store: &'a Store) -> Self {
+        Plan {
             store,
-            file,
+            file: store.file(),
             items: BTreeMap::new(),
             dropped: Dropped::default(),
             defects: BTreeSet::new(),
             targets: BTreeSet::new(),
             both: BTreeSet::new(),
-        };
-        if let Some(file) = file {
+        }
+    }
+
+    pub(super) fn new(store: &'a Store) -> Self {
+        let mut plan = Plan::empty(store);
+        if let Some(file) = plan.file {
             let index = file.index();
             for (&number, entry) in &index.entries {
                 if store.changes.contains_key(&number) {
                     continue;
                 }
-                match entry {
-                    Entry::Direct { .. } if store.is_service(number) => {
-                        // A container of live compressed objects: the layout of the bytes (§7.5.7).
-                        plan.dropped.object_streams += 1;
-                    }
-                    Entry::Direct { r#gen, .. } => {
-                        // A body with body repair is T11; a body with two generations (T2) too: the
-                        // output header is written anew (T10).
-                        let fix = file.body_fix(ObjId::new(number, *r#gen)).ok().flatten();
-                        let item = match fix {
-                            Some(fix) => Item::Repaired(*r#gen, fix.frame),
-                            None if file.generations(number).is_some() => {
-                                Item::Repaired(*r#gen, false)
-                            }
-                            None => Item::Raw(*r#gen),
-                        };
+                match Class::of(store, file, number, entry) {
+                    Class::Object(item) => {
                         plan.items.insert(number, item);
                     }
-                    Entry::Packed { .. } if file.dropped_member(number) => {
+                    Class::Container => plan.dropped.object_streams += 1,
+                    Class::Defect => {
                         plan.dropped.not_live += 1;
                         plan.defects.insert(number);
                     }
-                    Entry::Packed { .. } => {
-                        plan.items.insert(number, Item::Member);
-                    }
-                    Entry::ZeroOffset { .. } => {
-                        plan.dropped.not_live += 1;
-                        plan.defects.insert(number);
-                    }
-                    Entry::Service { .. } | Entry::Free { .. } => {}
+                    Class::None => {}
                 }
             }
-            plan.dropped.xref_streams = index
-                .revisions
-                .iter()
-                .filter(|revision| {
-                    !matches!(revision.kind, SectionKind::Table | SectionKind::Rebuilt)
-                })
-                .count();
-            // A body outside the sections whose number's entry is free or absent is not an
-            // object: a reference to it reads null and is copied. Only one under a service entry
-            // stays defective.
-            let mut counted = BTreeSet::new();
-            for orphan in &index.orphans {
-                match index.entries.get(&orphan.num) {
-                    Some(Entry::Direct { .. } | Entry::Packed { .. }) => {}
-                    Some(Entry::Service { .. }) => {
-                        if plan.defects.insert(orphan.num) {
-                            plan.dropped.not_live += 1;
-                        }
-                    }
-                    Some(Entry::ZeroOffset { .. }) => {}
-                    Some(Entry::Free { .. }) | None => {
-                        if counted.insert(orphan.num) {
-                            plan.dropped.not_live += 1;
-                        }
-                    }
-                }
-            }
+            plan.dropped.xref_streams = xref_streams(index);
+            let (defective, free) = outside_sections(index);
+            plan.dropped.not_live += defective.len() + free;
+            plan.defects.extend(defective);
         }
         for (&number, change) in &store.changes {
             if let Change::Value(value) = change {
@@ -763,6 +855,58 @@ impl<'a> Plan<'a> {
         strip: bool,
         warnings: &mut Vec<Warning>,
     ) -> Result<Self, Error> {
+        if strip && let Some(plan) = Plan::short(store)? {
+            return Ok(plan);
+        }
+        Plan::long(store, strip, warnings)
+    }
+
+    /// The plan of a save that strips, by the facts of the source and what the trailer reaches: the
+    /// other objects of the source are only counted. `None`: the source or the edits need
+    /// [`Plan::long`], which gives the same plan where both serve.
+    fn short(store: &'a Store) -> Result<Option<Self>, Error> {
+        let Some(file) = store.file() else {
+            return Ok(None);
+        };
+        let facts = store.facts(|| source_facts(store, file));
+        if !facts.plain || touches(store, &facts.candidates) {
+            return Ok(None);
+        }
+        let mut plan = Plan::empty(store);
+        let entries = &file.index().entries;
+        let (reached, _) = plan.walk(|number| match store.changes.get(&number) {
+            Some(Change::Value(value)) => Some(Item::Value(value.r#gen)),
+            Some(Change::Freed { .. }) => None,
+            None => match Class::of(store, file, number, entries.get(&number)?) {
+                Class::Object(item) => Some(item),
+                _ => None,
+            },
+        })?;
+        // The objects of the output before the cleanup: those of the source, an edit of one in its
+        // place, and the added ones, without the linearization.
+        let (mut replaced, mut values) = (0, 0);
+        for (number, change) in &store.changes {
+            let entry = entries.get(number);
+            replaced += usize::from(matches!(
+                entry,
+                Some(Entry::Direct { .. } | Entry::Packed { .. })
+            ));
+            values += usize::from(matches!(change, Change::Value(_)));
+        }
+        let gone = replaced + facts.linearization.len() + reached.len();
+        plan.dropped = Dropped {
+            xref_streams: facts.xref_streams,
+            object_streams: facts.object_streams,
+            linearization: facts.linearization.clone(),
+            not_live: facts.not_live,
+            unreachable: (facts.objects + values).saturating_sub(gone),
+        };
+        plan.items = reached;
+        Ok(Some(plan))
+    }
+
+    /// The plan by way of all the objects of the source.
+    fn long(store: &'a Store, strip: bool, warnings: &mut Vec<Warning>) -> Result<Self, Error> {
         let mut plan = Plan::new(store);
         let mut referrers = plan.linearization(warnings)?;
         plan.zeros(&mut referrers)?;
@@ -1034,19 +1178,26 @@ impl<'a> Plan<'a> {
     /// reference walk is one, shared with R8, only if there are candidates or defective numbers;
     /// its result is the references to the candidates and the defective numbers.
     fn linearization(&mut self, warnings: &mut Vec<Warning>) -> Result<Referrers, Error> {
-        let mut dict = None;
-        let mut hints: Vec<(ObjId, bool)> = Vec::new();
-        let mut lengths: Vec<(ObjId, ObjId)> = Vec::new();
-        if let Some(file) = self.file {
-            self.candidates(file, &mut dict, &mut hints, &mut lengths);
-        }
+        // One edited by the user is not a candidate. A body with body repair is also untouched:
+        // before `choose_generations` its generation is the generation of the input entry.
+        let untouched = |id: ObjId| {
+            matches!(self.items.get(&id.num),
+                Some(Item::Raw(r#gen) | Item::Repaired(r#gen, _)) if *r#gen == id.r#gen)
+        };
+        let found = self
+            .file
+            .map(|file| candidates(file, untouched))
+            .unwrap_or_default();
+        let candidates = found.numbers();
+        let Candidates {
+            dict,
+            hints,
+            lengths,
+        } = found;
         let generations = self.two_generations();
         if dict.is_none() && self.defects.is_empty() && generations.is_empty() {
             return Ok(Referrers::new());
         }
-        let mut candidates: BTreeSet<u32> = dict.iter().map(|id| id.num).collect();
-        candidates.extend(hints.iter().map(|(id, _)| id.num));
-        candidates.extend(lengths.iter().map(|(id, _)| id.num));
         let mut interesting: BTreeSet<u32> = self.defects.clone();
         interesting.extend(generations.keys().copied());
         interesting.extend(candidates.iter().copied());
@@ -1155,101 +1306,6 @@ impl<'a> Plan<'a> {
         }
     }
 
-    /// Linearization candidates: the dictionary is the live direct body with the smallest offset in
-    /// the first 1 024 bytes with a `/Linearized` dictionary; the hint streams are live direct
-    /// streams exactly at the offsets of `/H`; their indirect `/Length` is inside the range of
-    /// `/H`. One edited by the user is not a candidate.
-    fn candidates(
-        &self,
-        file: &File,
-        dict: &mut Option<ObjId>,
-        hints: &mut Vec<(ObjId, bool)>,
-        lengths: &mut Vec<(ObjId, ObjId)>,
-    ) {
-        let direct = |number: u32| match file.index().entries.get(&number) {
-            Some(Entry::Direct { r#gen, span }) => Some((ObjId::new(number, *r#gen), span.start)),
-            _ => None,
-        };
-        let Some((first, start)) = file
-            .index()
-            .entries
-            .iter()
-            .filter_map(|(&number, entry)| match entry {
-                Entry::Direct { r#gen, span } => Some((ObjId::new(number, *r#gen), span.start)),
-                _ => None,
-            })
-            .min_by_key(|(_, start)| *start)
-        else {
-            return;
-        };
-        // A body with body repair is also untouched: before `choose_generations` its generation is
-        // the generation of the input entry.
-        let untouched = |id: ObjId| {
-            matches!(self.items.get(&id.num),
-                Some(Item::Raw(r#gen) | Item::Repaired(r#gen, _)) if *r#gen == id.r#gen)
-        };
-        if start >= 1024 || !untouched(first) {
-            return;
-        }
-        let Ok(Some(parsed)) = file.get(first) else {
-            return;
-        };
-        let Body::Object(Object::Dict(linearized)) = &parsed.body else {
-            return;
-        };
-        if !linearized.contains_key(b"Linearized") {
-            return;
-        }
-        *dict = Some(first);
-        let Some(Object::Array(h)) = linearized.get(b"H") else {
-            return;
-        };
-        let numbers = h
-            .iter()
-            .map(|item| item.as_int().and_then(|value| usize::try_from(value).ok()))
-            .collect::<Option<Vec<_>>>();
-        let ranges: Vec<(usize, usize)> = match numbers.as_deref() {
-            Some([offset, length]) => vec![(*offset, *length)],
-            Some([offset1, length1, offset2, length2]) => {
-                vec![(*offset1, *length1), (*offset2, *length2)]
-            }
-            _ => return,
-        };
-        for (position, (offset, length)) in ranges.into_iter().enumerate() {
-            let Some(hint) = file
-                .index()
-                .entries
-                .iter()
-                .find_map(|(&number, entry)| match entry {
-                    Entry::Direct { r#gen, span } if span.start == offset => {
-                        Some(ObjId::new(number, *r#gen))
-                    }
-                    _ => None,
-                })
-            else {
-                continue;
-            };
-            if !untouched(hint) || hint == first {
-                continue;
-            }
-            let Ok(Some(parsed)) = file.get(hint) else {
-                continue;
-            };
-            let Body::Stream(stream) = &parsed.body else {
-                continue;
-            };
-            let primary_without_s = position == 0 && !stream.dict.contains_key(b"S");
-            hints.push((hint, primary_without_s));
-            if let Some(target) = file.length_ref(hint)
-                && let Some((target, at)) = direct(target.num).filter(|(id, _)| *id == target)
-                && untouched(target)
-                && (offset..offset.saturating_add(length)).contains(&at)
-            {
-                lengths.push((target, hint));
-            }
-        }
-    }
-
     /// References to the numbers `wanted` from the output trailer (`None`) and the written
     /// objects: target → (reference, from where). Objects with a `get` error are skipped: their
     /// references are not visible.
@@ -1271,6 +1327,8 @@ impl<'a> Plan<'a> {
             let Some(id) = self.id(number) else {
                 continue;
             };
+            #[cfg(test)]
+            steps::one();
             let Ok(Some(parsed)) = self.store.get(id) else {
                 continue;
             };
@@ -1293,7 +1351,7 @@ impl<'a> Plan<'a> {
             .items
             .keys()
             .copied()
-            .filter(|number| !reached.contains(number))
+            .filter(|number| !reached.contains_key(number))
             .collect();
         self.dropped.unreachable = unreachable.len();
         for number in unreachable {
@@ -1306,17 +1364,41 @@ impl<'a> Plan<'a> {
     /// reachable object with a `get` error is a refusal. A number enters the queue once: the queue
     /// is no longer than the number of objects, however many references there are. The result is
     /// the reached numbers and the greatest queue length.
-    pub(super) fn reachable(&self) -> Result<(BTreeSet<u32>, usize), Error> {
+    pub(super) fn reachable(&self) -> Result<(BTreeMap<u32, Item>, usize), Error> {
+        self.walk(|number| self.items.get(&number).copied())
+    }
+
+    /// The walk of [`Plan::reachable`]; `find` gives the object of the output under a number.
+    fn walk(
+        &self,
+        find: impl Fn(u32) -> Option<Item>,
+    ) -> Result<(BTreeMap<u32, Item>, usize), Error> {
         let mut queue = VecDeque::new();
         let mut queued = BTreeSet::new();
-        for (key, value) in self.store.trailer().iter() {
-            if !crate::store::WRITER_KEYS.contains(&key.as_bytes()) {
-                visit_refs(value, &mut |id| self.enqueue(id, &mut queued, &mut queue));
+        // Into the queue: a reference to a written object, if the number was not there yet.
+        let mut enqueue = |id: ObjId, queue: &mut VecDeque<(ObjId, Item)>| {
+            if queued.contains(&id.num) {
+                return;
             }
+            // T10: both generations refer to the number: the walk goes through both.
+            let both = self.both.contains(&id.num)
+                && self
+                    .file
+                    .and_then(|file| file.generations(id.num))
+                    .is_some_and(|(entry, header)| id.r#gen == entry || id.r#gen == header);
+            if let Some(item) = find(id.num)
+                && (item.r#gen() == id.r#gen || both)
+            {
+                queued.insert(id.num);
+                queue.push_back((id, item));
+            }
+        };
+        for value in trailer_values(self.store) {
+            visit_refs(value, &mut |id| enqueue(id, &mut queue));
         }
         let mut peak = queue.len();
-        let mut reached = BTreeSet::new();
-        while let Some(id) = queue.pop_front() {
+        let mut reached = BTreeMap::new();
+        while let Some((id, item)) = queue.pop_front() {
             let parsed = match self.store.get(id) {
                 Ok(Some(parsed)) => parsed,
                 Ok(None) => continue,
@@ -1338,32 +1420,11 @@ impl<'a> Plan<'a> {
                     )));
                 }
             };
-            reached.insert(id.num);
-            let mut push = |id| self.enqueue(id, &mut queued, &mut queue);
-            match &parsed.body {
-                Body::Object(object) => visit_refs(object, &mut push),
-                Body::Stream(stream) => {
-                    for (_, value) in stream.dict.iter() {
-                        visit_refs(value, &mut push);
-                    }
-                }
-            }
+            reached.insert(id.num, item);
+            visit_body(&parsed.body, &mut |id| enqueue(id, &mut queue));
             peak = peak.max(queue.len());
         }
         Ok((reached, peak))
-    }
-
-    /// Into the walk queue — a reference to a written object, if the number was not there yet.
-    fn enqueue(&self, id: ObjId, queued: &mut BTreeSet<u32>, queue: &mut VecDeque<ObjId>) {
-        // T10: both generations refer to the number — the walk goes through both.
-        let both = self.both.contains(&id.num)
-            && self
-                .file
-                .and_then(|file| file.generations(id.num))
-                .is_some_and(|(entry, header)| id.r#gen == entry || id.r#gen == header);
-        if (self.id(id.num) == Some(id) || both) && queued.insert(id.num) {
-            queue.push_back(id);
-        }
     }
 
     /// Compressed objects of the new `/ObjStm` (R7): not streams, generation 0, not a single
@@ -1371,7 +1432,14 @@ impl<'a> Plan<'a> {
     /// of the decoded `/ObjStm` with a reserve for the xref stream is at most `structural`: the
     /// object with which it would exceed the limit, and all the following ones, stay direct. A
     /// compressed object of a source `/ObjStm` with a `get` error is a refusal (R8).
-    fn pack(&self, size: u32, structural: usize) -> Result<Vec<Container>, Error> {
+    /// With `dense` its numbers are in the containers and in the values, and the containers follow
+    /// them.
+    fn pack(
+        &self,
+        size: u32,
+        structural: usize,
+        dense: Option<&Dense>,
+    ) -> Result<Vec<Container>, Error> {
         let rows = (size as usize)
             .saturating_add(self.items.len() / MEMBERS + 2)
             .saturating_mul(XREF_ROW);
@@ -1384,9 +1452,27 @@ impl<'a> Plan<'a> {
             .store
             .next_number()
             .max(self.file.map_or(0, |file| file.index().size));
+        let base = dense.map_or(base, |_| size);
         for (&number, &item) in &self.items {
             let id = ObjId::new(number, item.r#gen());
+            let renewed = dense.and_then(|dense| dense.id(number));
             let member = match item {
+                _ if renewed.is_some() => {
+                    let parsed = self.parsed(number)?;
+                    match &parsed.body {
+                        Body::Object(object) if packable(&parsed.body) => {
+                            let to = |id: ObjId| {
+                                let known = self.id(id.num) == Some(id);
+                                dense.filter(|_| known)?.id(id.num)
+                            };
+                            let value = renumber::mapped(object, &to)?;
+                            let mut bytes = Vec::new();
+                            crate::write::object(&mut bytes, &value)?;
+                            Some((bytes, renumber::plain(value, parsed.items)))
+                        }
+                        _ => None,
+                    }
+                }
                 Item::Raw(0) | Item::Repaired(0, _) => {
                     let file = self.source()?;
                     // T11: not a stream with body repair — as a compressed object, like the
@@ -1433,6 +1519,7 @@ impl<'a> Plan<'a> {
                 continue;
             }
             used += cost;
+            let number = renewed.map_or(number, |id| id.num);
             current.push((number, bytes, parsed));
             if current.len() == MEMBERS {
                 containers.push(Container {
@@ -1545,6 +1632,239 @@ fn numbers(parsed: &crate::object::Parsed) -> bool {
     parsed.warnings.iter().any(|warning| warning.code == code)
 }
 
+/// The xref stream sections of a source.
+fn xref_streams(index: &Index) -> usize {
+    index
+        .revisions
+        .iter()
+        .filter(|revision| !matches!(revision.kind, SectionKind::Table | SectionKind::Rebuilt))
+        .count()
+}
+
+/// The numbers of bodies outside the sections that are not live: those under a service entry, which
+/// are defective, and the count of those whose entry is free or absent. Such a body is not an
+/// object: a reference to it reads null and is copied.
+fn outside_sections(index: &Index) -> (BTreeSet<u32>, usize) {
+    let mut defective = BTreeSet::new();
+    let mut free = BTreeSet::new();
+    for orphan in &index.orphans {
+        match index.entries.get(&orphan.num) {
+            Some(Entry::Direct { .. } | Entry::Packed { .. } | Entry::ZeroOffset { .. }) => {}
+            Some(Entry::Service { .. }) => {
+                defective.insert(orphan.num);
+            }
+            Some(Entry::Free { .. }) | None => {
+                free.insert(orphan.num);
+            }
+        }
+    }
+    (defective, free.len())
+}
+
+/// Linearization candidates: the dictionary is the live direct body with the smallest offset in the
+/// first 1 024 bytes with a `/Linearized` dictionary; the hint streams are live direct streams
+/// exactly at the offsets of `/H`; their indirect `/Length` is inside the range of `/H`. One that is
+/// not `untouched` is not a candidate.
+fn candidates(file: &File, untouched: impl Fn(ObjId) -> bool) -> Candidates {
+    let mut found = Candidates::default();
+    let entries = &file.index().entries;
+    let direct = |(&number, entry): (&u32, &Entry)| match entry {
+        Entry::Direct { r#gen, span } => Some((ObjId::new(number, *r#gen), span.start)),
+        _ => None,
+    };
+    let Some((first, start)) = entries
+        .iter()
+        .filter_map(direct)
+        .min_by_key(|(_, start)| *start)
+    else {
+        return found;
+    };
+    if start >= 1024 || !untouched(first) {
+        return found;
+    }
+    let Ok(Some(parsed)) = file.get(first) else {
+        return found;
+    };
+    let Body::Object(Object::Dict(linearized)) = &parsed.body else {
+        return found;
+    };
+    if !linearized.contains_key(b"Linearized") {
+        return found;
+    }
+    found.dict = Some(first);
+    let Some(Object::Array(h)) = linearized.get(b"H") else {
+        return found;
+    };
+    let numbers = h
+        .iter()
+        .map(|item| item.as_int().and_then(|value| usize::try_from(value).ok()))
+        .collect::<Option<Vec<_>>>();
+    let ranges: Vec<(usize, usize)> = match numbers.as_deref() {
+        Some([offset, length]) => vec![(*offset, *length)],
+        Some([offset1, length1, offset2, length2]) => {
+            vec![(*offset1, *length1), (*offset2, *length2)]
+        }
+        _ => return found,
+    };
+    for (position, (offset, length)) in ranges.into_iter().enumerate() {
+        let Some((hint, _)) = entries
+            .iter()
+            .filter_map(direct)
+            .find(|(_, start)| *start == offset)
+        else {
+            continue;
+        };
+        if !untouched(hint) || hint == first {
+            continue;
+        }
+        let Ok(Some(parsed)) = file.get(hint) else {
+            continue;
+        };
+        let Body::Stream(stream) = &parsed.body else {
+            continue;
+        };
+        let primary_without_s = position == 0 && !stream.dict.contains_key(b"S");
+        found.hints.push((hint, primary_without_s));
+        if let Some(target) = file.length_ref(hint)
+            && let Some((target, at)) = entries
+                .get_key_value(&target.num)
+                .and_then(direct)
+                .filter(|(id, _)| *id == target)
+            && untouched(target)
+            && (offset..offset.saturating_add(length)).contains(&at)
+        {
+            found.lengths.push((target, hint));
+        }
+    }
+    found
+}
+
+/// The facts of the source of `store` for [`Plan::short`]. Only the index and [`File::get`] are
+/// asked, never an edit: the first save may come with edits open that are taken back after it. The
+/// pass ends at the first thing that needs [`Plan::long`].
+fn source_facts(store: &Store, file: &File) -> Facts {
+    let index = file.index();
+    let (defective, not_live) = outside_sections(index);
+    if !defective.is_empty() || file.unreadable().next().is_some() || file.rebuilt_with_dropped() {
+        return Facts::default();
+    }
+    let mut facts = Facts {
+        xref_streams: xref_streams(index),
+        not_live,
+        ..Facts::default()
+    };
+    for (&number, entry) in &index.entries {
+        // No edit shows through `is_service`: a service stream cannot be edited.
+        match Class::of(store, file, number, entry) {
+            // A body with two generations is always `Repaired`.
+            Class::Object(Item::Repaired(..)) if file.generations(number).is_some() => {
+                return Facts::default();
+            }
+            Class::Object(_) => facts.objects += 1,
+            Class::Container => facts.object_streams += 1,
+            Class::Defect => return Facts::default(),
+            Class::None => {}
+        }
+    }
+    let found = candidates(file, |id| !store.is_service(id.num));
+    facts.candidates = found.numbers();
+    let Some(dropped) = clean_linearization(store, file, &found, &facts.candidates) else {
+        return Facts::default();
+    };
+    facts.linearization = dropped;
+    facts.plain = true;
+    facts
+}
+
+/// What a save drops of the linearization of a source where nothing but the hint streams refers to
+/// one of the candidates, `numbers`, ascending: all of them. `None`: another object refers to one (by
+/// its number, whatever the generation), or the primary hint stream has no `/S`, so that a candidate
+/// may stay.
+fn clean_linearization(
+    store: &Store,
+    file: &File,
+    found: &Candidates,
+    numbers: &BTreeSet<u32>,
+) -> Option<Vec<ObjId>> {
+    if found.hints.iter().any(|(_, without_s)| *without_s) {
+        return None;
+    }
+    let mut dropped: Vec<ObjId> = found.dict.into_iter().collect();
+    // Without the dictionary there is no candidate.
+    if dropped.is_empty() {
+        return Some(dropped);
+    }
+    let hints: BTreeSet<u32> = found.hints.iter().map(|(id, _)| id.num).collect();
+    for (&number, entry) in &file.index().entries {
+        if hints.contains(&number) {
+            continue;
+        }
+        let id = match entry {
+            Entry::Direct { r#gen, .. } if !store.is_service(number) => ObjId::new(number, *r#gen),
+            Entry::Packed { .. } => ObjId::new(number, 0),
+            _ => continue,
+        };
+        #[cfg(test)]
+        steps::one();
+        let Ok(Some(parsed)) = file.get(id) else {
+            continue;
+        };
+        let mut refers = false;
+        visit_body(&parsed.body, &mut |target| {
+            refers |= numbers.contains(&target.num);
+        });
+        if refers {
+            return None;
+        }
+    }
+    dropped.extend(found.hints.iter().map(|(id, _)| *id));
+    dropped.extend(found.lengths.iter().map(|(id, _)| *id));
+    dropped.sort_unstable();
+    dropped.dedup();
+    Some(dropped)
+}
+
+/// An edit changes or frees one of `candidates`, or the trailer or a changed value refers to one, by
+/// its number.
+fn touches(store: &Store, candidates: &BTreeSet<u32>) -> bool {
+    if candidates.is_empty() {
+        return false;
+    }
+    let mut found = candidates
+        .iter()
+        .any(|number| store.changes.contains_key(number));
+    let mut note = |id: ObjId| found |= candidates.contains(&id.num);
+    for value in trailer_values(store) {
+        visit_refs(value, &mut note);
+    }
+    for change in store.changes.values() {
+        if let Change::Value(value) = change {
+            visit_body(&value.parsed.body, &mut note);
+        }
+    }
+    found
+}
+
+/// The values of the trailer that go into the output as they are.
+fn trailer_values(store: &Store) -> impl Iterator<Item = &Object> {
+    let pairs = store.trailer().iter();
+    pairs
+        .filter(|(key, _)| !crate::store::WRITER_KEYS.contains(&key.as_bytes()))
+        .map(|(_, value)| value)
+}
+
+/// All references of a value or of a stream dictionary.
+fn visit_body(body: &Body, visit: &mut impl FnMut(ObjId)) {
+    match body {
+        Body::Object(object) => visit_refs(object, visit),
+        Body::Stream(stream) => {
+            for (_, value) in stream.dict.iter() {
+                visit_refs(value, visit);
+            }
+        }
+    }
+}
+
 /// All references of a value, without recursion.
 pub(crate) fn visit_refs(value: &Object, visit: &mut impl FnMut(ObjId)) {
     let mut stack = vec![value];
@@ -1562,7 +1882,11 @@ pub(crate) fn visit_refs(value: &Object, visit: &mut impl FnMut(ObjId)) {
 mod tests {
     use super::*;
     use crate::error::Limits;
-    use crate::testing::{Builder, RED, Row};
+    use crate::repair::Repair;
+    use crate::store::Put;
+    use crate::testing::broken::cases::objstm_filter;
+    use crate::testing::broken::replace1;
+    use crate::testing::{Builder, RED, Row, object_stream};
     use crate::{Bytes, File};
 
     /// `/ObjStm` whose data deflate better than the 16 decoded bytes a reader allows per byte of
@@ -1603,5 +1927,272 @@ mod tests {
             ..Limits::default()
         };
         File::open(file.bytes().clone(), &limits).unwrap()
+    }
+
+    const DICT: u32 = 2001;
+    const HINT: u32 = 2002;
+    const LENGTH: u32 = 2003;
+    const LINEARIZED: &[u8] =
+        b"<< /Linearized 1 /L 1 /H [9999999999 9999999999] /O 3 /E 1 /N 1 /T 1 >>";
+
+    /// One page in the objects 1–4, then `more`. With `hint` a linearization dictionary stands
+    /// before them, and its hint stream with these keys and an indirect `/Length`.
+    fn source(hint: Option<&str>, more: &[(u32, &str)], trailer: &str) -> File {
+        let mut builder = Builder::new("1.7");
+        let mut linear = Vec::new();
+        if let Some(keys) = hint {
+            linear.push((DICT, Row::At(builder.obj(DICT, 0, LINEARIZED), 0)));
+            let body = format!("<< {keys} /Length {LENGTH} 0 R >>\nstream\nhints\nendstream");
+            let at = builder.obj(HINT, 0, body.as_bytes());
+            linear.push((HINT, Row::At(at, 0)));
+            linear.push((LENGTH, Row::At(builder.obj(LENGTH, 0, b"5"), 0)));
+            let end = builder.0.len();
+            builder.patch(at);
+            builder.patch(end - at);
+        }
+        let mut rows = builder.base(RED);
+        for (number, body) in more {
+            rows.push((
+                *number,
+                Row::At(builder.obj(*number, 0, body.as_bytes()), 0),
+            ));
+        }
+        rows.extend(linear);
+        let xref = builder.table(&rows, &format!("/Size 2004 /Root 1 0 R {trailer}"));
+        builder.startxref(xref);
+        File::open(Bytes::from(builder.0), &Limits::default()).unwrap()
+    }
+
+    /// Of 2,000 objects the trailer reaches 10; a later save with `strip` does not go over the
+    /// others again.
+    #[test]
+    fn a_later_save_looks_only_at_what_it_writes() {
+        let more: Vec<(u32, &str)> = (5..=2000).map(|number| (number, "<< /A 1 >>")).collect();
+        let reached = "/Own [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R]";
+        let options = SaveOptions {
+            strip_unreachable: true,
+            ..SaveOptions::default()
+        };
+        let looked = [None, Some("/S 36")].map(|hint| {
+            let store = Store::from_file(source(hint, &more, reached));
+            let first = store.save(&options).unwrap();
+            steps::take();
+            let second = store.save(&options).unwrap();
+            assert_eq!(second.summary.raw, 10);
+            assert_eq!(second.summary.dropped, first.summary.dropped);
+            steps::take()
+        });
+        assert!(looked.iter().all(|steps| *steps <= 50), "{looked:?}");
+    }
+
+    fn gs(bytes: Vec<u8>) -> File {
+        File::open_with(Bytes::from(bytes), &Limits::default(), Repair::gs()).unwrap()
+    }
+
+    fn id(number: u32) -> ObjId {
+        ObjId::new(number, 0)
+    }
+
+    fn refs(targets: &[ObjId]) -> Object {
+        Object::Array(targets.iter().map(|id| Object::Ref(*id)).collect())
+    }
+
+    /// Whether a save that strips takes the short way; if so, the way of all objects gives the same
+    /// plan without a warning, or the same error.
+    fn taken(store: &Store) -> bool {
+        let mut warnings = Vec::new();
+        let short = Plan::short(store);
+        let long = Plan::long(store, true, &mut warnings);
+        assert!(!matches!(short, Ok(Some(_))) || warnings.is_empty());
+        let seen = |plan: Plan<'_>| (plan.items, plan.dropped);
+        match (short.transpose(), long) {
+            (None, _) => return false,
+            (Some(Ok(short)), Ok(long)) => assert_eq!(seen(short), seen(long)),
+            (Some(Err(short)), Err(long)) => assert_eq!(short.to_string(), long.to_string()),
+            (Some(short), long) => panic!("{:?}, {:?}", short.err(), long.err()),
+        }
+        true
+    }
+
+    /// One source with every kind of entry an undamaged file has, then edits of what the trailer
+    /// reaches (5, 6) and of what it does not (7, 8).
+    #[test]
+    fn the_short_way_gives_the_plan_of_the_long_one() {
+        let mut builder = Builder::new("1.7");
+        let mut rows = builder.base(RED);
+        // A reference with a wrong generation reaches nothing.
+        let five = builder.obj(5, 0, b"<< /Six 6 0 R /Seven 7 9 R >>");
+        let seven = builder.obj(7, 0, b"[6 0 R]");
+        // A wrong `/Length`: a repaired frame.
+        let nine = builder.obj(9, 0, b"<< /Length 3 >>\nstream\n1 0 0 0 k\nendstream");
+        builder.0.extend_from_slice(b"junk 10 0 obj << >> endobj\n");
+        let members: [(u32, &[u8]); 2] = [(6, b"<< /B 1 >>"), (8, b"<< /C 1 >>")];
+        let container = builder.obj(11, 0, &object_stream(&members));
+        rows.extend([
+            (5, Row::At(five, 0)),
+            (6, Row::Packed(11, 0)),
+            (7, Row::At(seven, 0)),
+            (8, Row::Packed(11, 1)),
+            (9, Row::At(nine, 0)),
+            (10, Row::Free(0)),
+            (11, Row::At(container, 0)),
+        ]);
+        let trailer = "/Size 13 /Root 1 0 R /Own [5 0 R 9 0 R]";
+        let xref = builder.stream(12, &rows, trailer, true);
+        builder.startxref(xref);
+        let mut store = Store::from_file(gs(builder.0));
+        assert!(taken(&store));
+        let plan = Plan::short(&store).unwrap().unwrap();
+        assert!(plan.numbers().eq([1, 2, 3, 4, 5, 6, 9]));
+        assert_eq!(plan.items.get(&6), Some(&Item::Member));
+        assert_eq!(plan.items.get(&9), Some(&Item::Repaired(0, true)));
+        let expected = Dropped {
+            xref_streams: 1,
+            object_streams: 1,
+            not_live: 1,
+            unreachable: 2,
+            ..Dropped::default()
+        };
+        assert_eq!(plan.dropped, expected);
+
+        let mut edit = |change: &mut dyn FnMut(&mut Store)| {
+            change(&mut store);
+            assert!(taken(&store));
+        };
+        // Unreached: changed, added, freed.
+        edit(&mut |store| store.put(id(7), Put::Object(refs(&[id(8)]))).unwrap());
+        edit(&mut |store| {
+            store.add(Put::Object(refs(&[id(8)]))).unwrap();
+        });
+        edit(&mut |store| store.free(id(8)).unwrap());
+        // Reached: added and changed, freed.
+        edit(&mut |store| {
+            let new = store.add(Put::Object(Object::Int(1))).unwrap();
+            store.put(id(5), Put::Object(refs(&[new, id(6)]))).unwrap();
+        });
+        edit(&mut |store| store.free(id(6)).unwrap());
+
+        // The linearization goes; a reached object that does not read is the same error.
+        assert!(taken(&Store::from_file(source(Some("/S 36"), &[], ""))));
+        // A damaged `/H` gives the offset of a live container: that is no hint stream.
+        let mut builder = Builder::new("1.7");
+        let dict = builder.obj(DICT, 0, LINEARIZED);
+        let mut rows = builder.base(RED);
+        let packed = object_stream(&[(5, b"<< /A 1 >>")]);
+        let packed = replace1(&packed, b"/Type /ObjStm", b"/Type /ObjStm /S 36");
+        let container = builder.obj(6, 0, &packed);
+        builder.patch(container);
+        builder.patch(packed.len());
+        rows.extend([
+            (5, Row::Packed(6, 0)),
+            (6, Row::At(container, 0)),
+            (DICT, Row::At(dict, 0)),
+        ]);
+        let xref = builder.stream(7, &rows, "/Size 2002 /Root 1 0 R /Own 5 0 R", true);
+        builder.startxref(xref);
+        let store = Store::from_file(gs(builder.0));
+        assert!(taken(&store));
+        let plan = Plan::short(&store).unwrap().unwrap();
+        assert_eq!(plan.dropped.linearization, [id(DICT)]);
+        let broken = [(5, "<< /A 99999999999999999999 >>")];
+        let store = Store::from_file(source(None, &broken, "/Own 5 0 R"));
+        assert!(taken(&store));
+        assert!(Plan::short(&store).is_err());
+    }
+
+    /// A source or an edit that needs the way of all objects gets it.
+    #[test]
+    fn the_short_way_is_not_taken_where_it_does_not_serve() {
+        let long = |file: File| assert!(!taken(&Store::from_file(file)));
+        let end = |mut builder: Builder, rows: &[(u32, Row)]| {
+            let xref = builder.table(rows, "/Size 6 /Root 1 0 R");
+            builder.startxref(xref);
+            builder.0
+        };
+        // An entry with offset 0.
+        let mut builder = Builder::new("1.7");
+        let mut rows = builder.base(RED);
+        rows.push((5, Row::At(0, 0)));
+        long(gs(end(builder, &rows)));
+        // Two generations.
+        let mut builder = Builder::new("1.7");
+        let mut rows = builder.base(RED);
+        rows.push((5, Row::At(builder.obj(5, 1, b"null"), 0)));
+        let file = gs(end(builder, &rows));
+        assert!(file.generations(5).is_some());
+        long(file);
+        // An orphan body under a service entry.
+        let mut builder = Builder::new("1.7");
+        let rows = builder.base(RED);
+        let first = builder.stream(5, &rows, "/Size 6 /Root 1 0 R", true);
+        builder.startxref(first);
+        builder.0.extend_from_slice(b"junk 5 0 obj << >> endobj\n");
+        let trailer = format!("/Size 7 /Root 1 0 R /Prev {first}");
+        let second = builder.stream(6, &[], &trailer, true);
+        builder.startxref(second);
+        let file = gs(builder.0);
+        assert!(file.index().orphans.contains(&id(5)));
+        long(file);
+        // A member of a container with an unknown filter, by its entry and after a rebuild.
+        let bytes = objstm_filter("XXXDecode", "FlateDecode");
+        let file = gs(bytes.clone());
+        assert!(file.dropped_member(9));
+        long(file);
+        let file = gs(replace1(&bytes, b"startxref\n", b"startxref\n9"));
+        assert!(file.rebuilt_with_dropped());
+        long(file);
+        // A body that a rebuild finds and that does not read.
+        let mut builder = Builder::new("1.7");
+        builder.base(RED);
+        builder.obj(5, 0, b"<< /A (b >>");
+        let file = gs(builder.0);
+        assert_eq!(file.unreadable().count(), 1);
+        long(file);
+        // A linearization that is not clean.
+        let shared = format!("<< /Length {LENGTH} 0 R >>\nstream\n0 0 m\nendstream");
+        long(source(Some("/S 36"), &[(5, &shared)], "/Own 5 0 R"));
+        long(source(Some(""), &[], ""));
+        // The dictionary refers to the `/Length` of the hint stream, so that one is not dropped with it.
+        let bytes = source(Some("/S 36"), &[], "").bytes().to_vec();
+        let held = replace1(&bytes, b"/E 1 /N 1 /T 1", b"/E 2003 0 R   ");
+        assert_ne!(held, bytes);
+        long(gs(held));
+
+        // A clean one and an edit: of the hint stream; of the trailer, and taken out of it; of an
+        // object nothing reaches, which refers to the dictionary by its number alone.
+        let clean = || Store::from_file(source(Some("/S 36"), &[(5, "null")], ""));
+        let mut store = clean();
+        store.put(id(HINT), Put::Object(Object::Null)).unwrap();
+        assert!(!taken(&store));
+        let mut store = clean();
+        let own = || Name::new("Own");
+        store.set_trailer(own(), Some(refs(&[id(HINT)]))).unwrap();
+        assert!(!taken(&store));
+        store.set_trailer(own(), None).unwrap();
+        assert!(taken(&store));
+        let mut store = clean();
+        let wrong = refs(&[ObjId::new(DICT, 7)]);
+        store.put(id(5), Put::Object(wrong)).unwrap();
+        assert!(!taken(&store));
+    }
+
+    /// The first save comes with an edit open that is taken back after it, as in a `%d` run: the
+    /// facts are those of the source.
+    #[test]
+    fn the_facts_of_the_source_know_no_edit() {
+        let around = |more: &[(u32, &str)], edited: u32| {
+            let mut store = Store::from_file(source(Some("/S 36"), more, "/Own 5 0 R"));
+            let held = store.hold().unwrap();
+            let txn = store.begin().unwrap();
+            store.put(id(edited), Put::Object(Object::Null)).unwrap();
+            store.commit(txn);
+            let before = taken(&store);
+            store.undo(held);
+            (before, taken(&store))
+        };
+        // The edit takes the only reference to the dictionary out.
+        let holder = format!("[{DICT} 0 R]");
+        assert_eq!(around(&[(5, &holder)], 5), (false, false));
+        assert_eq!(around(&[(5, "null")], HINT), (false, true));
     }
 }

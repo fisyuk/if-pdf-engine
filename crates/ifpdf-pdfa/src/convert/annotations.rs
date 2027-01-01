@@ -26,16 +26,55 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_conform::Error;
 use ifpdf_content::edit::annots::{Unlinked, unlink};
-use ifpdf_cos::{Body, Dict, Name, ObjId, Object};
+use ifpdf_cos::{Body, Dict, Name, ObjId, Object, Put};
 use ifpdf_model::Document;
 
 use super::direct::{self, Directs, Entry};
 use super::{CANNOT_CONFORM, removals};
 use crate::chain::{self, Ends};
+use crate::checks::Got;
 use crate::checks::objects::refs;
 
-/// Indirect annotations by the pages (from 1) whose `/Annots` list them.
-pub(crate) type Listed = BTreeMap<ObjId, BTreeSet<usize>>;
+/// The `/Annots` arrays of the pages, each once, with the indirect annotations they list.
+#[derive(Default)]
+pub(crate) struct Listed {
+    lists: Vec<List>,
+    /// The places in `lists` of the arrays that name each annotation.
+    by: BTreeMap<ObjId, Vec<usize>>,
+}
+
+/// One `/Annots` array: the object it is (none — direct in its page) and its pages, from 1.
+struct List {
+    holder: Option<ObjId>,
+    pages: Vec<usize>,
+}
+
+impl Listed {
+    /// Whether some page lists annotation `id`.
+    pub(crate) fn contains_key(&self, id: &ObjId) -> bool {
+        self.by.contains_key(id)
+    }
+
+    /// Pairs (page, annotation) of `leaving`: every page that lists each. More than `most` — none, the
+    /// refusal instead: pages that share an array make their product.
+    fn pairs(&self, leaving: &BTreeSet<ObjId>, most: usize) -> Result<Vec<(usize, ObjId)>, String> {
+        let pages = |id| {
+            let lists = self.by.get(id).into_iter().flatten();
+            lists
+                .filter_map(|at| self.lists.get(*at))
+                .map(|list| &list.pages)
+        };
+        let counts = leaving.iter().flat_map(|id| pages(id).map(Vec::len));
+        if counts.fold(0, usize::saturating_add) > most {
+            return Err("over the step cap".to_owned());
+        }
+        let pairs = leaving.iter().flat_map(|id| {
+            let pages = pages(id).flatten();
+            pages.map(move |page| (*page, *id))
+        });
+        Ok(pairs.collect())
+    }
+}
 
 /// The own rule of an annotation in the `/Annots` of two pages, parts 2/3.
 pub(crate) const SHARED: &str = "5.1-2";
@@ -64,22 +103,45 @@ fn items(doc: &Document, number: usize) -> Vec<Object> {
         return Vec::new();
     };
     let list = page.dict().get(b"Annots");
-    match list.and_then(|list| chain::object(doc, list)) {
-        Some(Object::Array(items)) => items,
-        _ => Vec::new(),
-    }
+    let list = list.and_then(|list| chain::read(doc, list));
+    let items = list.as_ref().and_then(Got::array);
+    crate::tally::add("annotations", items.map_or(0, <[Object]>::len));
+    items.map(<[Object]>::to_vec).unwrap_or_default()
 }
 
 /// The indirect annotations of every page.
 pub(crate) fn listed(doc: &Document) -> Listed {
-    let mut out = Listed::new();
+    let mut out = Listed::default();
+    let mut known: BTreeMap<ObjId, usize> = BTreeMap::new();
     let ends = Ends::default();
     for number in 1..=doc.page_count() {
-        for item in &items(doc, number) {
+        let Some(Ok(page)) = doc.page(number) else {
+            continue;
+        };
+        let Some(value) = page.dict().get(b"Annots") else {
+            continue;
+        };
+        let holder = ends.id(doc.store(), value);
+        let at = out.lists.len();
+        if let Some(holder) = holder {
+            let at = *known.entry(holder).or_insert(at);
+            if let Some(list) = out.lists.get_mut(at) {
+                list.pages.push(number);
+                continue;
+            }
+        }
+        let pages = vec![number];
+        out.lists.push(List { holder, pages });
+        let list = chain::read(doc, value);
+        for item in list.as_ref().and_then(Got::array).unwrap_or_default() {
+            crate::tally::add("annotations", 1);
             let Some(id) = ends.id(doc.store(), item) else {
                 continue;
             };
-            out.entry(id).or_default().insert(number);
+            let lists = out.by.entry(id).or_default();
+            if lists.last() != Some(&at) {
+                lists.push(at);
+            }
         }
     }
     out
@@ -88,8 +150,8 @@ pub(crate) fn listed(doc: &Document) -> Listed {
 /// Whether the `/Subtype` of `dict`, at the end of its references, is `name`.
 fn subtype_is(doc: &Document, dict: &Dict, name: &[u8]) -> bool {
     dict.get(b"Subtype")
-        .and_then(|kind| chain::object(doc, kind))
-        .is_some_and(|kind| kind.as_name() == Some(name))
+        .and_then(|kind| chain::read(doc, kind))
+        .is_some_and(|kind| kind.name() == Some(name))
 }
 
 /// Whether object `id` is a `FileAttachment` annotation.
@@ -124,20 +186,6 @@ fn leaving(
         }
     }
     out
-}
-
-/// Pairs (page, annotation) of `leaving`: every page that lists each.
-fn pairs(listed: &Listed, leaving: &BTreeSet<ObjId>) -> Vec<(usize, ObjId)> {
-    leaving
-        .iter()
-        .flat_map(|id| {
-            listed
-                .get(id)
-                .into_iter()
-                .flatten()
-                .map(move |page| (*page, *id))
-        })
-        .collect()
 }
 
 /// The keys by which `annotation`, which stays, refers to one of `leaving`, with `/RT`, which has no
@@ -310,9 +358,14 @@ pub(crate) fn removal(
     wanted: &BTreeSet<ObjId>,
 ) -> Result<BTreeSet<ObjId>, String> {
     let leaving = leaving(doc, directs, listed, wanted);
-    match unlink(doc, &pairs(listed, &leaving)) {
-        Ok(_) => Ok(leaving),
-        Err(error) => Err(format!("annotation removal refused: {}", error.message)),
+    let pairs = listed.pairs(&leaving, doc.store().limits().edit_items());
+    let unlinked = pairs.and_then(|pairs| match unlink(doc, &pairs) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.message),
+    });
+    match unlinked {
+        Ok(()) => Ok(leaving),
+        Err(why) => Err(format!("annotation removal refused: {why}")),
     }
 }
 
@@ -330,6 +383,12 @@ pub(crate) struct Removed {
 /// some): their entries leave `/Annots`, `unlink` edits the form and the `/Popup` keys, the staying
 /// annotations lose their other links to them.
 pub(crate) fn run(doc: &mut Document, wanted: &BTreeSet<ObjId>) -> Result<Removed, Error> {
+    let most = doc.store().limits().edit_items();
+    run_within(doc, wanted, most)
+}
+
+/// [`run`] with at most `most` pairs of a page and an annotation.
+fn run_within(doc: &mut Document, wanted: &BTreeSet<ObjId>, most: usize) -> Result<Removed, Error> {
     let listed = listed(doc);
     let directs = Directs::default();
     let leaving = leaving(doc, &directs, &listed, wanted);
@@ -337,7 +396,7 @@ pub(crate) fn run(doc: &mut Document, wanted: &BTreeSet<ObjId>) -> Result<Remove
         return Ok(Removed::default());
     }
     let mut cuts: BTreeMap<ObjId, BTreeSet<removals::Cut>> = BTreeMap::new();
-    for id in listed.keys().filter(|id| !leaving.contains(id)) {
+    for id in listed.by.keys().filter(|id| !leaving.contains(id)) {
         let keys = directs.with(doc, *id, |annotation| {
             self::links(doc, annotation, &leaving)
         });
@@ -346,30 +405,44 @@ pub(crate) fn run(doc: &mut Document, wanted: &BTreeSet<ObjId>) -> Result<Remove
             list.insert((Vec::new(), Name::new(key)));
         }
     }
-    let pairs = pairs(&listed, &leaving);
-    let links = unlink(doc, &pairs).map_err(|error| {
-        Error::new(
-            CANNOT_CONFORM,
-            format!("annotation removal refused: {}", error.message),
-        )
-    })?;
+    let refused = |why: String| {
+        let text = format!("annotation removal refused: {why}");
+        Error::new(CANNOT_CONFORM, text)
+    };
+    let pairs = listed.pairs(&leaving, most).map_err(refused)?;
+    let links = unlink(doc, &pairs).map_err(|error| refused(error.message))?;
     let report = links.report().clone();
-    let pages: BTreeSet<usize> = pairs.iter().map(|(page, _)| *page).collect();
     let ends = Ends::default();
-    let kept: Vec<(usize, Vec<Object>)> = pages
-        .into_iter()
-        .map(|page| {
-            let mut left = items(doc, page);
+    let touched = leaving.iter().filter_map(|id| listed.by.get(id)).flatten();
+    let touched: BTreeSet<usize> = touched.copied().collect();
+    let touched = touched.into_iter().filter_map(|at| listed.lists.get(at));
+    let kept: Vec<(&List, Vec<Object>)> = touched
+        .map(|list| {
+            let mut left = list
+                .pages
+                .first()
+                .map_or_else(Vec::new, |page| items(doc, *page));
             left.retain(|item| {
                 let id = ends.id(doc.store(), item);
                 id.is_none_or(|id| !leaving.contains(&id))
             });
-            (page, left)
+            (list, left)
         })
         .collect();
     doc.edit_pages(|edit| {
-        for (page, left) in kept {
-            edit.set_annots(page, left)?;
+        for (list, left) in kept {
+            match (list.holder, list.pages.as_slice()) {
+                (_, [page]) => edit.set_annots(*page, left)?,
+                // The pages keep their reference to the array.
+                (Some(holder), [_, _, ..]) if !left.is_empty() => {
+                    edit.batch().put(holder, Put::Object(Object::Array(left)))?;
+                }
+                (_, pages) => {
+                    for page in pages {
+                        edit.set_annots(*page, Vec::new())?;
+                    }
+                }
+            }
         }
         links.commit(edit)
     })?;
@@ -379,4 +452,108 @@ pub(crate) fn run(doc: &mut Document, wanted: &BTreeSet<ObjId>) -> Result<Remove
         links: report,
         keys,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tally::testing as tally;
+
+    const PAGES: usize = 100;
+    const ANNOTATIONS: usize = 500;
+    /// The number of the first annotation.
+    const FIRST: usize = 5 + PAGES;
+
+    fn id(number: usize) -> ObjId {
+        ObjId {
+            num: u32::try_from(number).expect("a number"),
+            r#gen: 0,
+        }
+    }
+
+    /// 100 pages with the `/Annots` 3 of 500 annotations, then a page with an array of its own that
+    /// names the first two.
+    fn file() -> Vec<Vec<u8>> {
+        let refs = |from: usize, count: usize| {
+            let numbers = (from..from + count).map(|number| format!("{number} 0 R "));
+            numbers.collect::<String>()
+        };
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {} /MediaBox [0 0 9 9] >>",
+                refs(4, PAGES + 1),
+                PAGES + 1
+            )
+            .into_bytes(),
+            format!("[{}]", refs(FIRST, ANNOTATIONS)).into_bytes(),
+        ];
+        let page = b"<< /Type /Page /Parent 2 0 R /Annots 3 0 R >>";
+        objects.extend((0..PAGES).map(|_| page.to_vec()));
+        let own = format!(
+            "<< /Type /Page /Parent 2 0 R /Annots [{}] >>",
+            refs(FIRST, 2)
+        );
+        objects.push(own.into_bytes());
+        objects.extend(
+            (0..ANNOTATIONS)
+                .map(|_| b"<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>".to_vec()),
+        );
+        objects
+    }
+
+    /// An array many pages name is edited once and stays theirs; an annotation leaves every list that
+    /// names it, and an array of nothing leaves the pages.
+    #[test]
+    fn a_shared_array_is_edited_once() {
+        let mut wrong = Vec::new();
+        for leave in [250, ANNOTATIONS] {
+            let mut doc = tally::open(&file());
+            let wanted: BTreeSet<ObjId> = (0..leave)
+                .map(|at| id(FIRST + 2 * at % ANNOTATIONS + 2 * at / ANNOTATIONS))
+                .collect();
+            assert_eq!(wanted.len(), leave);
+            tally::reset();
+            let removed = run(&mut doc, &wanted).expect("runs");
+            let steps = tally::of("annotations");
+            assert_eq!(removed.gone.len(), leave);
+            if steps > 2 * (ANNOTATIONS + PAGES + 2) {
+                wrong.push(format!("{leave}: {steps} items"));
+            }
+            let mut shared = 0;
+            for number in 1..=PAGES + 1 {
+                let page = doc.page(number).expect("a page").expect("reads");
+                let list = page.dict().get(b"Annots").cloned();
+                let left = items(&doc, number);
+                let left: Vec<_> = left.iter().filter_map(Object::as_ref_id).collect();
+                let all = if number > PAGES { 2 } else { ANNOTATIONS };
+                let stay = (0..all).map(|at| id(FIRST + at));
+                let stay: Vec<_> = stay.filter(|id| !wanted.contains(id)).collect();
+                assert_eq!(left, stay, "page {number}");
+                assert_eq!(list.is_none(), stay.is_empty(), "page {number}");
+                shared += usize::from(list.and_then(|list| list.as_ref_id()) == Some(id(3)));
+            }
+            let expected = if leave == ANNOTATIONS { 0 } else { PAGES };
+            if shared != expected {
+                wrong.push(format!("{leave}: {shared} pages name the array"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The pairs of a page and an annotation are counted before they are made.
+    #[test]
+    fn pairs_are_counted() {
+        let mut doc = tally::open(&file());
+        let wanted: BTreeSet<ObjId> = (0..250).map(|at| id(FIRST + at)).collect();
+        let refused = run_within(&mut doc, &wanted, 1_000).map(|removed| removed.gone);
+        let refused = refused.expect_err("over the bound");
+        assert_eq!(
+            refused.message,
+            "annotation removal refused: over the step cap"
+        );
+        for number in [1, PAGES] {
+            assert_eq!(items(&doc, number).len(), ANNOTATIONS);
+        }
+    }
 }

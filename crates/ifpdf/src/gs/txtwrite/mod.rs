@@ -5,9 +5,6 @@ mod collect;
 mod layout;
 mod xml;
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-
 use ifpdf_content::Options;
 use ifpdf_model::{AnnotationChoice, Warning};
 
@@ -15,8 +12,9 @@ use super::cond;
 use super::exec::{Opened, Report, repair_code};
 use super::output::Output;
 use super::plan::Plan;
-use super::raster::{created, last, page_box, put, remove_user_units};
+use super::raster::{last, page_box, remove_user_units};
 use crate::CliError;
+use crate::files::Files;
 
 /// `-dTextFormat`: 0–4, default 3 (the switch table refuses other values).
 fn format(plan: &Plan) -> i64 {
@@ -32,10 +30,12 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
         .ok_or_else(|| CliError::new("output.none", "the device needs an output file"))?;
     remove_user_units(plan, opened)?;
     stops(plan, opened)?;
-    let cancel = report.cancel.clone();
-    created(&cancel, |created| {
-        pages(plan, format(plan), output, opened, report, created)
-    })
+    // The handler of the signals from the first new file on, as `pdfwrite`.
+    let mut files = Files::new(report);
+    let made = pages(plan, format(plan), output, opened, report, &files);
+    let result = files.end(made);
+    report.received = files.received();
+    result
 }
 
 /// The interpreter options of the extraction run of a page: no annotation, the device of the
@@ -150,7 +150,7 @@ fn pages(
     output: &Output,
     opened: &[Opened],
     report: &mut Report,
-    created: &Arc<Mutex<Vec<PathBuf>>>,
+    files: &Files,
 ) -> Result<(), CliError> {
     let font_limits = ifpdf_font::Limits::default();
     let library = ifpdf_font::Library::new(&font_limits.freetype)
@@ -170,6 +170,10 @@ fn pages(
             .push(format!("Processing pages {first} through {last_page}."));
         for &number in &o.pages {
             n += 1;
+            // `Files::end` gives the error of a cancelled run.
+            if report.cancel.is_cancelled() {
+                return Ok(());
+            }
             report.progress.push(format!("Page {number}"));
             let label = format!("{}: page {number}", o.label);
             let model = |e: ifpdf_model::Error| {
@@ -244,7 +248,7 @@ fn pages(
                 _ => text(layout::lines(&pieces))?.into_bytes(),
             };
             match output {
-                Output::File(t) if t.number.is_some() => put(&t.name(n), &bytes, created)?,
+                Output::File(t) if t.number.is_some() => files.put(&t.name(n), &bytes)?,
                 _ => all.extend_from_slice(&bytes),
             }
         }
@@ -252,7 +256,7 @@ fn pages(
     if n > 0 {
         match output {
             Output::Stdout => report.data = all,
-            Output::File(t) if t.number.is_none() => put(&t.name(1), &all, created)?,
+            Output::File(t) if t.number.is_none() => files.put(&t.name(1), &all)?,
             Output::File(_) => {}
         }
     }

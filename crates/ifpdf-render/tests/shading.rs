@@ -28,6 +28,8 @@ mod mesh_families;
 mod meshes;
 #[path = "shading/random_r11.rs"]
 mod random_r11;
+#[path = "shading/steep.rs"]
+mod steep;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1585,9 +1587,7 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         drop(result);
         let (own, twin) = own_smooth(job, twin)?;
         let g = to_gsref(&own.plates);
-        let or_standard =
-            matches!(job.case.expect, Expect::SmoothOrStandard { .. }) && by_standard(&own);
-        let size = if or_standard || edge(job).is_some() {
+        let size = if edge(job).is_some() {
             "std".to_string()
         } else {
             format!("{}x{}", g.width, g.height)
@@ -1601,9 +1601,7 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         };
     }
     match &job.case.expect {
-        Expect::Smooth { twin, .. }
-        | Expect::SmoothStandard { twin, .. }
-        | Expect::SmoothOrStandard { twin, .. } => {
+        Expect::Smooth { twin, .. } | Expect::SmoothStandard { twin, .. } => {
             drop(result);
             let (own, twin) = own_smooth(job, twin)?;
             let g = to_gsref(&own.plates);
@@ -1851,12 +1849,8 @@ fn with_gs() {
             _ => reference,
         };
         if let Some((twin, blank)) = job.case.expect.smooth(job.draft) {
-            // By the standard where gs is wrong in colour: the own render writes
-            // `pdf.by_standard`: a difference from gs is allowed, the size is `std`.
-            let or_standard = matches!(job.case.expect, Expect::SmoothOrStandard { .. })
-                && own_smooth(job, twin).is_ok_and(|(own, _)| by_standard(&own));
             let edge = edge(job);
-            let size = if or_standard || edge.is_some() {
+            let size = if edge.is_some() {
                 "std".to_string()
             } else {
                 format!("{}x{}", reference.width, reference.height)
@@ -1872,14 +1866,10 @@ fn with_gs() {
                 }
             };
             // A difference only in the jobs of the measurement list.
-            let allowed = match &job.case.expect {
-                Expect::SmoothOrStandard { allowed, .. } => allowed.contains(&(device, ppi)),
-                _ => false,
-            };
             let on_list = listed(job, device, ppi);
             let compared = match smooth_against(job, twin, &reference, &twin_ref, &blank_ref) {
-                Err(e) if (or_standard && allowed) || on_list => {
-                    let why = if on_list { "listed" } else { "std" };
+                Err(e) if on_list => {
+                    let why = "listed";
                     own_smooth_with(job, twin, &compared_options(job)).map(|(own, own_twin)| {
                         (smooth_value(&own, &own_twin), format!("{why}\t{e}"))
                     })

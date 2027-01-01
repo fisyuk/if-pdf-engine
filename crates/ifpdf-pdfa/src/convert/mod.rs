@@ -13,6 +13,7 @@
 //! with byte violations. Under `Policy::Remove` the steps of class `Remove` run among them:
 //! annotations, actions, keys, XMP properties. What no step can edit stays class `Cannot`.
 //!
+mod absent;
 mod actions;
 mod annotations;
 mod cidset;
@@ -35,6 +36,8 @@ use ifpdf_conform::{Date, Error, Limits, Note, Options, Part, Report, Verdict, W
 use ifpdf_cos::ErrorKind;
 use ifpdf_model::{Batch, Document};
 
+use crate::checks::objects::text as cut;
+
 pub use fields::{DeviceDefaults, FIELD, PdfaIntent};
 pub use plan::Item;
 pub use xmp::{info_into_packet, packet_keys};
@@ -47,7 +50,7 @@ pub const VERSION: &str = "pdfa.version";
 pub const SIGNED: &str = "pdfa.signed";
 /// The file cannot conform under the policy.
 pub const CANNOT_CONFORM: &str = "pdfa.cannot_conform";
-/// Warning: a violation kept under `Keep`.
+/// Warning: a violation kept under `Keep`, or a rule that could not be checked.
 pub const KEPT: &str = "pdfa.kept";
 /// Warning: an object removed under `Remove`.
 pub const REMOVED: &str = "pdfa.removed";
@@ -72,6 +75,9 @@ pub enum Policy {
     /// (2) Classes `Remove` and `Cannot` refuse on the plan.
     Fail,
 }
+
+/// The last version of the PDF 1 series (ISO 32000-1).
+const LAST: ifpdf_cos::Version = ifpdf_cos::Version { major: 1, minor: 7 };
 
 /// The conversion target.
 #[derive(Clone, Debug)]
@@ -113,7 +119,7 @@ pub struct Step {
 pub struct Converted {
     pub part: &'static Part,
     pub policy: Policy,
-    /// R0: the input by the target part.
+    /// R0: the input by the target part, without the references that loop.
     pub before: Report,
     /// R1: the document after the steps (R0 when nothing changed).
     pub after: Report,
@@ -202,14 +208,15 @@ pub(crate) fn batch<T>(
 /// A page with a `/S /Transparency` group, read as the check reads it: at the end of the
 /// references.
 fn grouped(doc: &Document, page: &ifpdf_cos::Dict) -> bool {
-    let end = |object| crate::chain::object(doc, object);
-    let Some(ifpdf_cos::Object::Dict(group)) = page.get(b"Group").and_then(end) else {
+    let group = page.get(b"Group");
+    let group = group.and_then(|group| crate::chain::read(doc, group));
+    let Some(group) = group.as_ref().and_then(crate::checks::Got::dict) else {
         return false;
     };
     group
         .get(b"S")
-        .and_then(end)
-        .is_some_and(|kind| kind.as_name() == Some(b"Transparency".as_slice()))
+        .and_then(|kind| crate::chain::read(doc, kind))
+        .is_some_and(|kind| kind.name() == Some(b"Transparency".as_slice()))
 }
 
 /// What the `flatten` field changed.
@@ -288,38 +295,10 @@ fn flatten_run(
     Ok(())
 }
 
-/// Take the annotations the flattening drew, `drawn`, out of what `plan` keeps and out of its notes:
-/// one of a rule with nothing left goes, the others count what is left.
-fn forget(plan: &mut plan::Plan, drawn: impl Fn(ifpdf_cos::ObjId) -> bool) {
-    let mut rules = std::collections::BTreeSet::new();
-    for items in [&mut plan.cannot, &mut plan.remove] {
-        items.retain(|item| {
-            let gone = item.object.is_some_and(&drawn);
-            if gone {
-                rules.insert(item.rule);
-            }
-            !gone
-        });
-    }
-    for rule in rules {
-        let head = format!("{rule}: ");
-        let items = plan.cannot.iter().chain(&plan.remove);
-        let left: Vec<&Item> = items.filter(|item| item.rule == rule).collect();
-        plan.kept.retain_mut(|note| {
-            if !note.text.starts_with(&head) {
-                return true;
-            }
-            if let Some(first) = left.first() {
-                note.text = format!("{head}{} kept; first: {}", left.len(), first.reason);
-            }
-            !left.is_empty()
-        });
-    }
-}
-
-/// Convert the document to `target.part` in memory. A refusal on the plan leaves the
-/// document as it was; an error after the plan leaves it edited, and the caller does not
-/// write it. The claim is written only by [`write`](crate::write).
+/// Convert the document to `target.part` in memory. A refusal on the plan leaves the document as it
+/// was but for the references that loop, which had no value and are taken out before the check; an
+/// error after the plan leaves it edited, and the caller does not write it. The claim is written
+/// only by [`write`](crate::write).
 ///
 /// # Examples
 ///
@@ -356,14 +335,25 @@ pub fn convert(
         part: Some(part),
         limits: *limits,
     };
-    // 1. R0.
+    // 1. The entries without a value; the references that loop leave before R0, so that it and the
+    //    plan see what is left. R0.
+    let absent = absent::Absent::of(doc, number);
+    let mut loops = Vec::new();
+    if absent.has_loops() {
+        plan::refusals(doc)?;
+        loops = batch(doc, |batch| absent.take_loops(batch))?;
+    }
+    let null_keys = absent.null_keys(doc);
     let before = crate::check(doc, &options)?;
     let claimed = before
         .claims
         .iter()
         .any(|claim| claims_target(part, claim.part));
     let mut claims = claims::Claims::of(doc, target.date);
-    if before.verdict == Verdict::Conforms && claimed {
+    // The writer keeps the version, and ISO 19005-2 and -3, 6.1.2, allow no digit above 7.
+    let late = doc.version() > LAST && doc.version().major == LAST.major && number != 1;
+    let plain = loops.is_empty() && null_keys.is_empty() && !late;
+    if before.verdict == Verdict::Conforms && claimed && plain {
         // A signed input is refused also when there is nothing to change.
         plan::signed(doc)?;
         let unchanged = claims.untouched(doc, limits)?;
@@ -405,6 +395,31 @@ pub fn convert(
     let mut fixed = Vec::new();
     let mut removed = Vec::new();
     let mut flattened = Vec::new();
+    if !loops.is_empty() {
+        for taken in &loops {
+            warnings.push(Note {
+                code: FIXED,
+                text: format!(
+                    "references that loop taken out of object {} {}: {}",
+                    taken.object.num,
+                    taken.object.r#gen,
+                    taken.list()
+                ),
+            });
+        }
+        fixed.push(Step {
+            kind: "loops",
+            objects: loops.len(),
+        });
+    }
+    if late {
+        doc.set_version(LAST)?;
+        fixed.push(Step {
+            kind: "version",
+            objects: 1,
+        });
+    }
+    let mut nulls = batch(doc, |batch| absent::run(batch, &null_keys))?;
     // The direct annotations the plan edits or removes become objects: the steps work by object.
     let lifted = plan.lift(doc)?;
     if lifted > 0 {
@@ -438,9 +453,7 @@ pub fn convert(
         flattened = outcome.pages;
         if !flattened.is_empty() {
             let left = annotations::listed(doc);
-            forget(&mut plan, |id| {
-                listed.contains_key(&id) && !left.contains_key(&id)
-            });
+            plan.forget(|id| listed.contains_key(&id) && !left.contains_key(&id));
         }
         warnings.extend(outcome.warnings);
         fixed.push(Step {
@@ -453,6 +466,8 @@ pub fn convert(
         && let Some(embed) = &target.fonts
     {
         let limits = ifpdf_font::embed::Limits::default();
+        // The check judges what is not shown as well.
+        let embed = &embed.clone().with_unshown(true);
         let report = ifpdf_font::embed::run(doc, embed, &limits).map_err(|error| {
             Error::new(
                 fields::FIELD,
@@ -530,6 +545,7 @@ pub fn convert(
         }
         if !plan.drop.is_empty() {
             for (uri, name) in &plan.drop {
+                let (uri, name) = (cut(uri.as_bytes()), cut(name.as_bytes()));
                 warnings.push(Note {
                     code: REMOVED,
                     text: format!(
@@ -589,10 +605,26 @@ pub fn convert(
     }
     if !plan.keys.is_empty() {
         batch(doc, |batch| keys::run(batch, &plan.keys))?;
-        // With the pages `keys::resources` edits below.
+    }
+    let idle = batch(doc, |batch| removals::run(batch, &plan.tones))?;
+    for (id, keys) in &idle {
+        warnings.push(Note {
+            code: FIXED,
+            text: format!(
+                "without effect, taken out of object {} {}: {}",
+                id.num,
+                id.r#gen,
+                absent::capped(keys)
+            ),
+        });
+    }
+    // With the pages `keys::resources` edits below.
+    let mut edited: std::collections::BTreeSet<_> = plan.keys.keys().collect();
+    edited.extend(idle.iter().map(|(id, _)| id));
+    if !edited.is_empty() {
         fixed.push(Step {
             kind: "keys",
-            objects: plan.keys.len(),
+            objects: edited.len(),
         });
     }
     if !plan.lzw.is_empty() {
@@ -614,7 +646,8 @@ pub fn convert(
         for id in &gone {
             note(format!("annotation {} {} removed", id.num, id.r#gen));
         }
-        for id in links.fields.iter().filter(|id| !gone.contains(id)) {
+        let left: std::collections::BTreeSet<_> = gone.iter().collect();
+        for id in links.fields.iter().filter(|id| !left.contains(id)) {
             note(format!(
                 "form field {} {} removed: every widget of it is removed",
                 id.num, id.r#gen
@@ -673,9 +706,12 @@ pub fn convert(
     }
     if !plan.nulls.is_empty() {
         let cut = batch(doc, |batch| removals::run(batch, &plan.nulls))?;
+        nulls.extend(cut.into_iter().map(|(id, _)| id));
+    }
+    if !nulls.is_empty() {
         fixed.push(Step {
             kind: "null_keys",
-            objects: cut.len(),
+            objects: nulls.len(),
         });
     }
     if !plan.halftones.is_empty() {
@@ -795,20 +831,33 @@ pub fn convert(
     warnings.append(&mut claims.notes);
     let mut blockers = plan::blockers(doc, &after, number);
     blockers.extend(shading_blocked);
+    if xmp::taken(&state)
+        && let xmp::State::Within { id, packet } = xmp::state(doc)
+        && let Err(error) = xmp::claimable(&packet)
+    {
+        blockers.push(plan::prefix(number, id, &error));
+    }
     let claimable = blockers.is_empty() && !matches!(state, xmp::State::Outside { .. });
     let mut kept = plan.cannot.clone();
     if target.policy == Policy::Keep {
         kept.extend(plan.remove.iter().cloned());
     }
-    for item in blockers {
-        if !kept.contains(&item) {
-            kept.push(item);
-        }
-    }
+    let unnamed = plan.unnamed(&blockers);
+    let fresh: Vec<Item> = {
+        let known = kept
+            .iter()
+            .map(|item| (item.rule, item.object, &*item.reason));
+        let mut known: std::collections::BTreeSet<_> = known.collect();
+        let fresh = blockers.iter();
+        let fresh = fresh.filter(|item| known.insert((item.rule, item.object, &*item.reason)));
+        fresh.cloned().collect()
+    };
+    kept.extend(fresh);
     if !claimable {
         if target.policy != Policy::Keep {
             return Err(plan::cannot_conform(&kept));
         }
+        warnings.extend(unnamed);
         warnings.push(Note {
             code: NO_CLAIM,
             text: format!("the file is written without the {} claim", part.name),

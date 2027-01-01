@@ -2,6 +2,7 @@
 //! inks, the warnings and the conversion edits. The document does not change.
 use std::collections::BTreeSet;
 
+use ifpdf_content::colorants::At;
 use ifpdf_content::edit::Scope;
 use ifpdf_content::{Span, ink_name, no_ink, process};
 use ifpdf_info::InkData;
@@ -15,7 +16,7 @@ use crate::{Error, Ticket, Warning};
 pub const MAX_NAME: usize = 127;
 /// Work of the plan per call: resolutions of references of the place walk and of the name
 /// checks, beyond that — `pdf.limit`.
-const RULES_WORK: u64 = 1 << 25;
+pub(crate) const RULES_WORK: u64 = 1 << 25;
 
 /// The edit plan: what to change and where; the document is untouched.
 #[derive(Clone, Debug)]
@@ -243,8 +244,9 @@ pub fn plan_with(doc: &Document, ticket: &Ticket, limits: &crate::Limits) -> Res
 /// converted to DeviceCMYK with the same numbers.
 #[derive(Clone, Copy, Default)]
 pub enum Destination<'a> {
-    /// The default output profile of the render (`ifpdf_color::is_output_profile`), as
-    /// [`plan_with`].
+    /// The profile of the printing condition of the file, as [`plan_with`]: where the file claims
+    /// PDF/X, that of its one `/GTS_PDFX` output intent, and no profile at all where that cannot be
+    /// used; else the default output profile of the render (`ifpdf_color::is_output_profile`).
     #[default]
     Render,
     /// The rule of the caller over the decompressed profile bytes.
@@ -399,11 +401,11 @@ fn written(object: &Object) -> Option<Vec<u8>> {
 }
 
 /// `object` with one reference followed, as the content interpreter reads a colour space.
-fn resolved(doc: &Document, object: &Object) -> Option<Object> {
-    match object {
-        Object::Ref(id) => doc.value(*id).ok()??.object().cloned(),
-        other => Some(other.clone()),
-    }
+fn resolved<'a>(doc: &Document, object: &'a Object) -> Option<At<'a>> {
+    Some(match object {
+        Object::Ref(id) => At::End(doc.value(*id).ok()??),
+        other => At::Direct(other),
+    })
 }
 
 /// [`DefinitionKey`] of the definition with the alternate record `alternate` and the tint
@@ -413,20 +415,21 @@ fn resolved(doc: &Document, object: &Object) -> Option<Object> {
 /// written (`[/ICCBased 5 0 R]`, `[/Lab << … >>]`); a one-item array as its name. `None`:
 /// a record that cannot be read or written; such a definition is not in the map.
 pub fn definition_key(doc: &Document, alternate: &Object, tint: &Object) -> Option<DefinitionKey> {
-    let alternate = match resolved(doc, alternate)? {
-        Object::Array(items) => {
-            let family = items.first().and_then(|item| resolved(doc, item));
-            match (family, items.get(1)) {
-                (Some(family @ Object::Name(_)), None) => family,
-                (Some(family @ Object::Name(_)), Some(parameter)) => {
-                    Object::Array(vec![family, parameter.clone()])
-                }
-                _ => Object::Array(items),
-            }
-        }
-        other => other,
+    let alternate = resolved(doc, alternate)?;
+    let alternate = alternate.object()?;
+    let items = match alternate {
+        Object::Array(items) => items.as_slice(),
+        _ => &[],
     };
-    Some((written(tint)?, written(&alternate)?))
+    let family = items.first().and_then(|item| resolved(doc, item));
+    let alternate = match (family.as_ref().and_then(At::object), items.get(1)) {
+        (Some(family @ Object::Name(_)), None) => written(family)?,
+        (Some(family @ Object::Name(_)), Some(parameter)) => {
+            written(&Object::Array(vec![family.clone(), parameter.clone()]))?
+        }
+        _ => written(alternate)?,
+    };
+    Some((written(tint)?, alternate))
 }
 
 /// [`DefinitionKey`] of a definition parsed by the content interpreter: its alternate

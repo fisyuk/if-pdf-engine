@@ -861,6 +861,25 @@ impl<'d> Reader<'d> {
         }
     }
 
+    /// Where [`Reader::reach`] of `id` ends, without the read of a heavy object
+    /// ([`Store::heavy`]). Any other end is read, as its failure is the answer.
+    pub(crate) fn end(&mut self, id: ObjId) -> Result<End, Error> {
+        if self.file.heavy(id) {
+            return Ok(End::At(id));
+        }
+        let next = match self.load(id)?.as_deref().map(|parsed| &parsed.body) {
+            Some(Body::Object(Object::Ref(next))) => *next,
+            _ => return Ok(End::At(id)),
+        };
+        let end = self.walk(id, next)?;
+        if let End::At(end) = end
+            && !self.file.heavy(end)
+        {
+            self.load(end)?;
+        }
+        Ok(end)
+    }
+
     /// The end of the chain of `start`, whose value is the reference `next`: from the end memo,
     /// else walked link by link up to an object in the memo, an object whose value is no
     /// reference, an undefined one, one whose read fails or one met a second time; every object of
@@ -884,6 +903,10 @@ impl<'d> Reader<'d> {
                 });
                 self.ends.put(entries.collect::<Vec<_>>());
                 return Ok(End::Loop(if first == 0 { start } else { at }));
+            }
+            // A heavy object is no reference; the callers that need it read it.
+            if self.file.heavy(at) {
+                break End::At(at);
             }
             let parsed = match self.load(at) {
                 Ok(parsed) => parsed,

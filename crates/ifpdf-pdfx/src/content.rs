@@ -557,7 +557,7 @@ impl Sink for Receiver<'_> {
                 }
             }
             PaintKind::Shading { space, .. } => {
-                self.add_with(space, || Arc::new((*space).clone()), Painted::Shading, fill);
+                self.add_with(space, || Arc::clone(space), Painted::Shading, fill);
             }
         }
         ifpdf_content::Flow::Continue

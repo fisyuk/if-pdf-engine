@@ -8,13 +8,14 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use ifpdf_model::{Name, Object, Page, Value};
+use ifpdf_model::{Error, Name, Object, Page, Value};
 
 use crate::Interpreter;
 use crate::color::{ColorSpace, Src};
 use crate::events::{NoSink, Span};
-use crate::ops::ImageRefusal;
+use crate::ops::{ImageRefusal, Nested};
 use crate::run::{Repeats, Run};
+use crate::space::device;
 
 /// The masks of an image (§8.9.6).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -27,7 +28,7 @@ pub struct Masks {
     pub explicit: bool,
     /// `/SMask` or `/SMaskInData`.
     pub soft: bool,
-    /// The `/SMask` stream has `/Interpolate true`, written directly: a reference is not followed.
+    /// The `/SMask` stream has `/Interpolate true`, direct or by reference; a damaged value is none.
     pub soft_interpolate: bool,
 }
 
@@ -69,6 +70,10 @@ pub struct Image {
     /// The space is an `/Indexed` whose table is shorter than (hival + 1)·m bytes, drawn as gs
     /// draws it: [`Image::short_table`].
     pub(crate) short_table: bool,
+    /// The space, or each of the three below, is a default space applied in the content of a soft mask group (ISO 32000-2
+    /// 8.6.5.6): a luminosity mask takes it by its own profile. The same space set explicitly has no
+    /// mark.
+    pub(crate) default_in_mask: bool,
     /// A JPX without `/ColorSpace`: the `/DefaultRGB` of the stream where the image is drawn
     /// (§8.6.5.6); the renderer takes it instead of DeviceRGB for `colr` 18, not for `colr` 16
     /// (measurement Sh0.6). `None` means no replacement.
@@ -88,9 +93,11 @@ pub struct Image {
     /// the ICCBased replacement.
     pub declared_device: Option<ColorSpace>,
     /// The data of an unfiltered inline image that are its W·H bytes though `EI` does not follow
-    /// them: the first `EI` comes before their end, after more bytes, or not at all. A reader
-    /// that writes the data back (conversion, downsampling) keeps such an image as it is: its own
-    /// data are not W·H bytes before `EI`.
+    /// them: the first `EI` comes before their end, after more bytes, or not at all; and the coded
+    /// data of a filtered one that more bytes follow before `EI`, for the codings whose decoder
+    /// refuses these. A reader that writes the data back (conversion, downsampling) keeps such an
+    /// image as it is: its own data are not W·H bytes before `EI`.
+    ///
     pub past_ei: bool,
     /// An inline image without a filter whose `/L` or `/Length` holds and is less than its W·H
     /// bytes (`content::Row::Short`): it is painted with its missing samples completed.
@@ -113,12 +120,17 @@ impl<'d> Interpreter<'d> {
     /// The image XObject `value` read without page content, as `Do` reads it in a stream whose
     /// resources are empty: no `/Default*` replaces its space, and `/Alternates` is not asked. The
     /// data is not unpacked. `page`, any page of the document, gives the run its context only.
+    /// A `/ColorSpace` (or `/CS`) `/G`, `/RGB` or `/CMYK` is its device space with or without
+    /// [`Interpreter::set_gs_reading`], with the note of the page run ([`Image::drawn_repairs`]).
     /// `Err` holds the text of the refusal: a stream that is no image, a colour space that does
     /// not parse, an object that cannot be read, a limit.
     pub fn image(&self, page: &Page<'d>, value: &Value) -> Result<Image, String> {
         let mut sink = NoSink;
         let mut run = Run::new(self, page, &mut sink, Repeats::Run);
-        match run.image_uncached(value, None, &mut Vec::new()) {
+        let found = run
+            .short_space(value)
+            .and_then(|space| run.image_uncached(value, space, &mut Vec::new()));
+        match found {
             Ok(Ok(image)) => Ok(image),
             Ok(Err(ImageRefusal::Space(text) | ImageRefusal::Other(text))) => Err(text),
             Err(error) => Err(error.to_string()),
@@ -126,7 +138,43 @@ impl<'d> Interpreter<'d> {
     }
 }
 
+impl Run<'_, '_> {
+    /// The abbreviation of a device space that the image XObject `value` has as its `/ColorSpace`,
+    /// else as its `/CS`: what the gs reading of the page run takes before any lookup of a name.
+    ///
+    fn short_space(&mut self, value: &Value) -> Result<Option<Nested>, Error> {
+        for key in [&b"ColorSpace"[..], b"CS"] {
+            let found = self.key(value, key)?;
+            match found.as_ref().and_then(Value::object) {
+                None | Some(Object::Null) => {}
+                Some(Object::Name(name)) if device(name.as_bytes(), false).is_none() => {
+                    let space = device(name.as_bytes(), true);
+                    return Ok(space.map(|space| Nested::Device(name.clone(), space)));
+                }
+                Some(_) => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+}
+
 impl Image {
+    /// The texts of the `pdf.gs_repair` notes of the dictionary that a run gives when it draws the
+    /// image as gs draws it.
+    pub fn drawn_repairs(&self) -> impl Iterator<Item = &str> {
+        self.notes
+            .iter()
+            .filter(|note| note.kind == NoteKind::DrawnRepair)
+            .map(|note| note.text.as_str())
+    }
+
+    /// The space where the run keeps it: that of an image XObject, or a `/ColorSpace` resource an
+    /// inline image names. `None` for one read from the inline image's own dictionary, which is a
+    /// new one at every `BI`: its address tells nothing.
+    pub fn held_space(&self) -> Option<&Arc<ColorSpace>> {
+        self.space.as_ref().filter(|_| self.shared_space)
+    }
+
     pub fn inline(&self) -> bool {
         matches!(self.dict, Src::Inline(_))
     }
@@ -137,6 +185,15 @@ impl Image {
     ///
     pub fn short_table(&self) -> bool {
         self.short_table
+    }
+
+    /// Whether the image's space is a default space applied in the content of a soft mask group: a
+    /// luminosity mask takes it by its own profile. For a JPX image without `/ColorSpace` it holds
+    /// for `default_rgb`, `default_cmyk` and `gray_default_space`, not for a space of the image's
+    /// data.
+    #[doc(hidden)]
+    pub fn default_in_mask(&self) -> bool {
+        self.default_in_mask
     }
 
     /// A copy of the image whose samples are `samples`: 16-bit components of `space`, row by row,
@@ -174,6 +231,7 @@ impl Image {
             notes: Arc::from([]),
             skip: Skip::No,
             short_table: false,
+            default_in_mask: self.default_in_mask,
             default_rgb: None,
             default_cmyk: None,
             gray_default_space: None,
@@ -217,6 +275,8 @@ pub(crate) enum NoteKind {
     Content,
     /// Class 1≠ (`pdf.gs_reading`).
     Reading,
+    /// By the standard, gs differently (`pdf.by_standard`).
+    Standard,
 }
 
 /// The values of the dictionary keys after dereferencing; arrays by elements (`None` means not a
@@ -233,6 +293,8 @@ pub(crate) struct DictKeys<'o> {
     pub interpolate: Option<&'o Object>,
     /// Key abbreviations in an XObject (E13).
     pub abbreviated: Vec<&'static str>,
+    /// The full names in an XObject beside an abbreviation of another value, both named.
+    pub beside: Vec<String>,
 }
 
 /// The check result: the values that gs takes, the kinds and the 'not drawn' flag.
@@ -297,6 +359,16 @@ pub(crate) fn check_dict(keys: &DictKeys<'_>, shape: &Shape) -> Checked {
             &mut notes,
             format!("abbreviation /{short} in an image XObject dictionary: accepted"),
         );
+    }
+    if !keys.beside.is_empty() {
+        notes.push(DictNote {
+            kind: NoteKind::Standard,
+            text: format!(
+                "image XObject: {}: by the standard (ISO 32000-2 8.9.7) the full name is taken",
+                keys.beside.join(", ")
+            ),
+            omit: None,
+        });
     }
     let size = |value: Option<&Object>, what: &str, notes: &mut Vec<DictNote>| -> f64 {
         let Some(number) = value.and_then(crate::read::number) else {
@@ -485,5 +557,62 @@ pub(crate) fn check_dict(keys: &DictKeys<'_>, shape: &Shape) -> Checked {
         bits,
         notes,
         skip,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{Flow, Paint, PaintKind, Sink};
+    use ifpdf_model::{Bytes, Document, Limits, Omitted};
+
+    /// The held space of each image.
+    #[derive(Default)]
+    struct Held(Vec<Option<Arc<ColorSpace>>>);
+
+    impl Sink for Held {
+        fn omitted(&mut self, _: Omitted) {}
+        fn paint(&mut self, paint: &Paint<'_>) -> Flow {
+            if let PaintKind::Image(image) = &paint.kind {
+                self.0.push(image.held_space().cloned());
+            }
+            Flow::Continue
+        }
+    }
+
+    /// A resource that an inline image names is one space at each `BI`; a space of the image's
+    /// own dictionary is held by nobody else.
+    #[test]
+    fn an_inline_image_holds_the_space_of_a_resource() {
+        let image = |space: &str| format!("BI /W 1 /H 1 /BPC 8 /CS {space} ID 0 EI\n");
+        let content = [
+            image("/N"),
+            image("/N"),
+            image("[/I /RGB 0 <000000>]"),
+            image("/G"),
+        ]
+        .concat();
+        let space =
+            "[/Separation /X /DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1>>]";
+        let objects = [
+            "<</Type /Catalog /Pages 2 0 R>>".to_owned(),
+            "<</Type /Pages /Kids [3 0 R] /Count 1>>".to_owned(),
+            format!("<</Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R /Resources <</ColorSpace <</N {space}>>>>>>"),
+            format!("<</Length {}>>\nstream\n{content}\nendstream", content.len()),
+        ]
+        .map(String::into_bytes);
+        let bytes = ifpdf_cos::testing::document(&objects);
+        let doc = Document::open(Bytes::from(bytes), &Limits::default()).expect("file");
+        let page = doc.page(1).expect("page").expect("page");
+        let mut held = Held::default();
+        Interpreter::new(&doc, crate::Options::default())
+            .expect("interpreter")
+            .value
+            .run(&page, &mut held)
+            .expect("run");
+        let [Some(first), Some(second), None, None] = held.0.as_slice() else {
+            panic!("{:?}", held.0);
+        };
+        assert!(Arc::ptr_eq(first, second));
     }
 }

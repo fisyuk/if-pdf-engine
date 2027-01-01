@@ -64,6 +64,7 @@
 )]
 
 mod downscale;
+mod fold;
 mod link;
 pub mod names;
 mod onebit;
@@ -290,6 +291,13 @@ pub struct Separate {
     /// Rows per render pass: 0 means by the resource memory plan; otherwise passes of that many
     /// rows. For tests and measurements: the file bytes do not depend on it.
     pub pass_rows: u32,
+    /// The pass budget of the render, bytes: a larger page is rendered in passes of about that
+    /// size, served from the record of the first one. 0 means no budget: only the passes the
+    /// resource memory asks for. The file bytes do not depend on it.
+    pub pass_bytes: u64,
+    /// The limits of the render of every page that are not to be those of the resolution
+    /// ([`ifpdf_render::Limits::for_ppi`]). They do not act on [`Limits::work`], the sum of a call.
+    pub set_limits: ifpdf_render::SetLimits,
     /// A test hook: applied last to the render options of every page; `None` by default. Tests
     /// lower the phase A ceilings through it to see the memory of the passes.
     #[doc(hidden)]
@@ -449,6 +457,8 @@ impl Separate {
             memory: resources.memory,
             cancel: resources.cancel,
             pass_rows: self.pass_rows,
+            pass_bytes: self.pass_bytes,
+            set_limits: self.set_limits,
             render_tune: self.render_tune,
             settings: options,
             names,
@@ -495,6 +505,10 @@ struct Job<'a> {
     cancel: ifpdf_host::Cancel,
     /// Rows per render pass; 0 — by the plan ([`Separate::pass_rows`]).
     pass_rows: u32,
+    /// The pass budget; 0 — none ([`Separate::pass_bytes`]).
+    pass_bytes: u64,
+    /// [`Separate::set_limits`].
+    set_limits: ifpdf_render::SetLimits,
     /// The test hook of the render options ([`Separate::render_tune`]).
     render_tune: Option<fn(&mut RenderOptions)>,
     settings: &'a Options,
@@ -546,9 +560,14 @@ impl Job<'_> {
         // colour, as gs `tiff32nc`; the plates keep cv >> 8.
         options.contone_samples = !s.plates && s.bits == Bits::Eight;
         // A page that needs memory passes is interpreted once and its later passes are served
-        // from the record; a record over its bound costs no work limit.
-        options.pass_bytes = u64::MAX;
+        // from the record; a record over its bound costs no work limit. No budget is the largest
+        // one here: 0 would tell the render not to serve a pass from the record.
+        options.pass_bytes = match self.pass_bytes {
+            0 => u64::MAX,
+            bytes => bytes,
+        };
         options.free_restart = true;
+        self.set_limits.apply(&mut options.limits);
         if let Some(tune) = self.render_tune {
             tune(&mut options);
         }
@@ -562,7 +581,7 @@ impl Job<'_> {
         options
     }
 
-    /// The page reserve: what the page writer, the downscale reducer and the 1-bit page planes
+    /// The page reserve: what the page writer, the downscale reducer and the 1-bit composite
     /// hold beside the render of a page of geometry `g` with `spots` spot inks by the census,
     /// bytes, from the output size; it does not depend on the passes. The plates are the four
     /// process plates and the spot inks (an upper bound: some may be left out).
@@ -570,8 +589,8 @@ impl Job<'_> {
         let s = self.settings;
         let (width, height) = self.out_size(g);
         let plates = spots.saturating_add(4);
-        if let Some(onebit) = &s.onebit {
-            return onebit::reserve(onebit, plates, (width, height), g.width);
+        if let Some(OneBit::Composite { compression, .. }) = &s.onebit {
+            return onebit::reserve(*compression, (width, height), g.width);
         }
         let sample = self.bytes_per_sample() as u64;
         let gray = u64::from(width).saturating_mul(sample);
@@ -588,6 +607,12 @@ impl Job<'_> {
         let mut files = Vec::new();
         if s.format == Format::Psd {
             files.push((format, gray.saturating_mul(plates)));
+        } else if let Some(OneBit::Plates { compression, .. }) = &s.onebit {
+            let file = (
+                FileFormat::Bilevel(*compression),
+                onebit::row_bytes(width) as u64,
+            );
+            files.extend((0..plates).map(|_| file));
         } else if s.plates {
             files.extend((0..plates).map(|_| (format, gray)));
         }
@@ -599,7 +624,7 @@ impl Job<'_> {
             };
             files.push((format, gray.saturating_mul(4)));
         }
-        let writer = PageWriter::<Box<dyn HostFile>>::reserve(&files, height, self.threads);
+        let writer = PageWriter::<Named>::reserve(&files, height, self.threads);
         let reducer = if s.downscale > 1 {
             downscale::reserve(plates, (width, height), sample)
         } else {
@@ -822,6 +847,9 @@ impl Job<'_> {
             "after the census, by the render estimate (two passes per page and a memory pass)"
         };
         self.check_work(&predicted, how)?;
+        for (&number, c) in pages.iter().zip(&census) {
+            check_passes(number, c, &options.content)?;
+        }
 
         // 5. Page by page.
         let device_link = s.device_link.as_deref().map(link::open).transpose()?;
@@ -874,13 +902,21 @@ impl Job<'_> {
             let mut drafts: Vec<Warning> = Vec::new();
             let mut failed: Option<Error> = None;
             let size = (geometry.width, geometry.height);
-            // Downscale: render rows pass through the reducer; everything after the sink
-            // sees only output rows. 1-bit output: the halftone takes the render rows; the
-            // diffusion sums its blocks itself, so the mean never runs before it.
+            // Downscale: render rows pass through the reducer; everything after the sink sees
+            // only output rows. The 1-bit composite: the diffusion sums its blocks itself, so the
+            // mean never runs before it. The 1-bit plates are files of the page writer.
             //
+            let one_composite = matches!(s.onebit, Some(OneBit::Composite { .. }));
             let mut reducer = (s.downscale > 1 && s.onebit.is_none())
                 .then(|| downscale::Reducer::new(s.downscale, size));
             let mut one: Option<onebit::OnePage> = None;
+            // Where the link or the mean stands before a file of the composite alone, the spot
+            // inks are added first.
+            let fold = s.composite
+                && !s.plates
+                && s.format != Format::Psd
+                && (device_link.is_some() || reducer.is_some());
+            let mut folded: Option<Vec<Warning>> = None;
             let rendered = {
                 let mut state = (&mut held, &mut open, &mut drafts);
                 let mut sink = |y0: u32, mut rows: Plates| {
@@ -888,22 +924,34 @@ impl Job<'_> {
                     if self.cancel.is_cancelled() {
                         return Err(ifpdf_render::Error::Cancelled);
                     }
+                    let whole = match fold {
+                        false => Ok(()),
+                        true => {
+                            if folded.is_none() {
+                                let lost = rows.planes.iter().filter(|p| p.equivalent.is_none());
+                                let lost = lost.filter(|_| s.draft).map(left_out).collect();
+                                folded = Some(lost);
+                            }
+                            fold::apply(&mut rows, self.threads, &self.cancel)
+                                .and_then(|()| self.poll())
+                        }
+                    };
                     // Device link: on render rows, before the reducer.
-                    let linked = match &device_link {
+                    let linked = whole.and_then(|()| match &device_link {
                         None => Ok(()),
                         Some(link) => link::apply(link, &mut rows, screen_input),
-                    };
+                    });
                     let next = linked.and_then(|()| match reducer.as_mut() {
                         None => Ok(Some((y0, rows))),
                         Some(reducer) => reducer.push(y0, &rows),
                     });
                     next.and_then(|next| match next {
-                        Some((y0, rows)) if s.onebit.is_some() => {
+                        Some((y0, rows)) if one_composite => {
                             let page = match one.as_mut() {
                                 Some(page) => page,
-                                None => one.insert(self.one_open(number, out, size, &rows)?),
+                                None => one.insert(self.one_open(number, out, size, used, &rows)?),
                             };
-                            self.one_rows(page, number, y0, &rows)
+                            self.one_rows(page, number, used, y0, &rows)
                         }
                         Some((y0, rows)) => {
                             self.stream_rows(number, (out, size), used, &mut state, y0, rows)
@@ -940,6 +988,9 @@ impl Job<'_> {
                 }
                 notes.add(Some(number), warning);
             }
+            for warning in folded.iter().flatten() {
+                notes.add(Some(number), warning);
+            }
             let (omitted, repaired, noted) = (rendered.omitted, rendered.repaired, rendered.noted);
             let skipped = ifpdf_render::entries(&rendered.skipped)
                 .iter()
@@ -950,7 +1001,7 @@ impl Job<'_> {
                 .collect();
             let mut page_data = match (one, open) {
                 (Some(page), _) => self.one_close(page, number, &mut used, notes)?,
-                (None, None) if s.onebit.is_some() => {
+                (None, None) if one_composite => {
                     return Err(Error::new(
                         "internal.encode",
                         format!("page {number}: no rows"),
@@ -1012,8 +1063,7 @@ impl Job<'_> {
 
     /// The worst sizes before the render: a JPEG side larger than 65,500, an empty raster (R7, R9).
     /// A TIFF larger than 2³² − 1 bytes is BigTIFF, not a refusal. PSD — the limits of the format
-    /// description; the 16-bit composite — without spot ink plates.
-    ///
+    /// description.
     fn check_sizes(&self, number: u32, g: &Geometry, plates: &[Vec<u8>]) -> Result<(), Error> {
         let s = self.settings;
         let size = |text: String| Error::new("separate.size", format!("page {number}: {text}"));
@@ -1042,18 +1092,6 @@ impl Job<'_> {
                     other => size(other.to_string()),
                 });
             }
-        }
-        if s.composite
-            && s.bits == Bits::Sixteen
-            && let Some(ink) = plates.first()
-        {
-            return Err(Error::new(
-                "separate.ticket",
-                format!(
-                    "page {number}: a 16-bit composite is from process plates only, but ink {} is its own plate (add it to unavailable)",
-                    names::ink(ink)
-                ),
-            ));
         }
         let jpeg_composite = s.composite && s.composite_format == CompositeFormat::Jpeg;
         if s.format == Format::Jpeg || jpeg_composite {
@@ -1088,10 +1126,12 @@ impl Job<'_> {
                     self.output_limit
                 ),
             ),
-            ifpdf_plates::Error::Io(text) => Error::new(
-                "output.write",
-                format!("page {number}: writing files: {text}"),
-            ),
+            // The files are [`Named`]: the text has the name of the file.
+            ifpdf_plates::Error::Io(text) => Error {
+                code: Cow::Borrowed("output.write"),
+                text,
+                sink_write: true,
+            },
             other => Error::new("internal.encode", format!("page {number}: {other}")),
         }
     }
@@ -1164,8 +1204,8 @@ impl Job<'_> {
                 //
                 match plane.equivalent {
                     Some(equivalent) => {
-                        // The 16-bit composite (`tiff64nc`) — from 16-bit process plates: the check
-                        // is by the census and in `ifpdf_plates`.
+                        // The 16-bit composite (`tiff64nc`) — from 16-bit plates: the check is in
+                        // `ifpdf_plates`.
                         if bits != ifpdf_plates::Bits::Eight && s.bits == Bits::Eight {
                             return Err(Error::new(
                                 "internal.encode",
@@ -1179,15 +1219,7 @@ impl Job<'_> {
                         // render's note (`pdf.gs_repair` drawn, `pdf.content`) already names the
                         // input: no warning of its own.
                         if s.draft {
-                            let ink = names::ink(plane.name.as_bytes());
-                            draft(Warning {
-                                code: "render.draft",
-                                text: format!(
-                                    "'draft': ink {ink} is not in the composite: its CMYK equivalent was not computed"
-                                ),
-                                object: None,
-                                offset: None,
-                            });
+                            draft(left_out(plane));
                         }
                         None
                     }
@@ -1207,6 +1239,14 @@ impl Job<'_> {
             Format::Png => ("png", FileFormat::Png),
             Format::Jpeg => ("jpg", FileFormat::Jpeg { quality: s.quality }),
             Format::Psd => ("psd", FileFormat::Psd),
+        };
+        // `tiffsep1`: a plate goes through the screen of its ink into a 1-bit file.
+        let bilevel = match &s.onebit {
+            Some(OneBit::Plates {
+                compression,
+                screens,
+            }) => Some((FileFormat::Bilevel(*compression), screens)),
+            _ => None,
         };
         let mut psd = None;
         if s.format == Format::Psd {
@@ -1294,7 +1334,14 @@ impl Job<'_> {
                 .plate(number, kind, spot, plane.name.as_bytes(), ext);
             let named = self.create(&file)?;
             names_out.push(file.clone());
-            files.push(FileSpec::new(FileContent::Plate(index), format, named));
+            let content = FileContent::Plate(index);
+            files.push(match bilevel {
+                Some((format, screens)) => {
+                    let process = (kind == PlateKind::Process).then_some(place);
+                    FileSpec::new(content, format, named).with_screen(screens.of(process))
+                }
+                None => FileSpec::new(content, format, named),
+            });
             out.push(PlateData {
                 ink: record,
                 kind,
@@ -1420,9 +1467,12 @@ impl Job<'_> {
     }
 
     /// A new sink file: the name is checked before the sink (`output.name`).
-    fn create(&self, name: &str) -> Result<Box<dyn HostFile>, Error> {
+    fn create(&self, name: &str) -> Result<Named, Error> {
         self.names.check(name)?;
-        Ok(self.sink.create(name)?)
+        Ok(Named {
+            name: name.to_owned(),
+            file: self.sink.create(name)?,
+        })
     }
 
     /// The end of a page write: the files are committed in a batch in order.
@@ -1445,7 +1495,9 @@ impl Job<'_> {
         }
         let mut commits = Vec::with_capacity(written.len());
         let mut lengths = Vec::with_capacity(written.len());
-        for ((mut file, _), name) in written.into_iter().zip(page.names) {
+        for ((named, _), name) in written.into_iter().zip(page.names) {
+            // The file without the name: the errors from here on add it themselves.
+            let mut file = named.file;
             let len = std::io::Seek::seek(&mut file, std::io::SeekFrom::End(0))
                 .map_err(|error| Error::sink_write(&name, &error))?;
             lengths.push(len);
@@ -1474,9 +1526,47 @@ impl Job<'_> {
     }
 }
 
+/// A sink file whose write errors name it: the text of an error is `"<name>": <reason>`, its kind
+/// is that of the sink ([`ifpdf_plates`] takes `OutOfMemory` for the output limit).
+///
+struct Named {
+    name: String,
+    file: Box<dyn HostFile>,
+}
+
+impl Named {
+    fn error(&self, error: &std::io::Error) -> std::io::Error {
+        std::io::Error::new(error.kind(), format!("{:?}: {error}", self.name))
+    }
+}
+
+impl std::io::Write for Named {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        match self.file.write(data) {
+            // `write_all` would make this error itself, without the name.
+            Ok(0) if !data.is_empty() => Err(self.error(&std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "failed to write whole buffer",
+            ))),
+            Ok(n) => Ok(n),
+            Err(error) => Err(self.error(&error)),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush().map_err(|error| self.error(&error))
+    }
+}
+
+impl std::io::Seek for Named {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(pos).map_err(|error| self.error(&error))
+    }
+}
+
 /// A page being written: the row sink, the plates and the composite.
 struct OpenPage {
-    writer: PageWriter<Box<dyn HostFile>>,
+    writer: PageWriter<Named>,
     /// File names in the order of `writer`.
     names: Vec<String>,
     out: Vec<PlateData>,
@@ -1520,6 +1610,19 @@ fn pdf_error(number: Option<u32>, error: &ifpdf_model::Error) -> Error {
 /// such part.
 const WRITE_ROWS: u32 = 512;
 
+/// The 'draft' line of an ink without a CMYK equivalent, which a composite leaves out.
+fn left_out(plane: &Plane) -> Warning {
+    let ink = names::ink(plane.name.as_bytes());
+    Warning {
+        code: "render.draft",
+        text: format!(
+            "'draft': ink {ink} is not in the composite: its CMYK equivalent was not computed"
+        ),
+        object: None,
+        offset: None,
+    }
+}
+
 /// The error of a cancelled run.
 fn cancelled() -> Error {
     Error::new("render.cancelled", "the run is cancelled")
@@ -1533,6 +1636,35 @@ impl Job<'_> {
         } else {
             Ok(())
         }
+    }
+}
+
+/// A page whose passes each interpret it again ([`Census::passes`] above one) against the page's own
+/// content limits: the render sums the same quantities over its passes and refuses in the middle of
+/// the raster what this refuses before it, under the same names. The census counts no more than one
+/// pass of the render, so a page the render draws is not refused here.
+fn check_passes(number: u32, c: &Census, limits: &ifpdf_content::Limits) -> Result<(), Error> {
+    if c.passes <= 1 {
+        return Ok(());
+    }
+    let sum = c.work.times(u64::from(c.passes));
+    let over = [
+        ("operators", sum.operators, limits.operators),
+        ("content_work", sum.work, limits.work),
+        ("bytes", sum.bytes, limits.bytes),
+        ("decoded", sum.decoded, limits.decoded as u64),
+    ]
+    .into_iter()
+    .find(|(_, need, limit)| need > limit);
+    match over {
+        None => Ok(()),
+        Some((what, need, limit)) => Err(Error::new(
+            "render.limit",
+            format!(
+                "page {number}: {what}: need {need}, limit {limit} (before the raster, {} passes that each interpret the page)",
+                c.passes
+            ),
+        )),
     }
 }
 

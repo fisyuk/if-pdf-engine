@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use ifpdf_cos::{Body, Dict, ObjId, Object, Parsed};
 
+use super::elements::Elements;
 use crate::document::{Chain, Document};
 use crate::value::Value;
 
@@ -155,7 +156,7 @@ pub(crate) fn deref(doc: &Document, object: Option<&Object>) -> Option<Object> {
 }
 
 /// The value of `key` in the dictionary `holder`, a reference chain to its end; no copy.
-fn behind(doc: &Document, holder: &Value, key: &[u8]) -> Option<Value> {
+pub(super) fn behind(doc: &Document, holder: &Value, key: &[u8]) -> Option<Value> {
     let value = holder.key(key)?;
     match value.object() {
         Some(Object::Ref(id)) => resolve(doc, *id).map(|(end, parsed)| Value::whole(parsed, end)),
@@ -515,23 +516,28 @@ pub(crate) fn action(dict: &Dict) -> Option<&[u8]> {
 
 /// Whether an action is removed whole: `member(id)` — `Some(whether there is a copy)` for an object
 /// of the set, `None` — not an object of the set; `gone(id)` — a reference to a page without a
-/// copy.
+/// copy. A destination on a structure element is one on its page.
 pub(crate) fn dead(
     dict: &Dict,
+    elements: &Elements<'_>,
     member: &dyn Fn(ObjId) -> Option<bool>,
     gone: &dyn Fn(ObjId) -> bool,
 ) -> Option<Death> {
     let missing =
         |key: &[u8]| dict.get(key).and_then(Object::as_ref_id).and_then(member) == Some(false);
     match action(dict)? {
-        b"GoTo" => match dict.get(b"D") {
-            Some(Object::Array(items))
-                if items.iter().any(|item| item.as_ref_id().is_some_and(gone)) =>
-            {
-                Some(Death::Page)
+        b"GoTo" => {
+            let value = dict.get(b"D")?;
+            let own = elements.destination(value);
+            match own.as_ref().unwrap_or(value) {
+                Object::Array(items)
+                    if items.iter().any(|item| item.as_ref_id().is_some_and(gone)) =>
+                {
+                    Some(Death::Page)
+                }
+                _ => None,
             }
-            _ => None,
-        },
+        }
         b"Thread" => matches!(dict.get(b"D"), Some(Object::Ref(_))).then_some(Death::Document),
         // `T` is required (Table 210): an array all of whose items were removed is like a single
         // reference without a copy.
@@ -568,6 +574,7 @@ pub(crate) fn document_key(dict: &Dict, key: &[u8], value: &Object) -> bool {
 /// and keys.
 pub(crate) fn collect_live(
     object: &Object,
+    elements: &Elements<'_>,
     out: &mut Vec<ObjId>,
     member: &dyn Fn(ObjId) -> Option<bool>,
     gone: &dyn Fn(ObjId) -> bool,
@@ -575,23 +582,35 @@ pub(crate) fn collect_live(
     // The value itself is a removable action (`/A`, `/PA` of a dictionary): its subgraph is not
     // walked, as for removable items of arrays and dictionary values below (R5, R12).
     if let Object::Dict(dict) = object
-        && dead(dict, member, gone).is_some()
+        && dead(dict, elements, member, gone).is_some()
     {
         return;
     }
+    enum Step<'o> {
+        Value(&'o Object),
+        /// The references of a destination array that is not in the value.
+        Refs(Vec<ObjId>),
+    }
     // Without recursion: the value depth is limited by the parse, but the stack is explicit.
-    let mut stack = vec![object];
-    while let Some(object) = stack.pop() {
+    let mut stack = vec![Step::Value(object)];
+    while let Some(step) = stack.pop() {
+        let object = match step {
+            Step::Value(object) => object,
+            Step::Refs(refs) => {
+                out.extend(refs);
+                continue;
+            }
+        };
         match object {
             Object::Ref(id) => out.push(*id),
             Object::Array(items) => {
                 for item in items.iter().rev() {
                     if let Object::Dict(dict) = item
-                        && dead(dict, member, gone).is_some()
+                        && dead(dict, elements, member, gone).is_some()
                     {
                         continue;
                     }
-                    stack.push(item);
+                    stack.push(Step::Value(item));
                 }
             }
             Object::Dict(dict) => {
@@ -601,11 +620,18 @@ pub(crate) fn collect_live(
                         continue;
                     }
                     if let Object::Dict(inner) = value
-                        && dead(inner, member, gone).is_some()
+                        && dead(inner, elements, member, gone).is_some()
                     {
                         continue;
                     }
-                    items.push(value);
+                    items.push(match elements.entry(dict, key.as_bytes(), value) {
+                        Some(own) => {
+                            let mut refs = Vec::new();
+                            collect_live(&own, elements, &mut refs, member, gone);
+                            Step::Refs(refs)
+                        }
+                        None => Step::Value(value),
+                    });
                 }
                 stack.extend(items.into_iter().rev());
             }

@@ -45,6 +45,8 @@ pub(crate) struct TextFont {
     replaced: bool,
     /// [`Fonts::embeds_program`], once asked.
     embeds: Option<bool>,
+    /// The `/Encoding` of a Type 3 font, once asked, a refusal too.
+    encoding: Option<Result<EncodingSpec, Refusal>>,
 }
 
 const D3: &str = "Unicode of a glyph: a lone surrogate (a ToUnicode destination or a character \
@@ -147,6 +149,7 @@ impl Fonts<'_, '_> {
                     tounicode,
                     replaced: false,
                     embeds: None,
+                    encoding: None,
                 },
             );
         }
@@ -297,13 +300,26 @@ impl Fonts<'_, '_> {
         cidtable::text(ordering, cid)
     }
 
+    /// The `/Encoding` of a Type 3 font, read once per font and page.
+    fn type3_encoding(&mut self, font: &Arc<Font>) -> Result<&EncodingSpec, Refusal> {
+        self.text_font(font)?;
+        let Some(text) = self.text.get_mut(&key_of(font)) else {
+            return Ok(&EncodingSpec::None);
+        };
+        text.encoding
+            .get_or_insert_with(|| {
+                info::encoding(self.doc, &font.value, &mut self.memo, &mut self.meter)
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
     /// U2: the glyph name of a code of a simple font, the one glyph selection uses (Type 3: its
     /// `/Encoding`).
     fn text_name(&mut self, font: &Arc<Font>, code: u32) -> Result<Option<Vec<u8>>, Refusal> {
         let at = usize::try_from(code).unwrap_or(usize::MAX);
         if font.type3.is_some() {
-            let spec = info::encoding(self.doc, &font.value, &mut self.memo, &mut self.meter)?;
-            return Ok(spec_name(&spec, at));
+            return Ok(spec_name(self.type3_encoding(font)?, at));
         }
         self.state(font);
         let Some(state) = self.states.get(&key_of(font)) else {
@@ -329,8 +345,7 @@ impl Fonts<'_, '_> {
     fn stated_name(&mut self, font: &Arc<Font>, code: u32) -> Result<Option<Vec<u8>>, Refusal> {
         let at = usize::try_from(code).unwrap_or(usize::MAX);
         if font.type3.is_some() {
-            let spec = info::encoding(self.doc, &font.value, &mut self.memo, &mut self.meter)?;
-            return Ok(match file_name(&spec, at) {
+            return Ok(match file_name(self.type3_encoding(font)?, at) {
                 Stated::Name(name) => Some(name),
                 Stated::Nothing | Stated::Missing => None,
             });
@@ -434,5 +449,80 @@ fn spec_name(spec: &EncodingSpec, at: usize) -> Option<Vec<u8>> {
             .and_then(|d| d.iter().rev().find(|(c, _)| usize::from(*c) == at))
             .map(|(_, n)| n.clone())
             .or_else(|| base(b.as_deref().unwrap_or(b"StandardEncoding"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Limits;
+    use crate::steps::{self, Step};
+    use crate::tests::{book, library, shown_fonts, stream};
+
+    const GLYPHS: u32 = 1_000;
+
+    /// `ask` with the fonts of a page whose Type 3 font has 256 names in its own `/Encoding`, code `n`
+    /// that of U+4E00 + `n`, under `held` bytes: the items it walked.
+    fn walked(held: usize, ask: impl Fn(&mut Fonts<'_, '_>, &Arc<Font>)) -> usize {
+        let names: String = (0..256)
+            .map(|code| format!("/uni{:04X} ", 0x4E00 + code))
+            .collect();
+        let font = format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [1 0 0 1 0 0] \
+             /CharProcs << /uni4E41 4 0 R >> /Encoding << /Differences [0 {names}] >> \
+             /FirstChar 65 /LastChar 65 /Widths [9] >>"
+        );
+        let page = ("/Font << /F 3 0 R >>".into(), "BT /F 9 Tf (A) Tj ET".into());
+        let doc = book("", &[page], &[font, stream("", "9 0 d0")]);
+        let font = shown_fonts(&doc).pop().unwrap();
+        let limits = Limits {
+            held,
+            ..Limits::default()
+        };
+        let library = library();
+        steps::take(Step::Walked);
+        ask(&mut Fonts::new(&doc, &library, &limits).unwrap(), &font);
+        steps::take(Step::Walked)
+    }
+
+    fn glyph(code: u32) -> Glyph {
+        Glyph {
+            code,
+            raw: u64::from(code),
+            len: 1,
+            width: None,
+            matrix: None,
+            gs: None,
+        }
+    }
+
+    /// A Type 3 font with its `/Encoding` in its own dictionary reads the array once, both ways to a
+    /// name together.
+    #[test]
+    fn a_type3_font_reads_its_encoding_once() {
+        let count = walked(64 << 10, |fonts, font| {
+            for code in (0..GLYPHS).map(|n| n % 256) {
+                let expected = vec![char::from_u32(0x4E00 + code).unwrap()];
+                let mut out = Vec::new();
+                let source = fonts.unicode(font, &glyph(code), &mut out).unwrap();
+                assert_eq!((source, &out), (Source::Name, &expected));
+                out.clear();
+                let source = fonts.unicode_stated(font, code, (u64::from(code), 1), &mut out);
+                assert_eq!((source.unwrap(), out), (Some(Source::Name), expected));
+            }
+        });
+        assert_eq!(count, 257);
+    }
+
+    /// A refusal is kept too: the next glyph does not read the array anew.
+    #[test]
+    fn a_type3_font_keeps_the_refusal_of_its_encoding() {
+        let count = walked(4 << 10, |fonts, font| {
+            for code in (0..GLYPHS).map(|n| n % 256) {
+                let refused = fonts.unicode(font, &glyph(code), &mut Vec::new());
+                assert!(matches!(refused, Err(Refusal::Limit { .. })), "{code}");
+            }
+        });
+        assert!(count <= 257, "{count}");
     }
 }

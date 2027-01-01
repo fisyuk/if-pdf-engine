@@ -39,7 +39,7 @@ const HEAD: usize = 1 << 14;
 /// Output space for a table or samples: the value and the component ranges (§8.6.6.3).
 #[derive(Clone, Debug)]
 pub(crate) struct Base {
-    pub(crate) space: Object,
+    pub(crate) space: Rc<Object>,
     /// What the bytes 0 and 255 of a component stand for: in a table, and after [`Base::samples`]
     /// in the samples of an image.
     ranges: Vec<(f32, f32)>,
@@ -71,7 +71,7 @@ pub(super) fn clip(value: f32, (lo, hi): (f32, f32)) -> f32 {
 impl Base {
     pub(crate) fn cmyk() -> Base {
         Base {
-            space: Object::Name(Name::new("DeviceCMYK")),
+            space: Rc::new(Object::Name(Name::new("DeviceCMYK"))),
             ranges: vec![(0.0, 1.0); 4],
             clip: vec![(0.0, 1.0); 4],
             cmyk: true,
@@ -107,17 +107,18 @@ impl Base {
     /// certain their `/Decode` says the pairs, [0 1] too. Without the key the render reads them by the
     /// Lab range where the header of the profile says Lab, whatever stands in for the profile, and by
     /// the `/Range` over a non-Device `/Alternate`.
-    fn samples(mut self) -> Base {
+    fn samples(self: Rc<Self>) -> Rc<Base> {
         let Some(again) = self.icc else {
             return self;
         };
-        self.ranges = self.clip_ranges();
+        let mut new = Base::clone(&self);
+        new.ranges = self.clip_ranges();
         if again {
-            self.clip = self.ranges.clone();
+            new.clip = new.ranges.clone();
         }
-        let pairs = self.ranges.iter().flat_map(|&(lo, hi)| [lo, hi]);
-        self.decode = Some(Object::Array(pairs.map(super::real).collect()));
-        self
+        let pairs = new.ranges.iter().flat_map(|&(lo, hi)| [lo, hi]);
+        new.decode = Some(Object::Array(pairs.map(super::real).collect()));
+        Rc::new(new)
     }
 
     /// Component bytes: clamping, normalization to the range, round(255 · …).
@@ -133,7 +134,7 @@ impl Base {
 
 /// Conversion of an image before the overprint decision.
 pub(crate) struct Translated {
-    pub(crate) base: Base,
+    pub(crate) base: Rc<Base>,
     /// Indexed: `hival`; `None` — `values` — the new samples of the stream.
     pub(crate) hival: Option<i64>,
     /// Table or samples: `base.n()` bytes per element.
@@ -268,10 +269,27 @@ pub(super) enum IccReading {
 }
 
 impl Converter<'_> {
+    /// [`Self::base`] of the conversion `conv` of a Separation or DeviceN, one for all that use it.
+    pub(super) fn base_of(&mut self, conv: &Conv) -> Result<Rc<Base>, Error> {
+        if let Some(known) = self.bases.get(&conv.key()) {
+            return Ok(Rc::clone(known));
+        }
+        let out = self.out_of(conv);
+        let base = Rc::new(self.base(&out)?);
+        // The array of a Lab base is a copy of the alternate, kept to the end of the conversion:
+        // charged here, once. A base with the space of `out` shares it by the `Rc`, no copy, and
+        // costs nothing. What the callers charge is another copy, the one inside their new space.
+        if !Rc::ptr_eq(&base.space, &out.space) {
+            self.copies.charge(conv.key(), true, &base.space)?;
+        }
+        self.bases.insert(conv.key(), Rc::clone(&base));
+        Ok(base)
+    }
+
     /// The base of a table or samples by the alternate (R13): Device* and ICCBased — the alternate
     /// itself, Lab — a new Lab array with `/Range [-128 127 -128 127]`.
     pub(super) fn base(&mut self, out: &Out) -> Result<Base, Error> {
-        let unit = |n: usize, space: Object| Base {
+        let unit = |n: usize, space: Rc<Object>| Base {
             space,
             ranges: vec![(0.0, 1.0); n],
             clip: vec![(0.0, 1.0); n],
@@ -280,7 +298,7 @@ impl Converter<'_> {
             decode: None,
         };
         let resolved = self.deref(&out.space)?;
-        match &resolved {
+        match &*resolved {
             Object::Name(name) => match name.as_bytes() {
                 b"DeviceCMYK" => Ok(Base::cmyk()),
                 b"DeviceRGB" => Ok(unit(3, out.space.clone())),
@@ -291,17 +309,16 @@ impl Converter<'_> {
                 let family = items.first().and_then(Object::as_name).unwrap_or_default();
                 match family {
                     b"Lab" => {
-                        let dict = match items.get(1) {
-                            Some(o) => self.deref(o)?.as_dict().cloned().unwrap_or_default(),
-                            None => Default::default(),
-                        };
-                        let range = dict.get(b"Range").map(|o| self.deref(o)).transpose()?;
-                        let range = self.numbers(range.as_ref());
+                        let dict = items.get(1).map(|o| self.deref(o)).transpose()?;
+                        let dict = dict.as_deref().and_then(Object::as_dict);
+                        let range = dict.and_then(|dict| dict.get(b"Range"));
+                        let range = range.map(|o| self.deref(o)).transpose()?;
+                        let range = self.numbers(range.as_deref());
                         let [a0, a1, b0, b1] = match range.as_deref() {
                             Some(&[a0, a1, b0, b1]) => [a0, a1, b0, b1],
                             _ => [-100.0, 100.0, -100.0, 100.0],
                         };
-                        let mut new = dict.clone();
+                        let mut new = dict.cloned().unwrap_or_default();
                         new.insert(
                             Name::new("Range"),
                             Object::Array(
@@ -312,10 +329,10 @@ impl Converter<'_> {
                             ),
                         );
                         Ok(Base {
-                            space: Object::Array(vec![
+                            space: Rc::new(Object::Array(vec![
                                 Object::Name(Name::new("Lab")),
                                 Object::Dict(new),
-                            ]),
+                            ])),
                             ranges: vec![(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)],
                             clip: vec![(0.0, 100.0), (a0, a1), (b0, b1)],
                             cmyk: false,
@@ -359,8 +376,8 @@ impl Converter<'_> {
         let Some(Object::Array(items)) = object else {
             return None;
         };
-        let number = |item| match self.deref(item).ok()? {
-            item @ (Object::Int(_) | Object::Real(_)) => Some(super::number(&item)),
+        let number = |item| match &*self.deref(item).ok()? {
+            item @ (Object::Int(_) | Object::Real(_)) => Some(super::number(item)),
             _ => None,
         };
         items.iter().map(number).collect()
@@ -405,7 +422,7 @@ impl Converter<'_> {
     pub(super) fn icc_range(&self, id: ObjId, n: usize) -> Option<Vec<(f32, f32)>> {
         let value = self.doc.value(id).ok()??;
         let range = self.deref(value.dict()?.get(b"Range")?).ok()?;
-        let numbers = self.numbers(Some(&range))?;
+        let numbers = self.numbers(Some(&*range))?;
         let pairs = numbers.as_chunks::<2>().0.get(..n)?;
         Some(pairs.iter().map(|&[lo, hi]| (lo, hi)).collect())
     }
@@ -420,7 +437,8 @@ impl Converter<'_> {
             return IccReading::Unit;
         };
         let key = |key: &[u8]| self.deref(profile.dict()?.get(key)?).ok();
-        let Some(Object::Int(n @ 1..=4)) = key(b"N") else {
+        let n = key(b"N");
+        let Some(&Object::Int(n @ 1..=4)) = n.as_deref() else {
             return IccReading::Unit;
         };
         let range = self
@@ -431,12 +449,12 @@ impl Converter<'_> {
             return IccReading::Ask;
         }
         let alternate = key(b"Alternate");
-        let items = match &alternate {
+        let items = match alternate.as_deref() {
             Some(Object::Array(items)) => Some(items),
             _ => None,
         };
         let family = items.and_then(|items| self.deref(items.first()?).ok());
-        let ask = match family.as_ref().and_then(Object::as_name) {
+        let ask = match family.as_deref().and_then(Object::as_name) {
             Some(b"Lab") => n == 3,
             Some(b"CalRGB") => n == 3 && range.is_some(),
             Some(b"CalGray") => n == 1 && range.is_some(),
@@ -464,7 +482,7 @@ impl Converter<'_> {
     fn icc_data(&self, profile: &Value) -> Option<[u8; 4]> {
         let stream = profile.stream()?;
         let filter = stream.dict.get(b"Filter").map(|filter| self.deref(filter));
-        let filters = match filter.transpose().ok()? {
+        let filters = match filter.transpose().ok()?.as_deref() {
             None | Some(Object::Null) => 0,
             Some(Object::Array(filters)) => filters.len(),
             Some(_) => 1,
@@ -503,8 +521,7 @@ impl Converter<'_> {
             self.icc_unasked += 1;
             return None;
         }
-        let mut options = ifpdf_color::Options::default();
-        options.limits.decoded = options.limits.decoded.min(self.icc_work.left());
+        let options = equivalent::options(None, &self.icc_work);
         let planes = ifpdf_color::Planes::default();
         let mut converter = ifpdf_color::Converter::new(self.doc, &planes, &options).ok()?;
         let found = converter.icc_ranges(&space);
@@ -527,17 +544,37 @@ impl Converter<'_> {
             Some(n) if matches!(n, 1 | 3 | 4) => n as u8,
             _ => return Ok(None),
         };
-        let alternate = match key(b"Alternate").map(|o| self.deref(&o)).transpose()? {
-            Some(Object::Name(name)) => match name.as_bytes() {
+        let alternate = match key(b"Alternate") {
+            Some(alternate) => self.plain_space(&alternate, depth)?,
+            None => None,
+        };
+        Ok(Some(ColorSpace::IccBased {
+            n,
+            p: None,
+            alternate: alternate.map(Box::new),
+            alternate_dropped: false,
+            profile: Src::Value(profile),
+        }))
+    }
+
+    /// The Device, CIE-based or ICCBased space `object` of the file, as written: with no
+    /// `/Default*`. `None`: another one.
+    pub(super) fn plain_space(
+        &self,
+        object: &Object,
+        depth: usize,
+    ) -> Result<Option<ColorSpace>, Error> {
+        Ok(match &*self.deref(object)? {
+            Object::Name(name) => match name.as_bytes() {
                 b"DeviceGray" => Some(ColorSpace::DeviceGray),
                 b"DeviceRGB" => Some(ColorSpace::DeviceRGB),
                 b"DeviceCMYK" => Some(ColorSpace::DeviceCMYK),
                 _ => None,
             },
-            Some(Object::Array(items)) => {
+            Object::Array(items) => {
                 let family = items.first().map(|o| self.deref(o)).transpose()?;
                 let family = family
-                    .as_ref()
+                    .as_deref()
                     .and_then(Object::as_name)
                     .unwrap_or_default();
                 match (family, items.get(1)) {
@@ -545,7 +582,7 @@ impl Converter<'_> {
                         self.icc_space(*id, depth + 1)?
                     }
                     (_, Some(dict)) => {
-                        let dict = Src::Inline(self.deref(dict)?);
+                        let dict = Src::Inline((*self.deref(dict)?).clone());
                         match family {
                             b"CalGray" => Some(ColorSpace::CalGray(dict)),
                             b"CalRGB" => Some(ColorSpace::CalRGB(dict)),
@@ -558,14 +595,7 @@ impl Converter<'_> {
                 }
             }
             _ => None,
-        };
-        Ok(Some(ColorSpace::IccBased {
-            n,
-            p: None,
-            alternate: alternate.map(Box::new),
-            alternate_dropped: false,
-            profile: Src::Value(profile),
-        }))
+        })
     }
 
     /// An image XObject with a converted space; `None` — not converted.
@@ -594,17 +624,10 @@ impl Converter<'_> {
         };
         // The trace — for Indexed by the base.
         let trace = match &*conv {
-            Conv::Indexed(_) => match self.deref(cs)? {
-                Object::Array(items) => match items.get(1) {
-                    Some(base) => self
-                        .space(base, 1)?
-                        .and_then(|(base, _)| self.traces.get(&base.key()).map(|t| t.1)),
-                    None => None,
-                },
-                _ => None,
-            },
-            _ => self.traces.get(&conv.key()).map(|t| t.1),
+            Conv::Indexed { number, .. } => self.traces.get(number),
+            _ => self.traces.get(&conv.key()),
         };
+        let trace = trace.map(|t| t.1);
         let refuse = |why: &str| unsupported(&format!("image {}: {why}", id.num)).at(id);
         // The new dictionary has the full names only: a value under an abbreviation goes under its
         // full name, over which the keys of the kinds below stand.
@@ -618,23 +641,27 @@ impl Converter<'_> {
             }
         }
         let int = |name: &str| -> Result<Option<i64>, Error> {
-            Ok(match key(name).map(|o| self.deref(o)).transpose()? {
-                Some(Object::Int(v)) => Some(v),
-                _ => None,
-            })
+            Ok(
+                match key(name).map(|o| self.deref(o)).transpose()?.as_deref() {
+                    Some(Object::Int(v)) => Some(*v),
+                    _ => None,
+                },
+            )
         };
         let bpc = int("BitsPerComponent")?.unwrap_or(8);
         let width = int("Width")?.unwrap_or(0);
         let height = int("Height")?.unwrap_or(0);
-        let filters: Vec<Vec<u8>> = match dict.get(b"Filter").map(|o| self.deref(o)).transpose()? {
-            Some(Object::Name(n)) => vec![n.as_bytes().to_vec()],
-            Some(Object::Array(list)) => list
-                .iter()
-                .filter_map(|o| o.as_name().map(<[u8]>::to_vec))
-                .collect(),
+        // A stream with more filters is not decoded.
+        let filter = dict.get(b"Filter").map(|o| self.deref(o)).transpose()?;
+        let filters: Vec<&[u8]> = match filter.as_deref() {
+            Some(Object::Name(n)) => vec![n.as_bytes()],
+            Some(Object::Array(list)) => {
+                let list = super::first(list, ifpdf_cos::filter::MAX_FILTERS + 1);
+                list.iter().filter_map(Object::as_name).collect()
+            }
             _ => Vec::new(),
         };
-        if filters.iter().any(|f| f == b"JPXDecode") {
+        if filters.contains(&b"JPXDecode".as_slice()) {
             return Err(refuse("JPX"));
         }
         if !matches!(bpc, 1 | 2 | 4 | 8) {
@@ -644,11 +671,14 @@ impl Converter<'_> {
         // §8.9.6.4): for Separation → Indexed and Indexed over X the data is as before — the key is
         // correct; for DeviceN the samples are rewritten — a refusal.
         let color_key = matches!(
-            dict.get(b"Mask").map(|o| self.deref(o)).transpose()?,
+            dict.get(b"Mask")
+                .map(|o| self.deref(o))
+                .transpose()?
+                .as_deref(),
             Some(Object::Array(_))
         );
-        let decode: Vec<f32> = match key("Decode").map(|o| self.deref(o)).transpose()? {
-            Some(Object::Array(list)) => self.list(&list)?,
+        let decode: Vec<f32> = match key("Decode").map(|o| self.deref(o)).transpose()?.as_deref() {
+            Some(Object::Array(list)) => self.list(super::first(list, 2 * conv.inputs()))?,
             _ => Vec::new(),
         };
         let matte = match dict.get(b"SMask") {
@@ -657,20 +687,23 @@ impl Converter<'_> {
                 Some(mask) => {
                     let mask = self.doc.value(mask)?;
                     let matte = mask.as_ref().and_then(|v| v.dict()?.get(b"Matte"));
-                    matte.map(|o| self.deref(o)).transpose()?
+                    let matte = matte.map(|o| self.deref(o)).transpose()?;
+                    matte.is_some_and(|matte| *matte != Object::Null)
                 }
-                None => None,
+                None => false,
             },
-            _ => None,
+            _ => false,
         };
         match &*conv {
-            Conv::Indexed(process) => {
+            Conv::Indexed {
+                mask: process,
+                number,
+                base,
+            } => {
                 // The record `[/Indexed base hival table]` is already converted by `indexed`.
-                let Object::Array(items) = object else {
+                let (Object::Array(items), Some(base)) = (&*object, base) else {
                     return Ok(None);
                 };
-                let base_space = items.get(1).cloned().unwrap_or(Object::Null);
-                let cmyk = matches!(&base_space, Object::Name(n) if n.as_bytes() == b"DeviceCMYK");
                 let hival = match items.get(2) {
                     Some(Object::Int(h)) => *h,
                     _ => return Ok(None),
@@ -679,11 +712,16 @@ impl Converter<'_> {
                     Some(Object::Str(t)) => t.clone(),
                     _ => Vec::new(),
                 };
-                let mut base = Base::cmyk();
-                base.space = base_space;
+                self.copies.charge(*number, true, &base.space)?;
                 // The base is the DeviceN of the trace: the table is already in the mask channels,
                 // it is not masked again.
-                base.cmyk = cmyk && process.is_none();
+                let base = match process {
+                    Some(_) => Rc::new(Base {
+                        cmyk: false,
+                        ..Base::clone(base)
+                    }),
+                    None => Rc::clone(base),
+                };
                 Ok(Some(Translated {
                     base,
                     hival: Some(hival),
@@ -696,8 +734,8 @@ impl Converter<'_> {
             }
             Conv::Pattern(_) => Ok(None),
             _ if conv.inputs() == 1 => {
-                let out = self.out_of(&conv);
-                let base = self.base(&out)?;
+                let base = self.base_of(&conv)?;
+                self.copies.charge(conv.key(), true, &base.space)?;
                 let (d0, d1) = match decode.as_slice() {
                     [a, b, ..] => (*a, *b),
                     _ => (0.0, 1.0),
@@ -719,7 +757,7 @@ impl Converter<'_> {
                     let values = self.values.get(&conv, &[t])?;
                     base.quantize(&values, &mut table);
                 }
-                if matte.is_some() {
+                if matte {
                     // gs(output) with `/Matte′` by index is not equal to gs(the twin in the
                     // alternate), a wrong output is not allowed.
                     return Err(refuse("/Matte of a Separation image"));
@@ -739,19 +777,16 @@ impl Converter<'_> {
                 if color_key {
                     return Err(refuse("colour key /Mask of a DeviceN image"));
                 }
-                if matte.is_some() {
+                if matte {
                     return Err(refuse("/Matte of a DeviceN image"));
                 }
                 // DCT is the last link, before it — only filters without a codec.
-                let chain: &[Vec<u8>] = match filters.split_last() {
-                    Some((last, rest)) if matches!(last.as_slice(), b"DCTDecode" | b"DCT") => rest,
+                let chain: &[&[u8]] = match filters.split_last() {
+                    Some((last, rest)) if matches!(*last, b"DCTDecode" | b"DCT") => rest,
                     _ => &filters,
                 };
                 let dct = chain.len() < filters.len();
-                if let Some(other) = chain
-                    .iter()
-                    .find(|f| !STREAM_FILTERS.contains(&f.as_slice()))
-                {
+                if let Some(other) = chain.iter().find(|f| !STREAM_FILTERS.contains(f)) {
                     return Err(refuse(&format!(
                         "filter {} of a DeviceN image",
                         String::from_utf8_lossy(other)
@@ -760,8 +795,7 @@ impl Converter<'_> {
                 if dct && bpc != 8 {
                     return Err(refuse("DCT is not 8 bit"));
                 }
-                let out = self.out_of(&conv);
-                let base = self.base(&out)?.samples();
+                let base = self.base_of(&conv)?.samples();
                 let n_in = conv.inputs();
                 let (w, h) = (width.max(0) as u64, height.max(0) as u64);
                 // Sizes — by saturating multiplication: a row wider than the decompression limit —
@@ -810,7 +844,9 @@ impl Converter<'_> {
                         data.extend_from_slice(block)
                     })
                     .map_err(super::malformed)?;
-                data.resize(need_in as usize, 0);
+                // Whole rows only, as many as the source has: the render leaves the rest
+                // undrawn.
+                data.truncate(data.len() - data.len() % row_in.max(1) as usize);
                 let samples = self.samples(&conv, &base, &decode, &data, (w, h), bpc as usize)?;
                 Ok(Some(Translated {
                     base,
@@ -897,7 +933,7 @@ impl Converter<'_> {
                             let (a, b) = range(k);
                             *slot = a + f32::from(*value) * (b - a) / max;
                         }
-                        let values = conv.translate(&inputs, &self.values.ops)?;
+                        let values = conv.translate(&inputs, &mut self.values)?;
                         let at = samples.len();
                         base.quantize(&values, &mut samples);
                         if packable {
@@ -982,7 +1018,6 @@ impl Converter<'_> {
         if let Some(text) = notes.repairs.first() {
             return Err(super::malformed(format!("image {}: {text}", id.num)).at(id));
         }
-        data.resize(need, 0);
         found.values = self.samples(
             &pending.conv,
             &found.base,
@@ -999,9 +1034,10 @@ impl Converter<'_> {
         match conv {
             Conv::Tint { out, .. } => out.clone(),
             _ => Out {
-                space: Object::Name(Name::new("DeviceCMYK")),
+                space: Rc::new(Object::Name(Name::new("DeviceCMYK"))),
                 device: true,
                 clamp: None,
+                step: None,
             },
         }
     }

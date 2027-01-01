@@ -4,9 +4,9 @@
 //!
 //! Decoding, the pre-check and parsing were moved from `ifpdf-info` without a change of behaviour:
 //! the same limits ([`XMP_BUDGET`] … [`XMP_NS_LEN`]) and failure texts. The error is
-//! [`ifpdf_cos::Error`]: `Limit` — the pre-check and the node limit, `Malformed` — encoding and
-//! XML, `Unsupported` — a write the packet does not accept. `roxmltree` types do not leave the
-//! crate.
+//! [`ifpdf_cos::Error`]: `Limit` — the pre-check, the node limit and the bounds on the namespace
+//! URIs, values and texts of the properties, `Malformed` — encoding and XML, `Unsupported` — a
+//! write the packet does not accept. `roxmltree` types do not leave the crate.
 //!
 //! The offsets `span` and `whole` are in input bytes (with the byte order mark), not in the text
 //! after decoding: [`set_text`] and [`remove`] change only these bytes.
@@ -42,6 +42,9 @@ pub use write::{empty, property, within_model, write};
 pub const XMP_BUDGET: usize = 16 << 20;
 /// No more than this many `roxmltree` nodes and `<` characters in the packet.
 pub const XMP_NODES: u32 = 1 << 20;
+/// No more than this many bytes of namespace URIs in the properties of a packet: 64 for each of
+/// [`XMP_NODES`]; those of XMP, PDF/A and PDF/X are shorter.
+pub const XMP_URIS: usize = 64 << 20;
 /// No more than this many `=` characters in the packet (a reserve for `roxmltree` attributes).
 pub const XMP_EQ: usize = 65_536;
 /// No more than this many `xmlns` substrings in the packet.
@@ -215,5 +218,5 @@ pub fn parse(bytes: &[u8]) -> Result<Packet, Error> {
             ));
         }
     };
-    Ok(model::build(&tree, &decoded))
+    model::build(&tree, &decoded)
 }

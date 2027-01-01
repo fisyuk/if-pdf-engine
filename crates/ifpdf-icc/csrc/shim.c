@@ -353,7 +353,12 @@ static cmsUInt32Number model_format(int model) {
  * Mode 0 at Perceptual, source version < 4, destination version >= 4 on
  * tables (BToD0 or BToA0) and not Lab: the ICC.1:2022 §6.3.4.3 correction,
  * a chain [source, abstract XYZ profile, destination] with a constant
- * matrix (a_k = 1 - Xb_k / Xi_k, offset Xb_k; Tables 14 and 16).
+ * matrix (a_k = 1 - Xb_k / Xi_k, offset Xb_k; Tables 14 and 16). The other
+ * way, source version >= 4 with a perceptual transform (DToB0 or AToB0) and
+ * not Lab, destination version < 4 and not Lab: the inverse matrix (1 / a_k,
+ * offset -Xb_k / a_k), so the black of the version 4 connection space is the
+ * black 0 of the older one. Device links and named colour profiles have
+ * neither: their tables do not meet in the connection space.
  *
  * Mode 2 at Relative: the lcms flag. At Perceptual and Saturation: source
  * and destination black points by ISO 18619 (§4.2.3 SBP, §4.2.4 and the
@@ -638,6 +643,31 @@ static int matrix_is_identity(const bpc_matrix *x) {
   return memcmp(x, &id, sizeof id) == 0;
 }
 
+/* Whether the tables of a profile of this class meet in the connection space. */
+static int by_pcs(cmsHPROFILE h) {
+  cmsProfileClassSignature c = cmsGetDeviceClass(h);
+  return c != cmsSigLinkClass && c != cmsSigNamedColorClass;
+}
+
+/* The ICC.1:2022 §6.3.4.3 matrix between the black 0 of the perceptual transforms before
+ * version 4 and the black of version 4 (Tables 14 and 16) into `x`; 0: the pair has none. */
+static int perceptual_black(cmsHPROFILE in, cmsHPROFILE outp, bpc_matrix *x) {
+  static const double black[3] = {0.003357, 0.003479, 0.002869};
+  int to_v4 = !is_v4(in) && is_v4(outp) && on_tables(outp, INTENT_PERCEPTUAL);
+  int from_v4 = is_v4(in) && !is_v4(outp) && !is_lab(in) &&
+                (cmsIsTag(in, cmsSigDToB0Tag) || cmsIsTag(in, cmsSigAToB0Tag));
+  int k;
+
+  if ((!to_v4 && !from_v4) || is_lab(outp) || !by_pcs(in) || !by_pcs(outp)) return 0;
+  matrix_identity(x);
+  for (k = 0; k < 3; k++) {
+    double a = 1.0 - black[k] / d50[k];
+    x->m[4 * k] = to_v4 ? a : 1.0 / a;
+    x->off[k] = (to_v4 ? black[k] : -black[k] / a) / MAX_ENCODEABLE;
+  }
+  return 1;
+}
+
 /* An abstract XYZ -> XYZ profile of one matrix stage (version 4.4). */
 static cmsHPROFILE abstract_xyz(cmsContext ctx, const bpc_matrix *x) {
   cmsHPROFILE h = cmsCreateProfilePlaceholder(ctx);
@@ -731,18 +761,9 @@ static cmsHTRANSFORM link_of_mode(pdfe_icc_transform *t, cmsHPROFILE in,
   if (!cmsPluginTHR(ctx, &bypass_p)) return NULL;
   code = PDFE_ICC_BYPASS + (cmsUInt32Number)intent;
   if (bpc == PDFE_ICC_BPC_NONE) {
-    if (intent == INTENT_PERCEPTUAL && !is_v4(in) && is_v4(outp) && !is_lab(outp) &&
-        on_tables(outp, INTENT_PERCEPTUAL)) {
-      bpc_matrix fix;
-      int k;
-      static const double black[3] = {0.003357, 0.003479, 0.002869};
-      matrix_identity(&fix);
-      for (k = 0; k < 3; k++) {
-        fix.m[4 * k] = 1.0 - black[k] / d50[k];
-        fix.off[k] = black[k] / MAX_ENCODEABLE;
-      }
+    bpc_matrix fix;
+    if (intent == INTENT_PERCEPTUAL && perceptual_black(in, outp, &fix))
       return chain(ctx, in, in_format, outp, out_format, intent, flags, &fix);
-    }
     return cmsCreateTransformTHR(ctx, in, in_format, outp, out_format, code, flags);
   }
   *not_lcms = iso_differs(t, in, outp, intent, &im);

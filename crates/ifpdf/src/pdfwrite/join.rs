@@ -14,17 +14,31 @@ use ifpdf_model::{
 };
 
 use super::links::{self, Used};
+use super::structure::Elements;
 use names::Names;
 
-mod copies;
+mod annots;
+pub(crate) mod copies;
 mod digest;
-mod fields;
+pub(crate) mod fields;
 mod files;
 pub(crate) mod labels;
 pub(crate) mod names;
 pub(crate) mod outline;
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// The trees of `/Names` that nothing on a page leads into but scripts (Table 32); gs writes none
+/// of them, and those of a later input are not carried.
+const OTHER_TREES: [&str; 7] = [
+    "AP",
+    "Pages",
+    "Templates",
+    "IDS",
+    "URLS",
+    "AlternatePresentations",
+    "Renditions",
+];
 
 /// The output document while later inputs are joined to it.
 #[derive(Default)]
@@ -80,13 +94,18 @@ impl Added {
 pub(crate) struct Pages {
     /// Every page object of the document, in page order (`None`: direct in `/Kids`).
     all: Vec<Option<ObjId>>,
-    selected: BTreeSet<ObjId>,
+    /// The first number of each selected page.
+    selected: BTreeMap<ObjId, usize>,
     /// The pages selected, each once.
     numbers: BTreeSet<usize>,
+    /// The place of each in the selection, the first one of a repeated page.
+    places: BTreeMap<usize, usize>,
+    /// The pages of the output before those of the input.
+    before: usize,
 }
 
 impl Pages {
-    fn new(doc: &Document, pages: &[usize]) -> Pages {
+    pub(crate) fn new(doc: &Document, pages: &[usize]) -> Pages {
         let all: Vec<Option<ObjId>> = (1..=doc.page_count())
             .map(|n| {
                 doc.page_value(n)
@@ -95,14 +114,22 @@ impl Pages {
             })
             .collect();
         let numbers: BTreeSet<usize> = pages.iter().copied().collect();
-        let selected = numbers
-            .iter()
-            .filter_map(|n| all.get(n - 1).copied().flatten())
-            .collect();
+        let mut selected = BTreeMap::new();
+        for &n in &numbers {
+            if let Some(id) = all.get(n - 1).copied().flatten() {
+                selected.entry(id).or_insert(n);
+            }
+        }
+        let mut places = BTreeMap::new();
+        for (place, &n) in pages.iter().enumerate() {
+            places.entry(n).or_insert(place);
+        }
         Pages {
             all,
             selected,
             numbers,
+            places,
+            before: 0,
         }
     }
 }
@@ -156,6 +183,8 @@ struct Given<'a> {
     form: &'a mut fields::Output,
     /// The keys of the input's attachments.
     files: &'a BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    /// The items of `/Annots` that go.
+    gone: &'a annots::Gone,
     /// Field nodes: their `/DA` and `/Lock` are read as those of annotations.
     nodes: &'a BTreeSet<ObjId>,
 }
@@ -168,6 +197,7 @@ struct Settle<'a> {
     doc: &'a Document,
     own: Names,
     pages: &'a Pages,
+    elements: Elements,
     /// Names without a destination on a selected page.
     missing: usize,
     /// Integer pages in local destinations.
@@ -180,22 +210,28 @@ struct Settle<'a> {
     dests: BTreeMap<ObjId, Found>,
     /// Other values given by reference, by [`Settle::once`].
     shared: BTreeMap<(ObjId, Kind), Fixed>,
+    /// The page that `/P` of a target names, by the end of its reference.
+    attached: BTreeMap<ObjId, Option<Option<usize>>>,
     /// The objects it adds, numbered from `next`.
     copies: Vec<Object>,
     next: ObjId,
 }
 
 impl Settle<'_> {
-    /// The explicit destination of the array `items` with the page as a reference; `None`: the
-    /// page of an integer is absent or not selected.
+    /// The explicit destination of the array `items` with the page as a reference, also in place of
+    /// a structure element, for no structure comes along; `None`: the page of an integer is absent
+    /// or not selected.
     fn explicit(&mut self, mut items: Vec<Object>) -> Option<Object> {
-        if let Some(first @ Object::Int(_)) = items.first_mut() {
+        let page = self.elements.page(self.doc, &items);
+        if let (Some(page), Some(first)) = (page, items.first_mut()) {
+            *first = Object::Ref(page);
+        } else if let Some(first @ Object::Int(_)) = items.first_mut() {
             self.integers += 1;
             let id = first
                 .as_int()
                 .and_then(|page| usize::try_from(page).ok())
                 .and_then(|page| self.pages.all.get(page).copied().flatten())
-                .filter(|id| self.pages.selected.contains(id))?;
+                .filter(|id| self.pages.selected.contains_key(id))?;
             *first = Object::Ref(id);
         }
         Some(Object::Array(items))
@@ -218,7 +254,10 @@ impl Settle<'_> {
             Found::Other => return Ok(Some(Fixed::Same)),
             Found::Array(items) => {
                 // One by reference is written in place, so that the transfer sees its page.
-                if id.is_none() && !matches!(items.first(), Some(Object::Int(_))) {
+                if id.is_none()
+                    && !matches!(items.first(), Some(Object::Int(_)))
+                    && self.elements.page(self.doc, &items).is_none()
+                {
                     return Ok(Some(Fixed::Same));
                 }
                 self.explicit(items)
@@ -326,17 +365,41 @@ impl Settle<'_> {
         )
     }
 
-    /// The target dictionary of [`Settle::embedded`].
+    /// The target dictionary of [`Settle::embedded`]: an attachment by its key, or by the page and
+    /// the place of its annotation.
     fn target(&mut self, target: &Object) -> Result<Fixed, Error> {
         let Some(mut target) = names::dict(self.doc, Some(target))? else {
-            return Ok(Fixed::Same);
-        };
-        let Some(key) = target.get(b"N") else {
             return Ok(Fixed::Same);
         };
         if !names::is(self.doc, target.get(b"R"), b"C")? {
             return Ok(Fixed::Same);
         }
+        let moved = match self.attachment_page(&target)? {
+            None => false,
+            Some(None) => return Ok(Fixed::Gone),
+            Some(Some(n)) => {
+                let at = names::int(self.doc, target.get(b"A"))?;
+                if let Some(at) = at.and_then(|at| usize::try_from(at).ok()) {
+                    let Some(place) = self.given.gone.place(n, at) else {
+                        return Ok(Fixed::Gone);
+                    };
+                    if place != at {
+                        let place = Object::Int(i64::try_from(place).unwrap_or(i64::MAX));
+                        target.insert(Name::new("A"), place);
+                    }
+                }
+                let place = self.pages.places.get(&n).copied().unwrap_or_default();
+                let place = i64::try_from(self.pages.before + place).unwrap_or(i64::MAX);
+                target.insert(Name::new("P"), Object::Int(place));
+                true
+            }
+        };
+        let Some(key) = target.get(b"N") else {
+            return Ok(match moved {
+                true => Fixed::New(Object::Dict(target)),
+                false => Fixed::Same,
+            });
+        };
         // A key by reference stays one object, whatever the number of targets (D13).
         let fixed = self.once(key, Kind::Key, |walk| walk.file_key(key))?;
         Ok(match fixed {
@@ -344,8 +407,50 @@ impl Settle<'_> {
                 target.insert(Name::new("N"), new);
                 Fixed::New(Object::Dict(target))
             }
+            Fixed::Same if moved => Fixed::New(Object::Dict(target)),
             fixed => fixed,
         })
+    }
+
+    /// The number of the page that `/P` of a target names, by an integer from 0 or by a named
+    /// destination; `Some(None)`: no page taken from the input, `None`: `/P` names none.
+    fn attachment_page(&mut self, target: &Dict) -> Result<Option<Option<usize>>, Error> {
+        let Some(page) = target.get(b"P") else {
+            return Ok(None);
+        };
+        // Many targets may name one long string.
+        let end = names::end(self.doc, page)?;
+        if let Some(known) = end.and_then(|id| self.attached.get(&id)) {
+            return Ok(*known);
+        }
+        let doc = self.doc;
+        let found = names::look(doc, Some(page), |page| self.page_of(page))?;
+        let found = found.unwrap_or(Ok(None))?;
+        self.attached.extend(end.map(|id| (id, found)));
+        Ok(found)
+    }
+
+    /// [`Settle::attachment_page`] of the value of `/P`.
+    fn page_of(&mut self, page: &Object) -> Result<Option<Option<usize>>, Error> {
+        let number = match page {
+            Object::Int(page) => usize::try_from(*page).ok().and_then(|n| n.checked_add(1)),
+            name @ (Object::Str(_) | Object::Name(_)) => {
+                #[cfg(test)]
+                names::steps::bytes(name);
+                let items = self.own.head(self.doc, name)?.unwrap_or_default();
+                let id = match (self.elements.page(self.doc, &items), items.first()) {
+                    (Some(id), _) => Some(id),
+                    (None, Some(Object::Ref(id))) => Some(*id),
+                    (None, Some(Object::Int(page))) => usize::try_from(*page)
+                        .ok()
+                        .and_then(|page| self.pages.all.get(page).copied().flatten()),
+                    _ => None,
+                };
+                id.and_then(|id| self.pages.selected.get(&id).copied())
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(number.filter(|n| self.pages.numbers.contains(n))))
     }
 
     /// The key of an attachment as the output has it.
@@ -454,6 +559,7 @@ impl Settle<'_> {
         queue: &mut Vec<(ObjId, Role)>,
     ) -> Result<Fixed, Error> {
         let mut out: Option<Dict> = None;
+        let mut leave = Vec::new();
         let kind = names::kind(self.doc, dict)?;
         let action = kind.clone();
         let action = action.as_ref().map(Name::as_bytes).unwrap_or_default();
@@ -467,7 +573,7 @@ impl Settle<'_> {
             out.get_or_insert_with(|| dict.clone())
                 .insert(Name::new("S"), Object::Name(kind));
         }
-        for (key, value) in dict.iter() {
+        for (at, (key, value)) in dict.iter().enumerate() {
             let bytes = key.as_bytes();
             let fixed = if goto && bytes == b"D" {
                 match self.dest(value)? {
@@ -516,9 +622,13 @@ impl Settle<'_> {
                         .insert(key.clone(), new);
                 }
                 Fixed::Gone => {
-                    out.get_or_insert_with(|| dict.clone()).remove(bytes);
+                    out.get_or_insert_with(|| dict.clone());
+                    leave.push(at);
                 }
             }
+        }
+        if let Some(out) = &mut out {
+            links::take_out(out, &leave);
         }
         Ok(out.map_or(Fixed::Same, |dict| Fixed::New(Object::Dict(dict))))
     }
@@ -526,13 +636,14 @@ impl Settle<'_> {
 
 fn on_selected(dest: &Object, pages: &Pages) -> bool {
     matches!(dest, Object::Array(items)
-        if matches!(items.first(), Some(Object::Ref(id)) if pages.selected.contains(id)))
+        if matches!(items.first(), Some(Object::Ref(id)) if pages.selected.contains_key(id)))
 }
 
 /// The counts of [`settle`] and the names of the input.
 struct Settled {
     scripts: bool,
     own: Names,
+    elements: Elements,
     missing: usize,
     integers: usize,
     nulls: usize,
@@ -553,12 +664,14 @@ fn settle(
         doc,
         own: Names::new(doc)?,
         pages,
+        elements: Elements::new(pages.all.iter().copied()),
         missing: 0,
         integers: 0,
         nulls: 0,
         actions: BTreeMap::new(),
         dests: BTreeMap::new(),
         shared: BTreeMap::new(),
+        attached: BTreeMap::new(),
         copies: Vec::new(),
         next: doc.store().next_id(),
     };
@@ -583,7 +696,8 @@ fn settle(
             continue;
         };
         let mut out: Option<Dict> = None;
-        for (key, value) in dict.iter() {
+        let mut leave = Vec::new();
+        for (at, (key, value)) in dict.iter().enumerate() {
             let bytes = key.as_bytes();
             if bytes == b"Parent" {
                 continue;
@@ -600,11 +714,13 @@ fn settle(
                         .insert(key.clone(), new);
                 }
                 Fixed::Gone => {
-                    out.get_or_insert_with(|| dict.clone()).remove(bytes);
+                    out.get_or_insert_with(|| dict.clone());
+                    leave.push(at);
                 }
             }
         }
-        if let (Some(out), Some(id)) = (out, id) {
+        if let (Some(mut out), Some(id)) = (out, id) {
+            links::take_out(&mut out, &leave);
             edits.push((id, Object::Dict(out)));
         }
     }
@@ -640,6 +756,7 @@ fn settle(
     let settled = Settled {
         scripts: walk.scripts,
         own: walk.own,
+        elements: walk.elements,
         missing: walk.missing,
         integers: walk.integers,
         nulls: walk.nulls,
@@ -675,7 +792,10 @@ impl Join {
     ) -> Result<Added, Error> {
         let mut added = Added::default();
         fields::pages(doc, numbers)?;
-        let pages = Pages::new(doc, numbers);
+        let mut pages = Pages::new(doc, numbers);
+        pages.before = target.page_count();
+        let gone = annots::take_out(doc, &pages)?;
+        gone.lines(&mut added);
         let bookmarks: Vec<ObjId> = outline::Tree::read(doc)?
             .items
             .iter()
@@ -687,7 +807,7 @@ impl Join {
             doc.batch(|batch| names::set_catalog(batch, "NeedsRendering", None))?;
         }
         fields::objects(doc, &pages)?;
-        let source = fields::Source::read(doc, &pages)?;
+        let source = fields::Source::read(doc, &pages, &gone.widgets)?;
         let mut form = match self.fields.take() {
             Some(form) => form,
             None => fields::Output::new(target)?,
@@ -706,6 +826,7 @@ impl Join {
                 fields: &mut given,
                 form: &mut form,
                 files: &attached.keys,
+                gone: &gone,
                 nodes: &source.carried,
             },
         )?;
@@ -713,6 +834,25 @@ impl Join {
         let doc = &*doc;
         // If it does not read, the lines of its trees say so.
         let own = names::dict(doc, doc.catalog().get(b"Names")).unwrap_or_default();
+        if let Some(own) = &own {
+            let mut trees = Vec::new();
+            for key in OTHER_TREES {
+                let null = |tree: &Object| matches!(tree, Object::Null);
+                // One that does not read is not carried either.
+                if !matches!(
+                    names::look(doc, own.get(key.as_bytes()), null),
+                    Ok(None | Some(true))
+                ) {
+                    trees.push(format!("/{key}"));
+                }
+            }
+            if !trees.is_empty() {
+                added.line(
+                    "pdfwrite.join_names",
+                    format!("trees of /Names that are not carried: {}", trees.join(", ")),
+                );
+            }
+        }
         if own.is_some_and(|own| own.contains_key(b"JavaScript"))
             || doc.catalog().contains_key(b"AA")
             || (settled.scripts && (given.renamed() || attached.renamed))
@@ -757,7 +897,7 @@ impl Join {
                 format!("null or missing /Annots items skipped: {}", settled.nulls),
             );
         }
-        let dests = self.destinations(target, doc, &pages, &mut settled.own, &mut added)?;
+        let dests = self.destinations(target, doc, &pages, &mut settled, &mut added)?;
         let place = target.page_count() + 1;
         let mut transfer = Transfer::new(doc);
         let Some(call) = transfer.prepare_pages(target, numbers, place)? else {
@@ -864,9 +1004,10 @@ impl Join {
         target: &Document,
         doc: &Document,
         pages: &Pages,
-        own: &mut Names,
+        settled: &mut Settled,
         added: &mut Added,
     ) -> Result<Vec<(Object, Object)>, Error> {
+        let Settled { own, elements, .. } = settled;
         let (tree, broken, _) = own.tree(doc)?;
         if *broken {
             added.line(
@@ -930,10 +1071,10 @@ impl Join {
                 Some(Object::Int(n)) => usize::try_from(*n)
                     .ok()
                     .and_then(|n| pages.all.get(n).copied().flatten()),
-                Some(Object::Ref(id)) => Some(*id),
+                Some(Object::Ref(id)) => elements.page(doc, &items).or(Some(*id)),
                 _ => None,
             };
-            let Some(page) = page.filter(|id| pages.selected.contains(id)) else {
+            let Some(page) = page.filter(|id| pages.selected.contains_key(id)) else {
                 continue;
             };
             let bytes = match &key {

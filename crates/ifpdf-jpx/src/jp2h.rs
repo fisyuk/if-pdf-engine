@@ -39,6 +39,25 @@ pub(crate) const SOC_SIZ: [u8; 4] = [0xFF, 0x4F, 0xFF, 0x51];
 /// The bit of Rsiz that says the codestream uses an extension of Part 2 (T.801, Table A.2).
 pub(crate) const PART2: u16 = 1 << 15;
 
+/// The rows of a `cdef` or a `cmap` and the `colr` boxes a file may have, at most: a palette has at
+/// most 255 columns, their number being one byte (I.5.3.4), and no image that is drawn has more
+/// channels. OpenJPEG takes time by the square of the rows of a `cdef`.
+const ENTRIES: usize = 255;
+
+/// Refuses `count` entries of the kind `what` over [`ENTRIES`].
+fn bounded(count: usize, what: &str) -> Result<(), Error> {
+    match count > ENTRIES {
+        true => Err(malformed(format!("JP2: more than {ENTRIES} {what}"))),
+        false => Ok(()),
+    }
+}
+
+/// The bound of the rows of a `cdef` box, kept here or not: OpenJPEG takes the first it meets. One
+/// too short for its number of rows is not judged.
+fn bounded_cdef(body: &[u8]) -> Result<(), Error> {
+    bounded(be16(body, 0).map_or(0, usize::from), "cdef rows")
+}
+
 /// Rsiz of the codestream: the two bytes after Lsiz of the SIZ segment, which stands right after
 /// SOC (T.800, A.5.1), at the start of the `jp2c` body in a JP2. `None`: not found.
 pub(crate) fn rsiz(data: &[u8]) -> Option<u16> {
@@ -164,6 +183,16 @@ pub(crate) fn parse(data: &[u8]) -> Result<Parsed, Error> {
                 parsed.has_jp2h = true;
                 header(body, &mut parsed)?;
             }
+            // OpenJPEG reads these too, once it has a header; a header whose boxes do not read it
+            // refuses itself.
+            b"jp2h" => {
+                for (_, body) in
+                    (boxes(body).unwrap_or_default().iter()).filter(|(kind, _)| kind == b"cdef")
+                {
+                    bounded_cdef(body)?;
+                }
+            }
+            b"cdef" if parsed.has_jp2h => bounded_cdef(body)?,
             b"jp2c" => {
                 parsed.has_jp2c = true;
                 break;
@@ -179,6 +208,9 @@ pub(crate) fn parse(data: &[u8]) -> Result<Parsed, Error> {
 
 fn header(data: &[u8], parsed: &mut Parsed) -> Result<(), Error> {
     for (kind, body) in boxes(data)? {
+        if &kind == b"cdef" {
+            bounded_cdef(body)?;
+        }
         match &kind {
             b"ihdr" => {
                 parsed.ihdr = Some(Ihdr {
@@ -190,6 +222,7 @@ fn header(data: &[u8], parsed: &mut Parsed) -> Result<(), Error> {
                 });
             }
             b"colr" => {
+                bounded(parsed.colr.len() + 1, "colr boxes")?;
                 parsed.colr.push(colr(body)?);
                 let field = |at: usize| body.get(at).copied().unwrap_or(0);
                 parsed.ranks.push((field(1).cast_signed(), field(2)));
@@ -199,6 +232,7 @@ fn header(data: &[u8], parsed: &mut Parsed) -> Result<(), Error> {
                 if body.len() % 4 != 0 {
                     return Err(malformed("JP2: cmap length is not a multiple of 4"));
                 }
+                bounded(body.len() / 4, "cmap rows")?;
                 let mut rows = Vec::with_capacity(body.len() / 4);
                 for at in (0..body.len()).step_by(4) {
                     rows.push((be16(body, at)?, byte(body, at + 2)?, byte(body, at + 3)?));

@@ -406,6 +406,16 @@ fn info_keys() {
         pair(&base, part, &[REQUIRED], |m| {
             swap(&mut m.info, " /CreationDate (D:20260101120000+01'00')", "")
         });
+        // A date in UTF-16BE (ISO 32000-2, 7.9.4).
+        for (date, found) in [("D:20260102100000Z", false), ("yesterday", true)] {
+            pair(&base, part, if found { &[REQUIRED] } else { &[] }, |m| {
+                swap(
+                    &mut m.info,
+                    "/ModDate (D:20260102100000Z)",
+                    &format!("/ModDate {}", common::utf16(date)),
+                )
+            });
+        }
         let mut m = base.clone();
         swap(&mut m.info, "/Producer (Producer) ", "");
         let report = m.report(Some(part));
@@ -795,13 +805,15 @@ fn intent_forbidden() {
 #[test]
 fn filter_image_only() {
     const RULE: &str = "pdfx.filter.image_only";
-    let xobject = |dict: String| {
+    let behind = |dict: String, values: &'static [&'static str]| {
         move |m: &mut Base| {
             m.page
                 .push_str(" /Resources << /XObject << /X0 10 0 R >> >>");
             m.extra = vec![common::stream(&format!("/Type /XObject {dict}"), "abcd")];
+            m.extra.extend(values.iter().map(|value| value.to_string()));
         }
     };
+    let xobject = |dict: String| behind(dict, &[]);
     let image = |more: &str| {
         xobject(format!(
             "/Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray {more}"
@@ -829,6 +841,28 @@ fn filter_image_only() {
             &[],
             image("/BitsPerComponent 1 /Filter /CCITTFaxDecode"),
         );
+        // N1657: the values behind references (ISO 32000-2, 7.3.10).
+        const FORM: &str = "/Subtype /Form /BBox [0 0 1 1] /Filter";
+        const CCITT: &str = "/Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                             /Filter /CCITTFaxDecode /BitsPerComponent 11 0 R";
+        let rows: [(String, &'static [&'static str], &[&str]); 5] = [
+            (format!("{FORM} 11 0 R"), &["/DCTDecode"], want),
+            (
+                format!("{FORM} [/ASCIIHexDecode 11 0 R]"),
+                &["/DCTDecode"],
+                want,
+            ),
+            (
+                format!("{FORM} 11 0 R"),
+                &["[/ASCIIHexDecode /DCTDecode]"],
+                want,
+            ),
+            (CCITT.to_string(), &["8"], want),
+            (CCITT.to_string(), &["1"], &[]),
+        ];
+        for (dict, values, want) in rows {
+            pair(&base, part, want, behind(dict, values));
+        }
     }
     pair(
         &common::old_base("PDF/X-1:2001", None),

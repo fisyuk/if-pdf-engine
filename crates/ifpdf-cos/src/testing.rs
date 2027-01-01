@@ -13,6 +13,22 @@ mod synthetic;
 
 pub use synthetic::{Case, Outcome, Step, synthetic};
 
+//
+pub mod steps {
+    use std::cell::Cell;
+
+    thread_local!(static COUNT: Cell<usize> = const { Cell::new(0) });
+
+    pub fn add(n: usize) {
+        COUNT.set(COUNT.get().saturating_add(n));
+    }
+
+    /// The count since the last call.
+    pub fn take() -> usize {
+        COUNT.replace(0)
+    }
+}
+
 /// Pseudo-random bytes from an alphabet of `alphabet` symbols starting at `a`.
 pub fn noise(length: usize, alphabet: u8, seed: u32) -> Vec<u8> {
     let mut state = seed;

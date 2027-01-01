@@ -21,6 +21,10 @@ fn without_gs(test: &str) -> bool {
     skip
 }
 
+/// The composite of gs: a spot ink through its alternate colour, also under overprint. Without the
+/// key page 2 of `sp.pdf` is drawn as in print (`spot_overprint.rs`).
+const ALTERNATE: &str = "-difPDFProof=false";
+
 /// Two pages of 72 × 36 pt (synthetic `sp.pdf` of measurement P3): page 1 — K over the whole page
 /// and C 30 × 10 pt; page 2 — C over the whole page, then Gold 1 (`C1 [0 0.2 0.8 0.1]`) 24 × 24 pt
 /// with `/OP true` (under it C is knocked out, by the standard and in gs: the alternate CMYK, all
@@ -241,7 +245,15 @@ fn k3_equals_separate() {
     std::fs::write(d.join("sp.pdf"), &pdf).expect("input");
     let out = run(
         &d,
-        &["-q", "-sDEVICE=tiff32nc", "-r72", "-o", "c%d.tif", "sp.pdf"],
+        &[
+            "-q",
+            "-sDEVICE=tiff32nc",
+            ALTERNATE,
+            "-r72",
+            "-o",
+            "c%d.tif",
+            "sp.pdf",
+        ],
     );
     assert!(
         out.status.success(),
@@ -250,7 +262,15 @@ fn k3_equals_separate() {
     );
     let pam = run(
         &d,
-        &["-q", "-sDEVICE=pamcmyk32", "-r72", "-o", "-", "sp.pdf"],
+        &[
+            "-q",
+            "-sDEVICE=pamcmyk32",
+            ALTERNATE,
+            "-r72",
+            "-o",
+            "-",
+            "sp.pdf",
+        ],
     );
     assert!(pam.status.success());
     let pam = pams(&pam.stdout);
@@ -295,7 +315,10 @@ fn k3_equals_separate() {
 
 /// K4, gate 1: the `inkcov`/`ink_cov` number is the formula on our composite; the line format —
 /// measurement P3 (`%8.5f` separated by spaces, ` CMYK OK`). Gate 2 — gs on the same synthetics
-/// (edges on the pixel grid at 72 ppi, at 75 ppi — the half-up rule).
+/// (edges on the pixel grid at 72 ppi, at 75 ppi — the half-up rule). At 75 ppi the page is 37.5
+/// pixels high: the row it covers by half at its top is painted (ISO 32000-2 §10.7.4), and gs
+/// leaves it white. So there the gs number is that of our composite with a white top row.
+///
 #[test]
 fn k4_coverage() {
     let d = dir("k4");
@@ -306,8 +329,8 @@ fn k4_coverage() {
         ("inkcov", Some("-r72")),
         ("ink_cov", Some("-r72")),
     ] {
-        let mut args = vec!["-q", "-sDEVICE=pamcmyk32", "-o", "-", "sp.pdf"];
-        let mut cov = vec!["-q", "-sDEVICE", "-o", "-", "sp.pdf"];
+        let mut args = vec!["-q", "-sDEVICE=pamcmyk32", ALTERNATE, "-o", "-", "sp.pdf"];
+        let mut cov = vec!["-q", "-sDEVICE", ALTERNATE, "-o", "-", "sp.pdf"];
         let device = format!("-sDEVICE={dev}");
         cov[1] = &device;
         let r75 = r.unwrap_or("-r75");
@@ -322,15 +345,34 @@ fn k4_coverage() {
             "{}",
             String::from_utf8_lossy(&line.stderr)
         );
-        let want: String = pams(&pam.stdout)
-            .iter()
-            .map(|(h, data)| {
-                let mut b = h.clone().into_bytes();
-                b.extend_from_slice(data);
-                coverage(&b, dev == "ink_cov").expect("coverage")
-            })
-            .collect();
-        assert_eq!(String::from_utf8_lossy(&line.stdout), want, "{dev} {r:?}");
+        let pages = pams(&pam.stdout);
+        let lines = |white: usize| -> String {
+            pages
+                .iter()
+                .map(|(h, data)| {
+                    let mut b = h.clone().into_bytes();
+                    b.resize(b.len() + white, 0);
+                    b.extend_from_slice(&data[white..]);
+                    coverage(&b, dev == "ink_cov").expect("coverage")
+                })
+                .collect()
+        };
+        assert_eq!(
+            String::from_utf8_lossy(&line.stdout),
+            lines(0),
+            "{dev} {r:?}"
+        );
+        let by_gs = if r.is_none() {
+            // 72 pt are 75 pixels of four inks.
+            let row = 75 * 4;
+            for (_, data) in &pages {
+                assert_eq!(data.len(), row * 38);
+                assert!(data[..row].chunks(4).all(|px| px != [0; 4]), "the top row");
+            }
+            lines(row)
+        } else {
+            lines(0)
+        };
         // Gate 2 on CI — by the recorded gs 10.08.0 lines (measurement P3; in the table of part 1
         // page 2 wrongly has C = 0).
         let recorded = match (dev, r) {
@@ -345,16 +387,12 @@ fn k4_coverage() {
             _ => None,
         };
         if let Some(g) = recorded {
-            assert_eq!(
-                String::from_utf8_lossy(&line.stdout),
-                g,
-                "recorded with gs: {dev} {r:?}"
-            );
+            assert_eq!(by_gs, g, "recorded with gs: {dev} {r:?}");
         }
         if !without_gs("k4_coverage") {
             gsref::manifest::verify(Path::new(GS)).expect("gs manifest");
             let g = call(Path::new(GS), &cov, &d);
-            assert_eq!(String::from_utf8_lossy(&g.stdout), want, "gs: {dev} {r:?}");
+            assert_eq!(String::from_utf8_lossy(&g.stdout), by_gs, "gs: {dev} {r:?}");
         }
     }
     // Without `%d` lines in a row into one file, with `%d` a file per page (R7).

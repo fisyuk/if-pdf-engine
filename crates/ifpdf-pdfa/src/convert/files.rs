@@ -1,7 +1,7 @@
-//! `Fix` step of embedded file specifications (row 48): part 2 — `/UF` from `/F`; part 3 —
-//! `/Subtype /application#2Foctet-stream` on an embedded file stream without one,
-//! `/AFRelationship /Unspecified` (ISO 19005-3, Annex E.2), the specification added to `/AF` of
-//! the catalog when nothing associates it (Annex E.3). Only indirect specifications are edited; a
+//! `Fix` step of embedded file specifications (row 48): part 2 — `/UF` from `/F`, where it has no
+//! value; part 3 — `/Subtype /application#2Foctet-stream` on an embedded file stream without one,
+//! `/AFRelationship /Unspecified` (ISO 19005-3, Annex E.2), the specification added to `/AF` of the
+//! catalog when nothing associates it (Annex E.3). Only indirect specifications are edited; a
 //! direct one stays class `Cannot`.
 use std::collections::BTreeMap;
 
@@ -10,6 +10,7 @@ use ifpdf_cos::{Body, ErrorKind, Name, ObjId, Object, Put};
 use ifpdf_model::{Batch, Document};
 
 use crate::chain::{self, Ends};
+use crate::checks::objects::given;
 
 /// One edit of the step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -37,9 +38,9 @@ pub(crate) fn fix_for(doc: &Document, rule: &str, id: ObjId) -> Option<Fix> {
     match (&parsed.body, fix) {
         (Body::Stream(stream), Fix::Mime) => stream.dict.get(b"Subtype").is_none().then_some(fix),
         (Body::Object(Object::Dict(dict)), Fix::Unicode) => {
-            let file = dict.get(b"F").and_then(|file| chain::object(doc, file));
-            let file = matches!(file, Some(Object::Str(_)));
-            (file && dict.get(b"UF").is_none() && dict.get(b"EF").is_some()).then_some(fix)
+            let file = dict.get(b"F").and_then(|file| chain::read(doc, file));
+            let file = file.is_some_and(|file| file.string().is_some());
+            (file && given(doc, dict, b"UF").is_none() && dict.get(b"EF").is_some()).then_some(fix)
         }
         (Body::Object(Object::Dict(dict)), Fix::Relationship | Fix::Associate) => {
             dict.get(b"EF").is_some().then_some(fix)
@@ -72,7 +73,8 @@ pub(crate) fn run(
         let file = match batch.get(id)?.as_deref().map(|parsed| &parsed.body) {
             Some(Body::Object(Object::Dict(dict))) => dict
                 .get(b"F")
-                .and_then(|file| ends.object(batch.store(), file)),
+                .and_then(|file| ends.read(batch.store(), file))
+                .and_then(|file| file.string().map(<[u8]>::to_vec)),
             _ => None,
         };
         batch.edit(id, |put| {
@@ -90,7 +92,7 @@ pub(crate) fn run(
                         );
                     }
                     Fix::Unicode => {
-                        if let Some(Object::Str(file)) = &file {
+                        if let Some(file) = &file {
                             dict.insert(Name::new("UF"), Object::Str(file.clone()));
                         }
                     }

@@ -193,9 +193,76 @@ pub(crate) struct Place {
     pub unpainted: BTreeSet<Option<Edit>>,
     /// The operator where its stream is another part of `/Contents` than in the key: for a message.
     pub also: BTreeSet<Span>,
+    /// The resource dictionaries in force where it runs, sorted (`None`: the stream has none of its
+    /// own that is known): for a colour that may be written in DeviceN.
+    pub dicts: Vec<Option<ResDict>>,
+    /// `sc`, `scn`, `SC`, `SCN`: a call reached it in the target's own space, where the numbers
+    /// stay.
+    pub stays: bool,
+    /// The same: in another space that stays and takes as many operands. Any other text of the
+    /// operator is wrong for that call.
+    pub foreign: bool,
+}
+
+/// A setting written whole: it sets the space too, whatever was in force before.
+#[derive(Clone, Debug)]
+pub(crate) struct Whole {
+    pub text: Vec<u8>,
+    /// In the DeviceN of the process inks, by its name in the resources; else `k`, `K`.
+    pub named: bool,
+}
+
+pub(crate) type Wholes = BTreeMap<SetKey, Whole>;
+
+/// The text of a setting in the written file.
+pub(crate) enum Written<'a> {
+    Whole(&'a Whole),
+    Edit(&'a Edit),
+    /// As it stands.
+    Kept,
+    /// Different results across calls: refused.
+    Several,
 }
 
 impl Place {
+    pub(crate) fn new(name: &[u8], operands: &[Object]) -> Place {
+        Place {
+            name: name.to_vec(),
+            operands: operands.to_vec(),
+            painted: BTreeSet::new(),
+            unpainted: BTreeSet::new(),
+            also: BTreeSet::new(),
+            dicts: Vec::new(),
+            stays: false,
+            foreign: false,
+        }
+    }
+
+    /// The operator ran under the names of `dict`.
+    pub(crate) fn under(&mut self, dict: Option<ResDict>) {
+        if let Err(at) = self.dicts.binary_search(&dict) {
+            self.dicts.insert(at, dict);
+        }
+    }
+
+    /// The channel of the setting is the fill.
+    pub(crate) fn fill(&self) -> bool {
+        fill_operator(&self.name)
+    }
+
+    /// What stands for the operator `key` in the written file; `wholes`: those of the run.
+    pub(crate) fn written<'a>(&'a self, key: &SetKey, wholes: Option<&'a Wholes>) -> Written<'a> {
+        if let Some(whole) = wholes.and_then(|wholes| wholes.get(key)) {
+            return Written::Whole(whole);
+        }
+        let mut results = self.results().iter();
+        match (results.next(), results.next()) {
+            (Some(Some(edit)), None) => Written::Edit(edit),
+            (Some(None) | None, None) => Written::Kept,
+            _ => Written::Several,
+        }
+    }
+
     /// The operator ran at `span`; its key is `key`.
     pub(crate) fn seen(&mut self, key: &SetKey, span: Span) {
         if key.0 != span {
@@ -218,6 +285,8 @@ impl Place {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DnUse {
     pub wraps: BTreeSet<(PosKey, PosKey, Option<ResDict>)>,
+    /// The setting itself is written in DeviceN, without wrappers.
+    pub whole: bool,
 }
 
 /// Paths of paintings up to the position of the DeviceN wrapper: the painting's colour setting
@@ -259,6 +328,42 @@ pub(crate) struct ImageContext {
     pub space: Arc<ColorSpace>,
     /// The image as it was read: a JPX without `/ColorSpace` has no space here.
     pub image: ifpdf_content::Image,
+}
+
+/// The path under construction in a frame, for [`Collected::dn_nested`].
+#[derive(Clone, Copy, Debug, Default)]
+struct OpenPath {
+    open: bool,
+    /// A painting inside has a wrapper: fill, stroke.
+    inner: [bool; 2],
+}
+
+impl OpenPath {
+    fn operator(&mut self, name: &[u8]) {
+        match name {
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" if !self.open => {
+                *self = OpenPath {
+                    open: true,
+                    inner: [false; 2],
+                };
+            }
+            // The paint of the path comes on either side of its operator: `inner` stays for it.
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
+                self.open = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The colour operators of the fill.
+pub(crate) fn fill_operator(name: &[u8]) -> bool {
+    matches!(name, b"rg" | b"g" | b"k" | b"cs" | b"sc" | b"scn")
+}
+
+/// The colour operators that take the space in force.
+pub(crate) fn takes_space(name: &[u8]) -> bool {
+    matches!(name, b"sc" | b"scn" | b"SC" | b"SCN")
 }
 
 /// The use of a `/Default*` entry (T2).
@@ -751,6 +856,15 @@ pub(crate) struct Collected {
     pub group_dev: BTreeSet<String>,
     /// Setting places with paintings under the T5 rule at `Visible`.
     pub dn: BTreeMap<SetKey, DnUse>,
+    /// Of `sc`, `scn`, `SC`, `SCN` in the walks without calls: a call in the target's own space, a
+    /// call in another space that stays, as [`Place::stays`] and [`Place::foreign`].
+    pub taken: BTreeMap<SetKey, (bool, bool)>,
+    /// Setting places that a walk without calls found under the rule: written in DeviceN in
+    /// place.
+    pub dn_marks: BTreeSet<SetKey>,
+    /// `sc`, `scn`, `SC`, `SCN` that a call in the target's own space ran with a zero tone, in force
+    /// under the rule: the zeros leave what lies beneath, in DeviceN they would cover it.
+    pub dn_own: BTreeSet<SetKey>,
     /// Setting places that painted outside the rule (in any call): wrappers only.
     pub dn_plain: BTreeSet<SetKey>,
     /// Setting places after which, before the next setting of the channel's space (or the `Q` of
@@ -759,6 +873,15 @@ pub(crate) struct Collected {
     /// Paths up to the wrapper position (before, the fill channel) at `Visible`.
     ///
     pub dn_paths: BTreeMap<(PosKey, bool), DnPath>,
+    /// `sc`, `scn`, `SC`, `SCN` with the setting before it in the same space, across calls too, at
+    /// `Visible`: the later one may not follow into DeviceN.
+    pub dn_pairs: BTreeSet<(SetKey, SetKey)>,
+    /// The streams that a walk without calls read: a wrapper there would show the colour of another
+    /// caller. Not those of a mask or a kept frame, which get copies.
+    pub walk_streams: BTreeSet<ObjId>,
+    /// The wrappers of paths (by the position before and fill) with a wrapper of the same channel
+    /// inside: a stencil or text painted inside path construction.
+    pub dn_nested: BTreeSet<(PosKey, bool)>,
     /// `/ColorSpace` names that the interpreter looked up (a DeviceN name does not occupy them).
     pub cs_names: BTreeSet<Vec<u8>>,
     /// Copy on write: streams with operators outside masks, and objects found by name
@@ -1202,7 +1325,7 @@ impl<'d> Colors<'d> {
     }
 
     /// The `sources` profile of the target model equals P (identity with `override_embedded`).
-    fn override_is_p(&self) -> bool {
+    pub(crate) fn override_is_p(&self) -> bool {
         let sources = &self.target.sources;
         let source = match self.target.model {
             Model::Cmyk => &sources.cmyk,
@@ -1226,15 +1349,46 @@ impl<'d> Colors<'d> {
     /// The space kind for the lexical path (a hidden form inherits it, T9).
     pub(crate) fn lexical_space(&mut self, space: &ColorSpace) -> crate::lexical::Space {
         if self.keeps_numbers(space) {
-            return crate::lexical::Space::Other;
+            return crate::lexical::Space::Stays(space.components());
         }
-        match self.kind(space) {
-            Kind::No | Kind::Identity | Kind::GrayDevice => crate::lexical::Space::Other,
+        let kind = self.kind(space);
+        match kind {
+            Kind::Identity if self.covers(space) => crate::lexical::Space::Held,
+            Kind::No | Kind::Identity | Kind::GrayDevice => match self.stays(space, kind) {
+                Some(Some(n)) => crate::lexical::Space::Stays(n),
+                _ => crate::lexical::Space::Other,
+            },
             Kind::Translate if matches!(space, ColorSpace::DeviceRGB) => crate::lexical::Space::Rgb,
             Kind::Translate if matches!(space, ColorSpace::DeviceCMYK) => {
                 crate::lexical::Space::Cmyk
             }
             _ => crate::lexical::Space::Translated,
+        }
+    }
+
+    /// Whether the zeros of a space of [`Kind::Identity`] cover under overprint mode 1: an
+    /// ICC-based CMYK that is P only by `override_embedded`. One with the profile P itself has the
+    /// zero rule in the source too (ISO 32000-2, 8.6.5.7).
+    fn covers(&mut self, space: &ColorSpace) -> bool {
+        self.target.model == Model::Cmyk
+            && matches!(space, ColorSpace::IccBased { profile, .. } if !self.is_p(profile))
+    }
+
+    /// Of a space whose numbers no conversion changes: `None` for the target's own (its Device
+    /// space, P), the number of components for any other. `None` for the whole: a space that
+    /// converts. `kind`: that of `space`.
+    pub(crate) fn stays(&mut self, space: &ColorSpace, kind: Kind) -> Option<Option<usize>> {
+        let (space, kind) = match space {
+            ColorSpace::Pattern { base: Some(base) } => (base.as_ref(), self.kind(base)),
+            space => (space, kind),
+        };
+        let own = kind == Kind::Identity
+            || self.own_family(space).is_some()
+            || self.target.model == Model::Cmyk && matches!(space, ColorSpace::CalCMYK(_));
+        match kind {
+            Kind::Translate | Kind::Later(_) => None,
+            _ if own => Some(None),
+            _ => Some(Some(space.components())),
         }
     }
 
@@ -1420,14 +1574,12 @@ impl<'d> Colors<'d> {
         parsed
     }
 
-    /// The `/Process` with the space `process` is removed from the written DeviceN — at gray and
-    /// RGB any but the target's Device space and P. Its values are the operands themselves (ISO
-    /// 32000-2 Table 71), so another space cannot be put under them; without it the space paints
-    /// through the alternate.
+    /// The `/Process` with the space `process` is removed from the written DeviceN — any but the
+    /// target's Device space and P. Its values are the operands themselves (ISO 32000-2 Table 71),
+    /// so another space cannot be put under them; without it the space paints through the
+    /// alternate.
     pub(crate) fn drops_process(&mut self, process: &ColorSpace) -> bool {
-        self.target.model != Model::Cmyk
-            && self.own_family(process).is_none()
-            && self.kind(process) != Kind::Identity
+        self.own_family(process).is_none() && self.kind(process) != Kind::Identity
     }
 
     /// The `/Default*` family of `space` when it is the target's Device space.
@@ -1440,14 +1592,11 @@ impl<'d> Colors<'d> {
         }
     }
 
-    /// At gray and RGB, a space of [`Kind::Object`] that paints as before with the same numbers —
-    /// a DeviceN whose alternate is not converted (only its attributes are), and an Indexed or
-    /// Pattern space over one. It meets no refusal that asks whether the numbers or the painted
-    /// colour change.
+    /// A space of [`Kind::Object`] that paints as before with the same numbers — a DeviceN whose
+    /// alternate is not converted (only its attributes are), and an Indexed or Pattern space over
+    /// one. It meets no refusal that asks whether the numbers or the painted colour change.
+    ///
     pub(crate) fn keeps_numbers(&mut self, space: &ColorSpace) -> bool {
-        if self.target.model == Model::Cmyk {
-            return false;
-        }
         match space {
             ColorSpace::Indexed { base, .. } | ColorSpace::Pattern { base: Some(base) } => {
                 self.keeps_numbers(base)
@@ -1466,9 +1615,8 @@ impl<'d> Colors<'d> {
     }
 
     /// The kind of DeviceN with attributes: a convertible alternate of a `/Colorants` entry,
-    /// `/Process` ICC = P or, at gray and RGB, one to remove ([`Self::drops_process`]) —
-    /// [`Kind::Object`]; at CMYK `/Process` neither DeviceCMYK nor P, an entry with a special
-    /// alternate — `transform.not_ready`.
+    /// `/Process` ICC = P or one to remove ([`Self::drops_process`]) — [`Kind::Object`]; an
+    /// entry with a special alternate — `transform.not_ready`.
     fn device_n_kind(
         &mut self,
         own: Kind,
@@ -1483,19 +1631,9 @@ impl<'d> Colors<'d> {
             Err(_) => return own,
         };
         let mut object = own == Kind::Object;
+        // The target's Device space stays; P gets its name and any other `/Process` is removed.
         if let Some(process) = &parsed.process {
-            match (process.as_ref(), self.kind(process)) {
-                // The target's Device space stays; at gray and RGB P gets its name and any
-                // other `/Process` is removed.
-                _ if self.own_family(process).is_some() => {}
-                _ if self.target.model != Model::Cmyk => object = true,
-                (_, Kind::Identity) => object = true,
-                // `gray: KOnly`: the `OFF` refusal stays.
-                (_, Kind::GrayDevice) => {
-                    return Kind::Later("DeviceN /Process other than DeviceCMYK or the target");
-                }
-                _ => return Kind::Later("DeviceN /Process other than DeviceCMYK or the target"),
-            }
+            object |= self.own_family(process).is_none();
         }
         for colorant in &parsed.colorants {
             let ColorSpace::Separation { alternate, .. } = colorant.space.as_ref() else {
@@ -2174,8 +2312,9 @@ pub(crate) fn zero_tone(edit: &Option<Edit>, components: &[f64], kind: Kind) -> 
     }
 }
 
-/// Per channel (fill, stroke): the last colour operator, the `cs`/`CS` in force.
-type Last = [Option<Span>; 2];
+/// Per channel (fill, stroke): the last colour operator and whether the running stream starts with
+/// its colour (a pattern cell and an appearance do not), the `cs`/`CS` in force.
+type Last = [Option<(Span, bool)>; 2];
 type Set = [Option<SetKey>; 2];
 
 /// Receiver of the pass.
@@ -2207,6 +2346,10 @@ pub(crate) struct Pass<'c, 'd> {
     /// the caller; parallel to `frames`) and of the page.
     res: Vec<Option<ResDefaults>>,
     page_res: Option<ResDefaults>,
+    /// The resource dictionary of each frame (parallel to `frames`), for a DeviceN name: its own,
+    /// else that of the page (7.8.3); and of the page.
+    dicts: Vec<Option<ResDict>>,
+    page_dict: Option<ResDict>,
     /// A soft mask group inherits the colour of the caller at the moment of `gs` (the state of the
     /// mask is the state of the caller): (fill, stroke) are still inherited — by `q` and frames;
     /// `inherit_marks` — the start of the frame in `inherit`.
@@ -2243,6 +2386,10 @@ pub(crate) struct Pass<'c, 'd> {
     /// The DeviceN wrapper of the current painting: before, after, the dictionary of
     /// names.
     wrap: Option<(Pos, Pos, Option<ResDict>)>,
+    /// Per frame (parallel to `frames`): the path under construction.
+    paths: Vec<OpenPath>,
+    /// The painting is that of a path.
+    path_paint: bool,
     /// The last colour operator of a channel (fill, stroke) — the candidate for editing the
     /// setting; the stack — by `q`/`Q` and frames.
     last: Last,
@@ -2280,6 +2427,8 @@ impl<'c, 'd> Pass<'c, 'd> {
             composed: true,
             res: Vec::new(),
             page_res: None,
+            dicts: Vec::new(),
+            page_dict: None,
             inherit: Vec::new(),
             inherit_marks: Vec::new(),
             alpha: Vec::new(),
@@ -2294,6 +2443,8 @@ impl<'c, 'd> Pass<'c, 'd> {
             unpainted: None,
             after_do: None,
             wrap: None,
+            paths: Vec::new(),
+            path_paint: false,
             last: [None, None],
             set: [None, None],
             last_stack: Vec::new(),
@@ -2311,6 +2462,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         self.page_kept = kept;
         self.here = Unit::Page(page);
         self.frames.clear();
+        self.paths.clear();
         self.alpha.clear();
         self.groups.clear();
         self.kept.clear();
@@ -2318,6 +2470,8 @@ impl<'c, 'd> Pass<'c, 'd> {
         self.composed = true;
         self.res.clear();
         self.page_res = None;
+        self.dicts.clear();
+        self.page_dict = None;
         self.pending_cs = None;
         self.pending_inks = None;
         self.pending_form = None;
@@ -2333,7 +2487,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         let last = self.last;
         self.out
             .dn_blocked
-            .extend(last.into_iter().flatten().map(SetKey));
+            .extend(last.into_iter().flatten().map(|(span, _)| SetKey(span)));
     }
 
     /// The `cs` or `CS` in force of the fill or the stroke.
@@ -2342,8 +2496,10 @@ impl<'c, 'd> Pass<'c, 'd> {
         if fill { fill_set } else { stroke_set }
     }
 
-    /// The order of colour operators for editing the setting.
-    fn track_last(&mut self, op: &Operator<'_>) {
+    /// The order of colour operators for editing the setting. Returns the setting before an
+    /// `sc`, `scn`, `SC`, `SCN` in its space.
+    fn track_last(&mut self, op: &Operator<'_>) -> Option<SetKey> {
+        let mut before = None;
         match op.name {
             b"q" => self.last_stack.push((self.last, self.set)),
             b"Q" => {
@@ -2359,18 +2515,48 @@ impl<'c, 'd> Pass<'c, 'd> {
                 let fill = matches!(op.name, b"rg" | b"g" | b"k" | b"cs" | b"sc" | b"scn");
                 let [fill_last, stroke_last] = &mut self.last;
                 let last = if fill { fill_last } else { stroke_last };
-                if matches!(op.name, b"sc" | b"scn" | b"SC" | b"SCN")
-                    && let Some(prev) = *last
+                if takes_space(op.name)
+                    && let Some((prev, same)) = *last
                 {
                     self.out.dn_blocked.insert(SetKey(prev));
+                    before = same.then_some(SetKey(prev));
                 }
-                *last = Some(op.span);
+                *last = Some((op.span, true));
                 if !matches!(op.name, b"sc" | b"scn" | b"SC" | b"SCN") {
                     *self.set_of(fill) = None;
                 }
             }
             _ => {}
         }
+        before
+    }
+
+    /// The resource dictionary in force in `scope`, own or that of the page, as the interpreter
+    /// takes it.
+    fn scope_dict(&self, scope: &Scope<'_>) -> Option<ResDict> {
+        let holder = match scope {
+            Scope::Page { .. } => None,
+            Scope::Form { form, .. } => Some(*form),
+            Scope::Pattern { pattern, .. } => Some(*pattern),
+            Scope::Glyph { font, .. } => Some(*font),
+            Scope::SoftMask { mask, .. } => Some(&mask.group),
+            Scope::Annotation { annotation, .. } => annotation.appearance.as_ref(),
+        };
+        let own = holder.and_then(|holder| {
+            ifpdf_model::Resources::of(self.colors.doc, holder)
+                .ok()
+                .and_then(|read| read.value)
+        });
+        match own {
+            Some(own) => ResDict::of(&own),
+            None => self.page_dict,
+        }
+    }
+
+    /// Whether a colour with a zero tone is written in DeviceN (T5 at `Visible`).
+    fn visible(&self) -> bool {
+        self.colors.target.model == Model::Cmyk
+            && self.colors.target.overprint == crate::plan::Overprint::Visible
     }
 
     /// The stream or the Type 3 font whose resource dictionary is in force in `scope`; `kept`: it
@@ -2426,6 +2612,7 @@ impl<'c, 'd> Pass<'c, 'd> {
     /// [`Pass::start`].
     pub(crate) fn page_resources(&mut self, resources: &Resources<'_>) {
         self.page_res = defaults_of(resources);
+        self.page_dict = ResDict::of(resources);
     }
 
     pub(crate) fn settle(&mut self) {
@@ -2562,7 +2749,8 @@ impl<'c, 'd> Pass<'c, 'd> {
                 .flatten()
                 .as_ref()
                 .and_then(Value::dict)
-                .is_some_and(|d| d.get(b"Matte").is_some())
+                .and_then(|d| last(self.colors.doc, d.get(b"Matte")?))
+                .is_some_and(|matte| matte != Object::Null)
         {
             let converted = kind == Kind::Translate;
             self.out
@@ -3091,7 +3279,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             (stroke, stroke_inherited, &state.stroke),
         ] {
             let counts = used && inherited && !self.in_alpha();
-            if counts && self.colors.moves(&color.space) {
+            if counts && self.moves_inherited(color) {
                 let place = paint
                     .spans
                     .last()
@@ -3101,7 +3289,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             }
             // A replaced ink the caller set, painted here: the caller's composed numbers
             // would be painted in this frame's group.
-            if used && inherited && self.inks_inherited_refused(&color.space) {
+            if used && inherited && self.inks_inherited_refused(color) {
                 let place = paint
                     .spans
                     .last()
@@ -3138,7 +3326,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         } else {
             &op.state.stroke
         };
-        if inherited && self.colors.moves(&color.space) {
+        if inherited && self.moves_inherited(color) {
             let cut = matches!(
                 self.colors.kind(&color.space),
                 Kind::Translate | Kind::Identity | Kind::GrayDevice
@@ -3160,7 +3348,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         }
         // A tint set here in a replaced ink space of the caller: the inks step would write
         // the composed numbers into this frame's stream.
-        if inherited && self.inks_inherited_refused(&color.space) {
+        if inherited && self.inks_inherited_refused(color) {
             self.out.refuse(
                 crate::code::NOT_READY,
                 INKS_KEPT_FRAME,
@@ -3188,7 +3376,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         } else {
             stroke_inherited
         };
-        if !inherited || !self.colors.moves(&color.space) {
+        if !inherited || !self.moves_inherited(color) {
             return;
         }
         // The outermost level of the kept frame and the frame that called it.
@@ -3210,13 +3398,41 @@ impl<'c, 'd> Pass<'c, 'd> {
         );
     }
 
-    /// Whether a colour of the replaced ink space `space`, inherited from the caller into
-    /// a soft mask, is refused: [`Self::inks_kept_frame`] for
-    /// the definition of the space. A space that carries no definition is left to the
-    /// inks step's own refusal of an inherited colour.
-    fn inks_inherited_refused(&mut self, space: &Arc<ColorSpace>) -> bool {
-        self.colors.replaced(space)
-            && definition_of(space, 0).is_some_and(|definition| self.inks_kept_frame(&definition))
+    /// Whether the conversion rewrites the space or the numbers of the inherited `color`. Not of
+    /// one under a default space of a soft mask: the content of a mask set it, which keeps its
+    /// bytes.
+    fn moves_inherited(&mut self, color: &Color<'_>) -> bool {
+        !color.default_in_mask() && self.colors.moves(&color.space)
+    }
+
+    /// Whether the replaced ink `color`, inherited from the caller into a soft mask, is refused:
+    /// [`Self::inks_kept_frame`] for the definition of its space. A space that carries no
+    /// definition is left to the inks step's own refusal of an inherited colour.
+    fn inks_inherited_refused(&mut self, color: &Color<'_>) -> bool {
+        self.colors.replaced(&color.space)
+            && self
+                .inks_definition(&color.space, color.default_in_mask())
+                .is_some_and(|definition| self.inks_kept_frame(&definition))
+    }
+
+    /// The definition of `space` as the inks step takes it. `marked`: the alternate is a default
+    /// space that replaced a Device space in a soft mask. Where the conversion leaves that Device
+    /// space as it is, the step writes its numbers, and the same default space of the mask reads
+    /// them again (ISO 32000-2, 8.6.5.6): the alternate is that of the file. Else the numbers
+    /// leave the Device space, and are converted from the default space.
+    fn inks_definition(
+        &mut self,
+        space: &Arc<ColorSpace>,
+        marked: bool,
+    ) -> Option<Arc<ColorSpace>> {
+        let definition = definition_of(space, 0)?;
+        if marked
+            && let Some(of_file) = device_definition(&definition)
+            && !self.inks_composed(&of_file)
+        {
+            return Some(of_file);
+        }
+        Some(definition)
     }
 
     /// Whether a paint of the replaced `definition` here is refused (ruling 5 of
@@ -3232,10 +3448,10 @@ impl<'c, 'd> Pass<'c, 'd> {
     /// The space of a definition replaced by the inks step at the use place: a Device alternate
     /// under a `/Default*` that the conversion changes — 'inks under /Default*'; colour rules are
     /// not applied to the space. `key`: the map key of the definition in the file (`None`: not
-    /// read, not composed).
+    /// read, not composed). `marked`: as in [`Self::inks_definition`].
     fn inks_space(
         &mut self,
-        space: &Arc<ColorSpace>,
+        (space, marked): (&Arc<ColorSpace>, bool),
         key: Option<ifpdf_inks::DefinitionKey>,
         way: Way,
         place: String,
@@ -3245,7 +3461,7 @@ impl<'c, 'd> Pass<'c, 'd> {
         // the tint function; the inks step takes the composition as the alternate. A
         // context that leaves the alternate as it is notes «no composition», so a
         // definition with both kinds of contexts is `transform.context`.
-        if let (Some(definition), Some(key)) = (definition_of(space, 0), key) {
+        if let (Some(definition), Some(key)) = (self.inks_definition(space, marked), key) {
             // D2-B on the composition: a CMYK alternate composed through the
             // black-preserving link inside a kept non-CMYK group.
             //
@@ -3264,6 +3480,11 @@ impl<'c, 'd> Pass<'c, 'd> {
                 self.out
                     .refuse(crate::code::NOT_READY, INKS_KEPT_FRAME, place, Unit::None);
                 return;
+            }
+            // An inherited colour comes to the inks step with the alternate the interpreter gives
+            // it, the default space: the composition goes under that key too.
+            if marked && let Some(known) = parsed_key(&definition).filter(|known| *known != key) {
+                self.note_function_in(&definition, way, true, place.clone(), Some(known), None);
             }
             self.note_function_in(&definition, way, true, place.clone(), Some(key), None);
         }
@@ -3306,20 +3527,23 @@ impl<'c, 'd> Pass<'c, 'd> {
             _ => (false, false),
         };
         let drawn = self.colors.way_of(state);
-        let mut found: Vec<(Arc<ColorSpace>, Option<ifpdf_inks::DefinitionKey>, Way)> = Vec::new();
+        // A space and its mark, as in `inks_definition`.
+        type Marked = (Arc<ColorSpace>, bool);
+        let mut found: Vec<(Marked, Option<ifpdf_inks::DefinitionKey>, Way)> = Vec::new();
         match &paint.kind {
             PaintKind::Image(image) => {
                 if let (Some(space), Src::Value(value)) = (&image.space, &image.dict)
                     && let Some(id) = value.id()
                     && inks.image(id).is_some()
                 {
-                    found.push((space.clone(), crate::inks::key_of(doc, value), drawn));
+                    let space = (space.clone(), image.default_in_mask());
+                    found.push((space, crate::inks::key_of(doc, value), drawn));
                 }
             }
             PaintKind::Shading { shading, space } => {
                 if inks.shading(doc, shading).is_some() {
                     let key = crate::inks::key_of(doc, shading);
-                    found.push((Arc::new((*space).clone()), key, drawn));
+                    found.push(((Arc::clone(space), paint.default_in_mask), key, drawn));
                 }
             }
             PaintKind::Path { .. } | PaintKind::Text { .. } => {
@@ -3331,7 +3555,8 @@ impl<'c, 'd> Pass<'c, 'd> {
                         && inks.shading(doc, &value).is_some()
                     {
                         let way = self.colors.pattern_way(pattern, state);
-                        found.push((space.clone(), crate::inks::key_of(doc, &value), way));
+                        let space = (space.clone(), pattern.default_in_mask);
+                        found.push((space, crate::inks::key_of(doc, &value), way));
                     }
                 }
             }
@@ -3340,8 +3565,8 @@ impl<'c, 'd> Pass<'c, 'd> {
             .spans
             .last()
             .map_or_else(|| format!("page {}", self.page), place_of);
-        for (space, key, way) in found {
-            self.inks_space(&space, key, way, place.clone());
+        for ((space, marked), key, way) in found {
+            self.inks_space((&space, marked), key, way, place.clone());
         }
     }
 
@@ -3364,9 +3589,7 @@ impl<'c, 'd> Pass<'c, 'd> {
     ///
     fn use_color(&mut self, color: &Color<'_>, state: &GState<'_>, fill: bool, at: Option<&Span>) {
         self.used(color, state, fill, at);
-        let visible = self.colors.target.model == Model::Cmyk
-            && self.colors.target.overprint == crate::plan::Overprint::Visible;
-        let (true, Some((before, _, _))) = (visible, self.wrap) else {
+        let (true, Some((before, _, _))) = (self.visible(), self.wrap) else {
             return;
         };
         let path = color.set_by.map(SetKey);
@@ -3379,6 +3602,27 @@ impl<'c, 'd> Pass<'c, 'd> {
                 }
             })
             .or_insert(DnPath::One(path));
+    }
+
+    /// Notes a paint for [`Collected::dn_own`]. `kind`: that of the space of `color`.
+    fn own_zero(&mut self, color: &Color<'_>, state: &GState<'_>, fill: bool, kind: Kind) {
+        let overprint = state.overprint;
+        let flag = if fill {
+            overprint.fill
+        } else {
+            overprint.stroke
+        };
+        if self.visible()
+            && flag
+            && overprint.mode == 1
+            && color.components.contains(&0.0)
+            && let Some(key) = color.set_by.map(SetKey)
+            && (self.out.places.get(&key)).is_some_and(|place| takes_space(&place.name))
+            && !self.colors.covers(&color.space)
+            && self.colors.stays(&color.space, kind) == Some(None)
+        {
+            self.out.dn_own.insert(key);
+        }
     }
 
     fn used(&mut self, color: &Color<'_>, state: &GState<'_>, fill: bool, at: Option<&Span>) {
@@ -3400,6 +3644,7 @@ impl<'c, 'd> Pass<'c, 'd> {
             self.replaced_device(color, state, fill, at);
         }
         let kind = self.colors.kind(&color.space);
+        self.own_zero(color, state, fill, kind);
         match kind {
             Kind::No => return,
             Kind::Later(name) => {
@@ -3497,19 +3742,15 @@ impl<'c, 'd> Pass<'c, 'd> {
         };
         // Identity for `k`/`K` and `cs /DeviceCMYK` — from `/DefaultCMYK` = P: the entry does not
         // change, rule T5 is not needed. Nor for an ICCBased with the profile P itself: the zero
-        // rule holds for it in the source too (ISO 32000-2, 8.6.5.7). One that is P only by
-        // `override_embedded` covers with its zeros, so it goes by the rule.
-        let own_p = kind == Kind::Identity
-            && matches!(color.space.as_ref(),
-                ColorSpace::IccBased { profile, .. } if self.colors.is_p(profile));
-        let unchanged = own_p
-            || kind == Kind::Identity
-                && (matches!(name.as_slice(), b"k" | b"K")
-                    || (matches!(name.as_slice(), b"cs" | b"CS")
-                        && operands
-                            .first()
-                            .and_then(Object::as_name)
-                            .is_some_and(|n| n == b"DeviceCMYK")));
+        // rule holds for it in the source too ([`Colors::covers`]).
+        let unchanged = kind == Kind::Identity
+            && (!self.colors.covers(&color.space)
+                || matches!(name.as_slice(), b"k" | b"K")
+                || (matches!(name.as_slice(), b"cs" | b"CS")
+                    && operands
+                        .first()
+                        .and_then(Object::as_name)
+                        .is_some_and(|n| n == b"DeviceCMYK")));
         // T5 — for CMYK only: for gray and RGB all colourants are marked (§8.6.7).
         let cmyk = self.colors.target.model == Model::Cmyk;
         let visible = cmyk && self.colors.target.overprint == crate::plan::Overprint::Visible;
@@ -3531,6 +3772,15 @@ impl<'c, 'd> Pass<'c, 'd> {
                             PosKey(after),
                             dict,
                         ));
+                        if let Some(path) = self.paths.last_mut()
+                            && let Some(inner) = path.inner.get_mut(usize::from(!fill))
+                        {
+                            if self.path_paint && *inner {
+                                self.out.dn_nested.insert((PosKey(before), fill));
+                            } else if !self.path_paint && path.open {
+                                *inner = true;
+                            }
+                        }
                         wrapped = true;
                     }
                     None => self.out.refuse(
@@ -4104,7 +4354,10 @@ impl<'c, 'd> Pass<'c, 'd> {
         // family; the one written by `Replace` — by the entry of the model.
         if let Some(res) = res {
             let (dict, found) = res.as_ref();
+            // Under `Replace` the group is composed in the target's Device space on
+            // purpose: what the entry of its family made of the `/CS` is given up.
             if let Some(f) = family
+                && !replace
                 && found.get(f).is_some_and(Option::is_some)
                 && let Some(name) = DEFAULT_NAMES.get(f)
             {
@@ -4113,24 +4366,6 @@ impl<'c, 'd> Pass<'c, 'd> {
                     .entry((*dict, Name::new(*name)))
                     .or_default()
                     .insert(place.clone());
-            }
-            if replace
-                && !device
-                && let Some(Some(value)) = found.get(own)
-            {
-                let doc = self.colors.doc;
-                if !crate::run::default_is_p(doc, self.colors, value) {
-                    self.out.refuse(
-                        crate::code::NOT_READY,
-                        "group /CS under /Default*",
-                        place.clone(),
-                        if page {
-                            Unit::Page(self.page)
-                        } else {
-                            id.map_or_else(|| self.here.clone(), Unit::Stream)
-                        },
-                    );
-                }
             }
         }
         if !device && cie != Some(true) {
@@ -4236,6 +4471,9 @@ impl Sink for Pass<'_, '_> {
         // Only a form and a glyph start with the colour of their caller (8.10.1, 9.6.4).
         if matches!(scope, Scope::Pattern { .. } | Scope::Annotation { .. }) {
             self.set = [None, None];
+            for (_, same) in self.last.iter_mut().flatten() {
+                *same = false;
+            }
         }
         self.last_marks.push(self.last_stack.len());
         let mut found = None;
@@ -4347,7 +4585,10 @@ impl Sink for Pass<'_, '_> {
             _ => frame,
         };
         self.note_scope(scope, matches!(frame, Frame::Mask | Frame::Unconverted));
+        let dict = self.visible().then(|| self.scope_dict(scope)).flatten();
+        self.dicts.push(dict);
         self.frames.push(frame);
+        self.paths.push(OpenPath::default());
         self.alpha.push(match scope {
             Scope::SoftMask { mask, .. } => mask.subtype.as_bytes() == b"Alpha",
             _ => self.in_alpha(),
@@ -4392,11 +4633,13 @@ impl Sink for Pass<'_, '_> {
             }
         }
         self.frames.pop();
+        self.paths.pop();
         self.alpha.pop();
         self.callers.pop();
         self.groups.pop();
         self.kept.pop();
         self.res.pop();
+        self.dicts.pop();
         if let Some(mark) = self.inherit_marks.pop() {
             self.inherit.truncate(mark);
         }
@@ -4407,7 +4650,10 @@ impl Sink for Pass<'_, '_> {
         if self.tick() == Flow::Stop {
             return Flow::Stop;
         }
-        self.track_last(op);
+        let before = self.track_last(op);
+        if let Some(path) = self.paths.last_mut() {
+            path.operator(op.name);
+        }
         self.here = Unit::at(&op.span, self.page);
         // Spot colourants: the space of the entry that the inks step replaces — without colour
         // rules in any frame; a Device alternate under a `/Default*` that the conversion changes —
@@ -4420,11 +4666,12 @@ impl Sink for Pass<'_, '_> {
                 .and_then(Object::as_name)
                 .is_some_and(|n| n == name.as_slice())
         {
-            let space = match op.name {
-                b"cs" => &op.state.fill.space,
-                _ => &op.state.stroke.space,
+            let color = match op.name {
+                b"cs" => &op.state.fill,
+                _ => &op.state.stroke,
             };
             let way = self.colors.way_of(op.state);
+            let space = (&color.space, color.default_in_mask());
             self.inks_space(space, key, way, place_of(&op.span));
         }
         let stream = op.span.from.stream.id();
@@ -4467,7 +4714,7 @@ impl Sink for Pass<'_, '_> {
             }
         }
         let state = op.state;
-        let fill = matches!(op.name, b"rg" | b"g" | b"k" | b"cs" | b"sc" | b"scn");
+        let fill = fill_operator(op.name);
         match op.name {
             b"d1" => {
                 if let Some(top) = self.frames.last_mut() {
@@ -4567,17 +4814,29 @@ impl Sink for Pass<'_, '_> {
                         return Flow::Continue;
                     }
                 };
+                // The space of the caller, whose numbers may stay.
+                let taken = takes_space(op.name).then(|| self.colors.stays(&color.space, kind));
+                let devicen = self.visible() && matches!(kind, Kind::Translate | Kind::Identity);
+                let dict = self.dicts.last().copied().flatten();
                 let place = self.out.places.entry(SetKey(op.span));
                 let key = *place.key();
-                let place = place.or_insert_with(|| Place {
-                    name: op.name.to_vec(),
-                    operands: op.operands.to_vec(),
-                    painted: BTreeSet::new(),
-                    unpainted: BTreeSet::new(),
-                    also: BTreeSet::new(),
-                });
+                let place = place.or_insert_with(|| Place::new(op.name, op.operands));
                 place.seen(&key, op.span);
                 place.unpainted.insert(edit);
+                match taken.flatten() {
+                    Some(None) => place.stays = true,
+                    Some(Some(n)) => {
+                        let names = op.operands.iter().filter(|o| o.as_name().is_some()).count();
+                        place.foreign |= op.operands.len() - names == n;
+                    }
+                    None => {}
+                }
+                if devicen {
+                    place.under(dict);
+                    if let Some(before) = before {
+                        self.out.dn_pairs.insert((SetKey(op.span), before));
+                    }
+                }
             }
             _ => {}
         }
@@ -4616,6 +4875,7 @@ impl Sink for Pass<'_, '_> {
             (Some(first), Some(last)) => Some((first.from, last.to, ResDict::of(paint.resources))),
             _ => None,
         };
+        self.path_paint = matches!(paint.kind, PaintKind::Path { .. });
         match &paint.kind {
             PaintKind::Path { fill, stroke, .. } => {
                 if fill.is_some() {
@@ -4650,7 +4910,7 @@ impl Sink for Pass<'_, '_> {
                     .and_then(|d| d.get(b"ShadingType"))
                     .and_then(Object::as_int)
                     .unwrap_or(0);
-                let space = Arc::new((*space).clone());
+                let space = Arc::clone(space);
                 let targets = self.shading_targets(shading, None, paint.resources);
                 let way = self.colors.way_of(state);
                 self.note_shading(targets, shading_type, &space, way, at);
@@ -4857,6 +5117,44 @@ fn definition_of(space: &Arc<ColorSpace>, depth: usize) -> Option<Arc<ColorSpace
         }
         _ => None,
     }
+}
+
+/// The map key of the Separation or DeviceN `definition` with its alternate as parsed.
+fn parsed_key(definition: &ColorSpace) -> Option<ifpdf_inks::DefinitionKey> {
+    let (ColorSpace::Separation {
+        tint, alternate, ..
+    }
+    | ColorSpace::DeviceN {
+        tint, alternate, ..
+    }) = definition
+    else {
+        return None;
+    };
+    let record = match tint {
+        Src::Value(value) => match value.id() {
+            Some(id) => Object::Ref(id),
+            None => value.object()?.clone(),
+        },
+        Src::Inline(object) => object.clone(),
+    };
+    ifpdf_inks::space_key(alternate, &record)
+}
+
+/// The Separation or DeviceN `definition` over the Device space of as many components as its
+/// alternate has: the one a default space replaced. `None`: no Device space has so many.
+fn device_definition(definition: &ColorSpace) -> Option<Arc<ColorSpace>> {
+    let mut of_file = definition.clone();
+    if let ColorSpace::Separation { alternate, .. } | ColorSpace::DeviceN { alternate, .. } =
+        &mut of_file
+    {
+        **alternate = match alternate.components() {
+            1 => ColorSpace::DeviceGray,
+            3 => ColorSpace::DeviceRGB,
+            4 => ColorSpace::DeviceCMYK,
+            _ => return None,
+        };
+    }
+    Some(Arc::new(of_file))
 }
 
 #[cfg(test)]

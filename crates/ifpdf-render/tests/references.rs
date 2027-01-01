@@ -4,13 +4,17 @@
 mod common;
 
 use common::{Pdf, stream};
-use ifpdf_render::{Error, Options, Rendered};
+use ifpdf_model::AnnotationChoice;
+use ifpdf_render::{Composes, Error, Options, Rendered};
 
 /// A square over another, the second under `/G`, at (12, 12) to (24, 24) over the first.
 const SQUARES: &str = "1 0 0 0 k 4 4 20 20 re f /G gs 0 1 0 0 k 12 12 20 20 re f";
 
 /// The gs sentence of the note of a chain longer than gs follows.
 const CHAIN: &str = "a chain of three or more references";
+
+/// The sentence of the note of transparency that gs does not find.
+const COMPOSED: &str = "it composes the page";
 
 fn page(content: &str, resources: &str, objects: &[&[u8]]) -> Pdf {
     let mut pdf = Pdf::new("0 0 36 36", content);
@@ -93,12 +97,13 @@ fn a_value_by_a_reference_paints_as_the_direct_one() {
     );
 }
 
-/// An `/ExtGState` entry that refers to a missing object is null, and the state after it applies:
-/// the page is the twin without the entry, a spot ink on its plate and through its alternate, with
-/// one note of the cause. The gs mode paints as gs, opaque. A blend mode there composed before:
-/// only its note is of a content mode, not of an array. Catches the reason not found, or not for
-/// the spot plate; a form after a missing `/XObject` entry, its state behind three references,
-/// stays opaque: catches a reason by more than the ruling names.
+/// A resource entry that refers to a missing object is null, and what stands after it applies: the
+/// page is the twin without the entry, a spot ink on its plate and through its alternate, with one
+/// note. The gs mode paints as gs, opaque, there and where the sign is one gs does not read. So it
+/// is with an entry of any category, on the page or in a form. Catches a reason to compose not
+/// found, or not for the spot plate, and one found only on the page's own level; and a form that is
+/// not painted taken for a reason, as by a walk that reads past the missing entry.
+///
 #[test]
 fn a_state_after_a_missing_entry_applies() {
     let mask = stream(
@@ -113,7 +118,7 @@ fn a_state_after_a_missing_entry_applies() {
         let pdf = page(
             content,
             &format!("/ExtGState << {states} >> {spot}"),
-            &[&mask],
+            &[&mask, b"7 0 R", b"8 0 R", b"<< /ca 0.5 >>"],
         );
         let doc = common::open(&pdf.bytes());
         let first = doc.page(1).expect("page 1").expect("page");
@@ -142,7 +147,7 @@ fn a_state_after_a_missing_entry_applies() {
             assert_eq!(drawn, paint(&state, plate, false).0, "{keys} {plate}");
             assert_ne!(drawn, paint("/G << >>", plate, false).0, "{keys} {plate}");
             assert!(
-                notes.len() == 1 && notes[0].contains("refers to a missing object is null"),
+                notes.len() == 1 && notes[0].contains(COMPOSED),
                 "{keys} {plate}: {notes:?}"
             );
             let gs = paint(&after, plate, true).0;
@@ -150,28 +155,121 @@ fn a_state_after_a_missing_entry_applies() {
         }
         let (_, notes) = paint("/A 99 0 R /G << /BM /Multiply >>", plate, false);
         assert!(
-            notes.len() == 1 && notes[0].contains("a blend mode of the content"),
+            notes.len() == 1 && notes[0].contains(COMPOSED),
             "{plate}: {notes:?}"
         );
     }
-    let form = stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 36 36] /Resources << /ExtGState << /G 6 0 R >> >>",
-        SQUARES.as_bytes(),
-    );
-    let of = |last: &[u8]| {
-        let objects: [&[u8]; 4] = [&form, b"7 0 R", b"8 0 R", last];
-        try_paint(&page(
+    for state in [
+        "/A 99 0 R /G << /BM /Multiply >>",
+        "/G << /BM [/Multiply] >>",
+        "/G 6 0 R",
+    ] {
+        let [gs, own] = [true, false].map(|gs_mode| paint(state, true, gs_mode).0);
+        assert_eq!(gs, paint("/G << >>", true, true).0, "{state}: gs");
+        assert_ne!(own, paint("/G << >>", true, false).0, "{state}");
+    }
+    // Behind a missing entry of another category: the content and the resources of the page, the
+    // dictionary and the data of object 5, the key of the transparency. Object 7 is an image of one
+    // sample, object 8 a form whose state holds the key.
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 36 36]";
+    let state = "/ExtGState << /G << KEY >> >>";
+    let square = "/G gs 0 1 0 0 k 12 12 20 20 re f";
+    let soft = "/SMask << /S /Luminosity /G 6 0 R >>";
+    let gray = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                /BitsPerComponent 8";
+    let xobject = "/XObject << MISSING /X 5 0 R >>";
+    let rows: [(&str, &str, &str, String, &str, &str); 5] = [
+        (
+            "a form",
             "/X Do",
-            "/XObject << /B 99 0 R /X 5 0 R >>",
-            &objects,
-        ))
-        .expect("a page that paints")
+            xobject,
+            format!("{form} /Resources << {state} >>"),
+            square,
+            "/ca 0.5",
+        ),
+        (
+            "a cell",
+            "/Pattern cs /P scn 12 12 20 20 re f",
+            "/Pattern << MISSING /P 5 0 R >>",
+            format!(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 36 36] \
+                 /XStep 36 /YStep 36 /Resources << {state} >>"
+            ),
+            square,
+            soft,
+        ),
+        (
+            "an image",
+            "20 0 0 20 12 12 cm /X Do",
+            xobject,
+            format!("{gray} KEY"),
+            "\x40",
+            "/SMask 7 0 R",
+        ),
+        (
+            "an isolated group",
+            "/X Do",
+            xobject,
+            format!(
+                "{form} /Resources << /ExtGState << /G << /op true /OPM 1 >> >> >> \
+                 /Group << /S /Transparency KEY >>"
+            ),
+            square,
+            "/I true",
+        ),
+        (
+            "a form in a form",
+            "/X Do",
+            "/XObject << /X 5 0 R >>",
+            format!("{form} /Resources << /XObject << MISSING /Y 8 0 R >> >>"),
+            "/Y Do",
+            "/ca 0.5",
+        ),
+    ];
+    for (name, content, resources, dict, data, key) in &rows {
+        let of = |missing: &str, key: &str| {
+            let put = |text: &str| text.replace("MISSING", missing).replace("KEY", key);
+            let objects = [
+                stream(&put(dict), data.as_bytes()),
+                mask.clone(),
+                stream(gray, b"\x40"),
+                stream(
+                    &put(&format!("{form} /Resources << {state} >>")),
+                    square.as_bytes(),
+                ),
+            ];
+            let content = format!("1 0 0 0 k 4 4 20 20 re f {content}");
+            let objects: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+            self::paint(&page(&content, &put(resources), &objects))
+        };
+        let (drawn, notes) = of("/B 99 0 R", key);
+        assert_eq!(drawn, of("", key).0, "{name}");
+        assert_ne!(drawn, of("", "").0, "{name}");
+        assert!(
+            notes.len() == 1 && notes[0].contains(COMPOSED),
+            "{name}: {notes:?}"
+        );
+    }
+    // The state behind three references too; a form that is not painted composes nothing.
+    let of = |content: &str, first: &str| {
+        let dict = format!("{form} /Resources << /ExtGState << /G 6 0 R >> >>");
+        let form = stream(&dict, square.as_bytes());
+        let objects: [&[u8]; 4] = [&form, b"7 0 R", b"8 0 R", b"<< /ca 0.5 >>"];
+        let content = format!("1 0 0 0 k 4 4 20 20 re f {content}");
+        page(&content, &format!("/XObject << {first} >>"), &objects)
     };
-    assert_eq!(
-        of(b"<< /ca 0.5 >>"),
-        of(b"<< >>"),
-        "a missing /XObject entry"
+    let (drawn, notes) = self::paint(&of("/X Do", "/B 99 0 R /X 5 0 R"));
+    assert_eq!(drawn, self::paint(&of("/X Do", "/X 5 0 R")).0, "far");
+    assert!(
+        notes.len() == 1 && notes[0].contains(COMPOSED),
+        "far: {notes:?}"
     );
+    let unpainted = of("", "/B 99 0 R /X 5 0 R");
+    assert_eq!(self::paint(&unpainted), self::paint(&of("", "")));
+    let doc = common::open(&unpainted.bytes());
+    let first = doc.page(1).expect("page 1").expect("page");
+    let composes = Composes::new(&doc, AnnotationChoice::Print).expect("the layers");
+    assert!(!composes.page(&first).expect("the signs"), "not painted");
 }
 
 /// An item of a `/BM` array that cannot be read is no name: the other items decide. Catches the

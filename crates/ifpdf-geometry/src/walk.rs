@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ifpdf_content::{
-    Clip, Flow, Font, FontKind, Lookup, Operator, Paint as Painted, PaintKind, Scope, Segment,
-    Sink, Src,
+    Clip, Dash, Flow, Font, FontKind, Lookup, Operator, Paint as Painted, PaintKind, Scope,
+    Segment, Sink, Src,
 };
 use ifpdf_font::{Fonts, Refusal};
 use ifpdf_model::{Category, Document, ErrorKind, Layers, ObjId, Object as Obj, Value, Warning};
@@ -35,6 +35,10 @@ struct Frame {
     fixed: bool,
     /// The innermost group frame of the follower.
     group: u32,
+    /// The depth of the marked-content stack at the frame's entry.
+    depth: usize,
+    /// In a `d1` glyph, inherited by the frames inside as the interpreter does.
+    d1: bool,
 }
 
 /// What a walk gives.
@@ -78,6 +82,11 @@ pub(crate) struct Walk<'d, 'l> {
     /// The objects inside a `Watermark` with `/FixedPrint`.
     fixed: Vec<usize>,
     points: u64,
+    /// The dashes of [`LONG_DASH`] numbers or more some stroke holds, by address, held so that
+    /// their addresses stay theirs: each is counted once.
+    dashes: HashMap<usize, Arc<Dash>>,
+    /// The inks, the links and the records themselves that the unions of the pattern cells read.
+    visits: u64,
     /// `geometry.content` warnings of non-finite points.
     infinite: u64,
     media: [f64; 4],
@@ -89,7 +98,7 @@ pub(crate) struct Walk<'d, 'l> {
     direct: HashMap<usize, Arc<Font>>,
     /// The fonts already warned about (`geometry.font`).
     refused: BTreeSet<FontKey>,
-    /// The walk of [`crate::PageGeometry::for_extent`].
+    /// The walk of [`crate::PageGeometry::for_extent`]: it keeps the plain colours.
     pub(crate) extent: bool,
     /// The plain colours of the paints under `extent`, and the indices of the paint whose object
     /// comes next.
@@ -124,14 +133,17 @@ fn segments(path: &[Segment]) -> Vec<Seg> {
     out
 }
 
+/// The numbers of a dash from which on it counts in `Limits::points`: one point for each eight,
+/// the bytes of a point's segment.
+const LONG_DASH: usize = 8;
+
 fn line_state(line: &ifpdf_content::Line) -> LineState {
     LineState {
         width: line.width,
         cap: line.cap,
         join: line.join,
         miter: line.miter,
-        dash: line.dash.array.clone(),
-        phase: line.dash.phase,
+        dash: Arc::clone(&line.dash),
     }
 }
 
@@ -165,6 +177,8 @@ impl<'d, 'l> Walk<'d, 'l> {
             pending: Vec::new(),
             fixed: Vec::new(),
             points: 0,
+            dashes: HashMap::new(),
+            visits: 0,
             infinite: 0,
             media,
             clips: Clips::default(),
@@ -194,11 +208,29 @@ impl<'d, 'l> Walk<'d, 'l> {
     fn count(&mut self, points: u64) -> Result<(), Error> {
         self.points = self.points.saturating_add(points);
         let total = self.points.saturating_add(self.oc.points);
+        self.within("points of the prepared page", total)
+    }
+
+    /// The dash of a stroke about to be stored: a long one counts by its length, once for each
+    /// array (a `d` makes a new one at each run).
+    fn dash(&mut self, dash: &Arc<Dash>) -> Result<(), Error> {
+        let numbers = dash.array.len();
+        let address = Arc::as_ptr(dash) as usize;
+        if numbers < LONG_DASH || self.dashes.contains_key(&address) {
+            return Ok(());
+        }
+        self.count((numbers / LONG_DASH) as u64)?;
+        self.dashes.insert(address, Arc::clone(dash));
+        Ok(())
+    }
+
+    /// The error of `what` past `Limits::points`.
+    fn within(&self, what: &str, need: u64) -> Result<(), Error> {
         let limit = self.options.limits.points;
-        if total > limit {
+        if need > limit {
             return Err(Error::Limit {
-                what: String::from("points of the prepared page"),
-                need: total,
+                what: what.to_string(),
+                need,
                 limit,
             });
         }
@@ -213,15 +245,25 @@ impl<'d, 'l> Walk<'d, 'l> {
         self.frames.last_mut()
     }
 
-    /// The paints and the charge of what they keep: an interned list counts its inks.
+    /// The paints and the charge of what they keep: an interned list counts its inks and, as each
+    /// holds a copy, the bytes of their names. The rest holds nothing by the length of a name.
+    /// What a union reads has a count of its own: nested cells are read again for each pattern.
     fn with_paints<T>(
         &mut self,
         of: impl FnOnce(&mut Paints, &mut dyn FnMut(Keep) -> Result<(), Error>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut paints = std::mem::take(&mut self.paints);
         let done = of(&mut paints, &mut |keep| match keep {
-            Keep::List { inks, .. } => self.count(inks),
-            Keep::Ink { .. } | Keep::Link | Keep::Read { .. } | Keep::Visit { .. } => Ok(()),
+            Keep::List { inks, names } => self.count(inks.saturating_add(names)),
+            Keep::Visit { inks, links, .. } => {
+                let read = inks.saturating_add(links).saturating_add(1);
+                self.visits = self.visits.saturating_add(read);
+                self.within(
+                    "inks and links of the pattern cells of the page",
+                    self.visits,
+                )
+            }
+            Keep::Ink { .. } | Keep::Link | Keep::Read { .. } => Ok(()),
         });
         self.paints = paints;
         done
@@ -427,6 +469,7 @@ impl<'d, 'l> Walk<'d, 'l> {
                             self.infinite();
                             return Ok(());
                         }
+                        self.dash(&line.dash)?;
                         bounds = grow_box(bounds, grow);
                         points = points.saturating_add(point_count(&user));
                         Some(Stroke {
@@ -547,6 +590,9 @@ impl<'d, 'l> Walk<'d, 'l> {
             self.infinite();
             return Ok(());
         }
+        if stroke.is_some() {
+            self.dash(&line.dash)?;
+        }
         if self.follow.is_some() {
             // Light text: its clip, parts and look; no glyph, no bounds, out of the index.
             //
@@ -588,8 +634,8 @@ impl<'d, 'l> Walk<'d, 'l> {
         )
     }
 
-    /// The glyphs of `shown` with an outline and a place, and the box of their outlines (with the
-    /// lone points when `points`).
+    /// The glyphs of `shown` with an outline and a place, and the box of their outlines' boxes (with
+    /// that of the lone points when `points`).
     fn placed(
         &mut self,
         font: &Arc<Font>,
@@ -611,21 +657,13 @@ impl<'d, 'l> Walk<'d, 'l> {
                 self.infinite();
                 continue;
             }
-            let own = control_box(&stored.segs);
-            let lone = stored.points.iter().filter(|_| points);
-            for p in own
-                .into_iter()
-                .flat_map(|[x0, y0, x1, y1]| [[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
-                .chain(lone.copied())
-            {
-                let [x, y] = apply(&matrix, p);
-                bounds = [
-                    bounds[0].min(x),
-                    bounds[1].min(y),
-                    bounds[2].max(x),
-                    bounds[3].max(y),
-                ];
-            }
+            let own = stored.placed(&matrix, points);
+            bounds = [
+                bounds[0].min(own[0]),
+                bounds[1].min(own[1]),
+                bounds[2].max(own[2]),
+                bounds[3].max(own[3]),
+            ];
             glyphs.push(Placed { outline, matrix });
         }
         Ok((glyphs, bounds))
@@ -778,11 +816,8 @@ impl<'d, 'l> Walk<'d, 'l> {
                     .collect();
                 self.count(point_count(&segs).saturating_add(outline.points.len() as u64))?;
                 let at = u32::try_from(self.outlines.len()).unwrap_or(u32::MAX);
-                self.outlines.push(GlyphOutline {
-                    segs: Arc::from(segs),
-                    points: outline.points,
-                    matrix: outline.matrix,
-                });
+                self.outlines
+                    .push(GlyphOutline::new(segs, &outline.points, outline.matrix));
                 Some(at)
             }
             Ok(None) => None,
@@ -1075,6 +1110,12 @@ impl Sink for Walk<'_, '_> {
                 self.oc.push(entry);
             }
             b"EMC" => self.oc.pop(),
+            // The interpreter sends it only from a glyph procedure.
+            b"d1" => {
+                if let Some(frame) = self.frame() {
+                    frame.d1 = true;
+                }
+            }
             _ => {}
         }
         Flow::Continue
@@ -1103,6 +1144,7 @@ impl Sink for Walk<'_, '_> {
         if self.error.is_some() {
             return Flow::Stop;
         }
+        let depth = self.oc.depth();
         let parent = self.frames.last();
         let mut frame = Frame {
             glyph: parent.is_some_and(|frame| frame.glyph),
@@ -1110,9 +1152,10 @@ impl Sink for Walk<'_, '_> {
             clip: parent.and_then(|frame| frame.clip.clone()),
             cell: parent.and_then(|frame| frame.cell),
             group: parent.map_or(0, |frame| frame.group),
+            d1: parent.is_some_and(|frame| frame.d1),
+            depth,
             ..Frame::default()
         };
-        let depth = self.oc.depth();
         let mut flow = Flow::Continue;
         let mut form = None;
         match scope {
@@ -1135,14 +1178,16 @@ impl Sink for Walk<'_, '_> {
                         Ok(clip) => clip,
                         Err(error) => return self.stop(error),
                     };
-                    if let Some(follow) = self.follow.as_deref_mut() {
-                        follow.mask(mask, (matrix, bbox), clip, *group);
+                    if let Some(follow) = self.follow.as_deref_mut()
+                        && let Err(error) = follow.mask(mask, (matrix, bbox), clip, *group)
+                    {
+                        return self.stop(error);
                     }
                 }
             }
             // Glyphs of these modes shall not be rendered (ISO 32000-2, 9.3.6); the renderer
             // skips them too.
-            Scope::Glyph { render: 3 | 7, .. } if self.extent => flow = Flow::Skip,
+            Scope::Glyph { render: 3 | 7, .. } => flow = Flow::Skip,
             Scope::Glyph { .. } => frame.glyph = true,
             Scope::Pattern { pattern, .. } => {
                 let uncoloured = pattern
@@ -1237,8 +1282,25 @@ impl Sink for Walk<'_, '_> {
     }
 
     fn leave(&mut self, scope: &Scope<'_>) {
-        if !matches!(scope, Scope::Page { .. }) && self.frames.len() > 1 {
-            self.frames.pop();
+        if matches!(scope, Scope::Page { .. }) || self.frames.len() <= 1 {
+            return;
+        }
+        let Some(frame) = self.frames.pop() else {
+            return;
+        };
+        // What a pattern cell or a `d1` glyph leaves open ends with its stream (ISO 32000-2,
+        // 14.6.1), as the content run ends it; a form and a `d0` glyph keep it open. A level of
+        // the caller that an `EMC` inside closed stays closed.
+        let ends = match scope {
+            Scope::Pattern { .. } => true,
+            Scope::Glyph { .. } => frame.d1,
+            _ => false,
+        };
+        while ends && self.oc.depth() > frame.depth {
+            self.oc.pop();
+            if let Some(marks) = &mut self.marks {
+                marks.pop();
+            }
         }
     }
 
@@ -1295,5 +1357,76 @@ impl Sink for Walk<'_, '_> {
     /// One execution per cell.
     fn tiles(&mut self, _tiling: &ifpdf_content::Tiling<'_>) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::seen;
+    use crate::{PageGeometry, Query, Region, StrokeAs};
+
+    /// The box of an outline is made once for its glyphs, and a query of a region that holds one
+    /// of them transforms that one alone.
+    #[test]
+    fn the_box_of_an_outline_is_made_once() {
+        let text = "A".repeat(1_000);
+        let content = format!("1 j BT 2 Tr /F 12 Tf 10 10 Td ({text}) Tj ET");
+        let objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9000 200] /Contents 4 0 R \
+               /Resources << /Font << /F 5 0 R >> >> >>"
+                .to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ];
+        let doc = Document::open(
+            ifpdf_model::Bytes::from(ifpdf_cos::testing::document(&objects)),
+            &ifpdf_model::Limits::default(),
+        )
+        .expect("a document");
+        let page = doc.page(1).expect("page 1").expect("page");
+        seen::take();
+        let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+        let (boxed, moved) = seen::take();
+        let [outline] = geometry.outlines.as_slice() else {
+            panic!("one outline");
+        };
+        let points = point_count(&outline.segs);
+        println!("{points} points: {boxed} read by boxes, {moved} transformed");
+        assert!(
+            points > 0 && boxed + moved <= 4 * points,
+            "{boxed}, {moved}"
+        );
+        // The first glyph's middle.
+        let mut query = Query {
+            region: Region::Rect([12.0, 12.0, 14.0, 14.0]),
+            ..Query::default()
+        };
+        for (fill, strokes) in [
+            (true, StrokeAs::Path),
+            (false, StrokeAs::Path),
+            (false, StrokeAs::Outline),
+        ] {
+            query.strokes = strokes;
+            query.parts.fill = fill;
+            query.parts.stroke = !fill;
+            seen::take();
+            let mut hits = 0;
+            geometry
+                .edges(&query, &mut |_| {
+                    hits += 1;
+                    crate::Flow::Continue
+                })
+                .expect("edges");
+            let (_, moved) = seen::take();
+            println!("fill {fill}, {strokes:?}: {hits} hits, {moved} points transformed");
+            assert!(hits == 1 && moved <= 4 * points, "{hits} hits, {moved}");
+        }
     }
 }

@@ -28,6 +28,12 @@ pub enum Rule {
 pub enum Coverage {
     /// 'Any part of the pixel' — the gs fill in PDF by §4.
     AnyPart,
+    /// ISO 32000-2 10.7.4 with its NOTE 1: every pixel that the path meets, "no matter how small
+    /// the intersection is". It is [`Coverage::AnyPart`] but for a subpath without an area on a
+    /// whole coordinate, which that leaves without a pixel: here it paints the pixels right of and
+    /// below it, the half-open ones that hold it. So a rectangle without a width or a height is a
+    /// line one pixel wide wherever it lies.
+    Touched,
     /// The pixel centre — the gs fill with adjustment 0: an outline glyph outside the cache and the
     /// text clip. Edge points are at row centres (§20.5); per row a pixel is painted when L < x_c ≤
     /// R (§20.6), by trapezoids when X_L ≤ x_c < X_R (§20.7).
@@ -335,7 +341,7 @@ fn search(
         return Ok((false, Work::default()));
     }
     let need = plan_need(path, &plan, fill)?;
-    let outline = write(path, &plan, method, fill.flatness, fill.frame)?;
+    let outline = written(path, &plan, method, fill)?;
     let rect = if fill.variant == Variant::Transparent {
         rectangle(&outline)
     } else {
@@ -353,6 +359,15 @@ fn search(
     // 0, below the least room.
     work.need = work.need.max(need);
     Ok((found, work))
+}
+
+/// The points of `path` under the coverage of `fill`.
+fn written(path: &Path, plan: &Plan, method: Method, fill: &Fill<'_>) -> Result<Outline, Error> {
+    let mut outline = write(path, plan, method, fill.flatness, fill.frame)?;
+    if fill.coverage == Coverage::Touched {
+        outline.touch();
+    }
+    Ok(outline)
 }
 
 /// The plan's comparisons with the limits of `fill` (the edges of [`Plan::check`], the points as
@@ -390,6 +405,7 @@ pub(crate) fn search_outline(
     // comparisons' need is.
     let (_, probe_work, probe) = round((i32::MIN, i32::MIN))?;
     let mut total = Work {
+        touched: probe_work.touched,
         need: probe_work.need,
         ..Work::default()
     };
@@ -482,7 +498,7 @@ fn fill_keep(
         return Ok((Runs::default(), Work::default(), RowCut::default()));
     }
     let need = plan_need(path, &plan, fill)?;
-    let outline = write(path, &plan, method, fill.flatness, fill.frame)?;
+    let outline = written(path, &plan, method, fill)?;
     let with_plan = |(runs, mut work, cut): (Runs, Work, RowCut)| {
         work.need = work.need.max(need);
         (runs, work, cut)
@@ -560,7 +576,7 @@ fn rect_pixels(
     rows: Rows,
 ) -> Result<(Runs, Work, RowCut), Error> {
     let (x0, y0, x1, y1) = match fill.coverage {
-        Coverage::AnyPart => (
+        Coverage::AnyPart | Coverage::Touched => (
             r.x0.div_euclid(256),
             r.y0.div_euclid(256),
             ceil256(r.x1),
@@ -585,6 +601,7 @@ fn rect_pixels(
         records: 0,
         memory: o.memory(),
         double: 0,
+        touched: o.touched,
         need: Need::default(),
     };
     if rect.is_empty() {
@@ -792,6 +809,7 @@ pub(crate) fn pixels_keep(
         records: 0,
         memory: o.memory(),
         double: 0,
+        touched: o.touched,
         need: Need::default(),
     };
     // An edge number is 32 bits; the limit lets through no more than 2³² − 1 edges.
@@ -799,7 +817,9 @@ pub(crate) fn pixels_keep(
     let mut cut = RowCut::default();
     let window = (rows, &mut cut, closing);
     let runs = match fill.coverage {
-        Coverage::AnyPart => any_part(o, fill, paint, &mut work, keep, window, flat)?,
+        Coverage::AnyPart | Coverage::Touched => {
+            any_part(o, fill, paint, &mut work, keep, window, flat)?
+        }
         Coverage::Center => center(o, fill, paint, &mut work, window)?,
     };
     let runs = fill.clip.cut(&runs);

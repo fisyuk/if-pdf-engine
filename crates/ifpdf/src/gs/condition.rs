@@ -7,12 +7,13 @@ use std::sync::Arc;
 
 use ifpdf_conform::{Part, RuleSet};
 use ifpdf_icc::{Class, ColorSpace, Intent, Model, Precalc, Profile, Transform};
-use ifpdf_model::{Document, ObjId, Object, OutputIntent, Read, Warning};
+use ifpdf_model::{Dict, Document, ObjId, Object, OutputIntent, Read, Step, Warning};
 
 use super::cond::{Budget, Embedded, embedded, icc_space};
 use super::plan::Plan;
 use super::switches::Kind;
 use super::{raster, simulated};
+use crate::pdfwrite::join::names;
 
 /// The profile of an output intent the engine converts through.
 #[derive(Debug)]
@@ -73,15 +74,15 @@ static NO_PROFILE: [&Part; 5] = [
 ];
 
 /// The PDF/X claim of a file, as written: it is not checked.
-struct Claim {
+pub(crate) struct Claim {
     /// Every claim is of [`NO_PROFILE`].
-    no_profile: bool,
+    pub no_profile: bool,
     /// The claim is `PDF/X-6…`: a page may have intents of its own.
-    of_pages: bool,
+    pub of_pages: bool,
 }
 
 /// The claim in XMP and Info; one read of both for a file without one.
-fn claim(doc: &Document) -> Option<Claim> {
+pub(crate) fn claim(doc: &Document) -> Option<Claim> {
     let limits = ifpdf_conform::Limits::default();
     let found = ifpdf_pdfx::SET.identify(doc, &limits).ok()?;
     let unknown = match found.notes.iter().any(|n| n.code == "pdfx.id.unknown") {
@@ -112,17 +113,20 @@ pub(crate) fn for_print(doc: &Document) -> bool {
         budget: Budget::new(),
     };
     let mut document = None;
+    // Of a page with a list of its own.
+    let mut answers: Answers<Option<bool>> = Answers::default();
     let pages = match claim.of_pages {
         true => u32::try_from(doc.page_count()).unwrap_or(u32::MAX),
         false => 1,
     };
     (1..=pages).any(|number| {
-        let own = match claim.of_pages {
-            true => own(doc, number, &mut Vec::new()),
-            false => None,
-        };
-        let additive = match own {
-            Some(list) => additive.list(list),
+        let own = claim.of_pages.then(|| {
+            answers.page(doc, number, |read, _| {
+                own(read, number, &mut Vec::new()).map(|list| additive.list(list))
+            })
+        });
+        let additive = match own.flatten().flatten() {
+            Some(own) => own,
             None => *document
                 .get_or_insert_with(|| additive.list(doc.output_intents().map(|read| read.value))),
         };
@@ -165,7 +169,8 @@ impl Additive<'_> {
 
 /// The printing condition of each page of `pages`: the profile of the one intent `/S /GTS_PDFX` of
 /// the catalog, or, under a claim of PDF/X-6, of the page's own list where it has such an intent
-/// (ISO 32000-2, 14.11.5). No error of the read goes up: it is a reason of [`Choice::Unused`].
+/// (ISO 32000-2, 14.11.5). No error of the read goes up: it is a reason of [`Choice::Unused`]. The
+/// notes of a list that pages share are told once, with the first of them.
 pub(crate) fn conditions(doc: &Document, pages: &[u32]) -> Conditions {
     let mut out = Conditions::default();
     if pages.is_empty() {
@@ -179,19 +184,18 @@ pub(crate) fn conditions(doc: &Document, pages: &[u32]) -> Conditions {
         budget: Budget::new(),
     };
     let mut document: Option<Choice> = None;
+    let mut answers: Answers<Option<Choice>> = Answers::default();
     for &number in pages {
         if out.pages.contains_key(&number) {
             continue;
         }
-        let own = match claim.of_pages {
-            true => own(doc, number, &mut out.notes),
-            false => None,
-        };
-        let page = match own {
-            Some(list) => OfPage {
-                choice: lists.choice(list),
-                own: true,
-            },
+        let own = claim.of_pages.then(|| {
+            answers.page(doc, number, |read, _| {
+                own(read, number, &mut out.notes).map(|list| lists.choice(list))
+            })
+        });
+        let page = match own.flatten().flatten() {
+            Some(choice) => OfPage { choice, own: true },
             None => OfPage {
                 choice: document
                     .get_or_insert_with(|| {
@@ -212,12 +216,13 @@ pub(crate) fn conditions(doc: &Document, pages: &[u32]) -> Conditions {
 }
 
 /// The warning lines of an input on a CMYK device, drawn as in print, or on `pdfwrite` with a
-/// conversion to CMYK (D1, D4): one per condition that takes the place of a built-in profile with
-/// other bytes, and one per reason a condition is not used, the latter unless both CMYK profiles
-/// are given by keys: no built-in one serves then. On an RGB or gray device
-/// `-sDefaultCMYKProfile` alone gives both. On `pdfwrite` only the output profile counts: the
-/// numbers of DeviceCMYK stay. A line about a page's own list names the first such page.
-///
+/// conversion or a black key (D1, D4): one per condition that takes the place of a built-in
+/// profile with other bytes, and one per reason a condition is not used, the latter unless both
+/// CMYK profiles are given by keys: no built-in one serves then. On an RGB or gray device
+/// `-sDefaultCMYKProfile` alone gives both. On `pdfwrite` with a conversion one of the two counts:
+/// the output profile at `=CMYK`, where the numbers of DeviceCMYK stay, the source at `=RGB` and
+/// `=Gray`, whose output profile is not CMYK. A line about a page's own list names the first such
+/// page.
 pub(crate) fn lines(
     plan: &Plan,
     label: &str,
@@ -225,8 +230,20 @@ pub(crate) fn lines(
     pages: &[u32],
 ) -> Vec<String> {
     let given = |key: &str| raster::last(&plan.switches, key).is_some();
-    let output = simulated::additive(plan.kind) || given("OutputICCProfile");
-    let keys = (plan.kind == Kind::Pdfwrite || given("DefaultCMYKProfile")) && output;
+    let (source, output) = (given("DefaultCMYKProfile"), given("OutputICCProfile"));
+    let conversion = crate::pdfwrite::plan::conversion(&plan.switches);
+    let model = conversion.map(|(model, _)| model);
+    let keys = match (plan.kind, model) {
+        (Kind::Pdfwrite, Some(ifpdf_transform::Model::Cmyk)) => output,
+        (Kind::Pdfwrite, Some(_)) => source,
+        (kind, _) => source && (output || simulated::additive(kind)),
+    };
+    let used = match (plan.kind, model) {
+        (Kind::Pdfwrite, None) => {
+            "the black keys judge a PDF/X file by the profile of its output intent"
+        }
+        _ => "a PDF/X file goes through the profile of its output intent",
+    };
     let mut seen = std::collections::BTreeSet::new();
     let mut lines = Vec::new();
     for &number in pages {
@@ -240,7 +257,7 @@ pub(crate) fn lines(
                 Some(c.profile),
                 "pdf.by_standard",
                 format!(
-                    "ISO 15930: a PDF/X file goes through the profile of its output intent ({}); -dUsePDFX3Profile=false: the built-in profile",
+                    "ISO 15930: {used} ({}); -dUsePDFX3Profile=false: the built-in profile",
                     c.identifier
                 ),
             ),
@@ -286,13 +303,83 @@ fn unused(reason: &str) -> String {
     format!("the output intent of a PDF/X file is not used: {reason}; the built-in profile serves")
 }
 
-type List = Result<Vec<OutputIntent>, ifpdf_model::Error>;
+pub(crate) type List = Result<Vec<OutputIntent>, ifpdf_model::Error>;
 
-/// The page's own list, if it has a PDF/X intent or cannot be read. A page that cannot be read is
-/// the render's to refuse.
-fn own(doc: &Document, number: u32, notes: &mut Vec<(Option<u32>, Warning)>) -> Option<List> {
-    let page = doc.page(number as usize)?.ok()?;
-    match doc.page_output_intents(&page) {
+/// What the read of a list gives.
+pub(crate) type Listed = Result<Read<Vec<OutputIntent>>, ifpdf_model::Error>;
+
+/// Where the list of a page stands: pages with one answer. Pages direct in `/Kids` have one holder,
+/// and one page object may stand many times in the tree.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum At {
+    /// The object at the end of the reference `/OutputIntents`.
+    List(ObjId),
+    /// The holder and the path of the page dictionary, with a direct list or none.
+    Page(ObjId, Vec<Step>),
+}
+
+/// The answers of one question about the output intents of the pages of one document: the list that
+/// pages share is read and judged once. Nothing else reads the list of a page.
+pub(crate) struct Answers<T>(BTreeMap<At, T>);
+
+impl<T> Default for Answers<T> {
+    fn default() -> Self {
+        Answers(BTreeMap::new())
+    }
+}
+
+impl<T: Clone> Answers<T> {
+    /// The answer for page `number`: what `judge` makes of its list, or of the error of the read,
+    /// and of the page dictionary. `None`: the page cannot be read, which its place in the tree
+    /// decides, so that is asked again.
+    pub(crate) fn page(
+        &mut self,
+        doc: &Document,
+        number: u32,
+        judge: impl FnOnce(Listed, &Dict) -> T,
+    ) -> Option<T> {
+        let page = doc.page(number as usize)?.ok()?;
+        let value = doc.page_value(number as usize)?.ok()?;
+        let judge = |owner: &Dict| {
+            let read = doc.page_output_intents(&page);
+            #[cfg(test)]
+            crate::pdfwrite::join::names::steps::add(read.as_ref().map_or(0, |r| r.value.len()));
+            judge(read, owner)
+        };
+        let at = match list_end(doc, page.dict()) {
+            Some(end) => At::List(end),
+            None => At::Page(value.holder(), value.path().to_vec()),
+        };
+        Some(self.at(at, || judge(page.dict())))
+    }
+
+    /// The answer for the list of the catalog, which may be that of pages.
+    pub(crate) fn catalog(&mut self, doc: &Document, judge: impl FnOnce(Listed, &Dict) -> T) -> T {
+        let catalog = doc.catalog();
+        match list_end(doc, catalog) {
+            Some(end) => self.at(At::List(end), || judge(doc.output_intents(), catalog)),
+            None => judge(doc.output_intents(), catalog),
+        }
+    }
+
+    fn at(&mut self, at: At, judge: impl FnOnce() -> T) -> T {
+        self.0.entry(at).or_insert_with(judge).clone()
+    }
+}
+
+/// The end of the reference `/OutputIntents` of `owner`.
+fn list_end(doc: &Document, owner: &Dict) -> Option<ObjId> {
+    names::end(doc, owner.get(b"OutputIntents")?).ok().flatten()
+}
+
+/// The page's own list of `read`, if it has a PDF/X intent or cannot be read; its warnings go to
+/// `notes` with the number of the page.
+pub(crate) fn own(
+    read: Listed,
+    number: u32,
+    notes: &mut Vec<(Option<u32>, Warning)>,
+) -> Option<List> {
+    match read {
         Ok(Read { value, warnings }) => {
             notes.extend(warnings.into_iter().map(|w| (Some(number), w)));
             value.iter().any(pdfx).then_some(Ok(value))
@@ -448,7 +535,7 @@ pub(crate) fn usable(bytes: &[u8]) -> Result<Model, String> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use ifpdf_model::Bytes;
 
@@ -881,5 +968,141 @@ pub(super) mod tests {
                 "{lines:?}"
             );
         }
+    }
+
+    /// A file with the PDF/X claim `claim`: the keys `catalog` in object 1, `objects` from 4 on, then
+    /// `count` pages, each with `keys` of its number.
+    pub(crate) fn paged(
+        claim: &str,
+        catalog: &str,
+        objects: &[Vec<u8>],
+        count: usize,
+        keys: impl Fn(usize) -> String,
+    ) -> Document {
+        let xmp = format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF \
+             xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description \
+             rdf:about=\"\" xmlns:pdfxid=\"http://www.npes.org/pdfx/ns/id/\" \
+             pdfxid:GTS_PDFXVersion=\"{claim}\"/></rdf:RDF></x:xmpmeta>"
+        );
+        let first = 4 + objects.len();
+        let kids: String = (0..count).map(|n| format!("{} 0 R ", first + n)).collect();
+        let mut all = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R {catalog} >>").into_bytes(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>").into_bytes(),
+            stream(xmp.as_bytes()),
+        ];
+        all.extend(objects.iter().cloned());
+        all.extend((1..=count).map(|n| {
+            let keys = keys(n);
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] {keys} >>").into_bytes()
+        }));
+        let file = ifpdf_cos::testing::document(&all);
+        Document::open(file.into(), &ifpdf_model::Limits::default()).expect("the file opens")
+    }
+
+    pub(crate) fn stream(data: &[u8]) -> Vec<u8> {
+        ifpdf_cos::testing::stream_object(data, "")
+    }
+
+    /// A hundred pages share a list of a hundred intents, which is listed once for the conditions
+    /// and once for the question whether the file is for print; both go on to the last page. A
+    /// note of the list is told once, with the first page.
+    #[test]
+    fn a_shared_list_is_judged_once() {
+        use crate::pdfwrite::join::names::steps;
+
+        const MANY: usize = 100;
+        let mut rgb = [b'x'; 64];
+        rgb[16..20].copy_from_slice(b"RGB ");
+        rgb[36..40].copy_from_slice(b"acsp");
+        let objects = [
+            format!("[{} 6 0 R]", "5 0 R ".repeat(MANY - 1)).into_bytes(),
+            b"<< /Type /OutputIntent >>".to_vec(),
+            b"<< /Type /OutputIntent /S /GTS_PDFX /DestOutputProfile 7 0 R >>".to_vec(),
+            stream(&rgb),
+        ];
+        let shared = |_| "/OutputIntents 4 0 R".to_owned();
+        let doc = paged("PDF/X-6", "", &objects, MANY, shared);
+        let pages: Vec<u32> = (1..).take(MANY).collect();
+        steps::take();
+        let found = conditions(&doc, &pages);
+        let for_conditions = steps::take();
+        assert!(!for_print(&doc));
+        let for_print = steps::take();
+        for number in pages {
+            let page = found.page(number);
+            assert!(page.own && matches!(page.choice, Choice::Unused(_)));
+        }
+        assert!(
+            for_conditions < 10 * MANY,
+            "the conditions: {for_conditions}"
+        );
+        assert!(for_print < 10 * MANY, "for print: {for_print}");
+        let of_one = conditions(&doc, &[1]).notes;
+        assert!(
+            !of_one.is_empty() && found.notes == of_one,
+            "{:?}",
+            found.notes
+        );
+    }
+
+    /// The list of a page is judged once for each place it stands at: the end of the reference,
+    /// or the page dictionary by its holder and its path. An error is an answer too.
+    #[test]
+    fn a_list_is_judged_by_its_place() {
+        const TIMES: usize = 50;
+        let item = "<< /S /X >>";
+        let direct = |items: usize| {
+            let list = item.repeat(items);
+            format!("<< /Type /Page /Parent 4 0 R /MediaBox [0 0 9 9] /OutputIntents [{list}] >>")
+        };
+        let page =
+            |keys: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] {keys} >>");
+        // A page object and a node that stand many times in the tree, pages that share a list with
+        // a number at its end, and a page whose list is the first page object.
+        let kids = ["3 0 R ", "4 0 R ", "7 0 R 8 0 R "]
+            .map(|kids| kids.repeat(TIMES))
+            .concat();
+        let count = 5 * TIMES + 1;
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Pages /Kids [{kids} 6 0 R] /Count {count} >>"),
+            page(&format!("/OutputIntents [{item} {item} {item}]")),
+            format!(
+                "<< /Type /Pages /Parent 2 0 R /Kids [{} {}] /Count 2 >>",
+                direct(1),
+                direct(2)
+            ),
+            format!("[{item} 7]"),
+            page("/OutputIntents 3 0 R"),
+            page("/OutputIntents 5 0 R"),
+            page("/OutputIntents 5 0 R"),
+        ];
+        let file = ifpdf_cos::testing::document(&objects.map(String::into_bytes));
+        let doc = Document::open(file.into(), &ifpdf_model::Limits::default()).expect("opens");
+        assert_eq!(doc.page_count(), count);
+        let mut answers = Answers::default();
+        let mut judged = Vec::new();
+        let answer = |number: usize| {
+            let judge = |read: Listed, _: &Dict| {
+                judged.push(number);
+                read.ok().map(|read| read.value.len())
+            };
+            answers.page(&doc, u32::try_from(number).expect("small"), judge)
+        };
+        let found: Vec<Option<Option<usize>>> = (1..=count).map(answer).collect();
+        let (node, shared) = (TIMES + 1, 3 * TIMES + 1);
+        assert_eq!(judged, [1, node, node + 1, shared, count]);
+        let mut expected = vec![Some(Some(3)); TIMES];
+        expected.extend([Some(Some(1)), Some(Some(2))].repeat(TIMES));
+        expected.extend(vec![Some(None); 2 * TIMES]);
+        expected.push(found[count - 1]);
+        assert_eq!(found, expected);
+        assert_ne!(
+            found[count - 1],
+            Some(Some(3)),
+            "not the list of the page object"
+        );
     }
 }

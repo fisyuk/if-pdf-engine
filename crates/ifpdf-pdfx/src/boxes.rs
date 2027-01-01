@@ -15,12 +15,12 @@
 //! drawing repair. Its box rules are `unchecked`, naming the first of the two keys that differs.
 //! Equal rectangles written differently count as differing; `/Rotate` and `/Resources` differing
 //! do not touch the boxes.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_conform::{Cause, Collector, Level, Place};
-use ifpdf_model::{Dict, ObjId, Object};
+use ifpdf_model::{Dict, ObjId, Object, Value};
 
-use crate::facts::{Facts, Got, got, got_past, named};
+use crate::facts::{Facts, Got, PAST, dict_of, got, got_id, got_past, named, polled};
 
 const TRIM_XOR_ART: &str = "pdfx.boxes.trim_xor_art";
 const NESTING: &str = "pdfx.boxes.nesting";
@@ -72,23 +72,25 @@ struct Boxes {
 /// A leaf of the page tree: its dictionary and boxes, or why they are not read.
 pub(crate) struct Page {
     id: ObjId,
-    dict: Result<Dict, String>,
+    dict: Result<Value, String>,
     boxes: Result<Boxes, String>,
 }
 
-/// Dictionary of an object; missing or not a dictionary — the reason.
-fn dict_of(facts: &Facts<'_>, id: ObjId) -> Result<Dict, String> {
-    match got(facts.doc, Some(&Object::Ref(id))) {
+/// The object of a node of the page tree; missing or not a dictionary — the reason.
+fn node(facts: &Facts<'_>, id: ObjId) -> Result<Value, String> {
+    match got_id(facts.doc, id) {
         Got::Broken(reason) => Err(reason),
-        found => found
-            .dict()
-            .cloned()
-            .ok_or_else(|| format!("page tree node {} {} is not a dictionary", id.num, id.r#gen)),
+        Got::Indirect(value) if value.dict().is_some() => Ok(value),
+        _ => Err(format!(
+            "page tree node {} {} is not a dictionary",
+            id.num, id.r#gen
+        )),
     }
 }
 
 /// A number, past a reference chain; a chain that loops or fails to read is no number.
 fn number(facts: &Facts<'_>, object: &Object) -> Option<f64> {
+    crate::tally::add("numbers", 1);
     match got_past(facts.doc, Some(object)).ok()?.object()? {
         Object::Int(value) => Some(*value as f64),
         Object::Real(real) => Some(real.value()),
@@ -109,41 +111,62 @@ fn rect(facts: &Facts<'_>, dict: &Dict, key: &str) -> Result<Option<Rect>, Strin
     let items = match (&found, found.object()) {
         (Got::Missing, _) => return Ok(None),
         (Got::Broken(reason), _) => return Err(format!("/{key}: {reason}")),
-        (_, Some(Object::Array(items))) => items,
+        (_, Some(Object::Array(items))) if items.len() == 4 => items,
         _ => return Err(format!("/{key} is not an array of 4 numbers")),
     };
     let numbers: Vec<f64> = items
         .iter()
         .filter_map(|item| number(facts, item))
         .collect();
-    match (items.len(), numbers.as_slice()) {
-        (4, &[a, b, c, d]) => Ok(Some(Rect([a.min(c), b.min(d), a.max(c), b.max(d)]))),
+    match numbers.as_slice() {
+        &[a, b, c, d] => Ok(Some(Rect([a.min(c), b.min(d), a.max(c), b.max(d)]))),
         _ => Err(format!("/{key} is not an array of 4 numbers")),
     }
 }
 
-/// Boxes of a leaf; `nodes` caches the dictionaries of the nodes above.
+/// What a node of the page tree and the ones above it give for a key.
+type Inherited = Result<Option<Rect>, String>;
+
+/// The box `key` of the node `up` or of the nearest one above it that has it; `known` holds what
+/// was found, so that each node is looked at once.
+fn above(
+    facts: &Facts<'_>,
+    up: Option<usize>,
+    key: &'static str,
+    known: &mut BTreeMap<(usize, &'static str), Inherited>,
+) -> Inherited {
+    let mut passed = Vec::new();
+    let mut at = up;
+    let found = loop {
+        let Some(index) = at else { break Ok(None) };
+        if let Some(found) = known.get(&(index, key)) {
+            break found.clone();
+        }
+        let Some(inner) = facts.objects().tree.get(index) else {
+            break Ok(None);
+        };
+        passed.push(index);
+        match node(facts, inner.id).and_then(|node| rect(facts, dict_of(&node), key)) {
+            Ok(None) => at = inner.up,
+            found => break found,
+        }
+    };
+    for index in passed {
+        known.insert((index, key), found.clone());
+    }
+    found
+}
+
+/// Boxes of a leaf; `known`: of [`above`].
 fn boxes(
     facts: &Facts<'_>,
     leaf: &crate::walk::Leaf,
     dict: &Dict,
-    nodes: &mut BTreeMap<ObjId, Result<Dict, String>>,
+    known: &mut BTreeMap<(usize, &'static str), Inherited>,
 ) -> Result<Boxes, String> {
-    let mut inherited = |key: &str| -> Result<Option<Rect>, String> {
-        if let Some(own) = rect(facts, dict, key)? {
-            return Ok(Some(own));
-        }
-        for node in &leaf.up {
-            match nodes.entry(*node).or_insert_with(|| dict_of(facts, *node)) {
-                Ok(node) => {
-                    if let Some(found) = rect(facts, node, key)? {
-                        return Ok(Some(found));
-                    }
-                }
-                Err(reason) => return Err(reason.clone()),
-            }
-        }
-        Ok(None)
+    let mut inherited = |key: &'static str| match rect(facts, dict, key)? {
+        Some(own) => Ok(Some(own)),
+        None => above(facts, leaf.up, key, known),
     };
     let media = inherited("MediaBox")?.ok_or_else(|| "no /MediaBox".to_string())?;
     let crop = inherited("CropBox")?;
@@ -160,7 +183,7 @@ fn boxes(
 /// more than once with `/MediaBox` or `/CropBox` written differently on its paths has no boxes.
 ///
 pub(crate) fn read(facts: &Facts<'_>) -> Vec<Page> {
-    let mut nodes = BTreeMap::new();
+    let mut known = BTreeMap::new();
     let repeated = facts.doc.repeated_differing();
     facts
         .objects()
@@ -168,7 +191,7 @@ pub(crate) fn read(facts: &Facts<'_>) -> Vec<Page> {
         .iter()
         .take_while(|_| !facts.cancel.is_cancelled())
         .map(|leaf| {
-            let dict = dict_of(facts, leaf.id);
+            let dict = node(facts, leaf.id);
             let differs = repeated.get(&leaf.id).and_then(|keys| {
                 ["MediaBox", "CropBox"]
                     .into_iter()
@@ -178,7 +201,7 @@ pub(crate) fn read(facts: &Facts<'_>) -> Vec<Page> {
                 (_, Some(key)) => Err(format!(
                     "stands in the page tree more than once and /{key} is written differently on its paths"
                 )),
-                (Ok(dict), None) => boxes(facts, leaf, dict, &mut nodes),
+                (Ok(dict), None) => boxes(facts, leaf, dict_of(dict), &mut known),
                 (Err(reason), None) => Err(reason.clone()),
             }
             .map_err(|reason| format!("page {} {}: {reason}", leaf.id.num, leaf.id.r#gen));
@@ -285,19 +308,181 @@ pub(crate) fn nesting(facts: &Facts<'_>, out: &mut Collector) {
     });
 }
 
+/// An annotation of a list, read once.
+struct Annot {
+    index: usize,
+    id: Option<ObjId>,
+    kind: Option<String>,
+    printer_mark: bool,
+    /// Its `/Rect` or why there is none; `Err`: the annotation itself cannot be read.
+    rect: Result<Result<Rect, String>, String>,
+    /// Whether the reason was given.
+    said: bool,
+    /// Of the finding it has.
+    level: Option<Level>,
+}
+
+impl Annot {
+    fn place(&self, holder: ObjId, prefix: &str) -> Place {
+        match self.id {
+            Some(id) => Place {
+                object: Some(id),
+                ..Place::default()
+            },
+            None => Place {
+                object: Some(holder),
+                key: Some(format!("{prefix}{}", self.index)),
+                ..Place::default()
+            },
+        }
+    }
+
+    /// The annotation in the text of a reason met at `page`.
+    fn named(&self, page: ObjId) -> String {
+        match self.id {
+            Some(id) => format!("annotation {} {}", id.num, id.r#gen),
+            None => format!(
+                "annotation {} of page {} {}",
+                self.index, page.num, page.r#gen
+            ),
+        }
+    }
+}
+
+/// The annotations of `items` the rule is about.
+fn annotations(facts: &Facts<'_>, items: &[Object]) -> Vec<Annot> {
+    let mut list = Vec::new();
+    for (index, item) in facts.polled(items.iter().enumerate()) {
+        crate::tally::add("annots", 1);
+        let found = got(facts.doc, Some(item));
+        let mut annot = Annot {
+            index,
+            id: found.id(),
+            kind: None,
+            printer_mark: false,
+            rect: Err(String::new()),
+            said: false,
+            level: None,
+        };
+        match (&found, found.dict()) {
+            (Got::Broken(reason), _) => annot.rect = Err(reason.clone()),
+            (_, Some(dict)) => {
+                let subtype = dict.get(b"Subtype").and_then(Object::as_name);
+                if subtype == Some(b"TrapNet".as_slice()) {
+                    continue;
+                }
+                // 15930-1 §6.19, 15930-3 §6.12: PrinterMark is not singled out (T14).
+                annot.printer_mark =
+                    subtype == Some(b"PrinterMark".as_slice()) && !crate::base13(facts.part);
+                annot.kind = subtype.map(named);
+                annot.rect = Ok(rect(facts, dict, "Rect")
+                    .and_then(|rect| rect.ok_or_else(|| "no /Rect".to_string())));
+            }
+            _ => continue,
+        }
+        list.push(annot);
+    }
+    list
+}
+
+/// The box of a page an annotation must stay out of, with its key.
+type Target = Option<(&'static str, Rect)>;
+
+/// The targets of a printer's mark and of the other annotations.
+fn targets(boxes: &Boxes) -> [Target; 2] {
+    let trim = boxes.trim.map(|r| ("TrimBox", r));
+    let art = boxes.art.map(|r| ("ArtBox", r));
+    let bleed = boxes.bleed.map(|r| ("BleedBox", r));
+    [trim.or(art), bleed.or(trim).or(art)]
+}
+
+/// Compares the annotations of a list with the targets of `page`: one finding for each, and a
+/// second only where the page raises the level.
+fn compare(
+    out: &mut Collector,
+    list: &mut [Annot],
+    (holder, prefix): (ObjId, &str),
+    page: ObjId,
+    [printer, other]: [Target; 2],
+) {
+    let rule = ANNOT_OUTSIDE;
+    let cancel = out.cancel().clone();
+    for annot in polled(&cancel, list) {
+        let rect = match &annot.rect {
+            Err(reason) => {
+                if !annot.said {
+                    let text = format!("{}: {reason}", annot.named(page));
+                    out.unchecked(rule, text, Cause::File);
+                    annot.said = true;
+                }
+                continue;
+            }
+            Ok(rect) => rect,
+        };
+        let target = if annot.printer_mark { printer } else { other };
+        let Some((box_key, target)) = target else {
+            continue;
+        };
+        let rect = match rect {
+            Ok(rect) => rect,
+            Err(reason) => {
+                if !annot.said {
+                    let text = format!("{}: {reason}", annot.named(page));
+                    out.unchecked(rule, text, Cause::File);
+                    annot.said = true;
+                }
+                continue;
+            }
+        };
+        let depth = rect.overlap(&target);
+        if depth <= 0.0 {
+            continue;
+        }
+        let level = if depth > TOLERANCE {
+            Level::Error
+        } else {
+            Level::Warning
+        };
+        if annot
+            .level
+            .is_some_and(|known| known == Level::Error || known == level)
+        {
+            continue;
+        }
+        annot.level = Some(level);
+        let kind = match &annot.kind {
+            Some(kind) => format!("/{kind}"),
+            None => "annotation".to_string(),
+        };
+        out.finding(
+            rule,
+            level,
+            annot.place(holder, prefix),
+            format!("{kind} /Rect {rect} overlaps /{box_key} {target} by {depth} pt"),
+        );
+    }
+}
+
+/// A target as a key of a set: its key and the bits of its numbers.
+type Side = (&'static str, [u64; 4]);
+
+/// An indirect `/Annots`: its annotations and the targets they were compared with.
+struct Shared {
+    list: Vec<Annot>,
+    compared: BTreeSet<[Option<Side>; 2]>,
+}
+
 /// `pdfx.annot.outside`: every `/Annots` entry of a page except TrapNet, whatever its flags,
 /// lies outside `BleedBox`, else outside `TrimBox` or `ArtBox`; PrinterMark — outside Trim
 /// or Art (§6.17, T14). Overlap of the interiors up to [`TOLERANCE`] — `warning`, more —
 /// `error`. A page with none of the three boxes gives no finding (`trim_xor_art` fails).
 pub(crate) fn annot_outside(facts: &Facts<'_>, out: &mut Collector) {
     let rule = ANNOT_OUTSIDE;
+    let mut lists: BTreeMap<ObjId, Shared> = BTreeMap::new();
+    let mut room = Some(facts.items);
     each(facts, out, rule, |page, boxes, out| {
         let Ok(dict) = &page.dict else { return };
-        let found = got(facts.doc, dict.get(b"Annots"));
-        let (holder, prefix) = match found.id() {
-            Some(id) => (id, String::new()),
-            None => (page.id, "Annots/".to_string()),
-        };
+        let found = got(facts.doc, dict_of(dict).get(b"Annots"));
         let items = match (&found, found.object()) {
             (Got::Missing, _) => return,
             (Got::Broken(reason), _) => {
@@ -311,84 +496,29 @@ pub(crate) fn annot_outside(facts: &Facts<'_>, out: &mut Collector) {
             (_, Some(Object::Array(items))) => items,
             _ => return,
         };
-        for (index, item) in items.iter().enumerate() {
-            let annot = got(facts.doc, Some(item));
-            let place = match annot.id() {
-                Some(id) => Place {
-                    object: Some(id),
-                    ..Place::default()
-                },
-                None => Place {
-                    object: Some(holder),
-                    key: Some(format!("{prefix}{index}")),
-                    ..Place::default()
-                },
-            };
-            let where_ = match annot.id() {
-                Some(id) => format!("annotation {} {}", id.num, id.r#gen),
-                None => format!(
-                    "annotation {} of page {} {}",
-                    index, page.id.num, page.id.r#gen
-                ),
-            };
-            let annot_dict = match (&annot, annot.dict()) {
-                (Got::Broken(reason), _) => {
-                    out.unchecked(rule, format!("{where_}: {reason}"), Cause::File);
-                    continue;
-                }
-                (_, Some(annot_dict)) => annot_dict,
-                _ => continue,
-            };
-            let subtype = annot_dict.get(b"Subtype").and_then(Object::as_name);
-            if subtype == Some(b"TrapNet".as_slice()) {
-                continue;
-            }
-            // 15930-1 §6.19, 15930-3 §6.12: PrinterMark is not singled out (T14).
-            let printer_mark =
-                subtype == Some(b"PrinterMark".as_slice()) && !crate::base13(facts.part);
-            let target = if printer_mark {
-                boxes
-                    .trim
-                    .map(|r| ("TrimBox", r))
-                    .or(boxes.art.map(|r| ("ArtBox", r)))
-            } else {
-                boxes
-                    .bleed
-                    .map(|r| ("BleedBox", r))
-                    .or(boxes.trim.map(|r| ("TrimBox", r)))
-                    .or(boxes.art.map(|r| ("ArtBox", r)))
-            };
-            let Some((box_key, target)) = target else {
-                continue;
-            };
-            let rect = match rect(facts, annot_dict, "Rect") {
-                Ok(Some(rect)) => rect,
-                Ok(None) => {
-                    out.unchecked(rule, format!("{where_}: no /Rect"), Cause::File);
-                    continue;
-                }
-                Err(reason) => {
-                    out.unchecked(rule, format!("{where_}: {reason}"), Cause::File);
-                    continue;
-                }
-            };
-            let depth = rect.overlap(&target);
-            if depth > 0.0 {
-                let level = if depth > TOLERANCE {
-                    Level::Error
-                } else {
-                    Level::Warning
-                };
-                let kind =
-                    subtype.map_or_else(|| "annotation".to_string(), |s| format!("/{}", named(s)));
-                out.finding(
-                    rule,
-                    level,
-                    place,
-                    format!("{kind} /Rect {rect} overlaps /{box_key} {target} by {depth} pt"),
-                );
-            }
+        let targets = targets(boxes);
+        let Some(id) = found.id() else {
+            let mut list = annotations(facts, items);
+            compare(out, &mut list, (page.id, "Annots/"), page.id, targets);
+            return;
+        };
+        let Some(left) = room else { return };
+        // A list many pages share is read once, and compared once with each box.
+        let shared = lists.entry(id).or_insert_with(|| Shared {
+            list: annotations(facts, items),
+            compared: BTreeSet::new(),
+        });
+        let key =
+            targets.map(|target| target.map(|(key, Rect(sides))| (key, sides.map(f64::to_bits))));
+        if !shared.compared.insert(key) {
+            return;
         }
+        room = left.checked_sub(shared.list.len() as u64);
+        if room.is_none() {
+            out.unchecked(rule, PAST, Cause::File);
+            return;
+        }
+        compare(out, &mut shared.list, (id, ""), page.id, targets);
     });
 }
 
@@ -421,7 +551,10 @@ pub(crate) fn viewer_prefs(facts: &Facts<'_>, out: &mut Collector) {
         for page in facts.polled(facts.pages()) {
             match &page.dict {
                 Ok(dict)
-                    if !matches!(got_past(facts.doc, dict.get(b"BleedBox")), Ok(Got::Missing)) =>
+                    if !matches!(
+                        got_past(facts.doc, dict_of(dict).get(b"BleedBox")),
+                        Ok(Got::Missing)
+                    ) =>
                 {
                     any = true;
                     break;
@@ -453,7 +586,7 @@ pub(crate) fn viewer_prefs(facts: &Facts<'_>, out: &mut Collector) {
                     match &page.dict {
                         Ok(dict)
                             if matches!(
-                                got_past(facts.doc, dict.get(b"BleedBox")),
+                                got_past(facts.doc, dict_of(dict).get(b"BleedBox")),
                                 Ok(Got::Missing)
                             ) =>
                         {

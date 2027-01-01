@@ -672,8 +672,8 @@ fn tri(colors: [Vec<f64>; 3]) -> Vec<meshes::Record> {
 
 /// An Indexed index of a mesh vertex and of a `/Background` is rounded to the nearest integer, a
 /// half up, and adjusted into 0 to `hival`: the render equals that of the whole index, the parts
-/// after the vertex too, with one `pdf.by_standard` note, the twin without. A bent patch keeps its
-/// note of the wedges beside it.
+/// after the vertex too, with one `pdf.by_standard` note, the twin without.
+///
 #[test]
 fn mesh_indexed_index_by_standard() {
     // The codes step by 1/8 from −2, so every index below is exact in the data.
@@ -713,27 +713,15 @@ fn mesh_indexed_index_by_standard() {
         pdf.objects = vec![mesh.stream(&tri([vec![1.0], vec![1.0], vec![2.0]]))];
         pdf.bytes()
     };
-    // The bent patch of `shading_notes_list` (`window.rs`), its sides bent by 20.
+    // A patch with bent sides.
     let bent = |index: f64| {
-        let points = [
-            (0, 0),
-            (-10, 85),
-            (20, 170),
-            (0, 255),
-            (85, 245),
-            (170, 261),
-            (255, 255),
-            (235, 170),
-            (265, 85),
-            (255, 0),
-            (170, 10),
-            (85, -6),
-        ];
+        let mut points = meshes::rect_points(30.0, 30.0, 157.0, 157.0);
+        points[1].0 -= 5.0;
+        points[2].0 += 10.0;
+        points[4].1 -= 5.0;
         let record = meshes::Record {
             flag: Some(0),
-            points: points
-                .map(|(x, y)| (30.0 + f64::from(x) / 2.0, 30.0 + f64::from(y) / 2.0))
-                .to_vec(),
+            points,
             colors: vec![vec![0.0], vec![index], vec![1.0], vec![3.0]],
         };
         meshes::sh_page(mesh(6, "").stream(&[record]), Vec::new())
@@ -751,21 +739,17 @@ fn mesh_indexed_index_by_standard() {
                 format!("type {kind}, {index}"),
                 parts(kind, index),
                 parts(kind, whole),
-                0,
             ));
         }
     }
-    pairs.push(("background".into(), ground("1.7"), ground("2"), 0));
-    pairs.push(("bent".into(), bent(1.75), bent(2.0), 1));
-    for (name, own, twin, wedges) in pairs {
+    pairs.push(("background".into(), ground("1.7"), ground("2")));
+    pairs.push(("bent".into(), bent(1.75), bent(2.0)));
+    for (name, own, twin) in pairs {
         let (own, twin) = (drawn(&own), drawn(&twin));
         assert_eq!(hash_of(&own), hash_of(&twin), "{name}");
         for (r, index) in [(&own, 1), (&twin, 0)] {
-            let got = (
-                count(r, "an Indexed index is rounded"),
-                count(r, "wedges at the joints"),
-            );
-            assert_eq!(got, (index, wedges), "{name}: {:?}", r.warnings);
+            let got = count(r, "an Indexed index is rounded");
+            assert_eq!(got, index, "{name}: {:?}", r.warnings);
         }
         assert!(own.repairs.is_empty(), "{name}: {:?}", own.repairs);
     }
@@ -1411,6 +1395,10 @@ fn lab_broken_range_refused() {
 #[test]
 fn mesh_indexed_bases() {
     let warned = |r: &Rendered, code: &str| r.warnings.iter().any(|w| w.code == code);
+    // The converter has a `pdf.content` note of its own on the `/Range`.
+    let raw_entry = |r: &Rendered| {
+        (r.warnings.iter()).any(|w| w.code == "pdf.content" && w.text.contains("for a mesh"))
+    };
     let not_lab = |r: &Rendered| {
         r.warnings.iter().any(|w| {
             w.code == "pdf.by_standard" && !w.text.starts_with(ifpdf_render::LAB_BY_STANDARD)
@@ -1457,11 +1445,7 @@ fn mesh_indexed_bases() {
         let own = draw(&meshes::sh_page(indexed, profiles(range)), false).unwrap();
         let twin = draw(&meshes::sh_page(twin, profiles(range)), false).unwrap();
         assert_eq!(hash_of(&own), hash_of(&twin), "ICC {range}");
-        assert!(
-            warned(&own, "pdf.content"),
-            "ICC {range}: {:?}",
-            own.warnings
-        );
+        assert!(raw_entry(&own), "ICC {range}: {:?}", own.warnings);
         assert!(
             !warned(&own, "pdf.gs_limit"),
             "ICC {range}: {:?}",
@@ -1727,13 +1711,17 @@ fn type1_pixel_takes_centre_value() {
     assert!(seen > 0, "no pixel of the class (2, 3)");
 }
 
-/// The page of [`type1_tiles_follow_lattice`]: a type 1 shading `x y → x y 0 1` on the square
-/// 5…45 of a 50 × 50 cell (`/Matrix [40 0 0 40 5 5]`), the content `sh` of a tiling pattern with
-/// the pattern matrix `pattern`, filled over the whole 200 pt page; `direct`: the same `sh` under
-/// `pattern` as the CTM, the tile of the lattice index (0, 0). `nest`: the pattern, with the step
-/// 1000 (one tile per cell), fills the 100 × 100 cell of an outer pattern of the matrix
-/// `[1 0 0 1 7 9]`, which fills the page.
-fn tile_page(pattern: [f64; 6], nest: bool, direct: bool) -> Vec<u8> {
+/// The page of [`tiles_follow_lattice`]: a shading on the square 5…45 of a 50 × 50 cell, with its
+/// function as object 6, the content `sh` of a tiling pattern with the pattern matrix `pattern`,
+/// filled over the whole 200 pt page; `direct`: the same `sh` under `pattern` as the CTM, the tile
+/// of the lattice index (0, 0). `nest`: the pattern, with the step 1000 (one tile per cell), fills
+/// the 100 × 100 cell of an outer pattern of the matrix `[1 0 0 1 7 9]`, which fills the page.
+fn tile_page(
+    [shading, function]: &[Vec<u8>; 2],
+    pattern: [f64; 6],
+    nest: bool,
+    direct: bool,
+) -> Vec<u8> {
     let [a, b, c, d, e, f] = pattern;
     let (outer, step, name) = if nest {
         ("1 0 0 1 7 9 cm ", 1000, "T1")
@@ -1747,14 +1735,7 @@ fn tile_page(pattern: [f64; 6], nest: bool, direct: bool) -> Vec<u8> {
     };
     let mut pdf = Pdf::new("0 0 200 200", &content);
     pdf.resources = "/Shading << /Sh0 5 0 R >> /Pattern << /T0 7 0 R /T1 8 0 R >>".into();
-    pdf.objects.push(
-        b"<< /ShadingType 1 /ColorSpace /DeviceCMYK /Matrix [40 0 0 40 5 5] /Function 6 0 R >>"
-            .to_vec(),
-    );
-    pdf.objects.push(stream(
-        "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
-        b"{ 0 1 }",
-    ));
+    pdf.objects.extend([shading.clone(), function.clone()]);
     pdf.objects.push(stream(
         &format!(
             "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 50 50] /XStep {step} \
@@ -1771,17 +1752,36 @@ fn tile_page(pattern: [f64; 6], nest: bool, direct: bool) -> Vec<u8> {
     pdf.bytes()
 }
 
-/// A type 1 shading in a tiling pattern (D1: the tile shift of `func::chain` and the cell raster
-/// shift of the paint pass). A tile is the shading of the lattice index (0, 0) moved by its
-/// lattice offset (ISO 32000-2 8.7.3.1): a pixel painted by the direct `sh` under the pattern
-/// matrix and the pixel one or more lattice steps away on the pattern page, when painted, carry
-/// the same C and M within 1 level. The steps are whole device pixels at 72 ppi: (50·0.6,
-/// −50·0.8) and (−50·0.8, −50·0.6) for the turned lattice (the path without the cell raster),
-/// (50, 0) and (0, −50) for the axis-aligned one (the cell raster), (100, 0) and (0, −100) for
-/// the turned pattern in the cell of an axis-aligned one (a non-zero tile shift without the cell
-/// raster).
+/// A shading of type 1 (D1: the tile shift of `func::chain` and the cell raster shift of the paint
+/// pass) and of type 6 (the shift of the pixels asked of the cells) in a tiling pattern. A tile is
+/// the shading of the lattice index (0, 0) moved by its lattice offset (ISO 32000-2 8.7.3.1): a
+/// pixel painted by the direct `sh` under the pattern matrix and the pixel one or more lattice
+/// steps away on the pattern page, when painted, carry the same C and M within 1 level. The steps
+/// are whole device pixels at 72 ppi: (50·0.6, −50·0.8) and (−50·0.8, −50·0.6) for the turned
+/// lattice (the path without the cell raster), (50, 0) and (0, −50) for the axis-aligned one (the
+/// cell raster), (100, 0) and (0, −100) for the turned pattern in the cell of an axis-aligned one
+/// (a non-zero tile shift without the cell raster).
+///
 #[test]
-fn type1_tiles_follow_lattice() {
+fn tiles_follow_lattice() {
+    let function = |domain: &str, code: &[u8]| {
+        stream(
+            &format!("/FunctionType 4 /Domain [{domain}] /Range [0 1 0 1 0 1 0 1]"),
+            code,
+        )
+    };
+    // `x y → x y 0 1` over the square; `t → t 1−t 0 1` over the same square as a patch.
+    let type1 = [
+        b"<< /ShadingType 1 /ColorSpace /DeviceCMYK /Matrix [40 0 0 40 5 5] /Function 6 0 R >>"
+            .to_vec(),
+        function("0 1 0 1", b"{ 0 1 }"),
+    ];
+    let (zero, side) = ([0.0; 4], [5.0, 55.0 / 3.0, 95.0 / 3.0, 45.0]);
+    let square = sum_of((side, zero), (zero, side));
+    let type6 = [
+        patch_shading(6, &[(square, [0.03, 0.62, 0.97, 0.4])], 0, [0.0, 60.0]),
+        function("0 1", b"{ dup 1 exch sub 0 1 }"),
+    ];
     let lattices = [
         (
             [0.6, 0.8, -0.8, 0.6, 100.0, 60.0],
@@ -1795,9 +1795,12 @@ fn type1_tiles_follow_lattice() {
             [(100, 0), (0, -100)],
         ),
     ];
-    for (pattern, nest, [(ax, ay), (bx, by)]) in lattices {
-        let one = draw(&tile_page(pattern, nest, true), false).unwrap();
-        let many = draw(&tile_page(pattern, nest, false), false).unwrap();
+    let cases = [(1, &type1), (6, &type6)]
+        .into_iter()
+        .flat_map(|(kind, shading)| lattices.map(|lattice| (kind, shading, lattice)));
+    for (kind, shading, (pattern, nest, [(ax, ay), (bx, by)])) in cases {
+        let one = draw(&tile_page(shading, pattern, nest, true), false).unwrap();
+        let many = draw(&tile_page(shading, pattern, nest, false), false).unwrap();
         let (w, h) = (i64::from(one.plates.width), i64::from(one.plates.height));
         let plates = |r: &Rendered| [&b"Cyan"[..], b"Magenta", b"Black"].map(|n| levels(r, n));
         let (one, many) = (plates(&one), plates(&many));
@@ -1821,8 +1824,8 @@ fn type1_tiles_follow_lattice() {
                         for p in 0..2 {
                             assert!(
                                 one[p][at].abs_diff(many[p][to]) <= 1,
-                                "{pattern:?}: plate {p}, ({i}, {j}) {} ≠ tile ({m}, {n}) at \
-                                 ({x}, {y}) {}",
+                                "type {kind}, {pattern:?}: plate {p}, ({i}, {j}) {} ≠ tile \
+                                 ({m}, {n}) at ({x}, {y}) {}",
                                 one[p][at],
                                 many[p][to]
                             );
@@ -1832,16 +1835,33 @@ fn type1_tiles_follow_lattice() {
                 }
             }
         }
-        assert!(tiles.len() >= 3, "{pattern:?}: tiles compared {tiles:?}");
+        assert!(
+            tiles.len() >= 3,
+            "type {kind}, {pattern:?}: tiles compared {tiles:?}"
+        );
     }
 }
 
 /// Every type 1 pixel charges one call of its function to `function_ops` before it evaluates; the
 /// limit trips at a pixel with `need` = what was spent + the cost of one call. The cost of one call
-/// is what an unlimited render of the page spends per painted pixel.
-///
+/// is the first need under a limit of nothing; the pixels are the calls, and [`computed_pixels`]
+/// holds `Spent::pixels` to them.
 #[test]
 fn type1_charges_each_pixel() {
+    let ops = |doc: &ifpdf_model::Document, limit: u64| {
+        let page = doc.page(1).unwrap().unwrap();
+        let mut o = Options::new(72);
+        o.color.function_ops = limit;
+        let (result, spent, _) = ifpdf_render::render_measured(doc, &page, &o);
+        match result {
+            Err(Error::Limit {
+                what: "function_ops",
+                need,
+                ..
+            }) => need - spent.color.function_ops,
+            other => panic!("expected the function_ops limit, got {:?}", other.err()),
+        }
+    };
     let mut program = String::from("{ ");
     for _ in 0..500 {
         program.push_str("dup pop ");
@@ -1856,22 +1876,24 @@ fn type1_charges_each_pixel() {
     let pdf = sh_page(MB, "/Sh0 sh", shading, vec![function], "");
     let doc = open(&pdf);
     let page = doc.page(1).unwrap().unwrap();
-    let mut o = Options::new(72);
-    let (ok, spent, _) = ifpdf_render::render_measured(&doc, &page, &o);
+    let (ok, spent, _) = ifpdf_render::render_measured(&doc, &page, &Options::new(72));
     ok.unwrap();
-    assert!(spent.pixels > 0);
-    assert_eq!(spent.color.function_ops % spent.pixels, 0, "{spent:?}");
-    let cost = spent.color.function_ops / spent.pixels;
-    o.color.function_ops = 1_000_000;
-    let (result, spent, _) = ifpdf_render::render_measured(&doc, &page, &o);
-    match result {
-        Err(Error::Limit {
-            what: "function_ops",
-            need,
-            ..
-        }) => assert_eq!(need - spent.color.function_ops, cost),
-        other => panic!("expected the function_ops limit, got {:?}", other.err()),
-    }
+    let cost = ops(&doc, 0);
+    assert!(computed_pixels(&spent, cost) > 0);
+    assert_eq!(ops(&doc, 1_000_000), cost);
+}
+
+/// The pixels of a page of one shading that computes each of them, from the calls of its function at
+/// `cost`: `Spent::pixels` counts 65 for each and 64 for each segment.
+fn computed_pixels(spent: &ifpdf_render::Spent, cost: u64) -> u64 {
+    assert_eq!(spent.color.function_ops % cost, 0, "{spent:?}");
+    let n = spent.color.function_ops / cost;
+    let segments = spent.pixels.checked_sub(65 * n);
+    assert!(
+        segments.is_some_and(|rest| rest > 0 && rest % 64 == 0),
+        "{n} pixels: {spent:?}"
+    );
+    n
 }
 
 /// A type 1 shading faults for the pixels of the middle of the page's top half, by its function,
@@ -1978,23 +2000,28 @@ fn flagged_page(records: &[(u8, [f64; 2], f64)], function: &str) -> Vec<u8> {
     pdf.bytes()
 }
 
-/// Each pixel of a type 4 mesh, a turned triangle and one joined to it by flag 1, has the value of
-/// the function at its centre (ISO 32000-2 8.7.4.5.5): with a stitched function of 8 steps the
-/// colour of the step of `t` there, computed here from the vertices.
-#[test]
-fn mesh_pixel_takes_centre_value() {
+/// A function of 8 steps of `t`, each of one cyan: a tenth more than the step before.
+fn eight_steps() -> String {
     let step = |k: usize| {
         format!(
             "<< /FunctionType 2 /Domain [0 1] /C0 [{0} 0 0 0] /C1 [{0} 0 0 0] /N 1 >>",
             (k + 1) as f64 / 10.0
         )
     };
-    let function = format!(
+    format!(
         "<< /FunctionType 3 /Domain [0 1] /Bounds [.125 .25 .375 .5 .625 .75 .875] \
          /Encode [{}] /Functions [{}] >>",
         "0 1 ".repeat(8),
         (0..8).map(step).collect::<String>()
-    );
+    )
+}
+
+/// Each pixel of a type 4 mesh, a turned triangle and one joined to it by flag 1, has the value of
+/// the function at its centre (ISO 32000-2 8.7.4.5.5): with a stitched function of 8 steps the
+/// colour of the step of `t` there, computed here from the vertices.
+#[test]
+fn mesh_pixel_takes_centre_value() {
+    let function = eight_steps();
     let corners = [
         ([12.0, 20.0], 0.02),
         ([83.0, 9.0], 0.98),
@@ -2042,6 +2069,177 @@ fn mesh_pixel_takes_centre_value() {
     assert!(seen.iter().all(|&n| n > 50), "{seen:?}");
 }
 
+/// A patch by its poles `P[v][u]`, by rows of `v`.
+type Poles = [[[f64; 2]; 4]; 4];
+
+/// The poles of the map whose x and y are a polynomial of `u` and one of `v` in Bézier form.
+fn sum_of(x: ([f64; 4], [f64; 4]), y: ([f64; 4], [f64; 4])) -> Poles {
+    [0, 1, 2, 3].map(|v| [0, 1, 2, 3].map(|u| [x.0[u] + x.1[v], y.0[u] + y.1[v]]))
+}
+
+/// A shading of patches of type 6 or 7 in DeviceCMYK, its function object 6, with 16-bit coordinates
+/// over `lo` to `hi` and 16-bit `t` of the corners (u, v) = (0, 0), (0, 1), (1, 1), (1, 0), each with
+/// the flag.
+fn patch_shading(kind: u8, patches: &[(Poles, [f64; 4])], flag: u8, [lo, hi]: [f64; 2]) -> Vec<u8> {
+    let border = [
+        (0, 0),
+        (1, 0),
+        (2, 0),
+        (3, 0),
+        (3, 1),
+        (3, 2),
+        (3, 3),
+        (2, 3),
+        (1, 3),
+        (0, 3),
+        (0, 2),
+        (0, 1),
+    ];
+    let inner = [(1, 1), (2, 1), (2, 2), (1, 2)];
+    let mut data = Vec::new();
+    for (p, t) in patches {
+        data.push(flag);
+        let inner = inner.iter().filter(|_| kind == 7);
+        let points = border.iter().chain(inner).flat_map(|&(v, u)| p[v][u]);
+        for v in points.map(|v| (v - lo) / (hi - lo)).chain(*t) {
+            data.extend(((v * 65535.0).round() as u16).to_be_bytes());
+        }
+    }
+    let head = format!(
+        "/ShadingType {kind} /ColorSpace /DeviceCMYK /BitsPerCoordinate 16 /BitsPerComponent 16 \
+         /BitsPerFlag 8 /Decode [{lo} {hi} {lo} {hi} 0 1] /Function 6 0 R"
+    );
+    stream(&head, &data)
+}
+
+/// A page of the patches of [`patch_shading`], drawn by `sh`.
+fn patch_page(
+    kind: u8,
+    patches: &[(Poles, [f64; 4])],
+    flag: u8,
+    function: &str,
+    (media, range): (&str, [f64; 2]),
+) -> Vec<u8> {
+    let mut pdf = Pdf::new(media, "/Sh0 sh");
+    pdf.resources = "/Shading << /Sh0 5 0 R >>".into();
+    pdf.objects = vec![
+        patch_shading(kind, patches, flag, range),
+        function.as_bytes().to_vec(),
+    ];
+    pdf.bytes()
+}
+
+/// Each pixel of a patch has the value of the function at the `(u, v)` of its centre (ISO 32000-2
+/// 8.7.4.5.7, 8.7.4.5.8), where the patch folds at the largest `v`, then the largest `u`: the
+/// colour of the step of `t` there, computed here by the inverse of the map. A pixel within 0.1
+/// pixel of a step, of the border or of the fold is not asked.
+#[test]
+fn patch_pixel_takes_exact_value() {
+    let function = eight_steps();
+    let (x0, y0, w, h) = (10.0, 8.0, 70.0, 84.0);
+    let line = |a: f64, w: f64| [a, a + w / 3.0, a + 2.0 * w / 3.0, a + w];
+    // 4w·t(1 − t).
+    let arch = |a: f64, w: f64| [a, a + 4.0 * w / 3.0, a + 4.0 * w / 3.0, a];
+    let zero = [0.0; 4];
+    // 40·v(1 − v).
+    let bend = [0.0, 40.0 / 3.0, 40.0 / 3.0, 0.0];
+    let inside = |t: f64| (0.0..=1.0).contains(&t).then_some(t);
+    let upper = |t: f64| inside(t).map(|t| (1.0 + (1.0 - t).sqrt()) / 2.0);
+    let bent = move |[x, y]: [f64; 2]| {
+        let v = inside((y - y0) / h)?;
+        Some((inside((x - x0 - 40.0 * v * (1.0 - v)) / w)?, v))
+    };
+    let fold_v = move |[x, y]: [f64; 2]| Some((inside((x - x0) / w)?, upper((y - y0) / h)?));
+    let fold_u = move |[x, y]: [f64; 2]| Some((upper((x - x0) / w)?, inside((y - y0) / h)?));
+    type Back<'a> = &'a dyn Fn([f64; 2]) -> Option<(f64, f64)>;
+    let cases: [(&str, u8, Poles, Back); 4] = [
+        (
+            "bent",
+            7,
+            sum_of((line(x0, w), bend), (zero, line(y0, h))),
+            &bent,
+        ),
+        (
+            "bent",
+            6,
+            sum_of((line(x0, w), bend), (zero, line(y0, h))),
+            &bent,
+        ),
+        (
+            "folded in v",
+            7,
+            sum_of((line(x0, w), zero), (zero, arch(y0, h))),
+            &fold_v,
+        ),
+        (
+            "folded in u",
+            7,
+            sum_of((arch(x0, w), zero), (zero, line(y0, h))),
+            &fold_u,
+        ),
+    ];
+    let [t00, t01, t11, t10] = [0.03, 0.62, 0.97, 0.4];
+    for (name, kind, poles, back) in cases {
+        let pdf = patch_page(
+            kind,
+            &[(poles, [t00, t01, t11, t10])],
+            0,
+            &function,
+            (MB, [-100.0, 300.0]),
+        );
+        let cyan = levels(&draw(&pdf, false).unwrap(), b"Cyan");
+        let step = |p: [f64; 2]| {
+            let (u, v) = back(p)?;
+            let t = (1.0 - v) * ((1.0 - u) * t00 + u * t10) + v * ((1.0 - u) * t01 + u * t11);
+            Some((8.0 * t) as usize)
+        };
+        let mut seen = 0;
+        for j in 0..100usize {
+            for i in 0..100usize {
+                let (x, y) = (i as f64 + 0.5, 99.5 - j as f64);
+                let Some(own) = step([x, y]) else { continue };
+                let around = (0..16).map(|k| f64::from(k) * std::f64::consts::TAU / 16.0);
+                if !(around.map(|z| step([x + 0.1 * z.cos(), y + 0.1 * z.sin()])))
+                    .all(|near| near == Some(own))
+                {
+                    continue;
+                }
+                let want = 25.5 * (own + 1) as f64;
+                let got = cyan[j * 100 + i];
+                assert!(
+                    (f64::from(got) - want).abs() <= 1.0,
+                    "type {kind}, {name}, ({i}, {j}): {got}, {want}"
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 4500, "type {kind}, {name}: {seen}");
+    }
+}
+
+/// Patches with a corner `t` outside the domain of the function give one note a shading that the
+/// standard counts (ISO 32000-2 7.10.1, 8.7.4.5.7), the same patches over a domain that holds every
+/// `t` none.
+#[test]
+fn patch_corner_outside_domain_notes_once() {
+    let line = |a: f64| [a, a + 10.0, a + 20.0, a + 30.0];
+    let zero = [0.0; 4];
+    let patches = [10.0, 50.0].map(|x| {
+        (
+            sum_of((line(x), zero), (zero, line(20.0))),
+            [0.1, 0.7, 0.9, 0.4],
+        )
+    });
+    let noted = |domain: &str| {
+        let function = FL.replace("/Domain [0 1]", domain);
+        let page = patch_page(6, &patches, 0, &function, (MB, [0.0, 100.0]));
+        let mut all = notes(&draw(&page, false).unwrap());
+        all.retain(|(code, text)| code == "pdf.by_standard" && text.contains("8.7.4.5.7"));
+        all.len()
+    };
+    assert_eq!([noted("/Domain [0 .5]"), noted("/Domain [0 1]")], [1, 0]);
+}
+
 /// Of a flag of type 4 the two lowest bits alone count (ISO 32000-2 Table 81), with one note
 /// against gs; the flags of the second and the third vertex are ignored (8.7.4.5.5) and give none.
 ///
@@ -2075,7 +2273,8 @@ fn mesh_flag_high_bits() {
 /// alone, each strip pixel once: a triangle its area, perimeter and 4 more. A limit in the middle
 /// stops at one call, though the pixels are charged together. The second page is a lattice of cells
 /// half a pixel wide: 2.12 pixels an element, since a strip is half a pixel longer at both ends; a
-/// painted box is 2.24, strips counted twice 4.6.
+/// painted box is 2.24, strips counted twice 4.6. The third (P2, T5) is a folded patch of type 6
+/// whose flag is 4, as good as 0 with no note: it pays one call a pixel too, not one a sheet.
 ///
 #[test]
 fn mesh_charges_each_pixel() {
@@ -2104,12 +2303,28 @@ fn mesh_charges_each_pixel() {
              /VerticesPerRow 200 /Decode [0.1 127.6 0.2 127.7 0 1] /Function 6 0 R",
             &data,
         ),
-        function.into_bytes(),
+        function.clone().into_bytes(),
     ];
     let area = 99.0 * 99.0 / 2.0;
+    // y = 10 + 320·v(1 − v), one third of it in the poles.
+    let arch = [10.0, 10.0 + 320.0 / 3.0, 10.0 + 320.0 / 3.0, 10.0];
+    let across = [10.0, 10.0 + 70.0 / 3.0, 10.0 + 140.0 / 3.0, 80.0];
+    let poles = sum_of((across, [0.0; 4]), ([0.0; 4], arch));
+    let folded = [(poles, [0.1, 0.9, 0.3, 0.6])];
+    let folded = patch_page(6, &folded, 4, &function, (MB, [-100.0, 300.0]));
+    let own = draw(&folded, false).unwrap();
+    assert!(!notes(&own).iter().any(|(_, text)| text.contains("flag")));
+    let painted = |r: &Rendered| {
+        let inks = [b"Cyan".as_slice(), b"Magenta", b"Yellow"].map(|name| covered(r, name));
+        (0..inks[0].len())
+            .filter(|&k| inks.iter().any(|ink| ink[k]))
+            .count() as u64
+    };
+    let folded_pixels = painted(&own);
     for (pdf, bound) in [
         (triangle, area + 99.0 * (2.0 + 2f64.sqrt()) + 4.0),
         (lattice.bytes(), 2.2 * (2.0 * 199.0 * 199.0)),
+        (folded.clone(), 70.0 * 80.0 + 2.0 * (70.0 + 80.0) + 4.0),
     ] {
         let doc = open(&pdf);
         let page = doc.page(1).unwrap().unwrap();
@@ -2133,15 +2348,357 @@ fn mesh_charges_each_pixel() {
         // The first call alone, over a limit of nothing.
         let cost = run(Some(0)).0.unwrap();
         let (need, spent) = run(None);
-        assert_eq!(
-            (need, spent.color.function_ops),
-            (None, cost * spent.pixels)
-        );
+        assert_eq!(need, None);
+        let n = computed_pixels(&spent, cost);
         assert!(
-            cost > 1 && spent.pixels > 4000 && spent.pixels as f64 <= bound,
-            "{spent:?}"
+            cost > 1 && n > 4000 && n as f64 <= bound,
+            "{n} pixels: {spent:?}"
         );
-        let half = spent.pixels / 2 * cost;
+        if pdf == folded {
+            assert_eq!(n, folded_pixels, "a call a pixel");
+        }
+        let half = n / 2 * cost;
         assert_eq!(run(Some(half)).0, Some(half + cost));
     }
+}
+
+/// The cells of a patch count in `shade_pieces`, one for 16, where they meet the drawing rectangle.
+/// A hundred patches with 16 points on a line of 1,600 pixels paint two rows. Along each parameter
+/// their second derivative is 6 · 1,600 pixels, so the cells stay within 1/16 pixel at 256 × 256 of
+/// them: 4,096 a patch. A type 7 patch of 300 pixels, one corner at 10,000, has 65,536 blocks of 16
+/// cells, of which the page of 100 pixels meets a part.
+#[test]
+fn patch_cells_have_a_price() {
+    let function = eight_steps();
+    let run = |pdf: &[u8], ppi: u32, limit: Option<u64>| {
+        let doc = open(pdf);
+        let page = doc.page(1).unwrap().unwrap();
+        let mut o = Options::new(ppi);
+        if let Some(limit) = limit {
+            o.limits.shade_pieces = limit;
+        }
+        let (result, spent, _) = ifpdf_render::render_measured(&doc, &page, &o);
+        (result.map(|_| ()), spent.shade_pieces)
+    };
+    let half = [0.0, 40.0, 0.0, 40.0];
+    let line = sum_of(([10.0, 50.0, 10.0, 50.0], half), ([1.0; 4], [0.0; 4]));
+    let line = patch_page(
+        7,
+        &vec![(line, [0.1, 0.9, 0.3, 0.6]); 100],
+        0,
+        &function,
+        ("0 0 100 2", [0.0, 100.0]),
+    );
+    let cells = 100 * 256 * 256 / 16;
+    let (result, pieces) = run(&line, 1440, None);
+    assert!(result.is_ok() && pieces > cells, "{pieces}: {result:?}");
+    let (result, _) = run(&line, 1440, Some(cells));
+    assert!(
+        matches!(
+            result,
+            Err(Error::Limit {
+                what: "shade_pieces",
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    let side = [0.0, 100.0, 200.0, 300.0];
+    let mut square = sum_of((side, [0.0; 4]), ([0.0; 4], side));
+    square[3][3] = [10_000.0; 2];
+    let far = [(square, [0.5; 4])];
+    let far = patch_page(7, &far, 0, &function, (MB, [0.0, 10_000.0]));
+    let (result, pieces) = run(&far, 72, None);
+    assert!(
+        result.is_ok() && (4_096..32_768).contains(&pieces),
+        "{pieces}: {result:?}"
+    );
+}
+
+/// A rectangle of 40 × 30 pixels by one type of each of the four writers of pixels. A pixel of
+/// types 1, 5 and 6 is computed and counts 65, so the page is over 64 for each of the 1,200; one of
+/// type 2 counts 1. A piece of each counts one in `shade_pieces`; the patch has one cell, which
+/// counts nothing.
+#[test]
+fn a_computed_pixel_and_a_piece_of_a_patch_have_a_price() {
+    const N: u64 = 40 * 30;
+    let space = "/ColorSpace /DeviceGray";
+    let mesh = "/BitsPerCoordinate 8 /BitsPerComponent 8 /Decode [0 255 0 255 0 1]";
+    let two = "/FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1";
+    let mut patch = vec![0u8];
+    for (x, y) in [
+        (10, 10),
+        (10, 20),
+        (10, 30),
+        (10, 40),
+        (23, 40),
+        (37, 40),
+        (50, 40),
+        (50, 30),
+        (50, 20),
+        (50, 10),
+        (37, 10),
+        (23, 10),
+    ] {
+        patch.extend([x, y]);
+    }
+    patch.extend([100; 4]);
+    let lattice = [[10, 10, 0], [50, 10, 80], [10, 40, 160], [50, 40, 240]];
+    for (kind, shading, data, computed, pieces) in [
+        (
+            1,
+            format!("<< /ShadingType 1 {space} /Domain [0 100 0 100] /Function 6 0 R >>")
+                .into_bytes(),
+            stream(
+                "/FunctionType 4 /Domain [0 100 0 100] /Range [0 1]",
+                b"{ add 200 div }",
+            ),
+            true,
+            None,
+        ),
+        (
+            2,
+            format!("<< /ShadingType 2 {space} /Coords [0 0 100 0] /Function 6 0 R >>")
+                .into_bytes(),
+            format!("<< {two} >>").into_bytes(),
+            false,
+            None,
+        ),
+        (
+            5,
+            stream(
+                &format!("/ShadingType 5 {space} {mesh} /VerticesPerRow 2"),
+                &lattice.concat(),
+            ),
+            b"null".to_vec(),
+            true,
+            Some(8),
+        ),
+        (
+            6,
+            stream(
+                &format!("/ShadingType 6 {space} {mesh} /BitsPerFlag 8"),
+                &patch,
+            ),
+            b"null".to_vec(),
+            true,
+            Some(9),
+        ),
+    ] {
+        let mut pdf = Pdf::new(MB, "10 10 40 30 re W n /Sh0 sh");
+        pdf.resources = "/Shading << /Sh0 5 0 R >>".into();
+        pdf.objects = vec![shading, data];
+        let spent = draw(&pdf.bytes(), false).unwrap().spent;
+        assert_eq!(spent.pixels > 64 * N, computed, "type {kind}: {spent:?}");
+        assert!(spent.pixels >= N, "type {kind}: {spent:?}");
+        if let Some(pieces) = pieces {
+            assert_eq!(spent.shade_pieces, pieces, "type {kind}");
+        }
+    }
+}
+
+/// `/ICCBased 5 0 R` has the stream `profile`.
+///
+///
+///
+fn rare_page(space: &str, c: &[f64], profile: Vec<u8>, table: Option<&[u8]>) -> Vec<u8> {
+    let list = |c: &[f64]| c.iter().map(|v| format!("{v} ")).collect::<String>();
+    let pairs = list(&c.iter().flat_map(|&v| [v, v]).collect::<Vec<_>>());
+    let function = format!(
+        "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [{0}] /C1 [{0}] >>",
+        list(c)
+    );
+    let mesh = |space: &str, decode: &str, n: usize| {
+        let mut data = Vec::new();
+        for (x, y) in [(40, 0), (60, 0), (40, 20), (60, 0), (40, 20), (60, 20)] {
+            data.extend([0, x, y]);
+            data.resize(data.len() + n, 0);
+        }
+        stream(
+            &format!(
+                "/ShadingType 4 /BitsPerFlag 8 /BitsPerCoordinate 8 /BitsPerComponent 8 \
+                 /Decode [0 255 0 255 {decode}] /ColorSpace {space}"
+            ),
+            &data,
+        )
+    };
+    let mut content = format!(
+        "/C cs {} scn 0 0 20 20 re f q 20 0 20 20 re W n /A sh Q /M sh \
+         /Pattern cs /P scn 100 0 20 20 re f",
+        list(c)
+    );
+    let mut spaces = format!("/C {space}");
+    let mut objects = vec![
+        profile,
+        t2(space, "20 0 40 0", "false false", &function, "").into_bytes(),
+        mesh(space, &pairs, c.len()),
+        format!(
+            "<< /PatternType 2 /Shading {} >>",
+            t2(
+                space,
+                "100 0 101 0",
+                "false false",
+                &function,
+                &format!(" /Background [{}]", list(c))
+            )
+        )
+        .into_bytes(),
+    ];
+    if let Some(table) = table {
+        let hex: String = table.iter().map(|b| format!("{b:02X}")).collect();
+        let indexed = format!("[/Indexed {space} 0 <{hex}>]");
+        spaces += &format!(" /X {indexed}");
+        objects.push(mesh(&indexed, "0 0", 1));
+        content += " /X cs 0 scn 120 0 20 20 re f q 1 0 0 1 100 0 cm /N sh Q";
+    }
+    let mut pdf = Pdf::new("0 0 160 20", &content);
+    pdf.resources = format!(
+        "/ColorSpace << {spaces} >> /Shading << /A 6 0 R /M 7 0 R /N 9 0 R >> \
+         /Pattern << /P 8 0 R >>"
+    );
+    pdf.objects = objects;
+    pdf.bytes()
+}
+
+/// A shading colour is the fill colour of the same numbers (ISO 32000-2 Table 65, 8.6.5.4),
+/// whatever the `/Range`: a reversed one, one of a profile that is not used, one over a Lab
+/// `/Alternate`. The axial shading, the mesh and the `/Background` against the fill, the Indexed
+/// mesh against the Indexed fill (8.6.6.3), within 1 of 255 on every plate; each is clamped on a
+/// path of its own. The notes: a shading that leaves the fill's colour says so, and the entry of an
+/// Indexed mesh is not said to be b/255 where the profile is not used.
+#[test]
+fn shading_of_a_rare_range_is_the_fill() {
+    const BAD: &[u8] = b"not a profile";
+    const ICC: &str = "[/ICCBased 5 0 R]";
+    let lab =
+        |white: &str, range: &str| format!("[/Lab << /WhitePoint [{white}] /Range [{range}] >>]");
+    let (d50, d65) = ("0.9642 1 0.8249", "0.9505 1 1.089");
+    let (rev, far) = ("20 -20 -20 20", "200 -200 -100 100");
+    let alternate = lab(d50, "-100 100 -100 100");
+    let rgb = |range: &str, data: &[u8]| stream(&format!("/N 3 /Range [{range}]"), data);
+    let out = "20 -20 20 -20 20 -20";
+    let over_lab = |range: &str| {
+        let keys = format!("/N 3 /Range [{range}] /Alternate {alternate}");
+        stream(&keys, BAD)
+    };
+    let spot = "/N 1 /Range [1 0] /Alternate [/Separation /Under /DeviceCMYK \
+                << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0] /C1 [0 1 0 0] >>]";
+    let index = "/N 1 /Range [0 3] /Alternate [/Indexed /DeviceRGB 3 <000000FF000000FF000000FF>]";
+    let bytes = [153u8, 128, 128];
+    let (axial, mesh, background) = ((30, 10), (44, 14), (115, 10));
+    let (all, one) = (&[axial, mesh, background][..], &[background][..]);
+    type Row<'a> = (
+        &'a str,
+        String,
+        &'a [f64],
+        Vec<u8>,
+        Option<&'a [u8]>,
+        &'a [(usize, usize)],
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "r_bad_rev",
+            ICC.into(),
+            &[0.4, 0.8, 0.2],
+            rgb("1 0 0 1 0 1", BAD),
+            Some(&[102, 204, 51]),
+            all,
+        ),
+        (
+            "l_alt_dark",
+            ICC.into(),
+            &[60.0, 40.0, -30.0],
+            over_lab("0 50 -100 100 -100 100"),
+            Some(&[153, 178, 89]),
+            all,
+        ),
+        (
+            "r_good_out1",
+            ICC.into(),
+            &[1.0, 1.0, 1.0],
+            rgb(out, SRGB),
+            Some(&[102, 204, 51]),
+            all,
+        ),
+        (
+            "r_good_out",
+            ICC.into(),
+            &[0.4, 0.4, 0.4],
+            rgb(out, SRGB),
+            Some(&[102, 204, 51]),
+            all,
+        ),
+        (
+            "l_rev_50",
+            lab(d50, rev),
+            &[60.0, 0.0, 0.0],
+            b"null".to_vec(),
+            Some(&bytes),
+            all,
+        ),
+        (
+            "l_rev_65",
+            lab(d65, rev),
+            &[60.0, 0.0, 0.0],
+            b"null".to_vec(),
+            Some(&bytes),
+            all,
+        ),
+        (
+            "l_far_65",
+            lab(d65, far),
+            &[60.0, 0.0, 0.0],
+            b"null".to_vec(),
+            Some(&bytes),
+            all,
+        ),
+        (
+            "s_alt_rev",
+            ICC.into(),
+            &[0.4],
+            stream(spot, BAD),
+            None,
+            all,
+        ),
+        ("x_alt", ICC.into(), &[2.0], stream(index, BAD), None, one),
+    ];
+    for (name, space, c, profile, table, cells) in rows {
+        let r = drawn(&rare_page(&space, c, profile, table));
+        let notes = notes(&r);
+        match name {
+            "r_bad_rev" | "l_alt_dark" => assert!(
+                !notes.iter().any(|(_, text)| text.contains("for a mesh")),
+                "{name}: {notes:?}"
+            ),
+            "x_alt" => assert!(
+                notes.iter().any(|(code, _)| code == "pdf.gs_limit"),
+                "{name}: {notes:?}"
+            ),
+            _ => {}
+        }
+        let names: Vec<&[u8]> = r.plates.planes.iter().map(|p| p.name.as_bytes()).collect();
+        let at = |(x, y): (usize, usize)| -> Vec<u8> {
+            let level = |name: &&[u8]| levels(&r, name)[y * r.plates.width as usize + x];
+            names.iter().map(level).collect()
+        };
+        let mut pairs: Vec<_> = cells.iter().map(|&cell| (cell, (10, 10))).collect();
+        if table.is_some() {
+            pairs.push(((144, 14), (130, 10)));
+        }
+        for (cell, fill) in pairs {
+            let (got, want) = (at(cell), at(fill));
+            assert!(
+                got.iter().zip(&want).all(|(a, b)| a.abs_diff(*b) <= 1),
+                "{name}, the cell at {cell:?}: {got:?}, the fill {want:?}"
+            );
+        }
+    }
+    // The normalization of the subdivision too: a gradient over the Lab `/Alternate` is the one
+    // straight in it.
+    let gradient = |space: &str| {
+        let profile = over_lab("0 100 -100 100 -100 100");
+        axial_in(space, "20 -60 40", "80 50 -70", "", vec![profile])
+    };
+    let (own, twin) = (gradient("[/ICCBased 6 0 R]"), gradient(&alternate));
+    assert_eq!(hash_of(&own), hash_of(&twin));
 }

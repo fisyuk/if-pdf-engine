@@ -1732,3 +1732,142 @@ fn clamp_of_the_output_profile_in_the_trace() {
         assert!(black.iter().all(|k| matches!(k, 127 | 128)), "{black:?}");
     }
 }
+
+/// A 100 × 100 page of the backdrop `back` with `body`, X as `x`, the image or the shading `object`
+/// (30) and overprint in the state `/OP`.
+fn backed(back: &str, body: &str, x: &str, object: &[u8]) -> Vec<u8> {
+    let page = Page::new(
+        format!("{back} k 0 0 100 100 re f {body}").as_bytes(),
+        &format!("<</ColorSpace <</X {x}>> {OP} /XObject <</Im 30 0 R>> /Shading <</Sh 30 0 R>>>>"),
+    )
+    .extra(" /MediaBox [0 0 100 100]");
+    Doc::new(vec![page]).obj(30, object).bytes()
+}
+
+/// An ink over an alternate other than DeviceCMYK leaves the process inks its colour does not have,
+/// under overprint without `/OPM`, in each writer that asks for the trace: the plate of the
+/// backdrop is that of the page without the object, the plate of the colour that of the page
+/// without overprint. The colour conversion gives a yellow of Lab a Black of less than a level,
+/// which is no ink.
+#[test]
+fn colour_step_under_overprint_keeps_the_backdrop() {
+    let gray =
+        "[/Separation /X /DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [.3] /N 1>>]";
+    let lab = "[/Separation /X [/Lab <</WhitePoint [0.9642 1 0.8249]>>] \
+               <</FunctionType 2 /Domain [0 1] /C0 [100 0 0] /C1 [80 10 70] /N 1>>]";
+    let image = stream(
+        &format!(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace {gray}"
+        ),
+        &[128, 255],
+    );
+    let shading = format!(
+        "<</ShadingType 2 /ColorSpace {gray} /Coords [0 0 100 0] \
+         /Function <</FunctionType 2 /Domain [0 1] /C0 [.5] /C1 [1] /N 1>>>>"
+    );
+    let fill = "/X cs 1 scn 10 10 60 60 re f";
+    let (magenta, black) = ("0 1 0 0", "0 0 0 1");
+    for (row, back, body, x, object, [kept, painted]) in [
+        (
+            "fill",
+            magenta,
+            fill,
+            gray,
+            &b"null"[..],
+            ["Magenta", "Black"],
+        ),
+        (
+            "image",
+            magenta,
+            "q 60 0 0 60 10 10 cm /Im Do Q",
+            gray,
+            &image,
+            ["Magenta", "Black"],
+        ),
+        (
+            "shading",
+            magenta,
+            "10 10 60 60 re W n /Sh sh",
+            gray,
+            shading.as_bytes(),
+            ["Magenta", "Black"],
+        ),
+        ("noise", black, fill, lab, b"null", ["Black", "Yellow"]),
+    ] {
+        let input = backed(back, &format!("/OP gs {body}"), x, object);
+        let edited = edit(&input, &convert()).unwrap();
+        let got = plates(&edited.bytes);
+        let without = plates(&backed(back, "", x, object));
+        assert_eq!(plate(&got, kept), plate(&without, kept), "{row}: {kept}");
+        let solid = plates_device(&backed(back, body, x, object), &["X"]);
+        let pairs = plate(&got, painted).iter().zip(plate(&solid, painted));
+        let worst = pairs.map(|(a, b)| a.abs_diff(*b)).max();
+        let most = if row == "shading" { 5 } else { 1 };
+        assert!(worst.is_some_and(|worst| worst <= most), "{row}: {worst:?}");
+        assert!(at(&got, painted, 60, 40) > 100, "{row}");
+        assert!(!codes(&edited.applied).contains(&"inks.convert_not_cmyk"));
+    }
+}
+
+/// A page that the colour step refuses: the file converts at the second attempt.
+fn refused_by_the_colour_step() -> Vec<u8> {
+    let gray =
+        "[/Separation /X /DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [1] /C1 [.3] /N 1>>]";
+    let body = "/OP gs /X cs 1 scn 80 80 9 9 re f \
+                q 60 0 0 60 10 10 cm BI /W 2 /H 1 /BPC 1 /CS /X ID \x40 EI Q";
+    backed("0 1 0 0", body, gray, b"null")
+}
+
+/// As DeviceCMYK an inline image over DeviceGray would need the DeviceN of its trace under
+/// overprint, which `BI` cannot hold. Where the colour step ends in a refusal the conversion is the
+/// one without it: the image and the fill beside it stay in gray.
+#[test]
+fn refusal_of_the_colour_step_converts_without_it() {
+    let input = refused_by_the_colour_step();
+    let edited = edit(&input, &convert()).unwrap();
+    assert_eq!(codes(&edited.applied), ["inks.convert_not_cmyk"]);
+    let page = String::from_utf8_lossy(&raws(&edited.bytes)[&3]).into_owned();
+    assert!(
+        page.contains("/DeviceGray") && !page.contains("/DeviceCMYK"),
+        "{page}"
+    );
+    let content = String::from_utf8_lossy(&raws(&edited.bytes)[&4]).into_owned();
+    assert!(content.contains("/CS [/I /G 1"), "{content}");
+    let (got, want) = (plates(&edited.bytes), plates_device(&input, &["X"]));
+    for (name, samples) in &got[0] {
+        let pairs = samples.iter().zip(plate(&want, name));
+        let worst = pairs.map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(worst.is_some_and(|worst| worst <= 1), "{name}: {worst:?}");
+    }
+}
+
+/// A sink that asks for nothing.
+struct Nothing;
+impl ifpdf_content::Sink for Nothing {
+    fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+}
+
+/// Both attempts of a conversion share one count of `Limits::page_work`. The first runs the page in
+/// the overprint pass and in the pass of places and is refused after them, the second has no image
+/// in CMYK and runs it in the overprint pass alone: three runs.
+#[test]
+fn both_attempts_share_the_count_of_page_work() {
+    let doc = open(&refused_by_the_colour_step());
+    let interpreter =
+        ifpdf_content::Interpreter::new(&doc, ifpdf_content::Options::default()).expect("new");
+    let page = doc.page(1).expect("page").expect("page");
+    let (run, spent) = interpreter.value.run_measured(&page, &mut Nothing);
+    run.expect("the page runs");
+    let with = |work: u64| {
+        let mut limits = ifpdf_inks::Limits::default();
+        limits.page_work.work = work;
+        ifpdf_inks::plan_with(&doc, &convert(), &limits)
+    };
+    assert!(
+        with(3 * spent.work).is_ok(),
+        "{:?}",
+        with(3 * spent.work).err()
+    );
+    let error = with(3 * spent.work - 1).expect_err("a limit");
+    assert_eq!(error.code, "pdf.limit", "{}", error.text);
+}

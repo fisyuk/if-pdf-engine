@@ -20,11 +20,13 @@ use ifpdf_cos::Entry;
 use ifpdf_model::filter::Work;
 use ifpdf_model::{
     Annotation, Category, Chain, Dict, Document, Error, ErrorKind, Evaluation, Layers, Name, ObjId,
-    Object, OcKind, Page, Parsed, Read, ResourceCategory, Resources, Value, Warning,
+    Object, OcKind, Page, Parsed, Read, ResourceCategory, Resources, Stream, Value, Warning,
 };
 
 use crate::IccHeader;
 use crate::census::Feature;
+use crate::cie::ProfileHeaders;
+use crate::color::ink_name;
 use crate::read::Reads;
 use crate::{Limits, Spent};
 
@@ -56,6 +58,11 @@ pub(crate) enum Dangle {
     /// The entry for the name in the category.
     Item(Null),
 }
+/// The warning code of FlateDecode data without its last block (RFC 1951, 3.2.3).
+const FLATE_TRUNCATED: &str = "pdf.flate_truncated";
+/// The bytes of the header of zlib data (RFC 1950, 2.2: CMF and FLG).
+const ZLIB_HEADER: usize = 2;
+
 /// The largest number of warnings of one code and text; beyond that, one summary.
 const SAME: usize = 16;
 
@@ -315,6 +322,32 @@ pub(crate) enum VisibleKey {
     Place(OcPlace),
 }
 
+impl VisibleKey {
+    /// The key of the value `raw` as written; `dict`: the dictionary it is or leads to. `None`: a
+    /// direct value known by its place alone.
+    pub(crate) fn of(raw: &Object, dict: Option<&Dict>) -> Option<VisibleKey> {
+        let at = match raw {
+            Object::Ref(id) => Some(VisibleKey::Place(OcPlace::Object(*id))),
+            _ => None,
+        };
+        let Some(dict) = dict else {
+            return at;
+        };
+        let typed = dict.get(b"Type");
+        let ocmd = typed.and_then(Object::as_name) == Some(b"OCMD".as_slice());
+        let expression = !matches!(dict.get(b"VE"), None | Some(Object::Null));
+        match (raw, ocmd, dict.get(b"OCGs")) {
+            (Object::Ref(id), false, _) => Some(VisibleKey::Group(*id)),
+            (_, true, Some(Object::Ref(target))) if !expression => Some(VisibleKey::Membership {
+                target: *target,
+                policy: dict.get(b"P").map(Atom::of),
+                typed: typed.map(Atom::of),
+            }),
+            _ => at,
+        }
+    }
+}
+
 /// What [`Memo::visible`] found.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OcSeen {
@@ -377,11 +410,13 @@ pub(crate) struct Memo<'d> {
     /// The content streams decoded by [`Memo::decode_content`], apart from `decoded`: their bytes
     /// differ by the incomplete last row and the prefix before a fault.
     gs_decoded: BTreeMap<ObjId, (Arc<[u8]>, Option<GsDecode>)>,
+    /// The failures of the two but `Limit`, answered again as they were.
+    failed: BTreeMap<(ObjId, Way), Error>,
+    /// The streams of both whose compressed data end before their last block, with the code and
+    /// the text of the note the decode gave ([`Memo::ended_early`]).
+    early: BTreeMap<ObjId, (&'static str, Arc<str>)>,
     pub(crate) contexts: Vec<Context<'d>>,
     owners: BTreeMap<Owner, Option<usize>>,
-    /// The names after a missing entry of each `/ExtGState` asked for ([`Memo::after_missing`]): by
-    /// its reference, a direct one by its context.
-    late: BTreeMap<(Option<ObjId>, usize), BTreeSet<Name>>,
     shared: BTreeMap<Shared, usize>,
     visible: BTreeMap<VisibleKey, Evaluation>,
     /// Whether an answer of [`Memo::visible`] was hidden, a cached one included
@@ -407,9 +442,13 @@ pub(crate) struct Memo<'d> {
     icc: IccRead,
     /// The headers of the ICCBased profiles read in this run, by profile object.
     headers: BTreeMap<ObjId, IccHeader>,
+    /// Those read in any run of the interpreter.
+    profiles: Arc<ProfileHeaders>,
     /// The decoded length of the `/Indexed` lookup streams read in this run, by stream object
     /// ([`Reads::table_len`]).
     tables: BTreeMap<ObjId, Option<usize>>,
+    /// The inks of the cut colorant names read in this run ([`Reads::ink`]).
+    inks: InkNames,
 }
 
 /// How the run reads an ICCBased space whose `/N` disagrees with its profile.
@@ -434,6 +473,80 @@ impl IccRead {
     }
 }
 
+/// The inks of the written colorant names that byte 0 cuts ([`ink_name`]): one copy for one name
+/// object, by the address of its shared bytes. A name without byte 0 shares its bytes with its
+/// ink and is not kept.
+#[derive(Default)]
+pub(crate) struct InkNames {
+    /// The written name is held beside its ink: freed, as the name of an inline image is, its
+    /// address could come again with other bytes.
+    by: BTreeMap<usize, (Name, Name)>,
+    #[cfg(test)]
+    made: usize,
+}
+
+impl InkNames {
+    /// The ink of `written`. Before a copy is made and kept, `charge` takes its bytes.
+    pub(crate) fn ink(
+        &mut self,
+        written: &Name,
+        charge: impl FnOnce(usize) -> Result<(), Error>,
+    ) -> Result<Name, Error> {
+        let bytes = written.as_bytes();
+        let address = bytes.as_ptr() as usize;
+        if let Some((_, ink)) = self.by.get(&address) {
+            return Ok(ink.clone());
+        }
+        let Some(cut) = bytes.iter().position(|&byte| byte == 0) else {
+            return Ok(written.clone());
+        };
+        charge(ENTRY.saturating_add(bytes.len()).saturating_add(cut))?;
+        #[cfg(test)]
+        {
+            self.made += 1;
+        }
+        let ink = ink_name(written);
+        self.by.insert(address, (written.clone(), ink.clone()));
+        Ok(ink)
+    }
+}
+
+/// Add `bytes` to what a run holds: [`Memo::retain`].
+fn retained(
+    spent: &mut Spent,
+    limits: &Limits,
+    bytes: usize,
+    object: Option<ObjId>,
+) -> Result<(), Error> {
+    spent.held = spent.held.saturating_add(bytes);
+    if spent.held > limits.held {
+        return Err(limit("run retained-memory limit exceeded", object));
+    }
+    Ok(())
+}
+
+/// What a decode adds to [`Spent::decoded`]: `used`, what it took from its [`Work`], `out`, the
+/// bytes that came out, `external`, those read from an external file. `whole`: the stream gave its
+/// data, also the data before a fault that the gs reading passes; not a failure and not a chain
+/// that ends in an image filter. A whole stream costs its bytes, and more only where the middle of
+/// its chain is larger than its end. The budget of an edit and `ifpdf_geometry::TreeLimits::data`
+/// charge by it too.
+#[doc(hidden)]
+pub fn decode_charge(used: usize, out: usize, external: usize, whole: bool) -> usize {
+    match whole {
+        true => out.saturating_add(external).max(used.saturating_sub(out)),
+        false => used.max(out),
+    }
+}
+
+/// The two ways a run reads a content stream, whose failures differ: [`Memo::decode`] refuses a
+/// fault that [`Memo::decode_content`] passes with the bytes before it.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Way {
+    Plain,
+    Content,
+}
+
 /// A `Limit` refusal in the object `object`.
 pub(crate) fn limit(message: impl Into<String>, object: Option<ObjId>) -> Error {
     Error {
@@ -445,7 +558,13 @@ pub(crate) fn limit(message: impl Into<String>, object: Option<ObjId>) -> Error 
 }
 
 impl<'d> Memo<'d> {
-    pub(crate) fn new(doc: &'d Document, limits: Limits, icc: IccRead) -> Memo<'d> {
+    /// `profiles`: the profile headers of the interpreter, shared by its runs.
+    pub(crate) fn new(
+        doc: &'d Document,
+        limits: Limits,
+        icc: IccRead,
+        profiles: Arc<ProfileHeaders>,
+    ) -> Memo<'d> {
         Memo {
             doc,
             limits,
@@ -457,9 +576,10 @@ impl<'d> Memo<'d> {
             values: BTreeMap::new(),
             decoded: BTreeMap::new(),
             gs_decoded: BTreeMap::new(),
+            failed: BTreeMap::new(),
+            early: BTreeMap::new(),
             contexts: Vec::new(),
             owners: BTreeMap::new(),
-            late: BTreeMap::new(),
             shared: BTreeMap::new(),
             visible: BTreeMap::new(),
             hid: false,
@@ -472,16 +592,18 @@ impl<'d> Memo<'d> {
             cmaps: BTreeMap::new(),
             icc,
             headers: BTreeMap::new(),
+            profiles,
             tables: BTreeMap::new(),
+            inks: InkNames::default(),
         }
     }
 
     /// The header of an ICCBased profile stream ([`crate::icc_header`]): a whole decode within the
-    /// run's remaining budget; the decoded length is spent, also on an error.
-    ///
-    fn header(&mut self, value: &Value) -> IccHeader {
+    /// run's remaining budget; the decoded length is spent, also on an error and where another run
+    /// of the interpreter read it.
+    fn header(&mut self, id: ObjId, value: &Value) -> IccHeader {
         let budget = self.limits.decoded.saturating_sub(self.spent.decoded);
-        let (header, spent) = crate::icc_header(self.doc, value, budget);
+        let (header, spent) = self.profiles.header(self.doc, id, value, budget);
         self.spent.decoded = self.spent.decoded.saturating_add(spent);
         header
     }
@@ -496,17 +618,12 @@ impl<'d> Memo<'d> {
         let decoded = self.doc.decode(stream, budget, &mut work, |block| {
             total = total.saturating_add(block.len());
         });
-        let external = decoded.as_ref().map_or(0, |decoded| decoded.external);
-        self.spent.decoded = self
-            .spent
-            .decoded
-            .saturating_add(total)
-            .saturating_add(external);
-        let decoded = decoded.ok()?;
-        if decoded.image.is_some() {
-            return None;
-        }
-        Some(total)
+        let whole = decoded.ok().filter(|decoded| decoded.image.is_none());
+        let external = whole.as_ref().map_or(0, |decoded| decoded.external);
+        let used = budget - work.left();
+        let charge = decode_charge(used, total, external, whole.is_some());
+        self.spent.decoded = self.spent.decoded.saturating_add(charge);
+        whole.map(|_| total)
     }
 
     pub(crate) fn feature(&mut self, feature: Feature) {
@@ -541,11 +658,7 @@ impl<'d> Memo<'d> {
     /// Add `bytes` (an estimate) to what the run holds: the memory entries, the caches, the
     /// repeat-skip keys, the colourant registration. Beyond `Limits::held`, `Limit`.
     pub(crate) fn retain(&mut self, bytes: usize, object: Option<ObjId>) -> Result<(), Error> {
-        self.spent.held = self.spent.held.saturating_add(bytes);
-        if self.spent.held > self.limits.held {
-            return Err(limit("run retained-memory limit exceeded", object));
-        }
-        Ok(())
+        retained(&mut self.spent, &self.limits, bytes, object)
     }
 
     /// Touch an object: at the first touch per run its weight goes into the work, and the `Arc`
@@ -675,11 +788,40 @@ impl<'d> Memo<'d> {
         self.touch(holder).map(|_| ())
     }
 
-    /// An unpacked stream, once per run.
+    /// The failure `error` of a decode of the object `id` that cost `charge`: kept for the run but
+    /// for a `Limit`, which depends on what was left. What was unpacked before a refusal is also
+    /// work: on a refusal the run hands out `Spent` (`Interpreter::run_measured`).
+    fn failure(&mut self, id: ObjId, way: Way, error: Error, charge: usize) -> Error {
+        self.spent.decoded = self.spent.decoded.saturating_add(charge);
+        if error.kind == ErrorKind::Limit {
+            return Error {
+                message: "page decompression limit exceeded".into(),
+                ..error
+            };
+        }
+        self.objects += ENTRY + error.message.len();
+        self.failed.insert((id, way), error.clone());
+        error
+    }
+
+    /// The refusal of a content stream whose chain ends in an image filter.
+    fn image_content(id: ObjId) -> Error {
+        Error {
+            kind: ErrorKind::Unsupported,
+            message: "image filter in a content stream".into(),
+            object: Some(id),
+            offset: None,
+        }
+    }
+
+    /// An unpacked stream, once per run; a failure once too ([`Memo::failure`]).
     pub(crate) fn decode(&mut self, value: &Value) -> Result<Arc<[u8]>, Error> {
         let id = value.id().unwrap_or_else(|| value.holder());
         if let Some(bytes) = self.decoded.get(&id) {
             return Ok(bytes.clone());
+        }
+        if let Some(error) = self.failed.get(&(id, Way::Plain)) {
+            return Err(error.clone());
         }
         self.hold(value)?;
         let Some(stream) = value.stream() else {
@@ -693,36 +835,25 @@ impl<'d> Memo<'d> {
         let budget = self.limits.decoded.saturating_sub(self.spent.decoded);
         let mut work = Work::new(budget);
         let mut bytes = Vec::new();
-        let decoded = match self.doc.decode(stream, budget, &mut work, |block| {
+        let result = self.doc.decode(stream, budget, &mut work, |block| {
             bytes.extend_from_slice(block)
-        }) {
-            Ok(decoded) => decoded,
-            Err(error) => {
-                // What was unpacked before a refusal is also work: on a refusal the run hands out
-                // `Spent` (`Interpreter::run_measured`), and the memory check sees this buffer.
-                self.spent.decoded = self.spent.decoded.saturating_add(bytes.len());
-                return Err(if error.kind == ErrorKind::Limit {
-                    Error {
-                        message: "page decompression limit exceeded".into(),
-                        ..error
-                    }
-                } else {
-                    error
-                });
+        });
+        let used = budget - work.left();
+        let charge = |external, whole| decode_charge(used, bytes.len(), external, whole);
+        let decoded = match result {
+            Ok(decoded) if decoded.image.is_none() => decoded,
+            Ok(_) => {
+                let error = Memo::image_content(id);
+                return Err(self.failure(id, Way::Plain, error, charge(0, false)));
             }
+            Err(error) => return Err(self.failure(id, Way::Plain, error, charge(0, false))),
         };
-        if decoded.image.is_some() {
-            return Err(Error {
-                kind: ErrorKind::Unsupported,
-                message: "image filter in a content stream".into(),
-                object: Some(id),
-                offset: None,
-            });
-        }
         for warning in decoded.warnings {
+            self.early(id, stream, decoded.external, &warning);
             self.notes.push(warning);
         }
-        self.spent.decoded += bytes.len() + decoded.external;
+        let charge = charge(decoded.external, true);
+        self.spent.decoded = self.spent.decoded.saturating_add(charge);
         self.objects += ENTRY;
         let bytes: Arc<[u8]> = bytes.into();
         self.decoded.insert(id, bytes.clone());
@@ -744,6 +875,9 @@ impl<'d> Memo<'d> {
         if let Some((bytes, kind)) = self.gs_decoded.get(&id) {
             return Ok((bytes.clone(), kind.clone()));
         }
+        if let Some(error) = self.failed.get(&(id, Way::Content)) {
+            return Err(error.clone());
+        }
         self.hold(value)?;
         let Some(stream) = value.stream() else {
             return self.decode(value).map(|bytes| (bytes, None));
@@ -756,6 +890,8 @@ impl<'d> Memo<'d> {
         let result = self.doc.decode(stream, budget, &mut work, |block| {
             bytes.extend_from_slice(block)
         });
+        let used = budget - work.left();
+        let charge = |external, whole| decode_charge(used, bytes.len(), external, whole);
         // The bytes read from an external file, charged as [`Memo::decode`] charges them.
         //
         let mut external = 0;
@@ -767,6 +903,7 @@ impl<'d> Memo<'d> {
                     if warning.code == "pdf.gs_repair" {
                         tail = Some(GsDecode::Tail(warning.text));
                     } else {
+                        self.early(id, stream, external, &warning);
                         self.notes.push(warning);
                     }
                 }
@@ -777,30 +914,45 @@ impl<'d> Memo<'d> {
             // second decode (with one). Off the fault, the switches change no error.
             //
             Ok(_) => {
-                return Err(Error {
-                    kind: ErrorKind::Unsupported,
-                    message: "image filter in a content stream".into(),
-                    object: Some(id),
-                    offset: None,
-                });
+                let error = Memo::image_content(id);
+                return Err(self.failure(id, Way::Content, error, charge(0, false)));
             }
-            Err(error) => {
-                self.spent.decoded = self.spent.decoded.saturating_add(bytes.len());
-                return Err(if error.kind == ErrorKind::Limit {
-                    Error {
-                        message: "page decompression limit exceeded".into(),
-                        ..error
-                    }
-                } else {
-                    error
-                });
-            }
+            Err(error) => return Err(self.failure(id, Way::Content, error, charge(0, false))),
         };
-        self.spent.decoded += bytes.len() + external;
+        let charge = charge(external, true);
+        self.spent.decoded = self.spent.decoded.saturating_add(charge);
         self.objects += ENTRY;
         let bytes: Arc<[u8]> = bytes.into();
         self.gs_decoded.insert(id, (bytes.clone(), kind.clone()));
         Ok((bytes, kind))
+    }
+
+    /// Keeps the note `warning` of the decode of the stream `id` if it says that the data ended
+    /// early. `external`: the bytes read from an external file. Data shorter than the header of
+    /// RFC 1950, 2.2 hold no block, so nothing was cut out of them: no early end. Under two codings
+    /// whose outer one holds nothing the inner data are empty too, but the stored ones are not: they
+    /// count as cut.
+    fn early(&mut self, id: ObjId, stream: &Stream, external: usize, warning: &Warning) {
+        if warning.code != FLATE_TRUNCATED {
+            return;
+        }
+        let stored = match external {
+            0 if (self.doc.external_file(&stream.dict, usize::MAX)).is_none() => stream.data.len(),
+            external => external,
+        };
+        if stored < ZLIB_HEADER {
+            return;
+        }
+        self.objects += ENTRY + warning.text.len();
+        let told = (warning.code, Arc::from(warning.text.as_str()));
+        self.early.entry(id).or_insert(told);
+    }
+
+    /// The code and the text of the note that the compressed data of the content stream `value`,
+    /// decoded before, end before their last block; at every entry, the cached ones too.
+    pub(crate) fn ended_early(&self, value: &Value) -> Option<(&'static str, Arc<str>)> {
+        let id = value.id().unwrap_or_else(|| value.holder());
+        self.early.get(&id).cloned()
     }
 
     /// The page context is the first.
@@ -936,47 +1088,6 @@ impl<'d> Memo<'d> {
             )),
             _ => None,
         }
-    }
-
-    /// Whether the entry `name` of the `/ExtGState` of `context` stands after its first entry that
-    /// refers to an undefined object ([`crate::compositor::first_missing`]). The names after it
-    /// are found once per sub-dictionary, its entries counted then.
-    pub(crate) fn after_missing(&mut self, context: usize, name: &Name) -> Result<bool, Error> {
-        let Some(found) = self.contexts.get(context) else {
-            return Ok(false);
-        };
-        let holder = found.resources.holder();
-        let key = category_key(Category::ExtGState);
-        let place = match found.resources.dict().get(key) {
-            Some(Object::Ref(id)) => (Some(*id), 0),
-            Some(Object::Dict(_)) => (None, context),
-            _ => return Ok(false),
-        };
-        if let Some(names) = self.late.get(&place) {
-            return Ok(names.contains(name));
-        }
-        let resources = found.resources.clone();
-        let end = place
-            .0
-            .and_then(|id| crate::compositor::chain_end(self.doc, id));
-        let sub = match &end {
-            Some(value) => value.dict(),
-            None => match resources.dict().get(key) {
-                Some(Object::Dict(dict)) => Some(dict),
-                _ => None,
-            },
-        };
-        let mut names = BTreeSet::new();
-        if let Some(sub) = sub {
-            self.charge(sub.len(), holder)?;
-            if let Some(first) = crate::compositor::first_missing(self.doc, sub) {
-                names.extend(sub.iter().skip(first).map(|(name, _)| name.clone()));
-            }
-        }
-        self.retain((names.len() + 1) * ENTRY, holder)?;
-        let late = names.contains(name);
-        self.late.insert(place, names);
-        Ok(late)
     }
 
     /// A subdictionary of a context category and its number, if it is indirect.
@@ -1323,27 +1434,8 @@ impl<'d> Memo<'d> {
         place: OcPlace,
         groups: bool,
     ) -> Result<OcSeen, Error> {
-        let at = |raw: &Object, place: OcPlace| match raw {
-            Object::Ref(id) => VisibleKey::Place(OcPlace::Object(*id)),
-            _ => VisibleKey::Place(place),
-        };
-        let key = match value.and_then(Value::dict) {
-            Some(dict) => {
-                let typed = dict.get(b"Type");
-                let ocmd = typed.and_then(Object::as_name) == Some(b"OCMD".as_slice());
-                let expression = !matches!(dict.get(b"VE"), None | Some(Object::Null));
-                match (raw, ocmd, dict.get(b"OCGs")) {
-                    (Object::Ref(id), false, _) => VisibleKey::Group(*id),
-                    (_, true, Some(Object::Ref(target))) if !expression => VisibleKey::Membership {
-                        target: *target,
-                        policy: dict.get(b"P").map(Atom::of),
-                        typed: typed.map(Atom::of),
-                    },
-                    _ => at(raw, place),
-                }
-            }
-            None => at(raw, place),
-        };
+        let key =
+            VisibleKey::of(raw, value.and_then(Value::dict)).unwrap_or(VisibleKey::Place(place));
         let Evaluation { visible, kind, .. } = match self.visible.get(&key) {
             Some(found) => *found,
             None => {
@@ -1491,9 +1583,19 @@ impl Reads for Memo<'_> {
         if let Some(found) = self.headers.get(&id) {
             return *found;
         }
-        let found = self.header(profile);
+        let found = self.header(id, profile);
         self.headers.insert(id, found);
         found
+    }
+
+    fn ink(&mut self, written: &Name) -> Result<Name, Error> {
+        let (spent, limits) = (&mut self.spent, &self.limits);
+        self.inks
+            .ink(written, |bytes| retained(spent, limits, bytes, None))
+    }
+
+    fn walked(&mut self, elements: usize) -> Result<(), Error> {
+        self.charge(elements, None)
     }
 
     fn table_len(&mut self, lookup: &Value) -> Option<usize> {
@@ -1536,5 +1638,198 @@ pub(crate) fn category_key(category: Category) -> &'static [u8] {
         Category::XObject => b"XObject",
         Category::Font => b"Font",
         Category::Properties => b"Properties",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The store of the inks holds the written name, so the address of a freed name does not
+    /// come back with the ink of another; a refused charge makes no copy.
+    #[test]
+    fn cut_names_keep_their_ink() {
+        let written = |index: usize| Name::new(format!("{index:04}\0x").into_bytes());
+        let mut inks = InkNames::default();
+        for index in 0..1000 {
+            let ink = inks.ink(&written(index), |_| Ok(())).expect("ink");
+            assert_eq!(ink.as_bytes(), format!("{index:04}").as_bytes());
+        }
+        assert_eq!(inks.made, 1000);
+        let mut inks = InkNames::default();
+        let refused = inks.ink(&written(0), |bytes| {
+            assert_eq!(bytes, ENTRY + 6 + 4);
+            Err(limit("refused", None))
+        });
+        assert_eq!(refused.expect_err("a refusal").kind, ErrorKind::Limit);
+        assert_eq!(inks.made, 0);
+    }
+
+    fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+        let mut object = format!("<<{dict} /Length {}>>stream\n", data.len()).into_bytes();
+        object.extend_from_slice(data);
+        object.extend_from_slice(b"\nendstream");
+        object
+    }
+
+    /// A document of the catalog, an empty page tree and `streams`, from object 3 on: the
+    /// dictionary without `/Length`, the data.
+    fn streams(streams: &[(&str, Vec<u8>)]) -> Document {
+        let mut objects = vec![
+            b"<</Type /Catalog /Pages 2 0 R>>".to_vec(),
+            b"<</Type /Pages /Kids [] /Count 0>>".to_vec(),
+        ];
+        for (dict, data) in streams {
+            objects.push(stream(dict, data));
+        }
+        let bytes = ifpdf_model::Bytes::from(ifpdf_cos::testing::document(&objects));
+        Document::open(bytes, &ifpdf_model::Limits::default()).expect("file")
+    }
+
+    /// A decode is charged what its filters did, a failure too, and a failure is kept for its way
+    /// of reading; a chain whose middle is not larger than its end costs its data.
+    ///
+    #[test]
+    fn a_decode_costs_what_its_filters_did() {
+        use ifpdf_cos::testing::{ascii85, zlib, zlib_unfinished};
+        const MIB: usize = 1 << 20;
+        const TWO: &str = "/Filter [/FlateDecode /FlateDecode]";
+        // A zlib stream of empty stored blocks: 1 MiB that gives nothing.
+        let mut empty = vec![0x78, 0x01];
+        while empty.len() < MIB {
+            empty.extend_from_slice(&[0, 0, 0, 0xff, 0xff]);
+        }
+        empty.extend_from_slice(&[1, 0, 0, 0xff, 0xff, 0, 0, 0, 1]);
+        let data = b"0 g ".repeat(1000);
+        // A block of the reserved type after the data (RFC 1951, 3.2.3).
+        let mut fault = zlib_unfinished(&data);
+        fault.push(0x07);
+        let doc = streams(&[
+            (TWO, zlib(&vec![0; MIB])),
+            (TWO, zlib(&empty)),
+            (
+                "/Filter [/ASCII85Decode /FlateDecode]",
+                ascii85(&zlib(&data)),
+            ),
+            ("/Filter [/FlateDecode /DCTDecode]", zlib(&data)),
+            ("/Filter /FlateDecode", fault),
+        ]);
+        let value = |number: u32| {
+            let value = doc.value(ObjId::new(number, 0)).expect("read");
+            value.expect("a stream")
+        };
+        let memo = || Memo::new(&doc, Limits::default(), IccRead::Count, Arc::default());
+
+        let mut run = memo();
+        let broken = run.decode(&value(3)).expect_err("a broken end");
+        let spent = run.spent.decoded;
+        assert!(spent >= MIB, "{spent}");
+        assert_eq!(run.decode(&value(3)).expect_err("kept"), broken);
+        assert_eq!(run.spent.decoded, spent, "a kept failure costs nothing");
+
+        let mut run = memo();
+        assert_eq!(run.decode(&value(4)).expect("whole").len(), 0);
+        assert!(run.spent.decoded >= MIB, "{}", run.spent.decoded);
+
+        let mut run = memo();
+        assert_eq!(run.decode(&value(5)).expect("whole")[..], data);
+        assert_eq!(run.spent.decoded, data.len());
+
+        let mut run = memo();
+        let image = run.decode(&value(6)).expect_err("an image");
+        assert_eq!(image.kind, ErrorKind::Unsupported);
+        assert_ne!(run.spent.decoded, 0);
+
+        let mut run = memo();
+        run.decode(&value(7)).expect_err("a data error");
+        let spent = run.spent.decoded;
+        let (bytes, kind) = run.decode_content(&value(7)).expect("the bytes before");
+        assert!(matches!(kind, Some(GsDecode::Fault(_))), "{kind:?}");
+        assert_eq!(bytes[..], data);
+        assert_eq!(run.spent.decoded - spent, data.len());
+    }
+
+    /// The runs of one interpreter read a profile once, and each page has the notes and the
+    /// charge it has alone, whatever the pages before it had left. The profile has no header and
+    /// the `/Alternate /Pattern`, so its answer is a note of the page.
+    #[test]
+    fn a_profile_is_read_once_an_interpreter() {
+        use crate::{Interpreter, NoSink, Options};
+        use ifpdf_cos::testing::{ascii_hex, zlib};
+        use std::sync::atomic::Ordering;
+        const DECODED: usize = 100_000;
+        // The data of the profile, what each page leaves of the budget, the profiles decoded.
+        let mut hex = ascii_hex(&[b'0'; 128]);
+        hex.push(b'>');
+        hex.resize(DECODED, b' ');
+        let rows: [(&str, Vec<u8>, &[usize], usize); 4] = [
+            ("", vec![b'0'; 10_000], &[90_000, 80_000, 5_000], 2),
+            (
+                "/Filter /FlateDecode",
+                zlib(&[b'0'; 10_000]),
+                &[90_000, 80_000, 5_000],
+                2,
+            ),
+            (
+                "/Filter /FlateDecode /DecodeParms <</Predictor 12 /Columns 20000>>",
+                zlib(&[0; 1_000]),
+                &[80_000, 90_000, 5_000],
+                2,
+            ),
+            ("/Filter /ASCIIHexDecode", hex, &[30_000, 90_000], 2),
+        ];
+        for (filter, data, left, decodes) in rows {
+            let mut objects = vec![
+                b"<</Type /Catalog /Pages 2 0 R>>".to_vec(),
+                Vec::new(),
+                stream(&format!("{filter} /N 3 /Alternate /Pattern"), &data),
+            ];
+            let mut kids = String::new();
+            for left in left {
+                let mut content = b"/C cs".to_vec();
+                content.resize(DECODED - left, b' ');
+                let page = objects.len() + 1;
+                kids.push_str(&format!("{page} 0 R "));
+                objects.push(
+                    format!(
+                        "<</Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents {} 0 R \
+                         /Resources <</ColorSpace <</C [/ICCBased 3 0 R]>>>>>>",
+                        page + 1
+                    )
+                    .into_bytes(),
+                );
+                objects.push(stream("", &content));
+            }
+            objects[1] =
+                format!("<</Type /Pages /Kids [{kids}] /Count {}>>", left.len()).into_bytes();
+            let bytes = ifpdf_model::Bytes::from(ifpdf_cos::testing::document(&objects));
+            let doc = Document::open(bytes, &ifpdf_model::Limits::default()).expect("file");
+            let interpreter = || {
+                let options = Options {
+                    limits: Limits {
+                        decoded: DECODED,
+                        ..Limits::default()
+                    },
+                    ..Options::default()
+                };
+                let mut it = Interpreter::new(&doc, options).expect("interpreter").value;
+                it.set_gs_reading(true);
+                it
+            };
+            let answer = |it: &Interpreter<'_>, page: usize| {
+                let page = doc.page(page).expect("read").expect("a page");
+                let outcome = it.run(&page, &mut NoSink).expect("run");
+                (outcome.warnings, outcome.spent.decoded)
+            };
+            let shared = interpreter();
+            for (index, left) in left.iter().enumerate() {
+                let found = answer(&shared, index + 1);
+                assert_eq!(found, answer(&interpreter(), index + 1), "{filter} {left}");
+                let whole = *left > 5_000;
+                assert_eq!(found.0.is_empty(), !whole, "{filter} {left}: {:?}", found.0);
+            }
+            let read = shared.profiles.decodes.load(Ordering::Relaxed);
+            assert_eq!(read, decodes, "{filter}");
+        }
     }
 }

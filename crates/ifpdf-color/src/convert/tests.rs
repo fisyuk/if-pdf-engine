@@ -399,6 +399,60 @@ mod tint_safe {
         (doc, inks, spaces)
     }
 
+    /// The two spaces of a page, each set `times` times in turn: the names looked at and the memory
+    /// of the cache.
+    fn set_in_turn(spaces: &[(usize, usize)], times: usize) -> (usize, usize) {
+        let names = |prefix: &str, count: usize| -> String {
+            (0..count).map(|i| format!("/{prefix}{i} ")).collect()
+        };
+        let mut dict = String::new();
+        let mut content = String::new();
+        for (index, &(own, listed)) in spaces.iter().enumerate() {
+            let listed: String = names("L", listed)
+                .split_whitespace()
+                .map(|name| format!("{name} [/Separation {name} /DeviceCMYK 11 0 R] "))
+                .collect();
+            dict += &format!(
+                "/D{index} [/DeviceN [{}] /DeviceCMYK 10 0 R <</Colorants <<{listed}>>>>] ",
+                names("N", own)
+            );
+            content += &format!("/D{index} cs 0 0 1 1 re f ");
+        }
+        let tint = b"<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1>>";
+        let pdf = pdf_with_spaces(
+            &dict,
+            &[(10, tint.to_vec()), (11, tint.to_vec())],
+            content.as_bytes(),
+        );
+        let (doc, inks, found) = setup(pdf);
+        assert_eq!(found.len(), spaces.len());
+        let mut options = Options::default();
+        options.limits.spots = 4096;
+        let planes = crate::planes(&inks, &options.limits).unwrap();
+        let mut converter = Converter::new(&doc, &planes, &options).unwrap();
+        LOOKED.with(|looked| looked.set(0));
+        for _ in 0..times {
+            for space in &found {
+                converter.register(space, Intent::Perceptual).unwrap();
+            }
+        }
+        (LOOKED.with(Cell::get), converter.cache.total())
+    }
+
+    /// Spaces of many colourants, in the array or in `/Colorants`, are walked once, also when they
+    /// take turns.
+    #[test]
+    fn a_devicen_is_registered_once() {
+        let (looked, _) = set_in_turn(&[(1000, 0), (2, 998)], 100);
+        assert!((1..=2000).contains(&looked), "{looked} names");
+    }
+
+    /// T7, guard: a space of 8 names in both lists together leaves no record.
+    #[test]
+    fn a_small_devicen_leaves_no_record() {
+        assert_eq!(set_in_turn(&[(2, 6)], 3).1, 0);
+    }
+
     #[test]
     fn target_direct_vs_alternate_and_cache_hit() {
         // Separation /Spot (with faulting N -1) and /N (a prefix of None to test Spent::names).
@@ -787,6 +841,180 @@ mod tint_safe {
                 painted(&mut c, &s[2], &clamped),
                 "space {space}, {operands:?}"
             );
+        }
+    }
+
+    /// A colour of an ICCBased space whose profile is not used is clamped to the `/Range` on the
+    /// paths by a formula too (ISO 32000-2 Table 65): gray on the plates, as a fill and as the
+    /// alternate of a Separation, and in a CMYK group; four components in a gray group. An image
+    /// sample and an entry of an Indexed table are not clamped. The twin is the Device space with
+    /// the operands clamped by hand.
+    #[test]
+    fn formula_paths_take_the_iccbased_range() {
+        let tint = |n: usize, c: &str| {
+            let zeros = "0 ".repeat(n);
+            format!("<</FunctionType 2 /Domain [0 1] /N 1 /C0 [{zeros}] /C1 [{c}]>>")
+        };
+        let pdf = pdf_with_spaces(
+            &format!(
+                "/G [/ICCBased 10 0 R] /SG [/Separation /Rare [/ICCBased 10 0 R] {}] \
+                 /SD [/Separation /Rare /DeviceGray {}] /I [/Indexed [/ICCBased 10 0 R] 0 <E6>] \
+                 /ID [/Indexed /DeviceGray 0 <E6>] /K [/ICCBased 11 0 R]",
+                tint(1, ".9"),
+                tint(1, ".5"),
+            ),
+            &[
+                (10, stream("/N 1 /Range [0 .5]", b"badicc")),
+                (11, stream("/N 4 /Range [0 .5 0 .5 0 .5 0 .5]", b"badicc")),
+            ],
+            b"/G cs 0 scn 0 0 1 1 re f /DeviceGray cs 0 scn 0 0 1 1 re f /SG cs 0 scn 0 0 1 1 re f \
+              /SD cs 0 scn 0 0 1 1 re f /I cs 0 scn 0 0 1 1 re f /ID cs 0 scn 0 0 1 1 re f \
+              /K cs 0 0 0 0 scn 0 0 1 1 re f /DeviceCMYK cs 0 0 0 0 scn 0 0 1 1 re f",
+        );
+        let (doc, _inks, s) = setup(pdf);
+        let planes = crate::planes(&Inks::default(), &Limits::default()).unwrap();
+        let group = |kind| Target::Process(crate::targets::GroupSpace::of(kind));
+        let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
+        for target in [Target::Planes, group(crate::targets::SpaceKind::Cmyk)] {
+            c.set_target(target);
+            let half = painted(&mut c, &s[1], &[0.5]);
+            assert_eq!(painted(&mut c, &s[0], &[0.9]), half, "fill");
+            let (tint, twin) = (
+                painted(&mut c, &s[2], &[1.0]),
+                painted(&mut c, &s[3], &[1.0]),
+            );
+            assert_eq!(tint, twin, "tint");
+            let light = painted(&mut c, &s[1], &[0.9]);
+            assert_ne!(light, half);
+            c.sample = true;
+            assert_eq!(painted(&mut c, &s[0], &[0.9]), light, "sample");
+            c.sample = false;
+            let (entry, twin) = (
+                painted(&mut c, &s[4], &[0.0]),
+                painted(&mut c, &s[5], &[0.0]),
+            );
+            assert_eq!(entry, twin, "entry");
+        }
+        c.set_target(group(crate::targets::SpaceKind::Gray));
+        assert_eq!(
+            painted(&mut c, &s[6], &[0.9, 0.0, 0.0, 0.0]),
+            painted(&mut c, &s[7], &[0.5, 0.0, 0.0, 0.0])
+        );
+    }
+
+    fn mask(model: crate::link::Model) -> Target {
+        Target::Process(crate::targets::GroupSpace::mask(model))
+    }
+
+    /// An ICCBased space converted into a mask as set explicitly and then as a default space
+    /// (marked): the image and the shading get a fork, which gives the marked value. Without it
+    /// the page is the same and is drawn on one thread, so no picture shows it.
+    #[test]
+    fn marked_space_gets_a_fork() {
+        let profile = testing::recipe(testing::PSO).bytes().unwrap().to_vec();
+        let pdf = pdf_with_spaces(
+            "/K [/ICCBased 10 0 R]",
+            &[(10, stream("/N 4", &profile))],
+            b"/K cs 0 0 0 0 scn 0 0 1 1 re f",
+        );
+        let (doc, _inks, s) = setup(pdf);
+        let planes = crate::planes(&Inks::default(), &Limits::default()).unwrap();
+        const INTENT: Intent = Intent::RelativeColorimetric;
+        let probe = [0.0, 0.0, 0.0, 0.5];
+        for target in [Target::MaskGray, mask(crate::link::Model::Rgb)] {
+            let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
+            c.set_target(target.clone());
+            let image = |c: &mut Converter<'_>| {
+                let mut ink = Ink::default();
+                let painted = c.image(&s[0], &probe, INTENT, false, 0, false, &mut ink);
+                assert_eq!(painted.unwrap(), Painted::Ink);
+                ink.values
+            };
+            let explicit = image(&mut c);
+            let marked = c.with_default_mark(true, image);
+            assert_ne!(marked, explicit, "{target:?}");
+            assert_eq!(image(&mut c), explicit, "{target:?}: the mark is put back");
+            let mut fork = c
+                .with_default_mark(true, |c| {
+                    c.image_fork(&s[0], &probe, INTENT, false, 0, false, false, true)
+                })
+                .unwrap_or_else(|| panic!("{target:?}: no fork of the image"));
+            let mut ink = Ink::default();
+            assert!(fork.image(&probe, &mut ink).is_ok());
+            assert_eq!(ink.values, marked, "{target:?}");
+
+            let mut row = vec![0u16; planes.count()];
+            let mut fork = c
+                .with_default_mark(true, |c| {
+                    c.convert_shade_row(&s[0], &probe, INTENT, &mut row)
+                        .unwrap();
+                    c.shade_row_end();
+                    c.shade_fork(&s[0], &probe, INTENT, 1000)
+                })
+                .unwrap_or_else(|| panic!("{target:?}: no fork of the shading"));
+            assert!(fork.shade(&probe, &mut ink).is_ok());
+            assert_eq!((&ink.values, &row), (&marked, &marked), "{target:?}");
+        }
+    }
+
+    /// A default space the converter cannot use as it is loses no paint in a mask. An unreadable
+    /// profile over a broken CalGray `/Alternate` gives the value of DeviceGray; a profile
+    /// without a usable table for the intent of the colour gives that of the number of
+    /// components. The same two set explicitly: refused, as without the mark, and equal.
+    #[test]
+    fn unbuildable_default_draws_by_count() {
+        let mut profile = testing::recipe(testing::PSO).bytes().unwrap().to_vec();
+        // The tag table: a count, then a signature, an offset and a size each.
+        let word =
+            |p: &[u8], at: usize| u32::from_be_bytes(p[at..at + 4].try_into().unwrap()) as usize;
+        let tag = (0..word(&profile, 128))
+            .map(|k| 132 + 12 * k)
+            .find(|&at| &profile[at..at + 4] == b"A2B0")
+            .unwrap();
+        let at = word(&profile, tag + 4);
+        // The number of grid points.
+        profile[at + 10] = 0;
+        let pdf = pdf_with_spaces(
+            "/B [/ICCBased 10 0 R] /K [/ICCBased 11 0 R]",
+            &[
+                (
+                    10,
+                    stream(
+                        "/N 1 /Alternate [/CalGray << /WhitePoint [0.9 1] >>]",
+                        b"badicc",
+                    ),
+                ),
+                (11, stream("/N 4", &profile)),
+            ],
+            b"/B cs 0 scn 0 0 1 1 re f /K cs 0 0 0 0 scn 0 0 1 1 re f",
+        );
+        let (doc, _inks, s) = setup(pdf);
+        let planes = crate::planes(&Inks::default(), &Limits::default()).unwrap();
+        for target in [Target::MaskGray, mask(crate::link::Model::Rgb)] {
+            let mut c = Converter::new(&doc, &planes, &Options::default()).unwrap();
+            c.set_target(target.clone());
+            let paint = |c: &mut Converter<'_>, space: &Arc<ColorSpace>, colour: &[f32]| {
+                let mut out = vec![0u16; planes.count()];
+                let painted = c.convert(space, colour, Intent::Perceptual, &mut out);
+                (painted.unwrap(), out)
+            };
+            let device = paint(&mut c, &Arc::new(ColorSpace::DeviceGray), &[0.4]);
+            assert_ne!(paint(&mut c, &s[0], &[0.4]).0, Painted::Ink);
+            let marked = c.with_default_mark(true, |c| paint(c, &s[0], &[0.4]));
+            assert_eq!(marked, device, "{target:?}");
+
+            let colour = [0.1, 0.5, 0.2, 0.3];
+            let explicit = paint(&mut c, &s[1], &colour);
+            assert_eq!(explicit.0, Painted::Ink);
+            let marked = c.with_default_mark(true, |c| paint(c, &s[1], &colour));
+            assert_eq!(marked, explicit, "{target:?}");
+            let notes = format!("{:?}", c.finish());
+            for text in [
+                "no usable /Alternate",
+                "default colour space in a soft mask",
+            ] {
+                assert!(notes.contains(text), "{target:?}: {text}: {notes}");
+            }
         }
     }
 }

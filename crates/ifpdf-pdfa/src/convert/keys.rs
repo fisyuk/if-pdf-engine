@@ -191,8 +191,8 @@ fn inherited(
 
 fn bad_intent(doc: &Document, value: Option<&Object>) -> bool {
     value
-        .and_then(|value| chain::object(doc, value))
-        .is_some_and(|value| !value.as_name().is_some_and(|name| INTENTS.contains(&name)))
+        .and_then(|value| chain::read(doc, value))
+        .is_some_and(|value| !value.name().is_some_and(|name| INTENTS.contains(&name)))
 }
 
 /// The way to a dictionary in an object, `None` for a finding in a stream.
@@ -212,10 +212,8 @@ pub(crate) fn blend_for(doc: &Document, number: u8, rule: &str, place: &Place) -
     let (id, path) = (place.object?, path(place)?);
     let held = doc.get(id).ok()??;
     let value = walk(held_dict(&held)?, &path)?.get(b"BM")?;
-    let Some(Object::Array(items)) = chain::object(doc, value) else {
-        return None;
-    };
-    let mode = blend_taken(&items, |item| chain::object(doc, item));
+    let list = chain::read(doc, value)?;
+    let mode = blend_taken(list.array()?, |item| chain::read(doc, item));
     blend_ok(number, mode).then_some((id, (path, Fix::Blend(mode))))
 }
 
@@ -251,8 +249,8 @@ pub(crate) fn fix_for(
         }
         (false, "6.2.2-2") => {
             let page = dict_of(doc, &Object::Ref(id))?;
-            let kind = page.get(b"Type").and_then(|kind| chain::object(doc, kind));
-            let own = kind.is_some_and(|kind| kind.as_name() == Some(b"Page".as_slice()))
+            let kind = page.get(b"Type").and_then(|kind| chain::read(doc, kind));
+            let own = kind.is_some_and(|kind| kind.name() == Some(b"Page".as_slice()))
                 && page.get(b"Resources").is_none();
             let get = |id: ObjId| Some(chain::get(doc, id).ok()??.1);
             (own && inherited(&get, &page, &mut BTreeMap::new()).is_some())
@@ -261,8 +259,8 @@ pub(crate) fn fix_for(
         (false, "5.1-3") => {
             let drawn = directs.with(doc, id, |annotation| {
                 let kind = annotation.get(b"Subtype");
-                let kind = kind.and_then(|kind| chain::object(doc, kind));
-                let popup = kind.is_some_and(|kind| kind.as_name() == Some(b"Popup".as_slice()));
+                let kind = kind.and_then(|kind| chain::read(doc, kind));
+                let popup = kind.is_some_and(|kind| kind.name() == Some(b"Popup".as_slice()));
                 popup && annotation.get(b"AP").is_some()
             })?;
             drawn.then_some((id, Fix::Appearance))?

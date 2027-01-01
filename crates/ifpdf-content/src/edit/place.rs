@@ -212,12 +212,13 @@ pub(crate) fn plans(
                 ),
             ));
         };
-        let scan = if isolate {
+        let pass = if isolate {
             Some(names.content(&page, &mut budget)?)
         } else {
             None
         };
-        let plan = match &scan {
+        let scan = pass.as_ref().map(|pass| &*pass.scan);
+        let plan = match scan {
             Some(scan) => self::plan(scan, number, id, names.held())?,
             None => Plan {
                 prefix: false,
@@ -226,7 +227,7 @@ pub(crate) fn plans(
             },
         };
         let taken = if taken {
-            let found = names.page(&page, scan.as_ref(), &mut budget)?;
+            let found = names.page(&page, pass.as_ref(), &mut budget)?;
             names.forms(found, Some(id))?
         } else {
             Arc::default()
@@ -237,7 +238,7 @@ pub(crate) fn plans(
             prefix: plan.prefix,
             tail: plan.tail,
             warnings: plan.warnings,
-            operands: scan.as_ref().is_some_and(|scan| scan.operands),
+            operands: scan.is_some_and(|scan| scan.operands),
             taken,
         });
     }

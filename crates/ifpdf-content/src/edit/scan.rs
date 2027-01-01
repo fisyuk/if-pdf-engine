@@ -5,8 +5,9 @@
 use ifpdf_cos::lexer::{Lexer, NUMBER_DROPPED, REFERENCE_BEYOND, TokenKind, whitespace};
 use ifpdf_model::{Category, Dict, Name, Object};
 
-use crate::content::{Content, EndSearch, Row, inline_end, inline_id, length_place};
+use crate::content::{Content, EndSearch, Row, inline_dict, inline_end, inline_get, inline_id};
 use crate::events::Span;
+use crate::inline_end::inline_length;
 
 /// A resource operand name and the place of its operator (from the first operand to the end of the
 /// operator).
@@ -49,9 +50,9 @@ pub struct Scan {
     pub names: Vec<NameUse>,
     /// The unknown operators outside `BX … EX`.
     pub unknown: Vec<Span>,
-    /// The stream ends with a comment without an end-of-line (ISO 32000-2, 7.2.4): for a page, the last part of
-    /// `/Contents` (the parts are joined with LF). The test stand counts such pages (the tail and the
-    /// call part start with LF).
+    /// The stream ends with a comment without an end-of-line (ISO 32000-2, 7.2.4): for a page, the
+    /// last part of `/Contents` (the parts are joined with LF). The test stand counts such pages
+    /// (the tail and the call part start with LF).
     pub comment: bool,
 }
 
@@ -67,8 +68,9 @@ pub struct OpRecord {
     pub inline: Option<Inline>,
 }
 
-/// An inline image: the dictionary (the tokens between `BI` and `ID`; `None` if not parsed) and the
-/// tail, the bytes from `ID` to the end of `EI` as in the stream.
+/// An inline image: the dictionary (the tokens between `BI` and `ID`, without the null entries,
+/// which are absent ones, ISO 32000-2 7.3.7; `None` if not parsed) and the tail, the bytes from
+/// `ID` to the end of `EI` as in the stream.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Inline {
     pub dict: Option<Dict>,
@@ -465,7 +467,7 @@ impl Pass<'_> {
     /// `BI … ID data EI`: the position after `EI`; no end gives `None` (truncated). The dictionary,
     /// the space and the data length are as in the interpreter (`ops.rs`, `inline_image`): the
     /// dictionary is the tokens up to `ID` as one `<< … >>` under the gs reading
-    /// (`ifpdf_cos::Object::inline_dict_gs`), the length is after `check_dict`.
+    /// (`content::inline_dict`), the length is after `check_dict`.
     fn inline_image(&mut self, bi: usize, after_bi: usize) -> Option<usize> {
         let bytes: &[u8] = &self.content.bytes;
         // The operands before `BI` do not go to the operator (as in the interpreter).
@@ -476,22 +478,7 @@ impl Pass<'_> {
             return None;
         };
         let region = bytes.get(after_bi..id_token.span.start).unwrap_or_default();
-        let mut synthetic = Vec::with_capacity(region.len() + 5);
-        synthetic.extend_from_slice(b"<<");
-        synthetic.extend_from_slice(region);
-        synthetic.extend_from_slice(b" >>");
-        let mut dict_lexer = Lexer::new(&synthetic, 0);
-        let parsed = match dict_lexer.next() {
-            Ok(Some(token)) if token.kind == TokenKind::DictOpen => {
-                match Object::inline_dict_gs(&mut dict_lexer, token, self.limits) {
-                    Ok((Object::Dict(dict), _)) if dict_lexer.position() == synthetic.len() => {
-                        Some(dict)
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
+        let parsed = inline_dict(region, self.limits);
         let id_end = id_token.span.end;
         let data_start = if bytes.get(id_end).copied().is_some_and(whitespace) {
             id_end + 1
@@ -521,15 +508,11 @@ impl Pass<'_> {
             &mut self.ends,
             refuses,
             data_start,
+            parsed.as_ref(),
             expected,
-            parsed
-                .as_ref()
-                .and_then(|dict| length_place(bytes, dict, data_start)),
-            true,
         );
-        // An operator glued to `EI` runs after the image but stands in its span: an edit of the
-        // image would lose it.
-        if matches!(end.row, Row::Missing | Row::Glued { .. }) {
+        // An operator glued to `EI` stands after the span of the image and is the next record.
+        if end.row == Row::Missing {
             self.scan.broken = true;
             return None;
         }
@@ -553,102 +536,4 @@ impl Pass<'_> {
         }
         Some(next)
     }
-}
-
-/// The data length of an inline image without a filter is the interpreter's count (`ops.rs`,
-/// `inline_image`): the rules E8, E9 (stencil mask), E12 (no `/CS` means DeviceRGB), the values
-/// after `check_dict`, `H · ⌈W · components · BPC / 8⌉`. With a filter, with a space refusal or
-/// unknown sizes, `None` (the end is looked up by `EI`). The multiplications are checked: an
-/// overflow gives `None`.
-pub(crate) fn inline_length(
-    dict: &ifpdf_model::Dict,
-    space: &dyn Fn(&Object) -> Option<usize>,
-) -> Option<u128> {
-    use crate::image::{DictKeys, Shape, check_dict};
-    use crate::read::number;
-    let filter = inline_get(dict, b"F", b"Filter");
-    let filtered = filter.is_some_and(|f| !matches!(f, Object::Null));
-    let jpx = match filter {
-        Some(Object::Name(name)) => name.as_bytes() == b"JPXDecode",
-        Some(Object::Array(items)) => items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
-                Object::Name(name) => Some(name),
-                _ => None,
-            })
-            .is_some_and(|name| name.as_bytes() == b"JPXDecode"),
-        _ => false,
-    };
-    let image_mask = matches!(
-        inline_get(dict, b"IM", b"ImageMask"),
-        Some(Object::Bool(true))
-    );
-    let width = inline_get(dict, b"W", b"Width");
-    let height = inline_get(dict, b"H", b"Height");
-    let bits = inline_get(dict, b"BPC", b"BitsPerComponent");
-    let mask = inline_get(dict, b"Mask", b"Mask");
-    let cs = inline_get(dict, b"CS", b"ColorSpace");
-    let both = image_mask && cs.is_some();
-    let bpc_one = bits.is_none_or(|found| number(found) == Some(1.0));
-    let stencil = image_mask && (!both || (bpc_one && mask.is_none()));
-    let components = if stencil {
-        Some(1usize)
-    } else {
-        match cs {
-            Some(cs) => space(cs),
-            // E12: without `/ColorSpace` it is DeviceRGB; for JPX the file gives the space.
-            None if !jpx => Some(3),
-            None => None,
-        }
-    };
-    let items = |object: &Object| -> Vec<Option<f64>> {
-        match object {
-            Object::Array(items) => items.iter().map(number).collect(),
-            _ => vec![None],
-        }
-    };
-    let keys = DictKeys {
-        width,
-        height,
-        bits,
-        decode: inline_get(dict, b"D", b"Decode").map(items),
-        key: mask.filter(|m| matches!(m, Object::Array(_))).map(items),
-        intent: inline_get(dict, b"Intent", b"Intent"),
-        interpolate: inline_get(dict, b"I", b"Interpolate"),
-        abbreviated: Vec::new(),
-    };
-    let checked = check_dict(
-        &keys,
-        &Shape {
-            stencil,
-            components,
-            jpx,
-        },
-    );
-    let width = width.and_then(number).map(|_| checked.width);
-    let height = height.and_then(number).map(|_| checked.height);
-    let bpc = if stencil {
-        Some(1.0)
-    } else {
-        checked.bits.map(|b| b as f64)
-    };
-    match (filtered, width, height, bpc, components) {
-        (false, Some(w), Some(h), Some(b), Some(c))
-            if w >= 0.0 && h >= 0.0 && b > 0.0 && w < 1e15 && h < 1e15 =>
-        {
-            let row = (w as u128)
-                .checked_mul(c as u128)?
-                .checked_mul(b as u128)?
-                .div_ceil(8);
-            row.checked_mul(h as u128)
-        }
-        _ => None,
-    }
-}
-
-/// A key of an inline image dictionary: the abbreviation, otherwise the full name (as `inline_get`
-/// of the interpreter).
-fn inline_get<'o>(dict: &'o ifpdf_model::Dict, short: &[u8], long: &[u8]) -> Option<&'o Object> {
-    dict.get(short).or_else(|| dict.get(long))
 }

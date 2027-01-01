@@ -16,6 +16,7 @@ mod full;
 mod hint;
 mod linear;
 pub(super) mod pack;
+mod renumber;
 pub(super) mod verify;
 
 /// The layout of the full save (R7).
@@ -41,6 +42,11 @@ pub struct SaveOptions {
     /// `pdf.linearization`. The save needs the pages of the document: `ifpdf_model::Document::save`
     /// knows them, [`Store::save`] refuses it.
     pub linearized: bool,
+    /// Numbers without gaps where the gaps are the larger part: when more numbers below `/Size` name
+    /// no object than do, the objects get new numbers from 1 in the order of the old ones, with
+    /// generation 0, and a reference to no object becomes `null` (ISO 32000-2, 7.3.10). Otherwise
+    /// the save is as without the field. A linearized file has numbers of its own.
+    pub dense: bool,
 }
 
 impl Default for SaveOptions {
@@ -51,6 +57,7 @@ impl Default for SaveOptions {
             strip_unreachable: false,
             verify: true,
             linearized: false,
+            dense: false,
         }
     }
 }

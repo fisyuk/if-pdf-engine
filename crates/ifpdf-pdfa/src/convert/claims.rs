@@ -22,19 +22,13 @@ const ROUNDS: usize = 16;
 /// description of the property (6.6.2.3.1-1; part 1 6.7.9-2): the finding goes with the claim, not
 /// with the properties the plan removes. The mirror `pdfx:GTS_PDFXVersion` is no carrier.
 pub(crate) fn carrier<'s>(
-    state: &'s xmp::State,
+    places: &xmp::Places<'s>,
     finding: &ifpdf_conform::Finding,
 ) -> Option<&'s str> {
-    let (xmp::State::Within { id, packet }, Some(span)) = (state, finding.place.span.as_ref())
-    else {
+    let property = places.property(finding)?;
+    if property.uri != PDFXID || property.name != "GTS_PDFXVersion" {
         return None;
-    };
-    let property = packet.properties().iter().find(|property| {
-        finding.place.object == Some(*id)
-            && property.whole == *span
-            && property.uri == PDFXID
-            && property.name == "GTS_PDFXVersion"
-    })?;
+    }
     match &property.value {
         Value::Text(text) => Some(text),
         _ => None,
@@ -95,8 +89,9 @@ impl Claims {
         Ok(false)
     }
 
-    /// Date and judge the claims until each one left has been judged: a carrier gives its first
-    /// value only, so a claim that leaves may show another.
+    /// Date and judge the claims until each one left has been judged: the packet gives every known
+    /// PDF/X value and the first unknown one, `/Info` its one, so a claim that leaves may still show
+    /// another.
     pub(crate) fn settle(&mut self, doc: &mut Document, limits: &Limits) -> Result<(), Error> {
         for _ in 0..=ROUNDS {
             let mut known = ifpdf_pdfx::SET.claims(doc, limits)?;
@@ -146,11 +141,12 @@ impl Claims {
         limits: &Limits,
     ) -> Result<bool, Error> {
         let state = xmp::state(doc);
+        let places = xmp::Places::of(&state);
         let mut rest = after.clone();
         let mut value = None;
         rest.findings.retain(|finding| {
             let found = plan::is_described(number, finding.rule)
-                .then(|| carrier(&state, finding))
+                .then(|| carrier(&places, finding))
                 .flatten();
             value = value.or(found);
             found.is_none()

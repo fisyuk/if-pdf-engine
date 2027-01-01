@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ifpdf_model::{Error, Name, ObjId, Object, Value};
+use ifpdf_model::{Error, ErrorKind, Name, ObjId, Object, Rect, Value};
 
 use crate::cmap::{self, CMap, CMapFault, CMapFaultKind};
 use crate::matrix::Matrix;
@@ -115,8 +115,7 @@ enum Widths {
     },
     /// Type0 with a known CMap: `/W` by CID (the first match, §12.4) and `/DW`.
     Cid { default: Num, ranges: Index<Num> },
-    /// From the font program: no `/Widths`, they are discarded (§13) or `/W` is not by Table 115
-    /// (§12.4).
+    /// From the font program: a simple font without `/Widths`, or they are discarded (§13).
     Program,
     /// Not known: the CMap is unknown or not parsed (a font refusal).
     Unknown,
@@ -309,6 +308,9 @@ pub struct Font {
     /// The filter name of a font program that gs cannot decode; the font is read as not
     /// embedded, and the run says so once, where it loads the font.
     pub(crate) unread: Option<Vec<u8>>,
+    /// The `/FontBBox` of the descriptor (for Type 0, the descendant's; for Type 3, the font's own),
+    /// in glyph space with its corners in order ([`font_box`]).
+    pub(crate) bbox: Option<Rect>,
     /// The place of the dictionary: the key of the font memory and the owner of the resources of a
     /// direct Type 3.
     pub(crate) place: Place,
@@ -353,6 +355,36 @@ impl Font {
             .map_or(0, |type3| 2 * ENTRY * type3.procs.len());
         let notes: usize = self.notes.iter().map(|(_, text)| ENTRY + text.len()).sum();
         2 * ENTRY + widths + vertical + procs + notes
+    }
+
+    /// The bytes (an estimate) that a kept font holds and nothing in `known` does: the font, its CMap
+    /// with the bases, the parsed object its dictionary lies in. Fonts share the last two, so each part
+    /// goes into `known` by its address: that says something only while the part is alive, so `known`
+    /// may not outlive the fonts.
+    #[doc(hidden)]
+    pub fn kept(&self, known: &mut BTreeSet<usize>) -> usize {
+        let mut bytes = 0usize;
+        let mut part = |address: usize, weight: &dyn Fn() -> usize| {
+            let new = known.insert(address);
+            if new {
+                bytes = bytes.saturating_add(weight());
+            }
+            new
+        };
+        part(std::ptr::from_ref(self).addr(), &|| self.weight());
+        let parsed = self.value.parsed();
+        part(Arc::as_ptr(parsed).addr(), &|| {
+            crate::read::parsed_bytes(parsed)
+        });
+        let mut at = self.table.as_ref().and_then(|table| table.as_ref().ok());
+        while let Some(cmap) = at {
+            // The bases of a known one are known.
+            if !part(Arc::as_ptr(cmap).addr(), &|| cmap.weight()) {
+                break;
+            }
+            at = cmap.base();
+        }
+        bytes
     }
 
     /// There are no widths in the PDF or they do not apply (the `font_program_metrics` feature):
@@ -695,6 +727,7 @@ pub(crate) fn load(
                 }
                 _ => None,
             };
+            let bbox = descriptor_box(reads, &value)?;
             Ok(Ok(Font {
                 value,
                 kind,
@@ -707,6 +740,7 @@ pub(crate) fn load(
                 vertical: None,
                 notes,
                 unread,
+                bbox,
                 place,
             }))
         }
@@ -763,6 +797,46 @@ fn embedded(reads: &mut dyn Reads, font: &Value) -> Result<bool, Error> {
         }
     }
     Ok(false)
+}
+
+/// The `/FontBBox` of `holder`, a font descriptor or a Type 3 font (ISO 32000-2 9.8.1, 9.6.4), in
+/// glyph space: references are followed, also at its numbers. `None`: not four numbers, no area, or
+/// an object that cannot be read. It serves the bounds in reports only, so a malformed one refuses
+/// nothing.
+fn font_box(reads: &mut dyn Reads, holder: Option<&Value>) -> Result<Option<Rect>, Error> {
+    let read = |reads: &mut dyn Reads| -> Result<Option<Rect>, Error> {
+        let Some(holder) = holder else {
+            return Ok(None);
+        };
+        let Some(bbox) = get(reads, holder, b"FontBBox")? else {
+            return Ok(None);
+        };
+        let mut sides = [0.0; 4];
+        for (index, side) in sides.iter_mut().enumerate() {
+            let Some(found) = number_of(reads, bbox.item(index))? else {
+                return Ok(None);
+            };
+            *side = found.exact;
+        }
+        let [x0, y0, x1, y1] = sides;
+        let bbox = Rect {
+            left: x0.min(x1),
+            bottom: y0.min(y1),
+            right: x0.max(x1),
+            top: y0.max(y1),
+        };
+        Ok((bbox.right > bbox.left && bbox.top > bbox.bottom).then_some(bbox))
+    };
+    match read(reads) {
+        Err(error) if error.kind == ErrorKind::Malformed => Ok(None),
+        found => found,
+    }
+}
+
+/// [`font_box`] of the font descriptor of `font`, a simple font or a CIDFont.
+fn descriptor_box(reads: &mut dyn Reads, font: &Value) -> Result<Option<Rect>, Error> {
+    let descriptor = get(reads, font, b"FontDescriptor")?;
+    font_box(reads, descriptor.as_ref())
 }
 
 /// Whether `filter`, the first filter name of a font program stream, is one that gs cannot
@@ -959,7 +1033,7 @@ fn type0(
                         (CMapKind::IdentityH, None)
                     }
                     None => {
-                        let text = format!("CMap /{} is unknown", String::from_utf8_lossy(other));
+                        let text = format!("CMap /{} is unknown", crate::run::quoted(other));
                         (CMapKind::Predefined(name.clone()), Some(Err(unknown(text))))
                     }
                 },
@@ -991,19 +1065,20 @@ fn type0(
     let widths = if known {
         let default = number_of(reads, descendant.key(b"DW"))?.unwrap_or(Num::new(1000.0));
         match get(reads, &descendant, b"W")? {
-            Some(w) => match w_ranges(reads, &w)? {
-                Some(ranges) => Widths::Cid {
-                    default,
-                    ranges: Index::new(ranges),
-                },
-                None => {
+            Some(w) => {
+                let (ranges, fault) = w_ranges(reads, &w)?;
+                if fault {
                     notes.push((
                         "pdf.content",
-                        "CID font /W is not by Table 115: widths from the program".into(),
+                        "CID font /W is not by Table 115: the widths read before the fault are kept, the other CIDs have /DW"
+                            .into(),
                     ));
-                    Widths::Program
                 }
-            },
+                Widths::Cid {
+                    default,
+                    ranges: Index::new(ranges),
+                }
+            }
             None => Widths::Cid {
                 default,
                 ranges: Index::new(Vec::new()),
@@ -1054,6 +1129,7 @@ fn type0(
     let embedded = unread.is_none() && embedded(reads, &descendant)?;
     // A non-embedded CID font is PDFE CJK Sans; a refusal by CMap has none.
     let substitute = (!embedded && known).then_some(Substitute::Cjk);
+    let bbox = descriptor_box(reads, &descendant)?;
     Ok(Ok(Font {
         value,
         kind: FontKind::Type0,
@@ -1066,6 +1142,7 @@ fn type0(
         vertical,
         notes,
         unread,
+        bbox,
         place,
     }))
 }
@@ -1183,7 +1260,7 @@ fn dictionary_base(
             Some(Ok(found)) => Ok(Ok(Some(found))),
             Some(Err(why)) => Ok(Err(CMapFault::new(CMapFaultKind::Broken, why))),
             None => {
-                let name = String::from_utf8_lossy(name.as_bytes());
+                let name = crate::run::quoted(name.as_bytes());
                 ignore(&format!("/{name} is unknown"), true)
             }
         },
@@ -1197,54 +1274,110 @@ fn cid_of(value: Num) -> Option<u32> {
     (v.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&v)).then_some(v as u32)
 }
 
-/// The `/W` segments (9.7.4.3, Table 115) in file order; `None` means not by the table.
-#[allow(clippy::type_complexity)]
-fn w_ranges(
-    reads: &mut dyn Reads,
-    w: &Value,
-) -> Result<Option<Vec<(u32, u32, RangeValue<Num>)>>, Error> {
+/// The integer of a value (after dereferencing); a real one is none, an integral one too.
+fn integer(reads: &mut dyn Reads, value: Option<Value>) -> Result<Option<i64>, Error> {
+    let found = match value {
+        Some(value) => resolve(reads, value)?,
+        None => None,
+    };
+    Ok(match found.as_ref().and_then(Value::object) {
+        Some(Object::Int(value)) => Some(*value),
+        _ => None,
+    })
+}
+
+/// `/W` segments `(first, last, widths)` in file order.
+type WRanges = Vec<(u32, u32, RangeValue<Num>)>;
+
+/// The `/W` segments (9.7.4.3, Table 115) and whether the array departs from the table. Such an
+/// array is read as gs reads it: the first group with a wrong element ends the reading, and the
+/// groups before it count; an element of `c [w1 … wn]` that is no number gives its CID nothing, the
+/// next ones count; a group with a negative first CID is dropped.
+///
+fn w_ranges(reads: &mut dyn Reads, w: &Value) -> Result<(WRanges, bool), Error> {
+    let mut ranges = Vec::new();
     let Some(Object::Array(items)) = w.object() else {
-        return Ok(None);
+        return Ok((ranges, true));
     };
     let len = items.len();
-    let mut ranges = Vec::new();
+    let mut fault = false;
     let mut index = 0;
     while index < len {
-        let Some(first) = number_of(reads, w.item(index))?.and_then(cid_of) else {
-            return Ok(None);
+        let Some(first) = integer(reads, w.item(index))? else {
+            return Ok((ranges, true));
         };
-        let Some(next) = w.item(index + 1) else {
-            return Ok(None);
+        let next = match w.item(index + 1) {
+            Some(next) => resolve(reads, next)?,
+            None => None,
         };
-        let next = resolve(reads, next)?;
-        match next.as_ref().and_then(Value::object) {
-            Some(Object::Array(_)) => {
-                let Some(next) = next else {
-                    return Ok(None);
-                };
-                let Some(widths) = numbers(reads, &next)? else {
-                    return Ok(None);
-                };
-                if !widths.is_empty() {
-                    let last = first.saturating_add(widths.len() as u32 - 1);
-                    ranges.push((first, last, RangeValue::Each(widths)));
-                }
-                index += 2;
+        // An integer beyond the 32 bits names no CID: as a wrong element. A negative one drops the
+        // group.
+        let (Ok(first), Some(next)) = (
+            u32::try_from(first.max(0)).map(|cid| (first >= 0).then_some(cid)),
+            next,
+        ) else {
+            return Ok((ranges, true));
+        };
+        fault |= first.is_none();
+        if let Some(Object::Array(widths)) = next.object() {
+            fault |= !each_width(reads, &next, widths, first, &mut ranges)?;
+            index += 2;
+            continue;
+        }
+        let last = match next.object() {
+            Some(Object::Int(last)) => u32::try_from((*last).max(0)).ok().map(|cid| (*last, cid)),
+            _ => None,
+        };
+        let (Some((last, cid)), Some(width)) = (last, number_of(reads, w.item(index + 2))?) else {
+            return Ok((ranges, true));
+        };
+        // `c_first` over `c_last` has no effect, a negative `c_last` too.
+        if let Some(first) = first
+            && last >= i64::from(first)
+        {
+            ranges.push((first, cid, RangeValue::Same(width)));
+        }
+        index += 3;
+    }
+    Ok((ranges, fault))
+}
+
+/// The widths `items` of the array `array` for the CIDs from `first`: a segment for each run of
+/// numbers. `false` — an element is no number. Without `first` nothing is kept.
+fn each_width(
+    reads: &mut dyn Reads,
+    array: &Value,
+    items: &[Object],
+    first: Option<u32>,
+    ranges: &mut WRanges,
+) -> Result<bool, Error> {
+    let mut good = true;
+    let mut run: Vec<Num> = Vec::new();
+    let mut close = |run: &mut Vec<Num>, end: usize| {
+        let at = u32::try_from(end - run.len()).ok();
+        if let Some(first) = first.zip(at).and_then(|(first, at)| first.checked_add(at))
+            && !run.is_empty()
+        {
+            let last = first.saturating_add(run.len() as u32 - 1);
+            ranges.push((first, last, RangeValue::Each(std::mem::take(run))));
+        }
+        run.clear();
+    };
+    for (index, item) in items.iter().enumerate() {
+        let found = match item {
+            Object::Ref(_) => number_of(reads, array.item(index))?,
+            other => Num::of(other),
+        };
+        match found {
+            Some(found) => run.push(found),
+            None => {
+                good = false;
+                close(&mut run, index);
             }
-            Some(other) => {
-                let Some(last) = Num::of(other).and_then(cid_of) else {
-                    return Ok(None);
-                };
-                let Some(width) = number_of(reads, w.item(index + 2))? else {
-                    return Ok(None);
-                };
-                ranges.push((first, last, RangeValue::Same(width)));
-                index += 3;
-            }
-            None => return Ok(None),
         }
     }
-    Ok(Some(ranges))
+    close(&mut run, items.len());
+    Ok(good)
 }
 
 /// The `/W2` segments (9.7.4.3, Table 115) in file order: `c [w1y vx vy …]` (only a whole number
@@ -1412,11 +1545,11 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
                         "Type 3 font /Encoding is a name, not a dictionary (Table 110): the encoding by name"
                             .into(),
                     ));
-                    (Some(base), Arc::new(BTreeMap::new()))
+                    (Some(base), Arc::default())
                 }
                 None => {
                     unknown = true;
-                    (None, Arc::new(BTreeMap::new()))
+                    (None, Arc::default())
                 }
             },
             _ => {
@@ -1442,14 +1575,23 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
                     None => STANDARD,
                 };
                 match differences(memo, encoding)? {
-                    Ok(names) => (Some(base), names),
+                    Ok(names) => {
+                        if names.real {
+                            notes.push((
+                                "pdf.content",
+                                "Type 3 font /Differences has a real number for a code (Table 112): read as the integer it equals"
+                                    .into(),
+                            ));
+                        }
+                        (Some(base), names)
+                    }
                     Err(refusal) => return Ok(Err(Unloaded::Other(refusal))),
                 }
             }
         },
         None => {
             unknown = true;
-            (None, Arc::new(BTreeMap::new()))
+            (None, Arc::default())
         }
     };
     if unknown {
@@ -1500,6 +1642,7 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
         }
     }
     let resources = value.key(b"Resources").is_some();
+    let bbox = font_box(memo, Some(&value))?;
     Ok(Ok(Font {
         value,
         kind: FontKind::Type3,
@@ -1522,6 +1665,7 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
         vertical: None,
         notes,
         unread: None,
+        bbox,
         place,
     }))
 }
@@ -1541,7 +1685,7 @@ pub(crate) fn differences(memo: &mut Memo<'_>, encoding: &Value) -> Result<Diffe
     let key = match encoding.dict().and_then(|dict| dict.get(b"Differences")) {
         Some(Object::Ref(id)) => Some(*id),
         Some(_) => encoding.id(),
-        None => return Ok(Ok(Arc::new(BTreeMap::new()))),
+        None => return Ok(Ok(Arc::default())),
     };
     if let Some(key) = key
         && let Some(found) = memo.differences.get(&key)
@@ -1558,14 +1702,16 @@ pub(crate) fn differences(memo: &mut Memo<'_>, encoding: &Value) -> Result<Diffe
 }
 
 /// Parse of `/Differences` (Table 112): a number is the next code, a name is the code and the next
-/// one. The items are charged at each parse.
+/// one. An array that breaks 9.6.5 has the rule gs has for every font: a code named twice has the
+/// last name, the names before the first number go from code 0. The items are charged at each
+/// parse.
 fn parse_differences(memo: &mut Memo<'_>, encoding: &Value) -> Result<Differences, Error> {
-    let mut names: BTreeMap<u32, Name> = BTreeMap::new();
+    let mut names = Names::default();
     if let Some(differences) = get(memo, encoding, b"Differences")?
         && let Some(Object::Array(items)) = differences.object()
     {
         memo.charge(items.len(), Some(differences.holder()))?;
-        let mut code: Option<i64> = None;
+        let mut code: i64 = 0;
         for (index, item) in items.iter().enumerate() {
             let resolved;
             let item = match item {
@@ -1582,19 +1728,18 @@ fn parse_differences(memo: &mut Memo<'_>, encoding: &Value) -> Result<Difference
                 other => other,
             };
             match item {
-                Object::Int(start) => code = Some(*start),
+                Object::Int(start) => code = *start,
                 Object::Real(real) if real.value().fract() == 0.0 => {
-                    code = Some(real.value() as i64)
+                    names.real = true;
+                    code = real.value() as i64;
                 }
                 Object::Name(name) => {
-                    if let Some(current) = code {
-                        if let Ok(slot) = u32::try_from(current)
-                            && slot <= 255
-                        {
-                            names.entry(slot).or_insert_with(|| name.clone());
-                        }
-                        code = Some(current + 1);
+                    if let Ok(slot) = u32::try_from(code)
+                        && slot <= 255
+                    {
+                        names.by_code.insert(slot, name.clone());
                     }
+                    code = code.saturating_add(1);
                 }
                 _ => return Ok(Err("Type 3 font /Differences is not by Table 112".into())),
             }
@@ -1603,8 +1748,24 @@ fn parse_differences(memo: &mut Memo<'_>, encoding: &Value) -> Result<Difference
     Ok(Ok(Arc::new(names)))
 }
 
+/// The names of a `/Differences` array by code.
+#[derive(Default)]
+pub(crate) struct Names {
+    by_code: BTreeMap<u32, Name>,
+    /// A code is a real number equal to an integer.
+    real: bool,
+}
+
+impl std::ops::Deref for Names {
+    type Target = BTreeMap<u32, Name>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by_code
+    }
+}
+
 /// The result of parsing `/Differences`: the codes and the names, or a refusal.
-pub(crate) type Differences = Result<Arc<BTreeMap<u32, Name>>, Refusal>;
+pub(crate) type Differences = Result<Arc<Names>, Refusal>;
 
 // The ISO 32000-1 encodings, Annex D: 256 names separated by spaces, '.' means no name.
 //
@@ -1615,3 +1776,88 @@ const WIN_ANSI: &str = ". . . . . . . . . . . . . . . . . . . . . . . . . . . . 
 const MAC_ROMAN: &str = ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . space exclam quotedbl numbersign dollar percent ampersand quotesingle parenleft parenright asterisk plus comma hyphen period slash zero one two three four five six seven eight nine colon semicolon less equal greater question at A B C D E F G H I J K L M N O P Q R S T U V W X Y Z bracketleft backslash bracketright asciicircum underscore grave a b c d e f g h i j k l m n o p q r s t u v w x y z braceleft bar braceright asciitilde . Adieresis Aring Ccedilla Eacute Ntilde Odieresis Udieresis aacute agrave acircumflex adieresis atilde aring ccedilla eacute egrave ecircumflex edieresis iacute igrave icircumflex idieresis ntilde oacute ograve ocircumflex odieresis otilde uacute ugrave ucircumflex udieresis dagger degree cent sterling section bullet paragraph germandbls registered copyright trademark acute dieresis . AE Oslash . plusminus . . yen mu . . . . . ordfeminine ordmasculine . ae oslash questiondown exclamdown logicalnot . florin . . guillemotleft guillemotright ellipsis space Agrave Atilde Otilde OE oe endash emdash quotedblleft quotedblright quoteleft quoteright divide . ydieresis Ydieresis fraction currency guilsinglleft guilsinglright fi fl daggerdbl periodcentered quotesinglbase quotedblbase perthousand Acircumflex Ecircumflex Aacute Edieresis Egrave Iacute Icircumflex Idieresis Igrave Oacute Ocircumflex . Ograve Uacute Ucircumflex Ugrave dotlessi circumflex tilde macron breve dotaccent ring cedilla hungarumlaut ogonek caron";
 const MAC_EXPERT: &str = ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . space exclamsmall Hungarumlautsmall centoldstyle dollaroldstyle dollarsuperior ampersandsmall Acutesmall parenleftsuperior parenrightsuperior twodotenleader onedotenleader comma hyphen period fraction zerooldstyle oneoldstyle twooldstyle threeoldstyle fouroldstyle fiveoldstyle sixoldstyle sevenoldstyle eightoldstyle nineoldstyle colon semicolon . threequartersemdash . questionsmall . . . . Ethsmall . . onequarter onehalf threequarters oneeighth threeeighths fiveeighths seveneighths onethird twothirds . . . . . . ff fi fl ffi ffl parenleftinferior . parenrightinferior Circumflexsmall hypheninferior Gravesmall Asmall Bsmall Csmall Dsmall Esmall Fsmall Gsmall Hsmall Ismall Jsmall Ksmall Lsmall Msmall Nsmall Osmall Psmall Qsmall Rsmall Ssmall Tsmall Usmall Vsmall Wsmall Xsmall Ysmall Zsmall colonmonetary onefitted rupiah Tildesmall . . asuperior centsuperior . . . . Aacutesmall Agravesmall Acircumflexsmall Adieresissmall Atildesmall Aringsmall Ccedillasmall Eacutesmall Egravesmall Ecircumflexsmall Edieresissmall Iacutesmall Igravesmall Icircumflexsmall Idieresissmall Ntildesmall Oacutesmall Ogravesmall Ocircumflexsmall Odieresissmall Otildesmall Uacutesmall Ugravesmall Ucircumflexsmall Udieresissmall . eightsuperior fourinferior threeinferior sixinferior eightinferior seveninferior Scaronsmall . centinferior twoinferior . Dieresissmall . Caronsmall osuperior fiveinferior . commainferior periodinferior Yacutesmall . dollarinferior . . Thornsmall . nineinferior zeroinferior Zcaronsmall AEsmall Oslashsmall questiondownsmall oneinferior Lslashsmall . . . . . . Cedillasmall . . . . . OEsmall figuredash hyphensuperior . . . . exclamdownsmall . Ydieresissmall . onesuperior twosuperior threesuperior foursuperior fivesuperior sixsuperior sevensuperior ninesuperior zerosuperior . esuperior rsuperior tsuperior . . isuperior ssuperior dsuperior . . . . . lsuperior Ogoneksmall Brevesmall Macronsmall bsuperior nsuperior msuperior commasuperior periodsuperior Dotaccentsmall Ringsmall . . . .";
 const SYMBOL: &str = ". . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . space exclam universal numbersign existential percent ampersand suchthat parenleft parenright asteriskmath plus comma minus period slash zero one two three four five six seven eight nine colon semicolon less equal greater question congruent Alpha Beta Chi Delta Epsilon Phi Gamma Eta Iota theta1 Kappa Lambda Mu Nu Omicron Pi Theta Rho Sigma Tau Upsilon sigma1 Omega Xi Psi Zeta bracketleft therefore bracketright perpendicular underscore radicalex alpha beta chi delta epsilon phi gamma eta iota phi1 kappa lambda mu nu omicron pi theta rho sigma tau upsilon omega1 omega xi psi zeta braceleft bar braceright similar . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . Euro Upsilon1 minute lessequal fraction infinity florin club diamond heart spade arrowboth arrowleft arrowup arrowright arrowdown degree plusminus second greaterequal multiply proportional partialdiff bullet divide notequal equivalence approxequal ellipsis arrowvertex arrowhorizex carriagereturn aleph Ifraktur Rfraktur weierstrass circlemultiply circleplus emptyset intersection union propersuperset reflexsuperset notsubset propersubset reflexsubset element notelement angle gradient registerserif copyrightserif trademarkserif product radical dotmath logicalnot logicaland logicalor arrowdblboth arrowdblleft arrowdblup arrowdblright arrowdbldown lozenge angleleft registersans copyrightsans trademarksans summation parenlefttp parenleftex parenleftbt bracketlefttp bracketleftex bracketleftbt bracelefttp braceleftmid braceleftbt braceex . angleright integral integraltp integralex integralbt parenrighttp parenrightex parenrightbt bracketrighttp bracketrightex bracketrightbt bracerighttp bracerightmid bracerightbt .";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A value of the object `text` in a file, for the readers of a font dictionary.
+    fn with<T>(text: &str, read: impl FnOnce(&mut Memo<'_>, Value) -> T) -> T {
+        let doc = crate::edit::files::document(&[text.to_string()], &["".to_string()]);
+        let limits = crate::Limits::default();
+        let mut memo = Memo::new(&doc, limits, crate::memo::IccRead::Off, Arc::default());
+        let id = ObjId { num: 3, r#gen: 0 };
+        let value = memo.fetch(id).unwrap().unwrap();
+        read(&mut memo, value)
+    }
+
+    /// A `/W` not by Table 115 counts up to its first wrong group, the other CIDs have `/DW` (−1
+    /// here); a wrong width of an inner array leaves its CID to a later group. The rows are the
+    /// shapes measured on gs (measure `fonts`, groups `w0` and `w2`).
+    #[test]
+    fn broken_w_is_read_up_to_the_fault() {
+        let no = -1.0;
+        let rows: [(&str, [f64; 4], bool); 15] = [
+            ("[36 [900] 38 38 300]", [900.0, no, 300.0, no], false),
+            ("[37 36 900 38 [300]]", [no, no, 300.0, no], false),
+            ("5", [no; 4], true),
+            ("[(x)]", [no; 4], true),
+            ("[36 [900] /x [300] 38 [200]]", [900.0, no, no, no], true),
+            ("[36 [900] 37.0 [300]]", [900.0, no, no, no], true),
+            ("[36 [900] 37.5 [300]]", [900.0, no, no, no], true),
+            ("[36 37.0 900 38 [300]]", [no; 4], true),
+            ("[36 [900] 37 38 (x) 39 [200]]", [900.0, no, no, no], true),
+            ("[36 37 900 38]", [900.0, 900.0, no, no], true),
+            ("[36 37 900 38 39]", [900.0, 900.0, no, no], true),
+            ("[36 [900 (x) 300]]", [900.0, no, 300.0, no], true),
+            (
+                "[36 [900 null 300] 37 [200 100]]",
+                [900.0, 200.0, 300.0, no],
+                true,
+            ),
+            ("[-1 [700 700] 36 [900]]", [900.0, no, no, no], true),
+            ("[-1 39 700 37 [900]]", [no, 900.0, no, no], true),
+        ];
+        for (text, want, fault) in rows {
+            let (ranges, found) = with(text, |memo, value| w_ranges(memo, &value).unwrap());
+            let index = Index::new(ranges);
+            let got = [36, 37, 38, 39].map(|cid| index.get(cid).map_or(no, |width| width.exact));
+            assert_eq!((got, found), (want, fault), "{text}");
+        }
+    }
+
+    /// `/Differences` of a Type 3 font not by 9.6.5: the last name of a code, the names before the
+    /// first number from code 0, a real code equal to an integer with its note.
+    #[test]
+    fn differences_not_by_the_standard() {
+        type Row<'a> = (&'a str, &'a [(u32, &'a str)], bool);
+        let rows: [Row<'_>; 3] = [
+            ("[36 /a /b 36 /c]", &[(36, "c"), (37, "b")], false),
+            ("[/a /b 36 /c]", &[(0, "a"), (1, "b"), (36, "c")], false),
+            ("[36.0 /a]", &[(36, "a")], true),
+        ];
+        for (text, want, noted) in rows {
+            let font = format!(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+                 /FirstChar 36 /LastChar 36 /Widths [1] /CharProcs << >> \
+                 /Encoding << /Differences {text} >> >>"
+            );
+            with(&font, |memo, value| {
+                let encoding = get(memo, &value, b"Encoding").unwrap().unwrap();
+                let names = parse_differences(memo, &encoding).unwrap().unwrap();
+                let got: Vec<_> = (names.iter())
+                    .map(|(code, name)| (*code, String::from_utf8_lossy(name.as_bytes())))
+                    .collect();
+                let want: Vec<_> = want
+                    .iter()
+                    .map(|&(code, name)| (code, name.into()))
+                    .collect();
+                assert_eq!(got, want, "{text}");
+                let place = Place::Object(ObjId { num: 3, r#gen: 0 });
+                let font = type3(memo, value, place).unwrap().unwrap();
+                let note = |(_, note): &(_, String)| note.contains("/Differences");
+                assert_eq!(font.notes.iter().any(note), noted, "{text}");
+            });
+        }
+    }
+}

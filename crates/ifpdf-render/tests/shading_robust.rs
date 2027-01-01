@@ -210,6 +210,55 @@ fn deterministic_and_thread_safe() {
     }
 }
 
+/// An axial shading over a tree of type 3 functions, each level ten references to the next, 32
+/// levels deep (`shared_subfunctions` of the colour bombs), is drawn: the tree is the
+/// identity, so the plates are those of the shading over its leaf alone.
+#[test]
+fn shading_over_shared_subfunctions() {
+    fn page(levels: u32) -> Vec<u8> {
+        let stream = |data: &str| {
+            format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len()).into_bytes()
+        };
+        let bounds: String = (1..10).map(|j| format!(" 0.{j}")).collect();
+        let encode: String = (0..10)
+            .map(|j| format!(" {:.1} {:.1}", f64::from(j) / 10.0, f64::from(j + 1) / 10.0))
+            .collect();
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 10] /Contents 4 0 R /Resources \
+              << /Shading << /Sh0 5 0 R >> >> >>"
+                .to_vec(),
+            stream("/Sh0 sh"),
+            b"<< /ShadingType 2 /ColorSpace /DeviceCMYK /Coords [0 0 100 0] /Function 6 0 R >>"
+                .to_vec(),
+        ];
+        for level in 0..levels {
+            let refs = format!(" {} 0 R", 7 + level).repeat(10);
+            objects.push(
+                format!(
+                    "<< /FunctionType 3 /Domain [0 1] /Functions [{refs}] /Bounds [{bounds}] \
+                     /Encode [{encode}] >>"
+                )
+                .into_bytes(),
+            );
+        }
+        objects
+            .push(b"<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>".to_vec());
+        ifpdf_cos::testing::document(&objects)
+    }
+    let (send, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let options = common::gs_options(72);
+        send.send([32, 0].map(|levels| exercise(&page(levels), &options)))
+    });
+    let [tree, leaf] = done
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the rendering ends");
+    assert!(matches!(leaf, Some(Ok(_))), "{leaf:?}");
+    assert_eq!(tree, leaf);
+}
+
 // ---------- part 3: types 1, 4–7 ----------
 
 /// A render of the first page with the 'smooth colour' mask: the hash of the plates and of the

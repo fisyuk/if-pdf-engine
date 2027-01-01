@@ -7,11 +7,13 @@
 //! --nocapture`.
 
 use std::io::{Cursor, Seek, SeekFrom, Write};
+use std::sync::Arc;
 use std::time::Duration;
 
 use ifpdf_plates::{
-    Bits, Equivalent, Error, FileContent, FileFormat, FileSpec, Ink, PageWriter, PlateSpec,
-    TiffCompression, jpeg_gray, png_gray, tiff_composite, tiff_gray,
+    Bits, Equivalent, Error, FileContent, FileFormat, FileSpec, Ink, OneBitCompression, PageWriter,
+    PlateSpec, Screen, ScreenInk, TiffCompression, jpeg_gray, png_gray, tiff_bilevel,
+    tiff_composite, tiff_gray,
 };
 
 struct Rng(u64);
@@ -398,6 +400,7 @@ fn page_writer_is_the_single_file_writers_8() {
             FileFormat::Jpeg { quality } => jpeg_gray(w, h, plates[i], 300, quality).unwrap(),
             FileFormat::Pam => unreachable!("PAM — only the composite"),
             FileFormat::Psd => unreachable!("PSD — only the channel file"),
+            FileFormat::Bilevel(_) => unreachable!("a 1-bit file has its own test"),
         }
     };
     let composite: Vec<(Ink<'_>, Equivalent)> = plates
@@ -842,5 +845,63 @@ fn bigtiff_over_4_gib_on_disk() {
         assert!(out.status.success(), "tiffinfo: {text}");
         assert!(text.contains("Image Width: 66000"), "tiffinfo: {text}");
         assert!(!text.to_lowercase().contains("error"), "tiffinfo: {text}");
+    }
+}
+
+/// 1-bit plates of 8 and 16 bits and an empty one, by parts of rows that end inside a strip, on 4
+/// threads, are the files of [`tiff_bilevel`] of each plate screened whole.
+#[test]
+fn bilevel_plates_are_the_screened_planes() {
+    // 251 packed bytes a row: strips of 261 rows, three in all, the last row byte with 3 bits of
+    // padding.
+    let (w, h) = (2005u32, 700u32);
+    let (wide, tall) = (w as usize, h as usize);
+    let (eight, sixteen) = (plate8(wide, tall, 0x5429), plate16(wide, tall, 0x5430));
+    let zeros = vec![0u8; wide * tall];
+    let screens = [ScreenInk::Cyan, ScreenInk::Black, ScreenInk::Spot]
+        .map(|ink| Arc::new(Screen::new(300.0, 300.0, ink).unwrap()));
+    let bytes = wide.div_ceil(8);
+    let g4 = OneBitCompression::G4;
+    let whole = |row: &dyn Fn(usize, &mut [u8])| {
+        let mut plane = vec![0u8; bytes * tall];
+        plane
+            .chunks_mut(bytes)
+            .enumerate()
+            .for_each(|(y, out)| row(y, out));
+        tiff_bilevel(w, h, &plane, [300.0; 2], g4, None, u64::MAX).unwrap()
+    };
+    let span = |y: usize| y * wide..(y + 1) * wide;
+    let [cyan, black, spot] = &screens;
+    let want = [
+        whole(&|y, out| cyan.row(y as u32, &eight[span(y)], out)),
+        whole(&|y, out| black.row16(y as u32, &sixteen[span(y)], out)),
+        whole(&|y, out| spot.row(y as u32, &zeros[span(y)], out)),
+    ];
+
+    let specs = [Bits::Eight, Bits::Sixteen, Bits::Eight].map(|bits| PlateSpec {
+        bits,
+        equivalent: None,
+    });
+    let files = screens.iter().enumerate().map(|(i, screen)| {
+        let sink = Cursor::new(Vec::new());
+        FileSpec::new(FileContent::Plate(i), FileFormat::Bilevel(g4), sink)
+            .with_screen(Arc::clone(screen))
+    });
+    let files = files.collect();
+    let mut writer = PageWriter::new(w, h, 300, specs.to_vec(), files, 4, u64::MAX).unwrap();
+    let mut y0 = 0;
+    for n in [100, 100, 150, 1, 349] {
+        let part = y0 * wide..(y0 + n) * wide;
+        let inks = [
+            Ink::U8(&eight[part.clone()]),
+            Ink::U16(&sixteen[part]),
+            Ink::Empty(Bits::Eight),
+        ];
+        writer.rows(y0 as u32, n as u32, &inks).unwrap();
+        y0 += n;
+    }
+    let written = writer.finish().unwrap();
+    for (k, ((file, _), want)) in written.into_iter().zip(want).enumerate() {
+        assert!(file.into_inner() == want, "plate {k}");
     }
 }

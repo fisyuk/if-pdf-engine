@@ -787,11 +787,24 @@ impl Converter<'_> {
     }
 
     /// The cache key of the link a colour of `leaf` goes by into a group space, where a file
-    /// profile is at one of its ends; the other links are constants of the set.
+    /// profile is at one of its ends; the other links are constants of the set. Of a default space in
+    /// a mask, the link of [`Converter::replaced_link`].
     fn leaf_link_key(&self, leaf: &Leaf, intent: Intent) -> Option<Key> {
-        let Target::Process(group) = self.leaf_target(leaf) else {
-            return None;
+        let group = match self.leaf_target(leaf) {
+            Target::Process(group) => group,
+            Target::MaskGray if leaf.replaced.is_some() => {
+                GroupSpace::mask(crate::link::Model::Gray)
+            }
+            _ => return None,
         };
+        if leaf.replaced.is_some() && group.is_mask() {
+            let from = leaf_from(leaf);
+            let model = match &from {
+                From::Own(own) => self.profiles.own_model(*own),
+                From::File(loaded) => icc_model(loaded.model()),
+            };
+            return Some(self.target_key(&from, model, &group, intent, KeepCmyk::Off));
+        }
         let from = near_from(leaf, &group).unwrap_or_else(|| leaf_from(leaf));
         let own = matches!(from, From::Own(_)) && !matches!(group.kind, SpaceKind::File(_));
         if own || matches!(group.kind, SpaceKind::Mask(_)) {
@@ -873,6 +886,7 @@ impl Converter<'_> {
             undrawn: BTreeMap::new(),
             names_pending: false,
             padded: self.padded,
+            default_mark: self.default_mark,
             shade_raw: false,
             exact: self.exact,
             sample: self.sample,

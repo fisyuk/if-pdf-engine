@@ -395,3 +395,27 @@ fn limit_error_names_its_count_and_page() {
         "{error}"
     );
 }
+
+/// The elements of the optional content arrays read for the annotations have a count of their own
+/// against `walk`: one group named more often than the limit allows.
+#[test]
+fn a_membership_dictionary_longer_than_the_limit_is_refused() {
+    let budget = 1000;
+    let doc = open(&[
+        obj(
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>",
+        ),
+        obj("<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+        obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [4 0 R] >>"),
+        obj(&format!(
+            "<< /Type /Annot /Subtype /Stamp /Rect [10 10 50 50] /F 4 /AP << /N 5 0 R >> \
+             /OC << /Type /OCMD /OCGs [{}] >> >>",
+            "6 0 R ".repeat(budget + 1)
+        )),
+        form("<< >>", OPAQUE),
+        obj("<< /Type /OCG /Name (a) >>"),
+    ]);
+    let error = detect(&doc, 0, &walk(budget)).expect_err("limit");
+    assert_eq!(error.code, error::LIMIT);
+    assert!(error.text.contains("of membership dictionaries"), "{error}");
+}

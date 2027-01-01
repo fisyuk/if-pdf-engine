@@ -8,7 +8,7 @@ use super::exec::{is_safer, lifts_safer};
 use super::output::{self, Output};
 use super::parse::{Form, Input, Item, Switch, Value};
 use super::ps;
-use super::switches::{Class, Cond, INPUT_KEYS, Kind, classify};
+use super::switches::{COMPOSITES, Class, Cond, INPUT_KEYS, Kind, classify};
 use crate::pdfwrite::preset;
 use crate::{CliError, PREFIX};
 
@@ -86,7 +86,8 @@ pub struct Plan {
     /// `-r` with a fraction or X ≠ Y: (X, Y); then `ppi` does not act.
     pub resolution: Option<[f64; 2]>,
     /// The canvas of the keys `-g`, `-dFIXEDMEDIA`, `-dPDFFitPage`, `-sPAPERSIZE` and the sizes
-    /// — on CMYK, `txtwrite`, RGB and gray; otherwise `Page`.
+    /// — on every device but `pdfwrite`, which has `Page`. `nullpage` asks it only whether a page
+    /// box without area stops the run ([`super::boxes::side`]).
     ///
     pub media: ifpdf_separate::Media,
     /// The start size in pt, on every device: the size a page with no `/MediaBox` as gs reads
@@ -451,10 +452,11 @@ pub fn plan(items: &[Item], gs_device: Option<&str>) -> Result<Plan, CliError> {
     }
     let axes = plan.resolution.unwrap_or([f64::from(plan.ppi); 2]);
     plan.start = canvas.size(axes);
-    // The canvas on CMYK, `txtwrite`, `bbox`, and RGB and gray.
+    // The canvas on every device but `pdfwrite`.
     if matches!(
         kind,
-        Kind::Cmyk
+        Kind::Null
+            | Kind::Cmyk
             | Kind::Text
             | Kind::Bbox
             | Kind::Rgb
@@ -655,8 +657,8 @@ fn output_of(raw: &str, device: &Device, kind: Kind, safer: bool) -> Result<Outp
 /// The device (R2, R3): `-dNODISPLAY` is stronger than `-sDEVICE` (`Use.html`; measurement P1,
 /// Table E); of several `-sDEVICE` before the first input the last (§1, §2 E); else `GS_DEVICE`.
 /// The proof — with `-d<PREFIX>Proof` before the first input; after an input the key does not turn
-/// it on, like `-sDEVICE`; the last one wins. `None`: no such key, or a device without a proof.
-///
+/// it on, like `-sDEVICE`; the last one wins. `None`: no such key, or a device without a proof,
+/// except `false` on the CMYK composites.
 fn device(
     items: &[Item],
     gs_device: Option<&str>,
@@ -703,7 +705,8 @@ fn device(
         ));
     };
     devices::ready(device)?;
-    Ok((device, proof.filter(|_| device.proof)))
+    let off = COMPOSITES.contains(&device.name);
+    Ok((device, proof.filter(|on| device.proof || off && !on)))
 }
 
 /// Record an input key. `FirstPage` below 1 — from the first page, `LastPage` below 1 — no

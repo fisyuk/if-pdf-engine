@@ -12,7 +12,7 @@ use crate::mode::{Layout, Mode};
 use crate::pixel::{Ctx, Set, blended};
 use crate::rules::Rules;
 use crate::span::{self, Scratch, Span};
-use crate::work::{Error, GS_ERRORS, Rect, Work, filled, reserve, zeros};
+use crate::work::{Error, GS_ERRORS, NON_SEPARABLE, Rect, Work, filled, reserve, zeros};
 
 /// The source colour: one for all pixels or per pixel (`channels` values per point, starting at
 /// `x0` of the call).
@@ -731,7 +731,7 @@ impl<D: Depth> Stack<D> {
             self.base_by_mark = Some(true);
         }
         let planes = top.planes() as u64;
-        work.spend((hi - lo) as u64 * planes)?;
+        work.spend((hi - lo) as u64 * (planes + mode_price(src.mode)))?;
         ensure_row(below, top, y, &rules, work)?;
         let n = top.channels();
         let ax0 = x0 + lo as u32;
@@ -1371,7 +1371,7 @@ impl<D: Depth> Stack<D> {
             if row.lo >= row.hi || masks.is_none() && g.part.is_empty() {
                 continue;
             }
-            work.spend(u64::from(row.hi - row.lo))?;
+            work.spend_row(u64::from(row.hi - row.lo))?;
             let mut span: Option<(u32, u32)> = None;
             for i in row.lo..row.hi {
                 let (x, at) = (g.frame.x0 + i, alpha * width + i as usize);
@@ -1507,7 +1507,9 @@ impl<D: Depth> Stack<D> {
             .fold(0u64, |n, (_, (a, b))| n + u64::from(b - a))
             .saturating_mul(planes as u64);
         let bytes = sample_bytes::<D>(samples);
-        work.spend(samples)?;
+        for (_, (a, b)) in spans {
+            work.spend_row(u64::from(b - a).saturating_mul(planes as u64))?;
+        }
         work.alloc(bytes)?;
         *held += bytes;
         let mut out = Vec::new();
@@ -1643,7 +1645,8 @@ impl<D: Depth> Stack<D> {
             let y = g.frame.y0 + yy as u32;
             let ax0 = g.frame.x0 + row.lo;
             let len = (row.hi - row.lo) as usize;
-            work.spend(len as u64 * (g.planes() + parent.planes()) as u64)?;
+            let samples = (g.planes() + parent.planes()) as u64 + mode_price(params.mode);
+            work.spend_row(len as u64 * samples)?;
             work.touched = work.touched.saturating_add(len as u64);
             ensure_row(below, parent, y, rules, work)?;
             let w = g.frame.width() as usize;
@@ -2052,7 +2055,7 @@ impl<D: Depth> Stack<D> {
                         out_rows.push(None);
                         continue;
                     };
-                    work.spend(2 * w as u64)?;
+                    work.spend_row(2 * w as u64)?;
                     work.alloc(sample_bytes::<D>(w as u64))?;
                     bytes += sample_bytes::<D>(w as u64);
                     let mut vals = zeros::<D::S>(w)?.into_boxed_slice();
@@ -2332,6 +2335,14 @@ fn read_initial_of<D: Depth>(
     }
 }
 
+/// What a pixel counts for the mode `mode` beside its samples.
+fn mode_price(mode: Mode) -> u64 {
+    match mode.non_separable() {
+        true => NON_SEPARABLE,
+        false => 0,
+    }
+}
+
 /// Create row `y` of the top level: the initial content from the parent (lazy backdrop).
 fn ensure_row<D: Depth>(
     below: &[Level<D>],
@@ -2352,7 +2363,7 @@ fn ensure_row<D: Depth>(
     let samples = (w * planes) as u64;
     let bytes = sample_bytes::<D>(samples);
     work.alloc(bytes)?;
-    work.spend(samples)?;
+    work.spend_row(samples)?;
     top.bytes += bytes;
     let n = top.channels();
     // The strip is filled in the buffer of the row itself: a small group (a pattern tile) is mostly
@@ -2454,7 +2465,7 @@ fn outside_cover<D: Depth>(
         if free == 0 {
             continue;
         }
-        work.spend(free * parent.planes() as u64)?;
+        work.spend_row(free * parent.planes() as u64)?;
         ensure_row(below, parent, y, rules, work)?;
         let px0 = parent.frame.x0;
         let Some(mut prow) = parent.row_mut(y) else {

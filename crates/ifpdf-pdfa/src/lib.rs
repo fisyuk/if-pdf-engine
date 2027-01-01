@@ -57,6 +57,7 @@ mod predefined;
 mod rules;
 mod set;
 mod table;
+mod tally;
 mod value_type;
 mod way;
 mod write;

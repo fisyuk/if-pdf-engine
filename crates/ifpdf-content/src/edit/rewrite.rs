@@ -10,7 +10,7 @@ use ifpdf_model::{
 
 use super::names::{Link, StreamMemo, frame_of, page_streams};
 use super::scan::lexemes;
-use super::{Budget, Frame, Lookup, Steps, inline_components, limits};
+use super::{Budget, Frame, Lookup, Steps, inline_components, limits, page_content};
 use crate::content::Content;
 use crate::events::{Pos, Span, StreamRef};
 
@@ -527,6 +527,117 @@ fn regular(byte: u8) -> bool {
     )
 }
 
+/// The bytes at the start of a `/Contents` part that belong to a token begun in an earlier part, and
+/// those at its end from the start of a token that a later part ends: an inline image, or a string,
+/// over a boundary that ISO 32000-2, 7.8.2 allows only between tokens. Both 0 for a whole part.
+type Border = (usize, usize);
+
+/// The borders of the parts of the pages of one call, by page: `None` for a page whose content
+/// cannot be read or ends in a token. Found where the part alone refuses, in one pass a page.
+struct Borders {
+    budget: Budget,
+    pages: BTreeMap<usize, Option<Vec<Border>>>,
+}
+
+impl Borders {
+    /// The borders of the part `id` for the edit `key`, the same at every place it changes: `None`
+    /// where the part is whole, stands with different borders, or is also a stream of another kind.
+    fn of(
+        &mut self,
+        doc: &Document,
+        index: &Index,
+        key: Key,
+        limits: &crate::Limits,
+        steps: &std::rc::Rc<Steps>,
+    ) -> Result<Option<Border>, Error> {
+        let (id, copy) = key;
+        let pages: Vec<usize> = match copy {
+            Some(page) => vec![page],
+            None if index.stream_pages.contains_key(&id) => return Ok(None),
+            None => (index.part_pages.get(&id).into_iter().flatten().copied()).collect(),
+        };
+        let mut found = None;
+        for page in pages {
+            let parts = index.parts_of(page);
+            // A part that is the whole content has no neighbours.
+            let known = match parts {
+                [_] => Some(&[(0, 0)][..]),
+                _ => self.page(doc, page, limits, steps)?,
+            };
+            let Some(borders) = known.filter(|borders| borders.len() == parts.len()) else {
+                return Ok(None);
+            };
+            for (_, border) in parts.iter().zip(borders).filter(|(part, _)| **part == id) {
+                if *found.get_or_insert(*border) != *border {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(found.filter(|border| *border != (0, 0)))
+    }
+
+    /// The borders of the parts of `page`, kept for the call.
+    fn page(
+        &mut self,
+        doc: &Document,
+        page: usize,
+        limits: &crate::Limits,
+        steps: &std::rc::Rc<Steps>,
+    ) -> Result<Option<&[Border]>, Error> {
+        if !self.pages.contains_key(&page) {
+            let found = match borders(doc, page, &mut self.budget, limits, steps) {
+                Err(error) if error.kind == ErrorKind::Limit => return Err(error),
+                found => found.ok().flatten(),
+            };
+            self.pages.insert(page, found);
+        }
+        Ok(self.pages.get(&page).and_then(Option::as_deref))
+    }
+}
+
+/// The borders of the parts of `page` in one pass over its joined content; `None` where it ends in a
+/// token.
+fn borders(
+    doc: &Document,
+    page: usize,
+    budget: &mut Budget,
+    limits: &crate::Limits,
+    steps: &std::rc::Rc<Steps>,
+) -> Result<Option<Vec<Border>>, Error> {
+    let Some(page) = doc.page(page).transpose()? else {
+        return Ok(None);
+    };
+    let content = page_content(doc, &page, budget)?;
+    let frame = Frame::page(&page, steps);
+    let lookup = Lookup::Frame(&frame);
+    let space = |object: &Object| inline_components(doc, &lookup, object);
+    let tokens = lexemes(&content, &limits.operands, &space);
+    steps.check()?;
+    let Some(tokens) = tokens else {
+        return Ok(None);
+    };
+    let mut at = 0usize;
+    let mut out = Vec::new();
+    for (from, to) in content.part_bounds() {
+        while tokens.get(at).is_some_and(|(_, end)| *end <= from) {
+            at += 1;
+        }
+        let head = match tokens.get(at) {
+            Some((start, end)) if *start < from => (*end).min(to) - from,
+            _ => 0,
+        };
+        while tokens.get(at).is_some_and(|(_, end)| *end <= to) {
+            at += 1;
+        }
+        let tail = match tokens.get(at) {
+            Some((start, _)) if *start < to => to - (*start).max(from + head),
+            _ => 0,
+        };
+        out.push((head, tail));
+    }
+    Ok(Some(out))
+}
+
 /// The data, the checks and the new streams of all groups, before the transaction. The streams are
 /// read one at a time: the unpacked data of the previous one is released before the next (the
 /// groups of one stream follow in a row); the decompression budget is per stream. The new data of
@@ -536,6 +647,10 @@ fn prepare(doc: &Document, index: &Index, groups: &Groups) -> Result<Vec<Written
     let limits = limits(doc);
     let file_bytes = limits.operands.file_bytes;
     let steps = Steps::new();
+    let mut borders = Borders {
+        budget: Budget::repeats(limits.decoded),
+        pages: BTreeMap::new(),
+    };
     let mut current: Option<(ObjId, Dict, Arc<[u8]>)> = None;
     let mut held = 0usize;
     let mut out = Vec::new();
@@ -560,9 +675,26 @@ fn prepare(doc: &Document, index: &Index, groups: &Groups) -> Result<Vec<Written
         let Some((_, dict, original)) = &current else {
             continue;
         };
-        let data = rewrite_stream(
-            doc, index, groups, id, dict, original, pieces, &limits, file_bytes, &steps,
-        )?;
+        let rewritten = |border| {
+            rewrite_stream(
+                doc, index, groups, id, dict, original, border, pieces, &limits, file_bytes, &steps,
+            )
+        };
+        // A part that its neighbours cut a token of is refused alone, or its bytes read as other
+        // tokens: once more between its borders. The first refusal stands where that does not
+        // help.
+        let data = match rewritten((0, 0)) {
+            Err(first) if first.kind != ErrorKind::Limit => {
+                match borders.of(doc, index, *key, &limits, &steps)? {
+                    Some(border) => rewritten(border).map_err(|second| match second.kind {
+                        ErrorKind::Limit => second,
+                        _ => first,
+                    })?,
+                    None => return Err(first),
+                }
+            }
+            data => data?,
+        };
         let Some(data) = data else {
             continue;
         };
@@ -593,7 +725,8 @@ fn prepare(doc: &Document, index: &Index, groups: &Groups) -> Result<Vec<Written
     Ok(out)
 }
 
-/// The new data of the stream `id` with the edits `pieces`; without changes, `None`.
+/// The new data of the stream `id` with the edits `pieces`; without changes, `None`. The bytes of
+/// `border` are copied and no edit reaches into them.
 #[allow(clippy::too_many_arguments)]
 fn rewrite_stream(
     doc: &Document,
@@ -602,6 +735,7 @@ fn rewrite_stream(
     id: ObjId,
     dict: &Dict,
     original: &Arc<[u8]>,
+    border: Border,
     pieces: &[Piece],
     limits: &crate::Limits,
     file_bytes: usize,
@@ -677,14 +811,25 @@ fn rewrite_stream(
     let empty = Dict::default();
     let lookup = match &frame {
         Some(frame) => Lookup::Frame(frame),
-        None => Lookup::Dict(&empty),
+        None => Lookup::Dict(&empty, steps),
     };
     let space = |object: &Object| inline_components(doc, &lookup, object);
     let lex = |bytes: &[u8]| {
         let content = Content::single(bytes.into(), StreamRef::Object(id));
         lexemes(&content, &limits.operands, &space)
     };
-    let before = lex(original).ok_or_else(|| {
+    // The tokens between the borders, by their places in the whole of `bytes`.
+    let (head, tail) = border;
+    let between = |bytes: &[u8]| {
+        let inner = bytes.get(head..bytes.len().checked_sub(tail)?)?;
+        let mut tokens = lex(inner)?;
+        for (start, end) in &mut tokens {
+            *start += head;
+            *end += head;
+        }
+        Some(tokens)
+    };
+    let before = between(original).ok_or_else(|| {
         unsupported(
             Some(id),
             format!(
@@ -703,7 +848,8 @@ fn rewrite_stream(
                 .is_some_and(|(start, end)| *start < at && at < *end)
     };
     for piece in &sorted {
-        if inside(piece.from) || inside(piece.to) {
+        let bordered = piece.from < head || piece.to > len - tail;
+        if bordered || inside(piece.from) || inside(piece.to) {
             return Err(argument(format!(
                 "span {}..{} of stream {} cuts a token or an inline image",
                 piece.from, piece.to, id.num
@@ -741,6 +887,15 @@ fn rewrite_stream(
         {
             out.push(b' ');
         }
+        // Between `EI` and the operator that a deletion moves up to it: glued they would be read
+        // apart, but are one token (ISO 32000-2, 8.9.7).
+        if piece.bytes.is_empty()
+            && out.ends_with(b"EI")
+            && original.get(piece.to).is_some_and(|next| regular(*next))
+            && piece.from < piece.to
+        {
+            out.push(b' ');
+        }
         out.extend_from_slice(&piece.bytes);
         let replaced = lex(&piece.bytes)
             .ok_or_else(|| argument("edit by span broke the tokens: a truncated replacement"))?;
@@ -769,7 +924,7 @@ fn rewrite_stream(
     if out.as_slice() == original.as_ref() {
         return Ok(None);
     }
-    let after = lex(&out).ok_or_else(|| {
+    let after = between(&out).ok_or_else(|| {
         argument("edit by span broke the tokens: a truncated token in the result")
     })?;
     steps.check()?;
@@ -858,5 +1013,90 @@ fn stream_put(
             StreamData::Encoded(Bytes::from(data).slice(0..length)),
             false,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page of 100 parts, each ending inside an inline image that the next one ends, all edited in
+    /// one call: the joined content is read for the borders once, not once for each part.
+    #[test]
+    fn borders_of_a_page_are_found_once() {
+        const PARTS: usize = 100;
+        let first = 10;
+        let mut bodies = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        ];
+        let list: String = (0..PARTS).map(|k| format!("{} 0 R ", first + k)).collect();
+        bodies.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents [{list}] >>"
+        ));
+        bodies.resize(first - 1, "null".to_owned());
+        let mut length = 0;
+        for k in 0..PARTS {
+            let head = if k > 0 { "(d EI " } else { "" };
+            let tail = match k + 1 < PARTS {
+                true => " BI /W 5 /H 1 /CS /G /BPC 8 ID ab",
+                false => "",
+            };
+            let data = format!("{head}0 g{tail}");
+            length += data.len() + 1;
+            bodies.push(format!(
+                "<< /Length {} >>\nstream\n{data}\nendstream",
+                data.len()
+            ));
+        }
+        let mut file = b"%PDF-1.7\n".to_vec();
+        let mut places = Vec::new();
+        for (index, body) in bodies.iter().enumerate() {
+            places.push(file.len());
+            file.extend(format!("{} 0 obj\n{body}\nendobj\n", index + 1).bytes());
+        }
+        let xref = file.len();
+        let size = bodies.len() + 1;
+        file.extend(format!("xref\n0 {size}\n0000000000 65535 f \n").bytes());
+        for place in places {
+            file.extend(format!("{place:010} 00000 n \n").bytes());
+        }
+        let trailer =
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        file.extend(trailer.bytes());
+        let doc = Document::open(Bytes::from(file), &ifpdf_model::Limits::default()).unwrap();
+
+        let index = Index::build(&doc).unwrap();
+        let (limits, steps) = (limits(&doc), Steps::new());
+        let mut borders = Borders {
+            // Less than two readings of the page.
+            budget: Budget::repeats(2 * length - 1),
+            pages: BTreeMap::new(),
+        };
+        let mut rewrite = Rewrite::new();
+        for part in 0..PARTS {
+            let id = ObjId::new((first + part) as u32, 0);
+            let border = borders.of(&doc, &index, (id, None), &limits, &steps);
+            let head = if part > 0 { "(d EI".len() } else { 0 };
+            let tail = match part + 1 < PARTS {
+                true => "BI /W 5 /H 1 /CS /G /BPC 8 ID ab".len(),
+                false => 0,
+            };
+            assert_eq!(border.unwrap(), Some((head, tail)), "part {part}");
+            let at = |offset: usize| Pos {
+                stream: StreamRef::Contents {
+                    part: part as u32,
+                    id,
+                },
+                offset: offset as u64,
+            };
+            let from = if part > 0 { head + 1 } else { 0 };
+            let span = Span {
+                from: at(from),
+                to: at(from + 1),
+            };
+            rewrite.replace(Scope::Object, span, b"1".to_vec());
+        }
+        assert_eq!(rewrite.prepare(&doc).unwrap().written.len(), PARTS);
     }
 }

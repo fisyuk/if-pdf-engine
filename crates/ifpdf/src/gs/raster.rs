@@ -7,20 +7,19 @@
 //! - `tiffsep` — plates and a TIFF composite; the names are R4;
 //! - `tiff32nc`, `pamcmyk32`, `inkcov`, `ink_cov` — an 8-bit CMYK composite from the process
 //!   plates of the render, all spot inks of the page go to `unavailable` (R3: ISO 32000-2 §8.6.6.4,
-//!   the alternate colour space);
+//!   the alternate colour space); in a document with overprint of a spot ink they keep their plates
+//!   and the composite adds them, here and on the devices below;
 //! - `tiffscaled32` — `tiff32nc` with `-dDownScaleFactor`;
 //! - `tiffsep1` — the `tiffsep` plates through the default screens into bilevel TIFF files, no
 //!   composite; `tiffscaled4` — the `tiff32nc` composite through the error diffusion into a 1-bit
 //!   CMYK TIFF;
-//! - `tiff64nc` — a 16-bit CMYK composite from the 16-bit process plates, spot inks go to
-//!   `unavailable`; `psdcmyk`, `psdcmyk16` — the plates of the page as channels of one PSD;
-//!   `jpegcmyk` — an 8-bit CMYK JPEG composite, spot inks go to `unavailable`;
-//! - the files written by this run are deleted on failure (R10).
+//! - `tiff64nc` — a 16-bit CMYK composite from the 16-bit plates, spot inks as on `tiff32nc`;
+//!   `psdcmyk`, `psdcmyk16` — the plates of the page as channels of one PSD;
+//!   `jpegcmyk` — an 8-bit CMYK JPEG composite, spot inks as on `tiff32nc`;
+//! - the files take their names at the end of the run ([`Files`]).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -41,9 +40,11 @@ use super::joined::{self, Joined};
 use super::output::Output;
 use super::parse::{Form, Switch, Value};
 use super::plan::{InputKeys, Plan};
+use super::proof::{output_bitmap, pass_bytes};
 use super::simulated;
 use super::switches::Kind;
 use crate::CliError;
+use crate::files::{Files, direct};
 
 /// Process inks in plate order.
 const PROCESS: [&str; 4] = ["Cyan", "Magenta", "Yellow", "Black"];
@@ -140,10 +141,10 @@ impl Dev {
     }
 }
 
-/// `-dDownScaleFactor=N` of the device `dev`: 1 where it has no effect; elsewhere
-/// [`downscale_factor`].
-fn downscale(plan: &Plan, dev: Dev) -> Result<u32, CliError> {
-    if dev.downscales() {
+/// `-dDownScaleFactor=N` of the CMYK device of the run: 1 where it has no effect; elsewhere
+/// [`downscale_factor`]. Before rendering and before writing.
+pub(super) fn factor(plan: &Plan) -> Result<u32, CliError> {
+    if Dev::of(plan.device.name)?.downscales() {
         downscale_factor(plan)
     } else {
         Ok(1)
@@ -334,47 +335,33 @@ fn gs_name(name: &str) -> Result<(), String> {
         .map_err(|e| e.text.replace(&format!("{plain:?}"), &format!("{name:?}")))
 }
 
-/// Sink on disk: files in the folder `dir`; the created ones go to the shared list of the run
-/// (R10).
-struct Disk {
+/// Sink on disk: files in the folder `dir`, new ones of the run's list.
+struct Disk<'a> {
     dir: PathBuf,
-    created: Arc<Mutex<Vec<PathBuf>>>,
+    files: &'a Files,
+    kind: SinkKind,
 }
 
-struct DiskFile(BufWriter<File>);
-
-impl Write for DiskFile {
-    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        self.0.write(data)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
-    }
-}
-
-impl Seek for DiskFile {
-    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.0.seek(pos)
+/// The kind of a sink over `target`: one that takes the finished bytes at once gets them from the
+/// memory, and the free space of a device volume is no limit.
+pub(super) fn sink_kind(target: &Path) -> SinkKind {
+    match direct(target) {
+        true => SinkKind::Memory,
+        false => SinkKind::Disk,
     }
 }
 
-impl HostFile for DiskFile {
-    fn commit(mut self: Box<Self>) -> std::io::Result<()> {
-        self.0.flush()
-    }
-}
-
-impl OutputSink for Disk {
+impl OutputSink for Disk<'_> {
     fn create(&self, name: &str) -> Result<Box<dyn HostFile>, ifpdf_host::Error> {
         let path = self.dir.join(name);
-        let file = File::create(&path).map_err(|e| {
-            ifpdf_host::Error::new("output.write", format!("{}: {e}", path.display()))
-        })?;
-        self.created
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(path);
-        Ok(Box::new(DiskFile(BufWriter::new(file))))
+        let path = path.to_string_lossy();
+        match self.files.create(&path) {
+            Ok(file) => Ok(Box::new(file)),
+            Err(e) => Err(ifpdf_host::Error::new(
+                "output.write",
+                format!("{path}: {e}"),
+            )),
+        }
     }
 
     fn free_space(&self) -> Option<u64> {
@@ -382,7 +369,7 @@ impl OutputSink for Disk {
     }
 
     fn kind(&self) -> SinkKind {
-        SinkKind::Disk
+        self.kind
     }
 }
 
@@ -414,7 +401,8 @@ fn api(error: ifpdf_separate::Error, label: &str) -> CliError {
 /// DeviceRGB (6.4.2.3), each in the slots no profile key names. On an RGB or gray device
 /// `-sDefaultCMYKProfile` names both slots of a CMYK one, and `-sOutputICCProfile` none: it is the
 /// profile of the device. One the device cannot use gives nothing ([`condition::refused`]): one
-/// too long for the file of `jpegcmyk`. `pdfwrite` asks for a conversion to CMYK only.
+/// too long for the file of `jpegcmyk`. `pdfwrite` asks for a conversion and for the black keys,
+/// and takes the output slot not at `=RGB` and `=Gray`, whose destination is no condition's.
 ///
 pub(crate) fn fills<'a>(plan: &Plan, choice: &'a Choice) -> [Option<&'a Arc<[u8]>>; 3] {
     let Choice::Condition(condition) = choice else {
@@ -440,16 +428,24 @@ pub(super) fn free(plan: &Plan, key: &str) -> bool {
 }
 
 /// Two pages with the choices `a` and `b` have the same profiles, byte for byte. A slot named by a
-/// key is filled on neither, one a page leaves holds the built-in profile. On `pdfwrite` the source of
-/// DeviceCMYK does not count: its numbers stay.
-pub(super) fn same(plan: &Plan, a: &Choice, b: &Choice) -> bool {
+/// key is filled on neither, one a page leaves holds the built-in profile. On `pdfwrite` only the
+/// slots count that change something there: at `=CMYK` the numbers of DeviceCMYK stay, at `=RGB`
+/// those of DeviceRGB, and beside both `=RGB` and `=Gray` the output profile is no condition's.
+///
+pub(crate) fn same(plan: &Plan, a: &Choice, b: &Choice) -> bool {
     let builtin = ifpdf_render::Profiles::default();
     let own = builtin.bytes();
     let own = [own.rgb, own.cmyk, own.output];
     let pairs = fills(plan, a).into_iter().zip(fills(plan, b)).zip(own);
-    let counts = |slot: usize| plan.kind != Kind::Pdfwrite || slot != 1;
-    let pairs = pairs.enumerate().filter(|(slot, _)| counts(*slot));
-    pairs.into_iter().all(|(_, (pair, own))| match pair {
+    let model = crate::pdfwrite::plan::conversion(&plan.switches).map(|(model, _)| model);
+    let counts = match model.filter(|_| plan.kind == Kind::Pdfwrite) {
+        None => [true; 3],
+        Some(ifpdf_transform::Model::Cmyk) => [true, false, true],
+        Some(ifpdf_transform::Model::Gray) => [true, true, false],
+        Some(ifpdf_transform::Model::Rgb) => [false, true, false],
+    };
+    let pairs = pairs.zip(counts).filter(|(_, counts)| *counts);
+    pairs.into_iter().all(|((pair, own), _)| match pair {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
         (Some(one), None) | (None, Some(one)) => **one == *own,
         (None, None) => true,
@@ -576,7 +572,7 @@ pub(super) fn profiles(
 /// the area of the selected box before the render ([`boxes::side`]). Without keys the page is not
 /// read; if the page cannot be read the path is as before, the render gives the error. The check
 /// gets the `ppi`, `resolution` and `media` of `plan`, the same values the page render gets, so on
-/// a canvas (`-g`, `-dFIXEDMEDIA`) the canvas counts.
+/// a fixed canvas (`-g`, `-dFIXEDMEDIA`) the canvas counts.
 pub(super) fn page_box(
     keys: &InputKeys,
     doc: &Document,
@@ -717,7 +713,8 @@ pub(super) fn screen_beside_black(plan: &Plan, opened: &[Opened]) -> Result<(), 
         return Ok(());
     }
     for (source, o) in plan.inputs.iter().zip(opened) {
-        let Some(doc) = o.doc.as_ref().filter(|_| source.keys.screen) else {
+        let read = source.keys.screen && !o.pages.is_empty();
+        let Some(doc) = o.doc.as_ref().filter(|_| read) else {
             continue;
         };
         if let Some(reason) = cond::printed(doc, &o.pages, !source.keys.hide_annots)? {
@@ -731,6 +728,35 @@ pub(super) fn screen_beside_black(plan: &Plan, opened: &[Opened]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// The interpreter of a census of the render's pages: what [`spots`] counts and what the sign of
+/// overprint (`super::spot_overprint`) looks through are the objects the render draws.
+pub(super) fn interpreter<'d>(
+    doc: &'d Document,
+    keys: &super::plan::InputKeys,
+    viewer: bool,
+    force: ifpdf_content::Force,
+    cancel: &ifpdf_host::Cancel,
+) -> Result<ifpdf_content::Interpreter<'d>, ifpdf_model::Error> {
+    let mut interpreter = cond::interpreter(
+        doc,
+        keys,
+        ifpdf_content::Options {
+            limits: ifpdf_content::Limits::default(),
+            annotations: cond::annotations(keys),
+            device: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        },
+    )?
+    .value;
+    // The census polls the cancel flag of the run.
+    interpreter.set_cancel(cancel.clone());
+    // The census of the render under the same keys.
+    interpreter.set_force(force);
+    // The gs reading of what gs draws.
+    interpreter.set_gs_reading(true);
+    interpreter.set_viewer_appearances(viewer);
+    Ok(interpreter)
 }
 
 /// Spot inks of the page by the interpreter census — the same as `separate` sees —, the
@@ -757,24 +783,7 @@ pub(super) fn spots(
         .page(number as usize)
         .ok_or_else(|| CliError::new("pages.not_found", format!("{label}: page {number}")))?
         .map_err(at)?;
-    let mut interpreter = cond::interpreter(
-        doc,
-        keys,
-        ifpdf_content::Options {
-            limits: ifpdf_content::Limits::default(),
-            annotations: cond::annotations(keys),
-            device: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-        },
-    )
-    .map_err(at)?
-    .value;
-    // The census polls the cancel flag of the run.
-    interpreter.set_cancel(cancel.clone());
-    // The census of the render under the same keys.
-    interpreter.set_force(force);
-    // The gs reading of what gs draws.
-    interpreter.set_gs_reading(true);
-    interpreter.set_viewer_appearances(viewer);
+    let interpreter = interpreter(doc, keys, viewer, force, cancel).map_err(at)?;
     let outcome = interpreter.inks(&page).map_err(at)?;
     let synth = outcome
         .features
@@ -825,17 +834,6 @@ pub fn coverage(pam: &[u8], tone: bool) -> Result<String, CliError> {
         value(2),
         value(3)
     ))
-}
-
-/// Write a file; the created one goes to the list of files written by this run.
-pub(super) fn put(path: &str, bytes: &[u8], created: &Mutex<Vec<PathBuf>>) -> Result<(), CliError> {
-    let fail = |e: std::io::Error| CliError::new("output.write", format!("{path}: {e}"));
-    let mut file = File::create(path).map_err(fail)?;
-    created
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(PathBuf::from(path));
-    file.write_all(bytes).map_err(fail)
 }
 
 /// File names of `tiffsep` (composite and plates by the spot ink census) and `tiff32nc` (composite)
@@ -942,10 +940,7 @@ pub(super) fn leave_out_tiny(
         let mut drawn = Vec::with_capacity(o.pages.len());
         for &number in &o.pages {
             let label = format!("{}: page {number}", o.label);
-            let mut options = ifpdf_render::Options::new(plan.ppi);
-            options.resolution = plan.resolution;
-            options.media = plan.media;
-            options.page_box = page_box(&source.keys, doc, number, plan, &label)?;
+            let options = page_size(plan, &source.keys, doc, number, &label)?;
             let raster = match doc.page(number as usize) {
                 Some(Ok(page)) => ifpdf_render::geometry(&page, &options)
                     .ok()
@@ -986,11 +981,48 @@ pub(super) fn leave_out_tiny(
     Ok(())
 }
 
+/// The render options that give the raster size of page `number`: the resolution, the canvas and the
+/// page box.
+fn page_size(
+    plan: &Plan,
+    keys: &InputKeys,
+    doc: &Document,
+    number: u32,
+    label: &str,
+) -> Result<ifpdf_render::Options, CliError> {
+    let mut options = ifpdf_render::Options::new(plan.ppi);
+    options.resolution = plan.resolution;
+    options.media = plan.media;
+    options.page_box = page_box(keys, doc, number, plan, label)?;
+    Ok(options)
+}
+
+/// The separation of page `page` with the raster size of `render` ([`page_size`]): its pass budget by
+/// the rule of the RGB and gray devices. The output bitmap holds the four process samples of a
+/// pixel; the plates of the spot inks are not counted.
+pub(super) fn separate(
+    plan: &Plan,
+    page: &ifpdf_model::Page<'_>,
+    render: &ifpdf_render::Options,
+) -> Result<Separate, CliError> {
+    let dev = Dev::of(plan.device.name)?;
+    let sample = match dev {
+        Dev::Tiffsep1 | Dev::Tiffscaled4 => 1,
+        Dev::Tiff64nc | Dev::Psdcmyk16 => 16,
+        _ => 8,
+    };
+    let bitmap = output_bitmap(page, render, factor(plan)?, 4 * sample);
+    Ok(Separate {
+        pass_bytes: pass_bytes(plan, false, bitmap),
+        set_limits: set_limits(plan),
+        ..Separate::default()
+    })
+}
+
 /// Execute the CMYK device over the inputs already opened and checked (R7).
 pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(), CliError> {
     let dev = Dev::of(plan.device.name)?;
-    // Before rendering and before writing.
-    let downscale = downscale(plan, dev)?;
+    let downscale = factor(plan)?;
     let feature = if dev == Dev::Tiffscaled4 {
         min_feature(plan)?
     } else {
@@ -1000,8 +1032,6 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
         .output
         .as_ref()
         .ok_or_else(|| CliError::new("output.none", "the device needs an output file"))?;
-    // Before `total`: a page left out takes no number.
-    leave_out_tiny(plan, opened, downscale, report)?;
     let total: usize = opened
         .iter()
         .filter(|o| o.doc.is_some())
@@ -1026,46 +1056,19 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
             &report.cancel,
         )?;
     }
-    let cancel = report.cancel.clone();
-    created(&cancel, |created| {
-        let joined = one_file.map(|path| Joined::new(path, total, created));
-        pages(
-            plan,
-            dev,
-            (downscale, feature),
-            (output, joined.as_ref()),
-            (opened, &drawings),
-            report,
-            created,
-        )?;
-        joined.map_or(Ok(()), Joined::finish)
-    })
-}
-
-/// Run output: files that `write` created are deleted when it fails (R10).
-pub(super) fn created<T>(
-    cancel: &ifpdf_host::Cancel,
-    write: impl FnOnce(&Arc<Mutex<Vec<PathBuf>>>) -> Result<T, CliError>,
-) -> Result<T, CliError> {
-    let created = Arc::new(Mutex::new(Vec::new()));
-    let result = write(&created);
-    // A run that ends with its cancel flag set is cancelled, whatever it returned: its files go
-    // as on any failure.
-    let result = if cancel.is_cancelled() {
-        Err(CliError::new("render.cancelled", "the run is cancelled"))
-    } else {
-        result
-    };
-    if result.is_err() {
-        for path in created
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-        {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    result
+    let mut files = Files::handled(report);
+    let joined = one_file.map(|path| Joined::new(path, total, &files));
+    let made = pages(
+        plan,
+        dev,
+        (downscale, feature),
+        (output, joined.as_ref()),
+        (opened, &drawings),
+        report,
+        &files,
+    );
+    let made = made.and_then(|()| joined.map_or(Ok(()), Joined::finish));
+    files.end(made)
 }
 
 /// Machine resources: memory and threads; threads from `-dNumRenderingThreads`, memory from
@@ -1098,6 +1101,23 @@ fn resources_on(plan: &Plan, cores: usize, physical: Option<u64>) -> Resources {
     resources
 }
 
+/// The render limits of `--limit=<name>=<count>`; of a repeated name the last one applies.
+pub(super) fn set_limits(plan: &Plan) -> ifpdf_render::SetLimits {
+    let of = |name: &str| {
+        let mut switches = plan.switches.iter().rev();
+        switches
+            .find(|s| s.form == Form::Limit && s.name == name)
+            .and_then(|s| s.value.int())
+            .and_then(|count| u64::try_from(count).ok())
+    };
+    ifpdf_render::SetLimits {
+        work: of("work"),
+        pixels: of("pixels"),
+        image_work: of("image_work"),
+        shade_pieces: of("shade_pieces"),
+    }
+}
+
 /// Page by page: a `separate` call per page.
 fn pages(
     plan: &Plan,
@@ -1106,7 +1126,7 @@ fn pages(
     (output, joined): (&Output, Option<&Joined<'_>>),
     (opened, drawings): (&[Opened], &[Drawing]),
     report: &mut Report,
-    created: &Arc<Mutex<Vec<PathBuf>>>,
+    files: &Files,
 ) -> Result<(), CliError> {
     // BPC is always explicit (R5): the key or the gs rule at the default intent
     // (RelativeColorimetric — on; decision 2026-12-03).
@@ -1178,7 +1198,7 @@ fn pages(
             .progress
             .push(format!("Processing pages {first} through {last_page}."));
         let mut sets = Sets::new(plan, doc, o);
-        for &number in &o.pages {
+        for (at, &number) in o.pages.iter().enumerate() {
             n += 1;
             report.progress.push(format!("Page {number}"));
             let stepped = Stepped::of(drawing, &o.label, number)?;
@@ -1197,13 +1217,17 @@ fn pages(
             )?;
             stepped.refuse_synth(synth, plan.draft)?;
             // A device without plates paints the colourants dropped beyond the capacity
-            // through their alternate, as gs does.
+            // through their alternate, as gs does. On a composite drawn as in print the
+            // spot inks are planes too.
             let unavailable = if dev.plates() || dev.psd() {
                 Vec::new()
+            } else if o.simulated {
+                dropped.to_vec()
             } else {
                 census.iter().chain(&dropped).cloned().collect()
             };
             let label = format!("{}: page {number}", o.label);
+            let size = page_size(plan, &source.keys, doc, number, &label)?;
             let options = Options {
                 pages: Some(vec![number]),
                 ppi: plan.ppi,
@@ -1211,7 +1235,7 @@ fn pages(
                 media: plan.media,
                 downscale,
                 device_link: device_link.clone(),
-                page_box: page_box(&source.keys, doc, number, plan, &label)?,
+                page_box: size.page_box,
                 composite: !dev.psd() && dev != Dev::Tiffsep1,
                 annotations: cond::annotations(&source.keys),
                 layers: cond::layers(&source.keys),
@@ -1248,14 +1272,16 @@ fn pages(
                 leftover: leftover(doc, drawing, number).into_iter().collect(),
                 ..Options::default()
             };
-            let separate = Separate::default();
-            let done = match output {
+            let separate = match doc.page(number as usize) {
+                Some(Ok(page)) => separate(plan, &page, &size)?,
+                // The call gives the error of the page.
+                _ => Separate::default(),
+            };
+            let mut done = match output {
                 Output::File(t) if dev.disk(output) => {
                     let (dir, file) = split(&t.name(n));
-                    let disk = Disk {
-                        dir,
-                        created: Arc::clone(created),
-                    };
+                    let kind = sink_kind(&dir.join(&file));
+                    let disk = Disk { dir, files, kind };
                     let sink: &dyn OutputSink = match joined {
                         Some(joined) => joined,
                         None => &disk,
@@ -1280,13 +1306,13 @@ fn pages(
                     })?;
                     match dev {
                         Dev::Pamcmyk32 | Dev::Jpegcmyk | Dev::Psdcmyk | Dev::Psdcmyk16 => {
-                            emit(output, n, &pam, &mut stream, created)?
+                            emit(output, n, &pam, &mut stream, files)?
                         }
                         _ => {
                             let line = coverage(&pam, dev == Dev::InkCov)?;
                             match output {
                                 Output::File(t) if t.number.is_some() => {
-                                    put(&t.name(n), line.as_bytes(), created)?;
+                                    files.put(&t.name(n), line.as_bytes())?;
                                 }
                                 _ => text.push_str(&line),
                             }
@@ -1295,6 +1321,14 @@ fn pages(
                     done
                 }
             };
+            // A call a page gives the warnings of the document each time: one line of each for the
+            // input, as on the devices that open it once.
+            if at > 0 {
+                let of_file = |code: &str, text: &str| {
+                    (doc.warnings().iter()).any(|w| w.code == code && w.text == text)
+                };
+                done.warnings.retain(|(code, text)| !of_file(code, text));
+            }
             stepped.warnings(report, done.warnings);
             // One page per call: its set is the first page's of the data.
             if let Some(page) = done.data.pages.first() {
@@ -1311,7 +1345,7 @@ fn pages(
     if n > 0 && !dev.disk(output) {
         match output {
             Output::Stdout => report.data = tail,
-            Output::File(t) if t.number.is_none() => put(&t.name(1), &tail, created)?,
+            Output::File(t) if t.number.is_none() => files.put(&t.name(1), &tail)?,
             Output::File(_) => {}
         }
     }
@@ -1324,10 +1358,10 @@ pub(super) fn emit(
     n: u32,
     image: &[u8],
     stream: &mut Vec<u8>,
-    created: &Mutex<Vec<PathBuf>>,
+    files: &Files,
 ) -> Result<(), CliError> {
     match output {
-        Output::File(t) if t.number.is_some() => put(&t.name(n), image, created),
+        Output::File(t) if t.number.is_some() => files.put(&t.name(n), image),
         _ => {
             stream.extend_from_slice(image);
             Ok(())
@@ -1345,6 +1379,35 @@ mod tests {
         let mut read = |_: &str| -> Result<String, String> { Err("no @-files".into()) };
         let items = parse::parse(&args, &mut read)?;
         plan::plan(&items, None)
+    }
+
+    /// `--limit`: each name reaches its own field and no other, the last one of a repeated name
+    /// applies, and after the first input the switch does not, as `--memory`.
+    #[test]
+    fn limit_switch_sets_its_field() {
+        let with = |extra: &[&str]| {
+            let mut args = vec!["-sDEVICE=tiffsep", "-o", "out_1.tif"];
+            args.extend_from_slice(extra);
+            set_limits(&plan_of(&args).expect("plan"))
+        };
+        let none = ifpdf_render::SetLimits::default();
+        assert_eq!(with(&[]), none);
+        assert_eq!(
+            with(&[
+                "--limit=work=1",
+                "--limit=pixels=2",
+                "--limit=image_work=3",
+                "--limit=shade_pieces=4",
+                "--limit=pixels=5",
+            ]),
+            ifpdf_render::SetLimits {
+                work: Some(1),
+                pixels: Some(5),
+                image_work: Some(3),
+                shade_pieces: Some(4),
+            }
+        );
+        assert_eq!(with(&["in.pdf", "--limit=pixels=5"]), none);
     }
 
     /// Without the switch — `Resources::for_machine`; `--memory=4GiB` — memory 4 GiB, threads as

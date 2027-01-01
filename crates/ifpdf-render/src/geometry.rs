@@ -17,11 +17,12 @@ pub struct Geometry {
     /// The raster size in pixels (§1.2).
     pub width: u32,
     pub height: u32,
-    /// The default device matrix [r 0 0 f32(−ppi/72) 0 H], `f32` values. The
-    /// stroke takes its mirroring flag from it.
+    /// The default device matrix [r 0 0 f32(−ppi/72) 0 H], `f32` values; with [`Options::turn`] the
+    /// turned one of its formula. The stroke takes its mirroring flag from it.
     pub default: [f64; 6],
     /// The initial CTM of the page, after the rotation, the shift to the box origin and `/UserUnit`
-    /// (§1.3), `f32` values: the interpreter gets it in `Options::device`.
+    /// (§1.3), `f32` values: the interpreter gets it in `Options::device`. Upright or by quarter
+    /// turns, and slanted with [`Options::turn`].
     pub device: [f64; 6],
     /// A page outside the gs reference (wider or taller than 524 292 pt, or numbers beyond the gs
     /// reading
@@ -31,9 +32,10 @@ pub struct Geometry {
     pub gs_media: Option<GsMedia>,
     /// The target media of the print (ISO 32000-2 §12.5.6.22, Table 193): the box the render maps,
     /// with its sides after `/UserUnit` and the `/Rotate` swap, upright as printed, its matrix
-    /// [`Geometry::default`] (the origin at the lower left corner of the raster). None on a canvas
-    /// ([`Media::Fixed`], [`Media::Fit`]), whose default clip stays the page box, and in the page
-    /// space.
+    /// [`Geometry::default`] (the origin at the lower left corner of the raster). With
+    /// [`Options::turn`] the sheet turns: the sides stay those of the upright page, the matrix is the
+    /// turned [`Geometry::default`]. None on a canvas ([`Media::Fixed`], [`Media::Fit`]), whose
+    /// default clip stays the page box, and in the page space.
     pub media: Option<ifpdf_content::TargetMedia>,
 }
 
@@ -204,23 +206,30 @@ pub(crate) fn gs_media(page: [f32; 2], paper: Option<[f64; 2]>) -> Option<GsMedi
 pub(crate) struct Layout {
     pub(crate) geometry: Geometry,
     /// The default clip: the page rectangle snapped to pixels (§1.6), of the finished picture where
-    /// the raster is averaged ([`Options::output_pixel`]).
+    /// the raster is averaged ([`Options::output_pixel`]). The whole raster for a turned page,
+    /// which [`Layout::turned`] clips.
     pub(crate) clip: PixelRect,
+    /// The clip holds a row or a column that the clip of gs leaves out.
+    pub(crate) widened: bool,
     /// The CropBox clip (§1.6): the rectangle `re` and the matrix after the rotation.
     pub(crate) crop: Option<Crop>,
     /// The finished picture of a raster that is averaged by [`Options::output_pixel`], in pixels of
     /// this raster: the raster itself.
     pub(crate) picture: PixelRect,
+    /// The clip of the page box of a page drawn with [`Options::turn`]; none at 0.
+    pub(crate) turned: Option<Crop>,
 }
 
+/// The clip of a box of the page: a rectangle on whole pixels of the finished picture, or for a
+/// turned page a slanted path on the raster's own pixels.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Crop {
-    /// The matrix at the resolution of the finished picture.
+    /// The matrix at the resolution of the finished picture; of the raster for a turned page.
     pub(crate) matrix: [f32; 6],
     /// x, y, width, height.
     pub(crate) rect: [f64; 4],
-    /// [`Options::output_pixel`]: the clip on the raster is that on the finished picture times
-    /// it.
+    /// [`Options::output_pixel`]: the clip on the raster is that on the finished picture times it.
+    /// 1 for a turned page: a slanted edge has no whole pixels of the picture.
     pub(crate) times: u8,
 }
 
@@ -411,10 +420,13 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
             v.ceil()
         }
     };
+    // The box about the turned page; none at 0, which goes as before.
+    let around = Around::new(options.turn, w, h);
+    let (box_w, box_h) = around.as_ref().map_or((w, h), |a| (a.width, a.height));
     // The canvas (`Fixed`, `Fit`) — its own size, otherwise — from the page box.
     let sides = |[rx, ry]: [f64; 2]| match options.media.pixels([rx, ry]) {
         Some([cw, ch]) => (cw, ch),
-        None => (side(w, rx), side(h, ry)),
+        None => (side(box_w, rx), side(box_h, ry)),
     };
     // A raster that is averaged is the finished picture times k, so that no block of it lacks a
     // row or a column.
@@ -443,15 +455,16 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         y1: height as i32,
     };
     // §1.3 item 1.
-    let initial_at = |[rx, ry]: [f64; 2], height: u32| {
-        [
+    let initial_at = |[rx, ry]: [f64; 2], height: u32| match &around {
+        Some(around) => around.initial([rx / 72.0, ry / 72.0], height),
+        None => [
             (rx / 72.0) as f32,
             0.0,
             0.0,
             (-ry / 72.0) as f32,
             0.0,
             height as f32,
-        ]
+        ],
     };
     let initial = initial_at([rx, ry], height);
     // The target media: the page box sides before a canvas match; a canvas (`Fixed`, `Fit`) is known
@@ -523,9 +536,14 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
         if let Some(c) = read.value {
             let c = normalized(c.corners);
             let o = normalized(media.corners);
+            // The slanted clip of a turned page is made on the raster.
+            let (matrix, times) = match &around {
+                Some(_) => (rotated, 1),
+                None => (turned(fine), options.output_pixel),
+            };
             crop = Some(Crop {
-                matrix: turned(fine),
-                times: options.output_pixel,
+                matrix,
+                times,
                 rect: [
                     (c.x0 - o.x0) * unit,
                     (c.y0 - o.y0) * unit,
@@ -543,35 +561,38 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
             gs: shifted,
         })
         .gs;
-    let clip = if page_space {
-        PixelRect {
+    let (clip, widened) = if page_space || around.is_some() {
+        let whole = PixelRect {
             x0: 0,
             y0: 0,
             x1: i32::try_from(width).unwrap_or(i32::MAX),
             y1: i32::try_from(height).unwrap_or(i32::MAX),
-        }
+        };
+        (whole, false)
     } else {
         // The canvas (fitting and fixed) — outward: the pixel that the box touches (gs measurement:
         // edges at fractional pixels).
-        let outward = matches!(options.media, Media::Fit { .. } | Media::Fixed { .. });
+        let canvas = matches!(options.media, Media::Fit { .. } | Media::Fixed { .. });
         // A translated page: the moved box clips outward; on `Page` and `Paper` the raster's own
         // clip of the untranslated page stays as well.
         //
+        //
+        // Outward on `Page` and `Paper` too, but in the gs mode. ISO 32000-2 10.7.4: a clip holds
+        // the pixels that a fill of it would paint, every one it touches; to the nearest pixel, as
+        // in gs, a page of k + ½ pixels loses the row at its top.
         let (base, _, w, h) = fine;
-        let moved = default_clip(
-            &base,
-            w,
-            h,
-            across,
-            down,
-            outward || options.translate.is_some(),
-        );
-        let clip = if options.translate.is_some() && !outward {
-            moved.intersect(&default_clip(&fine_initial, w, h, across, down, false))
-        } else {
-            moved
+        let clip = |nearest: bool| {
+            let moves = options.translate.is_some();
+            let moved = default_clip(&base, w, h, across, down, !nearest || canvas || moves);
+            if moves && !canvas {
+                moved.intersect(&default_clip(&fine_initial, w, h, across, down, !nearest))
+            } else {
+                moved
+            }
         };
-        finer(clip, options.output_pixel)
+        let own = clip(options.gs_mode);
+        let widened = !options.gs_mode && own != clip(true);
+        (finer(own, options.output_pixel), widened)
     };
     let beyond_gs = warnings.iter().any(|w| w.code == "pdf.gs_limit");
     Ok(Read {
@@ -586,11 +607,62 @@ pub(crate) fn layout(page: &Page<'_>, options: &Options) -> Result<Read<Layout>,
                 media: target,
             },
             clip,
+            widened,
             crop,
             picture,
+            turned: around.map(|_| Crop {
+                matrix: initial,
+                rect: [0.0, 0.0, w, h],
+                times: 1,
+            }),
         },
         warnings,
     })
+}
+
+/// The box about a page of w × h pt, as seen, turned by [`Options::turn`]: in points, x to the
+/// right and y up, (x, y) goes to (x·cos + y·sin, −x·sin + y·cos).
+struct Around {
+    sin: f64,
+    cos: f64,
+    /// How far the page lies left of its lower left corner and below it, pt.
+    left: f64,
+    below: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Around {
+    /// None at 0 (−0.0 too): an upright page has no such box.
+    fn new(turn: f64, w: f64, h: f64) -> Option<Around> {
+        if turn == 0.0 {
+            return None;
+        }
+        // From `libm`: the same bits on every platform.
+        let (sin, cos) = libm::sincos(turn.to_radians());
+        Some(Around {
+            sin,
+            cos,
+            left: (-h * sin).max(0.0),
+            below: (w * sin).max(0.0),
+            width: w * cos + h * sin.abs(),
+            height: w * sin.abs() + h * cos,
+        })
+    }
+
+    /// The initial matrix at `sx` and `sy` pixels a point: the lower left corner of the box is that
+    /// of a raster of `height` rows. The turn stands before the scales, so unequal ones do not shear
+    /// the page.
+    fn initial(&self, [sx, sy]: [f64; 2], height: u32) -> [f32; 6] {
+        [
+            (self.cos * sx) as f32,
+            (self.sin * sy) as f32,
+            (self.sin * sx) as f32,
+            (-self.cos * sy) as f32,
+            (self.left * sx) as f32,
+            (f64::from(height) - self.below * sy) as f32,
+        ]
+    }
 }
 
 /// The shift by (dx, dy) by §1.3: dx·xx + dy·yx and dx·xy + dy·yy in `f64` (a term with a zero
@@ -641,8 +713,9 @@ fn turn(m: [f32; 6], k: i32) -> [f32; 6] {
 }
 
 /// The default clip (§1.6): the corners (0, 0) and (w, h) by the initial matrix in `f32`, into
-/// `fixed` with the fraction dropped toward zero, then to the nearest whole pixel (a half up);
-/// `outward` — the start down, the end up (canvas); within the raster.
+/// `fixed` with the fraction dropped toward zero, then to the nearest whole pixel (a half up), as gs
+/// has it; `outward` — the start down, the end up (ISO 32000-2 10.7.4; in gs a canvas); within the
+/// raster.
 fn default_clip(m: &[f32; 6], w: f64, h: f64, width: u32, height: u32, outward: bool) -> PixelRect {
     let [xx, _, _, yy, tx, ty] = *m;
     let x = |v: f64| (v * f64::from(xx)) as f32 + tx;
@@ -691,22 +764,30 @@ mod tests {
         assert_eq!(t[5], 270.0);
     }
 
-    /// §1.6: a height of k + ½ pixel loses row 0 (A02: 100.5 pt at 72 ppi).
+    /// ISO 32000-2 10.7.4: the clip of a page of k + ½ pixels holds the row the page covers by half
+    /// at its top (A02: 100.5 pt at 72 ppi), on the finished picture and on a raster averaged by 4,
+    /// and so does a translated page's own clip. The gs mode leaves the row out.
+    ///
     #[test]
-    fn half_pixel_height_loses_row_zero() {
-        let m = [1.0f32, 0.0, 0.0, -1.0, 0.0, 101.0];
-        let clip = default_clip(&m, 100.0, 100.5, 100, 101, false);
-        assert_eq!(
-            clip,
-            PixelRect {
-                x0: 0,
-                y0: 1,
-                x1: 100,
-                y1: 101
+    fn half_pixel_height_keeps_row_zero() {
+        let doc = one_page("0 0 100 100.5", "");
+        let page = doc.page(1).unwrap().unwrap();
+        for translate in [None, Some([0.25, 0.25])] {
+            for k in [1u8, 4] {
+                let top = |gs_mode: bool| {
+                    let mut options = Options::new(72 * u32::from(k));
+                    options.output_pixel = k;
+                    options.gs_mode = gs_mode;
+                    options.translate = translate;
+                    let layout = layout(&page, &options).unwrap().value;
+                    let rows = (layout.clip.y1, layout.widened);
+                    assert_eq!(rows, (101 * i32::from(k), !gs_mode), "{translate:?} {k}");
+                    layout.clip.y0
+                };
+                assert_eq!(top(false), 0, "{translate:?} {k}");
+                assert_eq!(top(true), i32::from(k), "{translate:?} {k}, gs mode");
             }
-        );
-        let clip = default_clip(&m, 100.0, f64::from(100.6f32), 100, 101, false);
-        assert_eq!(clip.y0, 0);
+        }
     }
 
     /// A one-page file with `/MediaBox [media]` and `entry` in its page.
@@ -794,6 +875,98 @@ mod tests {
                 };
                 assert_eq!(crop(&large), crop(&small), "{row}");
             }
+        }
+    }
+
+    /// The raster and the matrices of a turned page box, measured at its four corners. The sides
+    /// are the formulas of [`Options::turn`] by hand, at unequal resolutions; at 0 and −0 the page
+    /// is upright, and the refusals.
+    #[test]
+    fn turned_box() {
+        let doc = one_page("0 0 144.3 108.3", "");
+        let page = doc.page(1).unwrap().unwrap();
+        let (w, h) = (144.3, 108.3);
+        let (sx, sy) = (300.0 / 72.0, 150.0 / 72.0);
+        let near = |a: f64, b: f64| (a - b).abs() <= 0.01;
+        let options = |turn: f64, k: u8| {
+            let mut options = Options::new(72);
+            options.resolution = Some([300.0, 150.0]);
+            options.output_pixel = k;
+            options.turn = turn;
+            options
+        };
+        let read = |turn, k| geometry(&page, &options(turn, k)).unwrap().value;
+        let rows = [
+            (0.3, 1, [604, 227]),
+            (0.3, 4, [604, 228]),
+            (-0.3, 1, [604, 227]),
+            (-0.3, 4, [604, 228]),
+            (45.0, 1, [744, 372]),
+            (45.0, 4, [744, 372]),
+        ];
+        for (turn, k, size) in rows {
+            let row = format!("{turn} degrees, k {k}");
+            let found = read(turn, k);
+            assert_eq!([found.width, found.height], size, "{row}");
+            let m = found.device;
+            let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]];
+            let at = |axis: usize| {
+                corners.map(|[x, y]: [f64; 2]| x * m[axis] + y * m[axis + 2] + m[axis + 4])
+            };
+            let least = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
+            let greatest = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            let (x, y) = (at(0), at(1));
+            assert!(near(least(x), 0.0), "{row}: x {x:?}");
+            assert!(near(greatest(y), f64::from(size[1])), "{row}: y {y:?}");
+            let (sin, cos) = turn.to_radians().sin_cos();
+            let across = (w * cos + h * sin.abs()) * sx;
+            let down = (w * sin.abs() + h * cos) * sy;
+            assert!(near(greatest(x) - least(x), across), "{row}: x {x:?}");
+            assert!(near(greatest(y) - least(y), down), "{row}: y {y:?}");
+            // Clockwise as seen, the right end of the lower side sinks.
+            assert_eq!(y[1] > y[0], turn > 0.0, "{row}: y {y:?}");
+            let media = found.media.expect("the target media");
+            assert_eq!(media.size, read(0.0, k).media.unwrap().size, "{row}");
+            assert_eq!(media.device, found.default, "{row}");
+        }
+        let mut upright = options(0.0, 1);
+        assert_eq!(read(-0.0, 1), read(0.0, 1));
+        assert_eq!(
+            read(0.0, 1).default,
+            [sx, 0.0, 0.0, -sy, 0.0, 226.0].map(|v| f64::from(v as f32))
+        );
+        type Set = fn(&mut Options);
+        let with: [Set; 4] = [
+            |o| o.translate = Some([1.0, 0.0]),
+            |o| {
+                o.resolution = None;
+                o.page_space = true;
+            },
+            |o| {
+                o.media = Media::Paper {
+                    width: 200.0,
+                    height: 200.0,
+                }
+            },
+            |o| {
+                o.media = Media::Fixed {
+                    width: 200.0,
+                    height: 200.0,
+                }
+            },
+        ];
+        for set in with {
+            let mut options = options(0.0, 1);
+            set(&mut options);
+            geometry(&page, &options).expect("without a turn");
+            options.turn = 0.3;
+            let error = geometry(&page, &options).expect_err("with a turn");
+            assert_eq!(error.code(), "render.options", "{error}");
+        }
+        for turn in [f64::NAN, f64::INFINITY, 45.1, -45.1] {
+            upright.turn = turn;
+            let error = geometry(&page, &upright).expect_err("the angle");
+            assert_eq!(error.code(), "render.options", "{error}");
         }
     }
 

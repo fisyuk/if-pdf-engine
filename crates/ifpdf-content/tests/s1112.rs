@@ -12,6 +12,8 @@ use ifpdf_content::{
 const FONT: &[u8] = b"<< /Font << /H 5 0 R >> >>";
 const HELV: &[u8] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
 const TEXT: &str = "0 0 0 1 k BT /H 20 Tf 20 100 Td ";
+/// `AQWW` by FlateDecode, all of it ASCII.
+const FLATE: &str = "x\x01s\x0c\x0c\x0f\x07\x00\x03\x00\x01A";
 const TAIL: &str = " (AB) Tj ET 1 1 0 0 k 110 110 50 50 re f ";
 
 /// What a run did, without the byte offsets: the operators with their operands, the paints with
@@ -466,7 +468,7 @@ fn glued_tokens_as_gs() {
     let image = |end: &str, keys: &str| {
         format!("q 100 0 0 100 50 50 cm BI /W 2 /H 2 /BPC 8 /CS /G{keys} ID {end}{blue}")
     };
-    let rows: [(&str, String, String, String); 5] = [
+    let rows: [(&str, String, String, String); 7] = [
         (
             "1 fQ",
             format!("q {rect}1 fQ{blue}"),
@@ -497,6 +499,20 @@ fn glued_tokens_as_gs() {
             image("abcd EI Q", ""),
             "inline image ended by EIQ: read as EI Q".into(),
         ),
+        //
+        //
+        (
+            "> EIQ",
+            image("61626364> EIQ", " /F /AHx"),
+            image("61626364> EI Q", " /F /AHx"),
+            "inline image ended by EIQ: read as EI Q".into(),
+        ),
+        (
+            "Fl EIQ",
+            image(&format!("{FLATE}EIQ"), " /F /Fl"),
+            image(&format!("{FLATE}EI Q"), " /F /Fl"),
+            "inline image ended by EIQ: read as EI Q".into(),
+        ),
     ];
     for (name, shape, twin, note) in rows {
         check(
@@ -514,7 +530,7 @@ fn glued_tokens_as_gs() {
         wrong.push(format!("0.5 fg under the switch: {:?}", stopped.repairs));
     }
     // Not `EI`: glued to an operator taking operands (the content goes on right after the W·H
-    // bytes), and a filtered image, cut as before.
+    // bytes; a filtered image is cut).
     for (name, content, text) in [
         (
             "EIw",
@@ -522,8 +538,8 @@ fn glued_tokens_as_gs() {
             "inline image without EI: content read on after its W·H bytes",
         ),
         (
-            "> EIQ",
-            image("61626364> EIQ", " /F /AHx"),
+            "> EIw",
+            image("61626364> EIw 1 w", " /F /AHx"),
             "inline image without EI at the end of the stream",
         ),
     ] {

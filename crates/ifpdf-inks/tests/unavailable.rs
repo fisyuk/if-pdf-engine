@@ -236,9 +236,10 @@ fn held_colorant_name_reads_as_value() {
 
 /// The ink's own `/Colorants` entry in the conversion (ISO 32000-2, 8.6.6.5): the only component of
 /// an NChannel goes by it into the alternate of the entry, as the render paints it off the device;
-/// an entry over the output profile joins the mix. What the entry cannot give goes by the whole
-/// alternate, with the warning: a function without the components of its alternate, and, beside
-/// another component, a colour not in CMYK or clamped by a `/Range`.
+/// beside another component an entry joins the mix as CMYK, by the colour conversion too. What the
+/// entry cannot give goes by the whole alternate, with the warning: a function without the
+/// components of its alternate, and beside another component a Device colour that a `/Default*` of
+/// the resources may stand for.
 #[test]
 fn nchannel_converted_by_the_own_entry() {
     let entry = |alternate: &str, c1: &str| {
@@ -256,7 +257,11 @@ fn nchannel_converted_by_the_own_entry() {
         ),
         "<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>",
     );
-    let range = "/Range [0 .5 0 .5 0 .5 0 .5]";
+    let range = "/Range [0 .2 0 .2 0 .2 0 .2]";
+    let mut default = own_mix(&rgb);
+    let gamma = "[/CalRGB <</WhitePoint [0.9505 1 1.089] /Gamma [1.8 1.8 1.8]>>]";
+    let named = format!("<</ColorSpace <</DefaultRGB {gamma} ");
+    default.resources = default.resources.replacen("<</ColorSpace <<", &named, 1);
     // The page, the keys of the profile 104, how far off the reference (a shading in RGB within 5, by
     // the bands it is painted in, as in `icc_range.rs`), whether warned.
     for (row, page, keys, most, whole) in [
@@ -287,8 +292,9 @@ fn nchannel_converted_by_the_own_entry() {
             true,
         ),
         ("a mix", own_mix(&output), "", Some(1), false),
-        ("a mix, a /Range", own_mix(&output), range, None, true),
-        ("a mix, DeviceRGB", own_mix(&rgb), "", None, true),
+        ("a mix, a /Range", own_mix(&output), range, Some(1), false),
+        ("a mix, DeviceRGB", own_mix(&rgb), "", Some(1), false),
+        ("a mix, /DefaultRGB", default, "", None, true),
     ] {
         let input = Doc::new(vec![page])
             .obj(

@@ -283,13 +283,16 @@ impl Opener<'_> {
         // `/ObjStm` the later one in the file. The number of the `/ObjStm` itself is not overridden
         // by a compressed object.
         let mut packed: BTreeMap<u32, Member> = BTreeMap::new();
-        let holders = containers
-            .values()
-            .map(|container| container.id.num)
-            .collect::<BTreeSet<_>>();
+        // By number the offset, the first one in the file.
+        let mut holders: BTreeMap<u32, usize> = BTreeMap::new();
+        for (&offset, container) in &containers {
+            #[cfg(any(test, feature = "testing"))]
+            crate::testing::steps::add(1);
+            holders.entry(container.id.num).or_insert(offset);
+        }
         for (&offset, container) in &containers {
             for (index, (num, _)) in container.members.iter().enumerate() {
-                if holders.contains(num) || listed(*num).is_some() {
+                if holders.contains_key(num) || listed(*num).is_some() {
                     continue;
                 }
                 let index = u32::try_from(index)
@@ -310,10 +313,9 @@ impl Opener<'_> {
             let Raw::Packed { stream, index } = *raw else {
                 continue;
             };
-            let container = containers
-                .iter()
-                .find(|(_, container)| container.id.num == stream)
-                .map_or(usize::MAX, |(&offset, _)| offset);
+            #[cfg(any(test, feature = "testing"))]
+            crate::testing::steps::add(1);
+            let container = holders.get(&stream).copied().unwrap_or(usize::MAX);
             packed.insert(
                 num,
                 Member {
@@ -621,7 +623,8 @@ impl Opener<'_> {
             warnings: self.warnings,
             #[cfg(any(test, feature = "testing"))]
             index_charged: self.ledger.highest(),
-            limits: self.limits,
+            limits: self.limits.in_force(self.input.len()),
+            given_bytes: self.limits.file_bytes,
             repair: self.repair,
             located,
             containers,

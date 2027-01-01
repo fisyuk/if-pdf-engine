@@ -27,10 +27,10 @@ ifpdf --version
 # document facts as JSON
 ifpdf info input.pdf
 
-# one TIFF per plate: process inks and each spot ink, page 1 at 72 ppi
+# one TIFF per plate of every page: process inks and each spot ink, at 72 ppi
 ifpdf -q -sDEVICE=tiffsep -r72 -o plates%d.tif input.pdf
 
-# a composite CMYK TIFF of page 1
+# a composite CMYK TIFF of every page
 ifpdf -q -sDEVICE=tiff32nc -r72 -o composite%d.tif input.pdf
 
 # copy page 1 into a new PDF
@@ -39,6 +39,13 @@ ifpdf -q -sDEVICE=pdfwrite -dFirstPage=1 -dLastPage=1 -o first.pdf input.pdf
 # ink coverage per page, printed to standard output
 ifpdf -q -sDEVICE=inkcov -o - input.pdf
 ```
+
+A `-` in place of the file name reads the PDF from standard input. It must be the last
+argument.
+
+`-h` prints the full help, `-v` its first line, and `--version` the program name and version.
+Switches can also stand in the environment variable `GS_OPTIONS`: it is split at blanks and
+read before the command line. Double quotes are not supported there (`env.quote`).
 
 ## How switches are treated
 
@@ -51,8 +58,8 @@ help lists one table for raster devices and one for `pdfwrite`.
 | no action | The output already is what the switch asks for, the value is the Ghostscript default, or the switch only concerns the session. Nothing is printed. | 0 |
 | ignored with a warning | The switch would only change quality or service details, so the page is still drawn correctly without it; a `switch.ignored` warning is printed. With `-difPDFStrict=true` it is an error. | 0, or 1 when strict |
 | refused | Without this feature the output would be of a different kind, so the engine stops before writing anything. | 1 |
-| not ready | The feature is planned but not available yet; the engine stops. | 1 |
 | by file | The class depends on the selected pages of the input: for example a substitute-font switch is refused only when a selected page uses a font that is not embedded. | 0 or 1 |
+| output version, classic xref table, linearized file | `pdfwrite` only: supported; the name says what the switch changes in the file. | 0 |
 
 Documented Ghostscript switches that are not classified yet are refused; switches
 Ghostscript does not document are ignored with a warning.
@@ -103,14 +110,17 @@ nothing in its output.
 - `1`: the run stopped on an error. The message starts with `Error: <code>:` on standard
   error. Unless standard output carries data or `-sstdout=%stderr` is given, the
   error is repeated on standard output after `**** `, as Ghostscript does.
-- A raster or `pdfwrite` run stopped by SIGINT or SIGTERM (Unix) removes the files it was
-  writing and ends by that signal, with no message; Ghostscript 10.08 ends a raster run
-  so (measured). A shell
+- A raster, `txtwrite` or `pdfwrite` run stopped by SIGINT or SIGTERM (Unix) ends by that
+  signal, with no message, as Ghostscript 10.08 ends a raster run (measured), and leaves the
+  files at the targets [as they were](output.md#how-the-files-reach-their-names). A shell
   reports a status above 128 (POSIX.1-2017, Shell Command Language, 2.8.2): 130 or 143
   in bash, zsh and dash.
 
 Warnings start with `Warning: <code>:`. Every code is listed, with what to do about
-it, in [Diagnostic codes](codes.md).
+it, in [Diagnostic codes](codes.md). Where a warning or an error of the PDF reader or of page
+content quotes a name, an operator, or the name or URL of an external file, a control character
+in it is written as `#` and two hexadecimal digits a byte; a name or URL of an external file
+longer than 1,024 bytes is cut, with its length.
 
 ## Untrusted input
 

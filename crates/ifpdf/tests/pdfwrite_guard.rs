@@ -26,8 +26,13 @@ struct Ran {
 
 /// `gs -q -sDEVICE=pdfwrite …` in process; `{d}` in the arguments is the test folder.
 fn pdfwrite(d: &Path, args: &[&str]) -> Ran {
+    device(d, "pdfwrite", args)
+}
+
+/// [`pdfwrite`] with another device.
+fn device(d: &Path, name: &str, args: &[&str]) -> Ran {
     let dir = d.to_str().expect("UTF-8 path");
-    let mut all: Vec<OsString> = vec!["-q".into(), "-sDEVICE=pdfwrite".into()];
+    let mut all: Vec<OsString> = vec!["-q".into(), format!("-sDEVICE={name}").into()];
     all.extend(args.iter().map(|a| OsString::from(a.replace("{d}", dir))));
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = run(
@@ -440,7 +445,14 @@ fn per_page_files() {
     let ran = pdfwrite(&d, &["-o", "{d}/a%d.pdf", "{d}/x4.pdf"]);
     assert_eq!(ran.code, 0, "{}", ran.err);
     for n in 1..=2 {
-        assert_eq!(info(&read(&d, &format!("a{n}.pdf")), "ModDate"), d_pdf());
+        let file = read(&d, &format!("a{n}.pdf"));
+        assert_eq!(info(&file, "ModDate"), d_pdf());
+        // One guard holds for every file of the input.
+        assert_eq!(claims(&file), ["PDF/X-4"]);
+        let list = format!("-sPageList={n}");
+        let one = pdfwrite(&d, &["-o", "{d}/one.pdf", &list, "{d}/x4.pdf"]);
+        assert_eq!(one.code, 0, "{}", one.err);
+        assert!(read(&d, "one.pdf") == file, "page {n}");
     }
     let ran = pdfwrite(&d, &["-o", "{d}/b%d.pdf", "{d}/x4.pdf", "{d}/x4b.pdf"]);
     assert_eq!(ran.code, 0, "{}", ran.err);
@@ -472,15 +484,15 @@ fn per_page_files() {
     );
 }
 
-/// `%d` checks each input once: a many-page X-4 against its twin without the claim. The guard
-/// adds one full check of the input and a check of each one-page output, a cost per page like
-/// the write itself; a full check of the input per page would add `PAGES` full checks,
-/// quadratic in pages. Measured ratio (debug build): 3.0 with one check per input, 80 with one
-/// per page; the bound 10 sits between. A time ratio, not seconds: it holds under any load
-/// that slows both runs alike. A burst of load that hits only the guarded run does not, so the
-/// pair (twin, claimed) is measured up to three times and the first pair under the bound ends
-/// the test: a quadratic guard gives a ratio far above 10 in every pair (55 to 172 measured
-/// under load), a burst of load does not.
+/// `%d` checks each input once: a many-page X-4 against its twin without the claim. The guard adds
+/// one full check of the input and a check of each one-page output, a cost per page like the write
+/// itself; a full check of the input per page would add `PAGES` full checks, quadratic in pages.
+/// The twin costs little since an input is opened once for all its files, so the ratio is that of
+/// a check of a page to its write. Measured under load (debug build): 5 to 41 with one check per
+/// input, 22 in the quietest pair, 119 to 484 with one per page; the bound 60 sits between. A time
+/// ratio, not seconds: it holds under any load that slows both runs alike. A burst of load that
+/// hits only the guarded run does not, so the pair (twin, claimed) is measured up to three times
+/// and the first pair under the bound ends the test.
 ///
 #[test]
 fn per_page_guard_checks_each_input_once() {
@@ -517,11 +529,11 @@ fn per_page_guard_checks_each_input_once() {
         assert_eq!(claims(&read(&d, &format!("g{PAGES}.pdf"))), ["PDF/X-4"]);
         no_claims(&read(&d, &format!("t{PAGES}.pdf")), true);
         pairs.push((guarded, plain));
-        if guarded < plain * 10 {
+        if guarded < plain * 60 {
             return;
         }
     }
-    panic!("%d over {PAGES} pages, every pair (guarded, without the claim) over 10: {pairs:?}");
+    panic!("%d over {PAGES} pages, every pair (guarded, without the claim) over 60: {pairs:?}");
 }
 
 /// Check 6: Merge: the claim and dates — from the first part.
@@ -564,12 +576,24 @@ fn undated_claim_is_dropped() {
         )),
         ..x4_undated()
     };
+    let version = "<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>\n";
+    let twice = Input {
+        metadata: Some(stream(
+            "/Type /Metadata /Subtype /XML",
+            &packet(true, None).replace(
+                version,
+                &(version.to_owned() + &version.replace("X-4", "X-4p")),
+            ),
+        )),
+        ..x4_undated()
+    };
     let d = setup(
         "undated",
         &[
             ("undated.pdf", x4_undated().bytes()),
             ("garbage.pdf", garbage.bytes()),
             ("unclaimed.pdf", unclaimed.bytes()),
+            ("twice.pdf", twice.bytes()),
         ],
     );
     let runs: [(&str, &[&str]); 3] = [
@@ -585,6 +609,15 @@ fn undated_claim_is_dropped() {
         assert_eq!(ran.code, 0, "{name} {keys:?}: {}", ran.err);
         no_claims(&read(&d, "out.pdf"), true);
         one_dropped(&ran, &input, "conform.date");
+    }
+    // Two versions in the packet are two claims, both dropped at once.
+    let ran = pdfwrite(&d, &["-dLastPage=1", "-o", "{d}/out.pdf", "{d}/twice.pdf"]);
+    assert_eq!(ran.code, 0, "{}", ran.err);
+    no_claims(&read(&d, "out.pdf"), true);
+    let lines = conform_lines(&ran.err);
+    assert_eq!(lines.len(), 2, "{}", ran.err);
+    for (line, part) in lines.iter().zip(["PDF/X-4", "PDF/X-4p"]) {
+        assert!(line.contains(&format!("claim {part} dropped")), "{line}");
     }
     for keys in [&[][..], &["-dFirstPage=1", "-dLastPage=1"][..]] {
         let mut args = keys.to_vec();
@@ -883,9 +916,20 @@ fn keys_without_break() {
 /// dates in `/Info`. Objects: 1 catalog, 2 pages, 3–4 pages, 5–6 contents, 7 intent,
 /// 8 profile, 9 XMP, 10 `/Info`.
 fn a2b_cmyk() -> Vec<u8> {
+    two_cmyk_pages("GTS_PDFA1", "PSO_Uncoated_ISO12647_bas.ICC", PDFA_2B, "")
+}
+
+/// The namespace and the claim PDF/A-2b, as attributes of a packet.
+const PDFA_2B: &str = "xmlns:pdfaid='http://www.aiim.org/pdfa/ns/id/' pdfaid:part='2' \
+                       pdfaid:conformance='B'";
+
+/// [`a2b_cmyk`] with `/S` and the profile of its intent and the claim of its packet as given, and
+/// `entries` in the dictionary of each page.
+fn two_cmyk_pages(subtype: &str, profile: &str, claim: &str, entries: &str) -> Vec<u8> {
     let profile = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../ifpdf-icc/tests/fixtures/icc/PSO_Uncoated_ISO12647_bas.ICC"),
+            .join("../ifpdf-icc/tests/fixtures/icc")
+            .join(profile),
     )
     .expect("CMYK profile");
     let binary = |dict: &str, data: &[u8]| -> Vec<u8> {
@@ -900,15 +944,14 @@ fn a2b_cmyk() -> Vec<u8> {
     let packet = format!(
         "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF \
          xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about='' \
-         xmlns:pdfaid='{}' pdfaid:part='2' pdfaid:conformance='B' \
+         {claim} \
          xmlns:xmp='{XMP}' xmp:CreateDate='{create}' xmp:ModifyDate='{modify}' \
-         xmp:MetadataDate='{metadata}'/></rdf:RDF></x:xmpmeta>",
-        ifpdf_pdfa::PDFAID
+         xmp:MetadataDate='{metadata}'/></rdf:RDF></x:xmpmeta>"
     );
     let page = |contents: u32| {
         format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents {contents} 0 R \
-             /Resources << >> >>"
+             /Resources << >> {entries} >>"
         )
         .into_bytes()
     };
@@ -919,9 +962,11 @@ fn a2b_cmyk() -> Vec<u8> {
         page(6),
         binary("", b"0 0 0 1 k 0 0 10 10 re f"),
         binary("", b"1 0 0 0 k 0 0 5 5 re f"),
-        b"<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (FOGRA39) \
-          /DestOutputProfile 8 0 R >>"
-            .to_vec(),
+        format!(
+            "<< /Type /OutputIntent /S /{subtype} /OutputConditionIdentifier (FOGRA39) \
+             /DestOutputProfile 8 0 R >>"
+        )
+        .into_bytes(),
         binary("/N 4", &profile),
         binary("/Type /Metadata /Subtype /XML", packet.as_bytes()),
         format!("<< {INFO_DATES} >>").into_bytes(),
@@ -951,6 +996,69 @@ fn pdfa_findings(bytes: &[u8]) -> std::collections::BTreeSet<&'static str> {
         .iter()
         .map(|f| f.rule)
         .collect()
+}
+
+/// Under `-dPDFX` a claim that a colour conversion drops is told of too, once: the conversion
+/// to PDF/X tells only of the claims it finds itself.
+#[test]
+fn pdfx_tells_of_dropped_claims() {
+    // The conversion to CMYK keeps an intent with its own target profile.
+    let coated = "ISOcoated_v2_bas.ICC";
+    let x9 = format!("xmlns:pdfxid='{PDFXID}' pdfxid:GTS_PDFXVersion='PDF/X-9'");
+    let inputs = [
+        ("a2b.pdf", two_cmyk_pages("GTS_PDFX", coated, PDFA_2B, "")),
+        ("x9.pdf", two_cmyk_pages("GTS_PDFX", coated, &x9, "")),
+    ];
+    let d = setup("pdfx_dropped", &inputs);
+    let run = |input: &str, mode: &str, space: &str| {
+        let space = format!("-sColorConversionStrategy={space}");
+        let ran = pdfwrite(
+            &d,
+            &[mode, &space, "-o", "{d}/out.pdf", &format!("{{d}}/{input}")],
+        );
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        ran
+    };
+    for (input, mode, space, claim) in [
+        ("a2b.pdf", "-dPDFX=1", "Gray", "PDF/A-2b"),
+        ("x9.pdf", "-dPDFX=4", "CMYK", "PDF/X-9"),
+    ] {
+        let ran = run(input, mode, space);
+        one_dropped(&ran, &format!("{}/{input}", d.display()), claim);
+    }
+    let ran = run("a2b.pdf", "-dPDFX=4", "CMYK");
+    assert!(conform_lines(&ran.err).is_empty(), "{}", ran.err);
+    let told = ran.err.lines().filter(|line| line.contains("PDF/A claim"));
+    assert_eq!(told.count(), 1, "{}", ran.err);
+}
+
+/// A raster device goes by every version of the packet, as it does by those of the two carriers:
+/// with PDF/X-6 after PDF/X-4 a page goes by its own output intent (ISO 32000-2, 14.11.5), as with
+/// PDF/X-6 alone. The intent of the page has no profile, and the line says so.
+#[test]
+fn raster_goes_by_every_version() {
+    let version = |value| format!("xmlns:pdfxid='{PDFXID}' pdfxid:GTS_PDFXVersion='{value}'");
+    let own = "/OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX \
+               /OutputConditionIdentifier (Page) >>]";
+    let (x4, x6) = (version("PDF/X-4"), version("PDF/X-6"));
+    let both = format!("{x4}/><rdf:Description rdf:about='' {x6}");
+    let told = [x4, x6, both].map(|claim| {
+        let pdf = two_cmyk_pages("GTS_PDFX", "PSO_Uncoated_ISO12647_bas.ICC", &claim, own);
+        let d = setup("raster_versions", &[("in.pdf", pdf)]);
+        let ran = device(&d, "pamcmyk32", &["-r36", "-o", "{d}/%d.pam", "{d}/in.pdf"]);
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        ran.err
+    });
+    let [x4, x6, both] = told;
+    assert!(
+        x4.contains("pdf.by_standard") && !x4.contains("page 1: "),
+        "{x4}"
+    );
+    assert!(
+        x6.contains("pdf.output_intent") && x6.contains("page 1: "),
+        "{x6}"
+    );
+    assert_eq!(both, x6);
 }
 
 /// `pdfwrite` guards PDF/A as well. A-2b with DeviceCMYK under a CMYK intent (ISO 19005-2

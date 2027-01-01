@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use ifpdf_icc::{Class, Intent, Limits, Model, Options, Precalc, Profile, Transform};
+use ifpdf_icc::{Class, Intent, Limits, Model, Options, Precalc, Profile, Transform, damage};
 use ifpdf_model::ErrorKind;
 use ifpdf_render::{Error, Samples};
 
@@ -38,7 +38,10 @@ impl Inks {
             }
             (class, _) => return refused(format!("class {class:?}, one of output is taken")),
         };
-        whole(bytes)?;
+        // lcms2 would drop a tag and take the table of another intent, without a message.
+        if let Some(damage) = damage(bytes) {
+            return refused(damage.to_string());
+        }
         paper_and_solid(&press, channels)?;
         for (at, channel) in process.iter().enumerate() {
             let twice = process.iter().take(at).any(|other| other == channel);
@@ -256,27 +259,6 @@ fn refused<T>(what: String) -> Result<T, Error> {
         ErrorKind::Unsupported,
         what,
     )))
-}
-
-/// Refuses a profile whose end is cut off: lcms2 drops a tag outside the file and takes the table of
-/// another intent, without a message (ICC.1:2022, 7.2.2, 7.3.4, 7.3.5).
-fn whole(bytes: &[u8]) -> Result<(), Error> {
-    let number = |at: usize| {
-        let field = bytes.get(at..)?.first_chunk::<4>()?;
-        Some(u64::from(u32::from_be_bytes(*field)))
-    };
-    let size = number(0).unwrap_or(u64::MAX);
-    if size > bytes.len() as u64 {
-        return refused(format!("{} bytes, its header says {size}", bytes.len()));
-    }
-    for tag in 0..number(128).unwrap_or(0) as usize {
-        let entry = 132 + 12 * tag;
-        let end = number(entry + 4).zip(number(entry + 8));
-        if end.is_none_or(|(offset, length)| offset + length > size) {
-            return refused(format!("tag {tag} ends outside its {size} bytes"));
-        }
-    }
-    Ok(())
 }
 
 /// Refuses a table of zeros, whole or at its end, and one the wrong way round, which lcms2 links

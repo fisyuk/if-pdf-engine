@@ -188,6 +188,9 @@ impl<'g> Query<'g> {
             let Some(outline) = self.outlines.get(glyph.outline as usize) else {
                 continue;
             };
+            if !outline.may_meet(&glyph.matrix, 0.0, b) {
+                continue;
+            }
             let segs = store::transform(&outline.segs, &glyph.matrix);
             if !store::control_box(&segs).is_some_and(|own| crate::flat::meets(own, b)) {
                 continue;
@@ -283,7 +286,8 @@ impl<'g> Query<'g> {
                 self.work.charge(cost::edge_test(segments, area_vertices))?;
                 let mut inside = Vec::new();
                 for piece in &pieces {
-                    let (found, kept) = cut::in_area(piece, area, self.eps);
+                    let (found, kept) =
+                        cut::in_area(piece, area, self.eps, &mut self.work, &mut self.meter)?;
                     whole &= kept;
                     inside.extend(found);
                 }

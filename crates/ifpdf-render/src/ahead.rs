@@ -26,7 +26,7 @@
 //! a block, and the calling thread records it as one command. Where the draw's space has no fork,
 //! or its rows are not in memory, it sends the walks instead.
 //!
-//! A mesh of types 4 and 5 sends the pixels of its batches.
+//! A mesh sends the pixels of its batches.
 //!
 //! A draw sends tickets of one kind: walks, row colours, blocks or mesh pixels. The paints, their
 //! charges and the commands stay on the calling thread, in content order, for each kind.
@@ -170,7 +170,8 @@ pub(crate) struct Counts {
     pub(crate) past: u64,
     /// The most bytes a chunk's records reached over its reservation while built.
     pub(crate) over: u64,
-    /// The image rows whose colours came from a worker.
+    /// The image rows whose colours came from a worker, and the rows of the `/Interpolate`
+    /// filter that did.
     pub(crate) colors: u64,
     /// The blocks of turned rows the calling thread took from a worker and used.
     pub(crate) blocks: u64,
@@ -1314,7 +1315,7 @@ mod tests {
     /// `Landscape` pages' draws are not sent; (b) the `Skew` image under `/ca 0.5` takes
     /// `SkewComposed`, is sent and replays there; (c) so under a window cutting the image's box on
     /// all four sides (`rows_meeting(held)`, `skew_owed`); (d) (b) at half the work of its full
-    /// render refuses as threads 1, and at the need of that refusal one row more replays; (e) on
+    /// render refuses as threads 1, and at one unit under it all rows but the last replay; (e) on
     /// one band under a window holding every page row and cutting each image's box on its left and
     /// right sides (a window that holds fewer page rows takes the fill list), the `Skew` draw is
     /// sent and replays, the `Portrait` one is not. Rollbacks R1 (`SkewComposed` replays row j +
@@ -1386,24 +1387,22 @@ mod tests {
             let mut half = list();
             half.limits.work = full.spent.work / 2;
             let (one, counts) = pair(&doc, &mut half, "(d)");
-            let Err(refusal) = one else {
-                panic!("(d): half the work does not refuse");
-            };
-            // The refused row replays only once the limit lets it through: at the need of the
-            // refusal one row more replays. The `Limit` error alone cannot show the call site's
-            // `left`: a `Skew` row's work counts all its samples, so its live walk refuses the
-            // whole row, with the need of a replay's charge.
-            let need = refusal.split("need: ").nth(1).and_then(|rest| {
-                let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
-                digits.parse::<u64>().ok()
+            assert!(one.is_err(), "(d): half the work does not refuse");
+            // A row replays only where the limit lets its whole charge through. The last charge of
+            // the page is that of its last row: at the work of the full render every row replays,
+            // at one unit less all but the last. The `Limit` error alone cannot show the call
+            // site's `left`: the need of a live walk is that of the place it stops at.
+            let [all, short] = [0, 1].map(|less| {
+                let mut limited = list();
+                limited.limits.work = full.spent.work - less;
+                let (one, counts) = pair(&doc, &mut limited, "(d) at the whole work");
+                assert_eq!(one.is_ok(), less == 0, "(d), {less} less: {one:?}");
+                counts
             });
-            let mut through = list();
-            through.limits.work = need.unwrap_or_else(|| panic!("(d): no need in {refusal}"));
-            let (_, more) = pair(&doc, &mut through, "(d) at the need");
             assert_eq!(
-                more.composed,
-                counts.composed + 1,
-                "(d): the rows replayed at half the work {counts:?}, at its need {more:?}"
+                (all.composed, counts.composed < short.composed),
+                (short.composed + 1, true),
+                "(d): the rows replayed at the whole work {all:?}, at one less {short:?}, at half {counts:?}"
             );
             // (e)
             for (orientation, cm) in [PAGES[0], PAGES[2]] {

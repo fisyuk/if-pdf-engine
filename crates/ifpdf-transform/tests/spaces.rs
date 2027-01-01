@@ -737,26 +737,6 @@ fn device_n_attributes() {
     );
 }
 
-/// A DeviceN `/Process` DeviceRGB (anything else — `transform.not_ready`): a refusal with a
-/// place, the saved bytes are the old ones.
-#[test]
-fn device_n_process_rgb_refused() {
-    let make = || {
-        doc(
-            "/Resources << /ColorSpace << /CS0 [/DeviceN [/Spot] /DeviceCMYK << /FunctionType 2 \
-             /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >> << /Process << /ColorSpace \
-             /DeviceRGB /Components [/R /G /B] >> >>] >> >>",
-            b"/CS0 cs 1 sc 0 0 4 4 re f",
-            vec![],
-        )
-    };
-    let mut after = make();
-    let error = run(&mut after, &plan(), &Limits::default()).expect_err("process");
-    assert_eq!(error.code, code::NOT_READY, "{error}");
-    assert!(error.to_string().contains("/Process"), "{error}");
-    assert_eq!(saved(&after), saved(&make()));
-}
-
 // ---- Step 2: Separation and DeviceN ----
 
 /// A DeviceRGB alternate of type 2 `C1 [0 0.5 1]`.
@@ -1548,6 +1528,97 @@ fn process_of_another_space_is_removed() {
         space_names(&after, &Object::Array(new), &mut left);
         left.dedup();
         assert_eq!(left, ["DeviceRGB"], "{what}");
+    }
+
+    // At CMYK; an NChannel whose `/Process` in another CMYK profile names one of its components
+    // gets a line.
+    let two = "[/Cyan /Spot]";
+    let ink = "<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] /Length 11 >>\nstream\n\
+               { 0 exch 0}\nendstream";
+    for (what, names, alternate, tint, process, line) in [
+        (
+            "over DeviceCMYK",
+            "[/Spot]",
+            "/DeviceCMYK",
+            cmyk,
+            "/DeviceRGB",
+            0,
+        ),
+        (
+            "over DeviceRGB",
+            "[/Spot]",
+            "/DeviceRGB",
+            rgb,
+            "/DeviceRGB",
+            0,
+        ),
+        ("ICC ≠ P", two, "/DeviceCMYK", ink, "[/ICCBased 5 0 R]", 1),
+        (
+            "ICC = P at CMYK",
+            two,
+            "/DeviceCMYK",
+            ink,
+            "[/ICCBased 7 0 R]",
+            0,
+        ),
+    ] {
+        let components = if process == "/DeviceRGB" {
+            "[/Red /Green /Blue]"
+        } else {
+            "[/Cyan /Magenta /Yellow /Black]"
+        };
+        let numbers = if names == two { "0.5 0.5" } else { "0.5" };
+        let make = || {
+            doc(
+                &format!(
+                    "/Resources << /ColorSpace << /CS0 [/DeviceN {names} {alternate} 6 0 R << \
+                     /Subtype /NChannel {hints} /Process << /ColorSpace {process} /Components \
+                     {components} >> >>] >> >>"
+                ),
+                format!("/CS0 cs {numbers} scn 0 0 8 8 re f").as_bytes(),
+                vec![
+                    icc(
+                        "ifpdf-icc/tests/fixtures/icc/PSO_Uncoated_ISO12647_bas.ICC",
+                        4,
+                    ),
+                    tint.as_bytes().to_vec(),
+                    icc(P, 4),
+                ],
+            )
+        };
+        let mut after = make();
+        let report =
+            run(&mut after, &plan(), &Limits::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let (new, old) = (
+            items_of(&entry(&after, b"CS0")),
+            items_of(&entry(&make(), b"CS0")),
+        );
+        assert_eq!(new[1], old[1], "{what}");
+        assert_eq!(
+            new[2],
+            Object::Name(Name::new(&b"DeviceCMYK"[..])),
+            "{what}"
+        );
+        assert_eq!(new[3] == old[3], alternate == "/DeviceCMYK", "{what}");
+        let of = |key: &[u8]| new[4].as_dict().and_then(|d| d.get(key)).cloned();
+        let stays = what.contains("= P");
+        assert_eq!(of(b"Process").is_some(), stays, "{what}");
+        let subtype = if stays { "NChannel" } else { "DeviceN" };
+        assert_eq!(of(b"Subtype"), name(subtype), "{what}");
+        assert!(of(b"MixingHints").is_some(), "{what}");
+        let lines: Vec<_> = (report.warnings.iter())
+            .filter(|warning| warning.code == code::GS_READING)
+            .collect();
+        assert_eq!(lines.len(), line, "{what}: {report}");
+        for line in lines {
+            assert!(line.message.contains("[/Cyan /Spot]"), "{}", line.message);
+            assert!(
+                line.message.contains("tint of /Cyan is"),
+                "{}",
+                line.message
+            );
+            assert_eq!(line.places, ["obj 3 0 /ColorSpace /CS0"]);
+        }
     }
 }
 

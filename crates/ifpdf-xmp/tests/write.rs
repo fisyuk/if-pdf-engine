@@ -355,3 +355,47 @@ fn written_packet_over_the_budget_is_a_limit() {
     assert_eq!(over.kind, ErrorKind::Limit);
     assert!(write(&model(XMP_BUDGET / 8)).is_ok());
 }
+
+/// The prefix asked for is the one the writer gives, also after another prefix of the namespace. A
+/// binding of it to another namespace leaves where nothing needs it; where that one is in use under
+/// this prefix alone the packet stays as it was. Catches a claim written under a foreign prefix,
+/// and a prefix found right at its first binding alone.
+#[test]
+fn a_declared_prefix_is_the_one_written() {
+    const OTHER: &str = "http://example.org/other/";
+    let written =
+        |model: &Packet| String::from_utf8(write(model).expect("written")).expect("UTF-8");
+    let model = |attributes: &str, body: &str| {
+        within_model(packet(attributes, body).as_bytes()).expect("within the model")
+    };
+
+    let mut second = model(&format!("xmlns:id=\"{PDFAID}\""), "<id:part>2</id:part>");
+    second.declare("pdfaid", PDFAID).expect("declared");
+    let text = written(&second);
+    assert!(
+        text.contains("pdfaid:part") && !text.contains("id:part>2</id:"),
+        "{text}"
+    );
+
+    let mut unused = model(&format!("xmlns:pdfaid=\"{OTHER}\""), "");
+    unused.declare("pdfaid", PDFAID).expect("declared");
+    let claim = property(PDFAID, "pdfaid", "part", Value::Text("2".into()));
+    unused.add(claim).expect("added");
+    let text = written(&unused);
+    assert!(
+        text.contains("pdfaid:part") && !text.contains(OTHER),
+        "{text}"
+    );
+
+    let mut later = model(
+        &format!("xmlns:pdfaid=\"{PDFAID}\""),
+        &format!(
+            "<dc:format>a</dc:format></rdf:Description><rdf:Description rdf:about=\"\" \
+                  xmlns:pdfaid=\"{OTHER}\"><pdfaid:thing>1</pdfaid:thing>"
+        ),
+    );
+    let before = written(&later);
+    let refused = later.declare("pdfaid", PDFAID).expect_err("in use");
+    assert_eq!(refused.kind, ErrorKind::Unsupported);
+    assert_eq!(written(&later), before);
+}

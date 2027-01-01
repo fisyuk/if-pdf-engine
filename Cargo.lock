@@ -553,6 +553,7 @@ version = "0.6.0"
 dependencies = [
  "brotli-decompressor",
  "gsref",
+ "hayro-ccitt 0.5.0",
  "ifpdf-cos",
  "ifpdf-host",
  "ifpdf-model",
@@ -930,13 +931,13 @@ dependencies = [
 name = "ifpdf-version"
 version = "0.6.0"
 dependencies = [
+ "flate2",
  "ifpdf-color",
  "ifpdf-content",
  "ifpdf-cos",
  "ifpdf-flatten",
  "ifpdf-font",
  "ifpdf-image",
- "ifpdf-jpx",
  "ifpdf-model",
  "ifpdf-render",
 ]

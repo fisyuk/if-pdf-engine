@@ -4,8 +4,10 @@
 //! TIFF strips of all files are compressed in parallel: a task is 'file × TIFF strip', every thread
 //! has its own LZW encoder, the write to a file is in the order of strips by one thread; the bytes
 //! are the same as with one thread (each TIFF strip is an independent LZW: `begin` resets the
-//! table). PNG and JPEG are sequential encoders: a task is 'file × call', files go in parallel. A
+//! table). A 1-bit plate is a TIFF too: its rows go through a halftone screen in the task of their
+//! strip. PNG and JPEG are sequential encoders: a task is 'file × call', files go in parallel. A
 //! TIFF strip that the call did not finish waits for the next one in the file's row buffer.
+//!
 //!
 //! The byte ceiling is shared by the page ([`crate::out`]).
 
@@ -14,14 +16,16 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use crate::composite::composite_row8;
+use crate::composite::{composite_row8, composite_row16};
 use crate::error::Error;
 use crate::jpeg_gray::JpegFile;
 use crate::lzw::Lzw;
+use crate::onebit::{OneBitCompression, PACKBITS_ROW, file_polarity, onebit_strip, strip_bound};
 use crate::out::{Budget, Out};
 use crate::pam::PamFile;
 use crate::png_gray::PngFile;
 use crate::psd::{PsdChannels, PsdFile};
+use crate::screen::Screen;
 use crate::tiff::{Layout, Strip, TiffFile};
 use crate::{Bits, Equivalent, Ink, TiffCompression};
 
@@ -51,10 +55,14 @@ pub enum FileFormat {
     /// PSD CMYK: the channels of all plates [`FileSpec::psd`] in one file, `FileContent::Composite`
     /// (`psdcmyk`, `psdcmyk16`).
     Psd,
+    /// A 1-bit TIFF of one plate of 8 or 16 bits through the screen [`FileSpec::screen`]
+    /// (`tiffsep1`): the bytes of [`crate::tiff_bilevel`] of the screened plane. A file over 2³² −
+    /// 1 bytes becomes BigTIFF where it stands.
+    Bilevel(OneBitCompression),
 }
 
 /// What is in the file: a gray plate with a number, or a CMYK composite: TIFF, PAM and JPEG 8 bits
-/// by the equivalents; TIFF 16 bits is from the 16-bit process plates; for PSD, the channels of
+/// by the equivalents; so is TIFF 16 bits, from 16-bit plates; for PSD, the channels of
 /// [`FileSpec::psd`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileContent {
@@ -78,6 +86,9 @@ pub struct FileSpec<W> {
     /// Resolution pair of this file, overriding the page pair (PSD 1005 at a downscale);
     /// each axis finite and above 0. `None` — the page pair.
     pub resolution: Option<[f64; 2]>,
+    /// The halftone screen of the plate: with [`FileFormat::Bilevel`] and only with it. A screen
+    /// takes up to 16 MB, so the files of an ink share it.
+    pub screen: Option<Arc<Screen>>,
     /// For tests only: BigTIFF at any size.
     #[doc(hidden)]
     pub force_big: bool,
@@ -94,6 +105,7 @@ impl<W> FileSpec<W> {
             icc_name: None,
             psd: None,
             resolution: None,
+            screen: None,
             force_big: false,
         }
     }
@@ -124,6 +136,12 @@ impl<W> FileSpec<W> {
     /// (Letter at `-r2`, factor 2).
     pub fn with_resolution(mut self, resolution: [f64; 2]) -> Self {
         self.resolution = Some(resolution);
+        self
+    }
+
+    /// A 1-bit file ([`FileFormat::Bilevel`]) with its halftone screen.
+    pub fn with_screen(mut self, screen: Arc<Screen>) -> Self {
+        self.screen = Some(screen);
         self
     }
 }
@@ -173,8 +191,12 @@ enum Fill {
     Composite8 { invert: bool },
     /// A 16-bit composite: process plates C, M, Y, K interleaved, the value is the ink.
     Composite16([Option<usize>; 4]),
+    /// A 16-bit composite by equivalents, spot inks among them.
+    Sums16,
     /// PSD channels: plates in channel order, each as `Plate`.
     Channels(Arc<[usize]>),
+    /// A plate through a screen into a packed row, 0 = ink, padding 0.
+    Screened(usize, Arc<Screen>),
 }
 
 enum State<W: Write + Seek + 'static> {
@@ -193,6 +215,8 @@ struct File<W: Write + Seek + 'static> {
     /// Row values: 16-bit PNG is big-endian, TIFF is little-endian.
     big_endian: bool,
     row_bytes: usize,
+    /// The compression of a 1-bit file, whose rows are packed.
+    one_bit: Option<OneBitCompression>,
     state: State<W>,
 }
 
@@ -214,8 +238,19 @@ struct View<'a> {
     /// TIFF: rows per strip, compression, the first row of `pending` and `pending` itself.
     rps: usize,
     compression: TiffCompression,
+    one_bit: Option<OneBitCompression>,
     pending_from: usize,
     pending: &'a [u8],
+}
+
+impl View<'_> {
+    /// Row `y` of the strip, held since an earlier call.
+    fn held(&self, y: usize) -> Result<&[u8], Error> {
+        let at = (y - self.pending_from) * self.row_bytes;
+        self.pending
+            .get(at..at + self.row_bytes)
+            .ok_or_else(|| Error::Codec("band row is missing".into()))
+    }
 }
 
 /// The call's rows: plates and their bit depths.
@@ -256,6 +291,21 @@ impl Rows<'_, '_> {
         let w = self.width;
         match view.fill {
             Fill::Plate(i) => self.plate(*i, r, view.big_endian, out),
+            Fill::Screened(i, screen) => {
+                // No ink where the screen gives nothing. The screen goes by the row of the page.
+                out.fill(0);
+                let (page_row, span) = (y as u32, r * w..(r + 1) * w);
+                match self.inks.get(*i) {
+                    Some(Ink::U8(data)) => {
+                        screen.row(page_row, data.get(span).unwrap_or_default(), out);
+                    }
+                    Some(Ink::U16(data)) => {
+                        screen.row16(page_row, data.get(span).unwrap_or_default(), out);
+                    }
+                    Some(Ink::Empty(_)) | None => {}
+                }
+                file_polarity(out, w as u32);
+            }
             Fill::Channels(order) => {
                 let part = view.row_bytes / order.len().max(1);
                 for (chunk, &i) in out.chunks_mut(part.max(1)).zip(order.iter()) {
@@ -284,6 +334,28 @@ impl Rows<'_, '_> {
                             v.to_le_bytes()
                         };
                     }
+                }
+            }
+            Fill::Sums16 => {
+                let rows: Vec<(&[u16], Equivalent)> = self
+                    .plates
+                    .iter()
+                    .zip(self.inks)
+                    .filter_map(|(spec, ink)| match (spec.equivalent, ink) {
+                        (Some(e), Ink::U16(data)) => {
+                            Some((data.get(r * w..(r + 1) * w).unwrap_or_default(), e))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let mut row = vec![0u16; w * 4];
+                composite_row16(&rows, &mut row);
+                for (dst, v) in out.as_chunks_mut::<2>().0.iter_mut().zip(row) {
+                    *dst = if view.big_endian {
+                        v.to_be_bytes()
+                    } else {
+                        v.to_le_bytes()
+                    };
                 }
             }
             Fill::Composite8 { invert } => {
@@ -385,9 +457,24 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
                 }
                 None => resolution,
             };
+            let one_bit = match spec.format {
+                FileFormat::Bilevel(compression) => Some(compression),
+                _ => None,
+            };
+            if spec.screen.is_some() != one_bit.is_some() {
+                return Err(Error::Usage(
+                    "a screen belongs to a 1-bit file, and a 1-bit file needs one".into(),
+                ));
+            }
             let (bits, samples, fill) = match spec.content {
                 FileContent::Plate(i) => match plates.get(i) {
-                    Some(plate) => (plate.bits, 1u16, Fill::Plate(i)),
+                    Some(plate) => {
+                        let fill = match &spec.screen {
+                            Some(screen) => Fill::Screened(i, Arc::clone(screen)),
+                            None => Fill::Plate(i),
+                        };
+                        (plate.bits, 1u16, fill)
+                    }
                     None => return Err(Error::Usage(format!("no plate {i}"))),
                 },
                 FileContent::Composite if spec.format == FileFormat::Psd => {
@@ -419,24 +506,32 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
                         Fill::Channels(Arc::from(order)),
                     )
                 }
+                FileContent::Composite if one_bit.is_some() => {
+                    return Err(Error::Usage("a 1-bit file is one plate".into()));
+                }
                 FileContent::Composite => composite_fill(&plates, spec.format)?,
             };
             let composite = spec.content == FileContent::Composite;
             let out = Out::new(spec.out, Arc::clone(&budget));
+            let mut row_bytes = width as usize * usize::from(samples) * usize::from(bits.bytes());
             let state = match spec.format {
-                FileFormat::Tiff(compression) => {
+                FileFormat::Tiff(_) | FileFormat::Bilevel(_) => {
                     let layout = Layout {
                         w: width,
                         h: height,
                         samples,
                         bits,
                         photometric: if composite { 5 } else { 1 },
-                        compression,
+                        compression: match spec.format {
+                            FileFormat::Tiff(compression) => compression,
+                            _ => TiffCompression::None,
+                        },
                         ppi,
                         inkset: composite,
-                        one_bit: None,
+                        one_bit: one_bit.map(OneBitCompression::tag),
                     };
                     let mut out = out;
+                    row_bytes = layout.row_bytes();
                     let file = TiffFile::start(layout, spec.icc, spec.force_big, &mut out)?;
                     State::Tiff {
                         file,
@@ -514,7 +609,8 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
             out_files.push(File {
                 fill,
                 big_endian: matches!(spec.format, FileFormat::Png | FileFormat::Psd),
-                row_bytes: width as usize * usize::from(samples) * usize::from(bits.bytes()),
+                row_bytes,
+                one_bit,
                 state,
             });
         }
@@ -588,6 +684,7 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
                 fill,
                 big_endian,
                 row_bytes,
+                one_bit,
                 state,
             } = f;
             match state {
@@ -606,6 +703,7 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
                         row_bytes: *row_bytes,
                         rps,
                         compression: file.compression(),
+                        one_bit: *one_bit,
                         pending_from: done * rps,
                         pending: pending.as_slice(),
                     });
@@ -619,6 +717,7 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
                         row_bytes: *row_bytes,
                         rps: 0,
                         compression: TiffCompression::None,
+                        one_bit: None,
                         pending_from: 0,
                         pending: &[],
                     });
@@ -648,18 +747,30 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
             let Some(view) = views.get(index) else {
                 return Err(Error::Codec("no task file".into()));
             };
-            row.resize(view.row_bytes, 0);
             let first = strip * view.rps;
             let end = (first + view.rps).min(height);
+            if let Some(compression) = view.one_bit {
+                // The packed rows of the strip gather in the row buffer of the thread.
+                row.clear();
+                for y in first..end {
+                    let at = row.len();
+                    if y < y0 {
+                        row.extend_from_slice(view.held(y)?);
+                    } else {
+                        row.resize(at + view.row_bytes, 0);
+                        rows.fill(view, y, row.get_mut(at..).unwrap_or_default());
+                    }
+                }
+                let mut bytes = onebit_strip(compression, rows.width as u32, row)?;
+                // It may wait in the window: without the reserve of its growth.
+                bytes.shrink_to_fit();
+                return Ok(bytes);
+            }
+            row.resize(view.row_bytes, 0);
             let mut encoder = Strip::begin(view.compression, lzw)?;
             for y in first..end {
                 if y < y0 {
-                    let at = (y - view.pending_from) * view.row_bytes;
-                    let held = view
-                        .pending
-                        .get(at..at + view.row_bytes)
-                        .ok_or_else(|| Error::Codec("band row is missing".into()))?;
-                    encoder.row(held)?;
+                    encoder.row(view.held(y)?)?;
                 } else {
                     rows.fill(view, y, row);
                     encoder.row(row)?;
@@ -691,14 +802,20 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
             }
         };
         // Raw row bytes of every strip task: rows of the strip (a short last strip by its
-        // rows) times the row bytes of its file.
+        // rows) times the row bytes of its file. A 1-bit file counts its samples: the work is
+        // their screening, and by packed bytes a chunk would be eight times longer.
         let raw: Vec<usize> = strips
             .iter()
             .map(|&(index, strip)| {
                 views.get(index).map_or(0, |view| {
                     let first = strip * view.rps;
                     let end = (first + view.rps).min(height);
-                    end.saturating_sub(first) * view.row_bytes
+                    let row = if view.one_bit.is_some() {
+                        rows.width
+                    } else {
+                        view.row_bytes
+                    };
+                    end.saturating_sub(first) * row
                 })
             })
             .collect();
@@ -713,13 +830,16 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
         )?;
         drop(views);
 
-        // Rows of unfinished TIFF strips — into the file's buffer.
+        // Rows of unfinished TIFF strips — into the file's buffer. Those of a 1-bit file are
+        // screened first, a task a file: a strip may take more rows than a call.
         let mut row = Vec::new();
+        let mut screened = Vec::new();
         for f in &mut self.files {
             let File {
                 fill,
                 big_endian,
                 row_bytes,
+                one_bit,
                 state,
             } = f;
             let State::Tiff { file, pending, .. } = state else {
@@ -741,18 +861,45 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
                 row_bytes: *row_bytes,
                 rps: 0,
                 compression: TiffCompression::None,
+                one_bit: *one_bit,
                 pending_from: 0,
                 pending: &[],
             };
-            row.resize(*row_bytes, 0);
             pending
                 .try_reserve((y1 - kept_from) * *row_bytes)
                 .map_err(|_| Error::Codec("no memory for the TIFF band rows".into()))?;
+            if one_bit.is_some() {
+                screened.push((view, kept_from, Mutex::new(pending)));
+                continue;
+            }
+            row.resize(*row_bytes, 0);
             for y in kept_from..y1 {
                 rows.fill(&view, y, &mut row);
                 pending.extend_from_slice(&row);
             }
         }
+        let pending_task = |k: usize, _: &mut Vec<u8>| {
+            let Some((view, kept_from, pending)) = screened.get(k) else {
+                return Err(Error::Codec("no task file".into()));
+            };
+            let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);
+            for y in *kept_from..y1 {
+                let at = pending.len();
+                pending.resize(at + view.row_bytes, 0);
+                rows.fill(view, y, pending.get_mut(at..).unwrap_or_default());
+            }
+            Ok(())
+        };
+        run(
+            self.threads,
+            CHUNK_BYTES,
+            &[],
+            screened.len(),
+            |_, _, _| Err(Error::Codec("no strip here".into())),
+            pending_task,
+            |_, _| Ok(()),
+        )?;
+        drop(screened);
         self.next_row = y1 as u32;
         Ok(())
     }
@@ -791,8 +938,7 @@ impl<W: Write + Seek + Send + 'static> PageWriter<W> {
 }
 
 /// The composite by plate equivalents: 8 bit — by the `tiffsep` rule (JPEG — inverted); plates with
-/// a 16-bit equivalent — only process C, M, Y, K and only TIFF (there is no composite formula with
-/// spot inks in 16 bits).
+/// a 16-bit equivalent — only TIFF: process C, M, Y, K as they are, with a spot ink by the same rule.
 fn composite_fill(plates: &[PlateSpec], format: FileFormat) -> Result<(Bits, u16, Fill), Error> {
     let sixteen = plates
         .iter()
@@ -805,6 +951,7 @@ fn composite_fill(plates: &[PlateSpec], format: FileFormat) -> Result<(Bits, u16
         return Err(Error::Usage("16-bit composite is TIFF only".into()));
     }
     let mut map = [None; 4];
+    let mut sums = false;
     for (i, plate) in plates.iter().enumerate() {
         let Some(e) = plate.equivalent else { continue };
         if plate.bits != Bits::Sixteen {
@@ -812,16 +959,17 @@ fn composite_fill(plates: &[PlateSpec], format: FileFormat) -> Result<(Bits, u16
                 "composite of plates of different bit depths".into(),
             ));
         }
-        let channel = Equivalent::PROCESS
-            .iter()
-            .position(|p| *p == e)
-            .ok_or_else(|| Error::Usage("16-bit composite is process plates only".into()))?;
-        match map.get_mut(channel) {
+        let channel = Equivalent::PROCESS.iter().position(|p| *p == e);
+        match channel.and_then(|channel| map.get_mut(channel)) {
             Some(slot @ None) => *slot = Some(i),
-            _ => return Err(Error::Usage("process plate appears twice".into())),
+            _ => sums = true,
         }
     }
-    Ok((Bits::Sixteen, 4, Fill::Composite16(map)))
+    let fill = match sums {
+        true => Fill::Sums16,
+        false => Fill::Composite16(map),
+    };
+    Ok((Bits::Sixteen, 4, fill))
 }
 
 /// How many finished chunks may wait for the writer beyond the written ones, per thread
@@ -837,7 +985,7 @@ const STRIP_STEP: u64 = 64 * 1024;
 
 /// The tables of one LZW encoder (`Lzw::new` in `lzw.rs`): 8,192 slots of 8 bytes and 256 × 4,096
 /// run codes of 2 bytes.
-const LZW_BYTES: u64 = 8_192 * 8 + 256 * 4_096 * 2;
+pub(crate) const LZW_BYTES: u64 = 8_192 * 8 + 256 * 4_096 * 2;
 
 /// The capacity of an encoded strip buffer after `len` bytes pushed in parts of at most `push`
 /// bytes: it starts at [`STRIP_STEP`] (or the first part) and grows to the larger of twice its
@@ -865,6 +1013,11 @@ impl<W: Write + Seek + 'static> PageWriter<W> {
     ///   (`LZW_BYTES`); the rows of an unfinished strip (under one strip, doubled by the growth
     ///   of their buffer); the strip offsets and byte counts (two `u64` per strip with growth and
     ///   their copies at the end).
+    /// - A 1-bit file: as a TIFF of its packed rows, ⌈width / 8⌉ bytes (the row bytes given here).
+    ///   A chunk goes by its samples, at least 8 × row − 7 a row. An encoded strip is at most
+    ///   [`strip_bound`] and waits at its own size; the growth of its buffer (twice the bound) and
+    ///   the raw strip (doubled by growth) are counted per thread, with the LZW encoder and the runs
+    ///   of a PackBits row. The file keeps its first strips ([`TiffFile::strip`]).
     /// - PSD: the rows held until `PSD_FLUSH_BYTES` and one more row, doubled by growth.
     /// - Every format: a row buffer per thread and one for the unfinished strips, doubled by growth.
     ///   The own state of the PNG and JPEG encoders is not counted.
@@ -873,6 +1026,8 @@ impl<W: Write + Seek + 'static> PageWriter<W> {
         let push = files.iter().map(|&(_, row)| row).max().unwrap_or(0);
         let (mut tiff, mut lzw, mut smallest, mut largest) = (0u64, false, u64::MAX, 0u64);
         let (mut held, mut page_strips) = (0u64, 0u64);
+        // 1-bit files: the largest encoded strip and the memory of one thread.
+        let (mut bound, mut work) = (0u64, 0u64);
         for &(format, row) in files {
             match format {
                 FileFormat::Tiff(compression) => {
@@ -887,6 +1042,32 @@ impl<W: Write + Seek + 'static> PageWriter<W> {
                     held = held
                         .saturating_add(strip.saturating_mul(2))
                         .saturating_add(strips.saturating_mul(48));
+                }
+                FileFormat::Bilevel(compression) => {
+                    let rps = u64::from(crate::size::rows_per_strip(row, height));
+                    let strip = rps.saturating_mul(row);
+                    let strips = u64::from(height).div_ceil(rps.max(1));
+                    let samples = row.saturating_mul(8).saturating_sub(7).saturating_mul(rps);
+                    let encoded = strip_bound(compression, row, rps);
+                    let encoder = match compression {
+                        OneBitCompression::Lzw => LZW_BYTES,
+                        OneBitCompression::PackBits => row.saturating_mul(PACKBITS_ROW),
+                        _ => 0,
+                    };
+                    tiff += 1;
+                    smallest = smallest.min(samples.max(1));
+                    page_strips = page_strips.saturating_add(strips);
+                    bound = bound.max(encoded);
+                    work = work.max(
+                        encoded
+                            .saturating_add(strip)
+                            .saturating_mul(2)
+                            .saturating_add(encoder),
+                    );
+                    held = held
+                        .saturating_add(strip.saturating_mul(2))
+                        .saturating_add(strips.saturating_mul(48))
+                        .saturating_add(encoded.saturating_add(6));
                 }
                 FileFormat::Psd => {
                     let flush = crate::psd::PSD_FLUSH_BYTES as u64;
@@ -910,14 +1091,23 @@ impl<W: Write + Seek + 'static> PageWriter<W> {
             } else {
                 largest
             };
-            let strip =
-                strip_capacity(worst, push).saturating_add(std::mem::size_of::<Vec<u8>>() as u64);
+            let eight = if largest == 0 {
+                0
+            } else {
+                strip_capacity(worst, push)
+            };
+            let strip = eight
+                .max(bound)
+                .saturating_add(std::mem::size_of::<Vec<u8>>() as u64);
             let encoders = if lzw {
                 threads.saturating_mul(LZW_BYTES)
             } else {
                 0
             };
-            strips.saturating_mul(strip).saturating_add(encoders)
+            strips
+                .saturating_mul(strip)
+                .saturating_add(encoders)
+                .saturating_add(threads.saturating_mul(work))
         };
         let rows = threads
             .saturating_add(1)

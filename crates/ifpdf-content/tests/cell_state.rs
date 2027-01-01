@@ -424,6 +424,41 @@ fn form_called(calls: &[&str], spaces: &str) -> Vec<u8> {
     .bytes()
 }
 
+/// The form G under two states with equal starts whose strokes hold their pattern from different
+/// ones: X1 sets /Q itself, so the cell of /Q begins with the colours of X1, SpotA; Y1 leaves the
+/// /Q of its caller, whose cell begins with the colour of the page, SpotB.
+fn linked(content: &str) -> Vec<u8> {
+    let res = "5 0 R";
+    let spot = |name: &str| String::from_utf8(sep(name, "0 1 0 0")).expect("string");
+    let resources = format!(
+        "<< /ColorSpace << /SA {} /SB {} /SP {} >> \
+          /XObject << /X0 6 0 R /Y0 7 0 R /X1 8 0 R /Y1 9 0 R /G 10 0 R >> \
+          /Pattern << /P0 11 0 R /P 12 0 R /Q 13 0 R >> >>",
+        spot("SpotA"),
+        spot("SpotB"),
+        spot("SpotP")
+    );
+    let mut page = Page::new(format!("/SB cs 1 scn {content}").as_bytes(), res.as_bytes())
+        .obj(5, resources.as_bytes());
+    for (number, body) in [
+        (6, "/Pattern cs /P0 scn /Pattern CS /Q SCN /X1 Do"),
+        (7, "/Pattern cs /P0 scn /Pattern CS /Q SCN /Y1 Do"),
+        (8, "/Pattern cs /P scn /Pattern CS /Q SCN /G Do"),
+        (9, "/Pattern cs /P scn /G Do"),
+        (10, "20 w 20 20 50 50 re S"),
+    ] {
+        page = page.obj(number, &form(body.as_bytes(), Some(res.as_bytes()), b""));
+    }
+    for (number, body) in [
+        (11, "/SA cs 1 scn 0 0 10 10 re f"),
+        (12, "/SP cs 1 scn 0 0 10 10 re f"),
+        (13, "0 0 10 10 re f"),
+    ] {
+        page = page.obj(number, &tile(body.as_bytes(), 1, res));
+    }
+    page.bytes()
+}
+
 #[test]
 fn repeats_through_cell_start_keep_inks_equal_to_run() {
     let gold = String::from_utf8(sep("Gold", "0 0.2 0.8 0.1")).expect("string");
@@ -467,6 +502,8 @@ fn repeats_through_cell_start_keep_inks_equal_to_run() {
         ("spots", spots),
         ("t6", t6),
         ("uncolored", uncolored),
+        ("X, then Y", linked("/X0 Do /Y0 Do")),
+        ("Y, then X", linked("/Y0 Do /X0 Do")),
     ] {
         repeats_agree(name, &bytes);
     }

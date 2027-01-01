@@ -17,7 +17,7 @@
 //!   will also be called by the output in the device space;
 //! - one anti-aliasing for text and graphics: the larger of `-dTextAlphaBits`,
 //!   `-dGraphicsAlphaBits` (in gs they are separate);
-//! - the files written by this run are deleted on failure (R10).
+//! - the files take their names at the end of the run ([`Files`]).
 //!
 //! Without `-d<PREFIX>Proof` the same page loop writes output in the device colour space:
 //! `ifpdf_preview::device_max_k` with `process` `Rgb` or `Gray`, the device profile
@@ -30,8 +30,7 @@
 //! the page image is never held whole. The other formats take the whole image as before.
 //!
 
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ifpdf_content::edit::annots::Drawing;
 use ifpdf_preview::{
@@ -47,12 +46,13 @@ use super::joined::{self, Joined};
 use super::output::Output;
 use super::plan::Plan;
 use super::raster::{
-    Sets, Stepped, created, downscale_factor, emit, last, leave_out_tiny, leftover, min_feature,
-    onebit_compression, put, resources, screen_beside_black, spots,
+    Sets, Stepped, downscale_factor, emit, last, leftover, min_feature, onebit_compression,
+    resources, screen_beside_black, spots,
 };
 use super::simulated;
 use super::switches::DOWNSCALED;
 use crate::CliError;
+use crate::files::Files;
 
 /// The PNG file of a page by rows: the writer's own error, which the render returns as an options
 /// error, is kept to be reported as the encoder's.
@@ -120,6 +120,15 @@ pub const DEVICES: [(&str, Samples, Format); 14] = [
 /// error diffusion devices sum the N × N blocks.
 fn downscales(name: &str) -> bool {
     DOWNSCALED.contains(&name) || matches!(name, "tiffscaled" | "pngmonod")
+}
+
+/// `-dDownScaleFactor=N` of the RGB or gray device of the run, 1 where it has no effect. Before
+/// rendering and before writing, the check of the CMYK devices.
+pub(super) fn factor(plan: &Plan) -> Result<u32, CliError> {
+    match downscales(plan.device.name) {
+        true => downscale_factor(plan),
+        false => Ok(1),
+    }
 }
 
 /// The 1-bit halftone of a gray device: `Some(true)` — the default screen, `Some(false)` —
@@ -263,7 +272,7 @@ fn onebit_bytes(
     }
 }
 
-/// The pass budget of the streaming render on RGB and gray devices without a banding switch: no
+/// The pass budget of the streaming render on the raster devices without a banding switch: no
 /// budget plan, so only the passes the memory limit needs are served from the first pass's
 /// record. A budget of 256 MiB or 1 GiB was slower than one pass on M1's pages; the served
 /// memory plan was faster than today's.
@@ -276,7 +285,7 @@ const PASS_FLOOR: u64 = 256 << 20;
 /// default screen does not stream; 0 for an output bitmap at most `-dMaxBitmap`; else
 /// `-dBandBufferSpace`, or without it `-dBufferSpace`, at least [`PASS_FLOOR`]; else
 /// [`PASS_BYTES`]. `-dBandHeight` has no action.
-fn pass_bytes(plan: &Plan, device_path: bool, bitmap: u64) -> u64 {
+pub(super) fn pass_bytes(plan: &Plan, device_path: bool, bitmap: u64) -> u64 {
     if device_path && screened(plan.device.name) == Some(true) {
         return 0;
     }
@@ -294,15 +303,14 @@ fn pass_bytes(plan: &Plan, device_path: bool, bitmap: u64) -> u64 {
     }
 }
 
-/// The output bitmap of a page in bytes: width × height × output samples × sample bytes at the
-/// output resolution (the page at `-r` over the downscale factor), a 1-bit device's sample
-/// counted in bits. A page without a geometry counts as the largest bitmap: its render refuses
-/// it.
-fn output_bitmap(
+/// The output bitmap of a page in bytes: width × height at the output resolution (the page at
+/// `-r` over the downscale factor `factor`) × `bits` of a pixel. A page without a geometry
+/// counts as the largest bitmap: its render refuses it.
+pub(super) fn output_bitmap(
     page: &ifpdf_model::Page<'_>,
     render: &ifpdf_render::Options,
-    samples: Samples,
-    (factor, onebit): (u32, bool),
+    factor: u32,
+    bits: u64,
 ) -> u64 {
     let Ok(size) = ifpdf_render::geometry(page, render) else {
         return u64::MAX;
@@ -311,12 +319,6 @@ fn output_bitmap(
         u64::from(size.value.width / factor.max(1)),
         u64::from(size.value.height / factor.max(1)),
     );
-    let bits: u64 = match (onebit, samples) {
-        (true, _) => 1,
-        (false, Samples::Gray) => 8,
-        (false, Samples::Rgb) => 24,
-        (false, Samples::Rgba) => 32,
-    };
     width
         .saturating_mul(height)
         .saturating_mul(bits)
@@ -347,6 +349,7 @@ fn render_options(plan: &Plan, k: u8, device_path: bool) -> ifpdf_render::Option
     render.keys.no_glyph_cache = k == 1 && last(&plan.switches, "NOCACHE").is_some();
     // At every k, as gs applies these switches with anti-aliasing too.
     render.image_filter = super::keys::image_filter(&plan.switches);
+    super::raster::set_limits(plan).apply(&mut render.limits);
     render
 }
 
@@ -481,13 +484,7 @@ fn model(label: &str, number: u32, e: ifpdf_model::Error) -> CliError {
 /// Execute the proof device over the inputs already opened and checked (R7).
 pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<(), CliError> {
     let (samples, format) = device(plan.device.name)?;
-    // Before rendering and before writing, the check of the CMYK devices.
-    //
-    let factor = if downscales(plan.device.name) {
-        downscale_factor(plan)?
-    } else {
-        1
-    };
+    let factor = factor(plan)?;
     let feature = if screened(plan.device.name) == Some(false) {
         min_feature(plan)?
     } else {
@@ -497,8 +494,6 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
         .output
         .as_ref()
         .ok_or_else(|| CliError::new("output.none", "the device needs an output file"))?;
-    // Before `total`: a page left out takes no number.
-    leave_out_tiny(plan, opened, factor, report)?;
     let total: usize = opened
         .iter()
         .filter(|o| o.doc.is_some())
@@ -531,26 +526,24 @@ pub fn run(plan: &Plan, opened: &mut [Opened], report: &mut Report) -> Result<()
     };
     report.warnings.extend(warning);
     let device = (samples, format, (factor, feature));
-    let cancel = report.cancel.clone();
-    created(&cancel, |created| {
-        let joined = one_file.map(|path| Joined::new(path, total, created));
-        let output = (output, joined.as_ref());
-        pages(
-            plan,
-            output,
-            (opened, &drawings),
-            report,
-            created,
-            k,
-            device,
-        )?;
-        joined.map_or(Ok(()), Joined::finish)
-    })
+    let mut files = Files::handled(report);
+    let joined = one_file.map(|path| Joined::new(path, total, &files));
+    let made = pages(
+        plan,
+        (output, joined.as_ref()),
+        (opened, &drawings),
+        report,
+        &files,
+        k,
+        device,
+    );
+    let made = made.and_then(|()| joined.map_or(Ok(()), Joined::finish));
+    files.end(made)
 }
 
 /// The page image downscaled by `n`, with or without the print proof: the render is
 /// unchanged. A page with a side under `n` is refused before the render
-/// ([`leave_out_tiny`]).
+/// ([`super::raster::leave_out_tiny`]).
 fn scaled(image: Image, n: u32, label: &str, number: u32) -> Result<Image, CliError> {
     if n < 2 {
         return Ok(image);
@@ -583,7 +576,7 @@ fn pages(
     (output, joined): (&Output, Option<&Joined<'_>>),
     (opened, drawings): (&[Opened], &[Drawing]),
     report: &mut Report,
-    created: &Mutex<Vec<PathBuf>>,
+    files: &Files,
     k: u8,
     (samples, format, (factor, feature)): (Samples, Format, (u32, bool)),
 ) -> Result<(), CliError> {
@@ -702,12 +695,13 @@ fn pages(
                 boxes::side(&page, &options.render, name, &label)?;
             }
             // The pass budget by the banding switches and the output bitmap.
-            let bitmap = output_bitmap(
-                &page,
-                &options.render,
-                samples,
-                (factor, halftone.is_some()),
-            );
+            let bits = match (halftone.is_some(), samples) {
+                (true, _) => 1,
+                (false, Samples::Gray) => 8,
+                (false, Samples::Rgb) => 24,
+                (false, Samples::Rgba) => 32,
+            };
+            let bitmap = output_bitmap(&page, &options.render, factor, bits);
             options.render.pass_bytes = pass_bytes(plan, device_path, bitmap);
             // The render itself puts the page warnings into `Preview::warnings` — a loop of our own
             // over them would repeat them; the document's do not, they are above. The default
@@ -722,7 +716,7 @@ fn pages(
                     .map_err(|e| encode_error(&o.label, number, e))?;
                 stepped.warnings(report, lines(&page.warnings));
                 super::omitted::records(report, (index, &o.label, number), &page.omitted)?;
-                emit(output, n, &bytes, &mut stream, created)?;
+                emit(output, n, &bytes, &mut stream, files)?;
                 continue;
             }
             let device = alpha.as_ref().map(|profiles| {
@@ -756,7 +750,7 @@ fn pages(
                 let bytes = png.png.finish().map_err(encode)?;
                 stepped.warnings(report, lines(&rows.warnings));
                 super::omitted::records(report, (index, &o.label, number), &rows.omitted)?;
-                emit(output, n, &bytes, &mut stream, created)?;
+                emit(output, n, &bytes, &mut stream, files)?;
                 continue;
             }
             let (image, warnings, set) = if device_path {
@@ -790,7 +784,7 @@ fn pages(
             super::omitted::records(report, (index, &o.label, number), &set)?;
             match joined {
                 Some(joined) => joined.add(&bytes)?,
-                None => emit(output, n, &bytes, &mut stream, created)?,
+                None => emit(output, n, &bytes, &mut stream, files)?,
             }
         }
     }
@@ -799,7 +793,7 @@ fn pages(
     if n > 0 && joined.is_none() {
         match output {
             Output::Stdout => report.data = stream,
-            Output::File(t) if t.number.is_none() => put(&t.name(1), &stream, created)?,
+            Output::File(t) if t.number.is_none() => files.put(&t.name(1), &stream)?,
             Output::File(_) => {}
         }
     }
@@ -859,34 +853,50 @@ mod tests {
             0,
             "the device path of pbmraw"
         );
-        // The bitmap `-dMaxBitmap` is compared with: the output image at `-r`, its samples, the
-        // downscale factor, a 1-bit sample in bits; k plays no part. At 72 ppi a pixel is a point
-        // of the media box.
-        let bitmap = |media: &str, samples, factor_onebit| {
+        // The bitmap `-dMaxBitmap` is compared with: the output image at `-r`, the bits of its
+        // pixel, the downscale factor; k plays no part. At 72 ppi a pixel is a point of the media
+        // box.
+        let bitmap = |media: &str, factor, bits| {
             let doc = one_page(media);
             let page = doc.page(1).expect("page 1").expect("page");
-            output_bitmap(
-                &page,
-                &ifpdf_render::Options::new(72),
-                samples,
-                factor_onebit,
-            )
+            output_bitmap(&page, &ifpdf_render::Options::new(72), factor, bits)
         };
+        assert_eq!(bitmap("0 0 595 842", 1, 24), 595 * 842 * 3, "A4 png16m");
         assert_eq!(
-            bitmap("0 0 595 842", Samples::Rgb, (1, false)),
-            595 * 842 * 3,
-            "A4 png16m"
-        );
-        assert_eq!(
-            bitmap("0 0 600 800", Samples::Gray, (4, false)),
+            bitmap("0 0 600 800", 4, 8),
             (600 / 4) * (800 / 4),
             "a downscale factor of 4"
         );
-        assert_eq!(
-            bitmap("0 0 600 800", Samples::Gray, (1, true)),
-            600 * 800 / 8,
-            "a 1-bit sample"
-        );
+        assert_eq!(bitmap("0 0 600 800", 1, 1), 600 * 800 / 8, "a 1-bit sample");
+        // The CMYK and separation devices: the same rule for `ifpdf-separate`, the bitmap of the
+        // four process samples at the bits of the device.
+        let separate = |device: &str, extra: &[&str]| {
+            let device = format!("-sDEVICE={device}");
+            let mut args = vec![device.as_str(), "-r72", "-o", "out_%d.tif"];
+            args.extend_from_slice(extra);
+            let doc = one_page("0 0 600 800");
+            let page = doc.page(1).expect("page 1").expect("page");
+            let render = ifpdf_render::Options::new(72);
+            super::super::raster::separate(&plan_of(&args), &page, &render)
+                .expect("a CMYK device")
+                .pass_bytes
+        };
+        for (device, extra, bytes) in [
+            ("tiffsep", None, 600 * 800 * 4),
+            ("tiffsep", Some("-dDownScaleFactor=2"), 300 * 400 * 4),
+            ("tiffsep1", None, 600 * 800 * 4 / 8),
+            ("tiff64nc", None, 600 * 800 * 4 * 2),
+        ] {
+            let with = |max: Option<u32>| {
+                let max = max.map(|bytes| format!("-dMaxBitmap={bytes}"));
+                let extra: Vec<&str> = extra.into_iter().chain(max.as_deref()).collect();
+                separate(device, &extra)
+            };
+            let case = format!("{device} {extra:?}");
+            assert_eq!(with(Some(bytes)), 0, "{case}: the bitmap at -dMaxBitmap");
+            assert_eq!(with(Some(bytes - 1)), PASS_BYTES, "{case}: above it");
+            assert_eq!(with(None), PASS_BYTES, "{case}: no switch");
+        }
     }
 
     /// Beside a pair of axes the limits are those of the larger one, not of the default ppi of the

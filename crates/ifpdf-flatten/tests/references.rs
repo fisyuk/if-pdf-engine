@@ -154,10 +154,11 @@ fn an_image_mask_by_references_is_the_direct_one() {
     );
     let data = std::fs::read(file).expect("the fixture");
     let keys = "/Width 40 /Height 30 /Filter /JPXDecode /SMaskInData V ";
-    for links in [0, 1, 2] {
+    // Any integer but 0 counts, as for the readers of the image.
+    for (value, links) in [("1", 0), ("1", 1), ("1", 2), ("-1", 0)] {
         // The renderer reads no alpha of a JPX, so there is no raster to check: the sign alone.
-        let by = detected(&given(&image(keys, &data), "1", links));
-        assert_eq!(by.content, sign, "/SMaskInData: {links}");
+        let by = detected(&given(&image(keys, &data), value, links));
+        assert_eq!(by.content, sign, "/SMaskInData {value}: {links}");
     }
     for links in [0, 1] {
         let keys = format!("{CMYK} /SMaskInData V ");

@@ -41,7 +41,7 @@ pub fn check(store: &Store, bytes: &Bytes, expect: &Expect) -> Result<(), Error>
     // parse.
     let limits = crate::error::Limits {
         cache_items: 0,
-        ..store.limits
+        ..store.limits_given()
     };
     let file = File::open(bytes.clone(), &limits).map_err(|error| {
         if error.kind == ErrorKind::Limit {

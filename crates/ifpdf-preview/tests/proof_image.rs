@@ -236,8 +236,10 @@ impl ImageRows for Record {
     }
 }
 
-/// Five and a half times the work of one pass of k = 4 of `render` on `page`: the render at
-/// 4 × ppi in the same passes, its work over its passes (the limits do not scale up to 600 ppi).
+/// The limit under which the passes of k = 4 of `render` on `page` may take five and a half times
+/// the work of one: the render at 4 × ppi in the same passes, its work over its passes (the limits
+/// do not scale up to 600 ppi), and a quarter of it, since the passes of a page may take four times
+/// `Limits::work` together.
 fn work_limit(doc: &Document, page: &Page<'_>, render: &Options) -> u64 {
     let mut k4 = render.clone();
     k4.ppi *= 4;
@@ -248,7 +250,7 @@ fn work_limit(doc: &Document, page: &Page<'_>, render: &Options) -> u64 {
     });
     rendered.unwrap();
     assert!(passes > 6, "passes of k = 4: {passes}");
-    spent.work * 11 / (2 * passes)
+    spent.work * 11 / (2 * passes * 4)
 }
 
 /// The k fall-back of the rows path. The page of `aa.rs` `k_after_limit_in_run` (a fill of the

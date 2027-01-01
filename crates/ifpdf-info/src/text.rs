@@ -1,10 +1,20 @@
 //! PDF names as strings; text strings are [`ifpdf_model::text`].
+#[cfg(not(test))]
 pub use ifpdf_model::text;
+
+/// [`ifpdf_model::text`], counted.
+#[cfg(test)]
+pub fn text(bytes: &[u8]) -> String {
+    crate::texts::count::add(crate::texts::count::Kind::Spelled, bytes.len());
+    ifpdf_model::text(bytes)
+}
 
 /// A name: UTF-8 if the bytes are valid UTF-8; otherwise every byte ≥ 0x80 is lower-case `#xx`. `#`
 /// itself is always `#23`: the spelling is reversible, `/A#23C4` (bytes `A#C4`) and `/A#C4` (bytes
 /// `A`, `0xC4`) differ.
 pub fn name(bytes: &[u8]) -> String {
+    #[cfg(test)]
+    crate::texts::count::add(crate::texts::count::Kind::Spelled, bytes.len());
     match std::str::from_utf8(bytes) {
         Ok(text) => text.replace('#', "#23"),
         Err(_) => {
@@ -64,8 +74,7 @@ pub fn hex(bytes: &[u8]) -> String {
 }
 
 /// Subset tag (§9.6.4): six upper-case Latin letters and `+` at the start of the name.
-pub fn subset(name: &str) -> bool {
-    let bytes = name.as_bytes();
+pub fn subset(bytes: &[u8]) -> bool {
     bytes.len() > 7
         && bytes.get(6) == Some(&b'+')
         && bytes.iter().take(6).all(u8::is_ascii_uppercase)
@@ -85,9 +94,9 @@ mod tests {
 
     #[test]
     fn subset_tag() {
-        assert!(subset("ABCDEF+Name"));
-        assert!(!subset("ABCDE+Name"));
-        assert!(!subset("ABCDEf+Name"));
-        assert!(!subset("ABCDEF+"));
+        assert!(subset(b"ABCDEF+Name"));
+        assert!(!subset(b"ABCDE+Name"));
+        assert!(!subset(b"ABCDEf+Name"));
+        assert!(!subset(b"ABCDEF+"));
     }
 }

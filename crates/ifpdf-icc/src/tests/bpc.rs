@@ -3,6 +3,7 @@
 //!
 //!
 //!
+//!
 
 use std::collections::BTreeMap;
 
@@ -163,7 +164,8 @@ fn iso_equal_pairs_are_the_lcms_link() {
 
 /// Scene 17 (a): without BPC a synthetic version 4 destination gives the link of its own
 /// version 2 bytes (no forced BPC) at Perceptual and Saturation, except the §6.3.4.3 pairs
-/// at Perceptual (destination on tables, source version 2).
+/// at Perceptual: a destination on tables with a source of version 2 (its rows are `fix`), and
+/// a source of version 4 on tables, whose pair with the version 2 bytes is corrected.
 #[test]
 fn bypass_equals_the_version_2_destination() {
     let mut pairs = 0;
@@ -174,7 +176,7 @@ fn bypass_equals_the_version_2_destination() {
         else {
             continue;
         };
-        if mode != "none" || it == "R" {
+        if mode != "none" || it == "R" || (it == "P" && src == "ISOcoated-v4") {
             continue;
         }
         pairs += 1;

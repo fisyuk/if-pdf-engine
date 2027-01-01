@@ -14,14 +14,20 @@ use ifpdf_image::resample::{self, Method, Resampler, Size};
 use ifpdf_image::smask::Soft;
 use ifpdf_image::{Codec, JpxColor, Layout, Opened};
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object, Version};
+use ifpdf_model::{Dict, Document, Name, ObjId, Object, Version};
 
 use crate::inline::{self, InlineChange, InlineSrc};
+use crate::reads::{Lent, Reading, Reads, deref};
 use crate::scan::{Painted, Scan};
+use crate::shared;
 use crate::{
     ClassEncode, ClassReport, Error, ImagePlan, Kind, Limits, MonoEncode, Place, Reason,
     Recompress, Reencode, Report, TWO_PARTS, Target, codes,
 };
+
+mod chosen;
+
+pub(crate) use chosen::Chosen;
 
 /// Image class (T4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +42,8 @@ pub(crate) struct Change {
     pub id: ObjId,
     pub dict: Dict,
     pub data: Vec<u8>,
+    /// What it takes of `Limits::document`.
+    held: u64,
 }
 
 /// What to do with the image.
@@ -72,7 +80,7 @@ fn class_of(soft: bool, stencil: bool, components: usize, bits: u8, indexed: boo
     }
 }
 
-fn facts(image: &Image, opened: &Opened<'_>, dict: &Dict, soft: bool) -> Facts {
+fn facts(doc: &Document, image: &Image, opened: &Opened<'_>, dict: &Dict, soft: bool) -> Facts {
     let layout = opened.layout();
     let space = image.space.as_deref();
     let indexed = matches!(space, Some(ColorSpace::Indexed { .. }));
@@ -97,7 +105,7 @@ fn facts(image: &Image, opened: &Opened<'_>, dict: &Dict, soft: bool) -> Facts {
         color_key: opened.color_key().is_some(),
         rgb,
         space: image.space.clone(),
-        smask: dict.get(b"SMask").is_some(),
+        smask: has(doc, dict, b"SMask"),
         layout,
     }
 }
@@ -167,22 +175,32 @@ impl Known {
     /// that is no `/Mask` may be the `/SMask` of an image not drawn: both classes count.
     fn dict(doc: &Document, d: &Dict, stencil: bool) -> Known {
         let get = |key: &[u8]| d.get(key).and_then(|o| deref(doc, o));
-        let number = |key: &[u8]| match get(key) {
-            Some(Object::Int(i)) => i as f64,
+        let number = |key: &[u8]| match get(key).as_ref().and_then(Lent::object) {
+            Some(Object::Int(i)) => *i as f64,
             Some(Object::Real(r)) => r.value(),
             _ => 0.0,
         };
         // The filters of an external file are `/FFilter` (Table 5).
-        let filters = match get(if d.get(b"F").is_some() {
+        let filter = get(if d.get(b"F").is_some() {
             b"FFilter"
         } else {
             b"Filter"
-        }) {
-            Some(Object::Array(a)) => a.iter().filter_map(|o| deref(doc, o)).collect(),
-            Some(o) => vec![o],
-            None => Vec::new(),
+        });
+        let codec = match filter.as_ref().and_then(Lent::array) {
+            Some(items) => items
+                .iter()
+                .filter_map(|item| deref(doc, item))
+                .map(|item| codec_of(item.name().into_iter()))
+                .find(|codec| *codec != Codec::None)
+                .unwrap_or(Codec::None),
+            None => codec_of(filter.as_ref().and_then(Lent::name).into_iter()),
         };
-        let stencil = stencil || matches!(get(b"ImageMask"), Some(Object::Bool(true)));
+        let mask = get(b"ImageMask");
+        let stencil = stencil
+            || matches!(
+                mask.as_ref().and_then(Lent::object),
+                Some(Object::Bool(true))
+            );
         Known {
             traits: traits(
                 doc,
@@ -190,8 +208,8 @@ impl Known {
                 &[false, true],
                 stencil,
                 dict_space(doc, d),
-                get(b"BitsPerComponent").as_ref().and_then(Object::as_int),
-                codec_of(filters.iter().filter_map(Object::as_name)),
+                get(b"BitsPerComponent").and_then(|bits| bits.int()),
+                codec,
             ),
             size: size_of(number(b"Width"), number(b"Height")),
         }
@@ -246,7 +264,7 @@ fn traits(
     let key = dict
         .get(b"Mask")
         .and_then(|o| deref(doc, o))
-        .is_some_and(|o| matches!(o, Object::Array(_)));
+        .is_some_and(|o| o.array().is_some());
     let keys: &[bool] = if key { &[true, false] } else { &[false] };
     let mut out = Vec::new();
     for &(components, indexed) in &spaces {
@@ -259,7 +277,7 @@ fn traits(
                         bits,
                         indexed,
                         color_key,
-                        smask: dict.get(b"SMask").is_some(),
+                        smask: has(doc, dict, b"SMask"),
                     });
                 }
             }
@@ -294,12 +312,15 @@ fn known(
     dict: &Dict,
     data: Option<&[u8]>,
     limits: &Limits,
-) -> Known {
+    reading: Reading<'_>,
+) -> Result<Known, Error> {
     let mut work = Work::new(usize::MAX);
-    match ifpdf_image::open(doc, image, data, &limits.image, &mut work) {
-        Ok(opened) => Known::opened(&facts(image, &opened, dict, false)),
+    let opened = ifpdf_image::open(doc, image, data, &limits.image, &mut work);
+    reading.ended(&work)?;
+    Ok(match opened {
+        Ok(opened) => Known::opened(&facts(doc, image, &opened, dict, false)),
         Err(_) => Known::image(doc, image, dict, false),
-    }
+    })
 }
 
 /// The dictionary of an image XObject event.
@@ -307,29 +328,39 @@ fn event_dict(image: &Image) -> Option<&Dict> {
     Some(&image.dict.value()?.stream()?.dict)
 }
 
-/// [`Known`] of a mask without `/Matte` whose parent is kept.
+/// [`Known`] of the mask `mid` that is kept or shared, an `/SMask` when `soft`; `parent`: an image
+/// drawn with it.
 fn mask_known(
     doc: &Document,
     scan: &Scan,
     mid: ObjId,
-    u: &MaskUse,
+    soft: bool,
+    parent: Option<ObjId>,
     limits: &Limits,
-) -> Option<Known> {
-    let (dict, _) = stream_dict(doc, mid)?;
-    if !u.soft {
-        return Some(Known::dict(doc, &dict, true));
+    reads: &Reads,
+) -> Result<Option<Known>, Error> {
+    let object = Lent::of(doc, mid);
+    let Some(stream) = object.as_ref().and_then(Lent::stream) else {
+        return Ok(None);
+    };
+    if !soft {
+        return Ok(Some(Known::dict(doc, &stream.dict, true)));
     }
-    let (pid, _) = u.parents.first()?;
-    let parent = scan.painted.get(&Target::Object(*pid))?.image.as_ref()?;
-    let mut sm = smask_image(doc, parent).ok()?;
-    let by_dict = Known::image(doc, &sm, &dict, true);
+    let parent = parent
+        .and_then(|id| scan.painted.get(&Target::Object(id)))
+        .and_then(|painted| painted.image.as_ref());
+    let Some(Ok(mut sm)) = parent.map(|parent| smask_image(doc, parent)) else {
+        return Ok(None);
+    };
+    let by_dict = Known::image(doc, &sm, &stream.dict, true);
+    let reading = reads.image(&sm, Target::Object(mid));
     let mut work = Work::new(usize::MAX);
-    Some(
-        match ifpdf_image::smask::open_smask(doc, &mut sm, &limits.image, &mut work) {
-            Ok((opened, sm)) => Known::opened(&facts(sm, &opened, &dict, true)),
-            Err(_) => by_dict,
-        },
-    )
+    let opened = ifpdf_image::smask::open_smask(doc, &mut sm, &limits.image, &mut work);
+    reading.ended(&work)?;
+    Ok(Some(match opened {
+        Ok((opened, sm)) => Known::opened(&facts(doc, sm, &opened, &stream.dict, true)),
+        Err(_) => by_dict,
+    }))
 }
 
 /// The drawings to judge an image kept for `reason` by: on a page with an incomplete run not all
@@ -433,8 +464,9 @@ enum MaskRoute {
     NotDrawn,
 }
 
-/// The route of the mask `mid` (`src`, an `/SMask` when `soft`) of the parent `image`; the notes go to
-/// `report.notes` at the mask, once each.
+/// The route of the mask `mid` (`src`, an `/SMask` when `soft`) of the parent `image`; `note` takes
+/// the notes at the mask.
+#[allow(clippy::too_many_arguments)]
 fn mask_route(
     doc: &Document,
     image: &Image,
@@ -442,24 +474,31 @@ fn mask_route(
     mid: ObjId,
     src: &Src,
     limits: &Limits,
-    report: &mut Report,
-) -> Result<MaskRoute, ifpdf_image::Error> {
+    reads: &Reads,
+    note: &mut dyn FnMut((Target, String)),
+) -> Result<Result<MaskRoute, ifpdf_image::Error>, Error> {
     if !soft {
-        let mut work = Work::new(usize::MAX);
-        return Ok(
-            match ifpdf_image::open_mask(doc, src, &limits.image, &mut work) {
-                Err(ifpdf_image::Error::Forbidden { .. }) => MaskRoute::NotDrawn,
-                _ => MaskRoute::Target { matte: false },
-            },
-        );
+        // The stream alone tells it, whatever image it masks.
+        let forbidden = reads.forbidden(doc, mid, || {
+            let mut work = Work::new(usize::MAX);
+            let opened = ifpdf_image::open_mask(doc, src, &limits.image, &mut work);
+            reads.mask(doc, src, Target::Object(mid)).ended(&work)?;
+            Ok(matches!(opened, Err(ifpdf_image::Error::Forbidden { .. })))
+        })?;
+        return Ok(Ok(if forbidden {
+            MaskRoute::NotDrawn
+        } else {
+            MaskRoute::Target { matte: false }
+        }));
     }
-    Ok(match ifpdf_image::smask::read(doc, image)? {
+    let read = match ifpdf_image::smask::read(doc, image) {
+        Ok(read) => read,
+        Err(error) => return Ok(Err(error)),
+    };
+    Ok(Ok(match read {
         Soft::Image(_, matte, notes) => {
-            for text in notes {
-                let note = (Target::Object(mid), text);
-                if !report.notes.contains(&note) {
-                    report.notes.push(note);
-                }
+            for (_, text) in notes.into_iter().filter(|(code, _)| *code == "pdf.content") {
+                note((Target::Object(mid), text));
             }
             MaskRoute::Target {
                 matte: matte.is_some(),
@@ -468,7 +507,7 @@ fn mask_route(
         Soft::Forbidden(_) => MaskRoute::NotDrawn,
         // `Unmodeled` comes only without an `/SMask` key, which no route reads.
         Soft::Ignored | Soft::Dropped(_) | Soft::Unmodeled(_) => MaskRoute::None,
-    })
+    }))
 }
 
 /// The downsampling rule of the image: target, threshold, kind (T4).
@@ -572,9 +611,9 @@ fn samples(
     depth: Option<u8>,
     limits: &Limits,
     target: Target,
+    work: &mut Work,
 ) -> Result<Result<(Shape, Vec<u8>), Reason>, Error> {
     let l = &f.layout;
-    let mut work = Work::new(usize::MAX);
     let mut out = Vec::new();
     let mut failure: Option<ifpdf_image::Error> = None;
     let shape;
@@ -600,7 +639,7 @@ fn samples(
                 bits,
                 rgb: f.rgb,
             };
-            let notes = opened.rows(&mut work, |_, row| {
+            let notes = opened.rows(work, |_, row| {
                 match r.push(row, &mut |_, o| out.extend_from_slice(o)) {
                     Ok(()) => Flow::Continue,
                     Err(e) => {
@@ -626,7 +665,7 @@ fn samples(
                 rgb: f.rgb,
             };
             let cap = limits.image.image_bytes;
-            opened.rows(&mut work, |_, row| {
+            opened.rows(work, |_, row| {
                 if (out.len() + row.len()) as u64 > cap {
                     failure = Some(ifpdf_image::Error::Limit {
                         what: "output image",
@@ -932,7 +971,17 @@ fn compress(
 /// beside the full name gs takes the abbreviation, the old value. `/F` of a stream is a file
 /// specification: beside it a reader ignores the new data (Table 5), so it goes with its filter and
 /// parameters.
-fn new_dict(dict: &Dict, f: &Facts, shape: &Shape, enc: &Encoded, report: &mut Report) -> Dict {
+#[allow(clippy::too_many_arguments)]
+fn new_dict(
+    doc: &Document,
+    dict: &Dict,
+    f: &Facts,
+    shape: &Shape,
+    enc: &Encoded,
+    held: &mut Held,
+    target: Target,
+    report: &mut Report,
+) -> Result<Dict, Error> {
     let mut d = dict.clone();
     for short in [
         &b"W"[..],
@@ -961,7 +1010,16 @@ fn new_dict(dict: &Dict, f: &Facts, shape: &Shape, enc: &Encoded, report: &mut R
     };
     d.insert(Name::new("Length"), Object::Int(enc.data.len() as i64));
     d.remove(b"DL");
-    if f.layout.codec == Codec::Jpx && dict.get(b"ColorSpace").is_none() {
+    if f.layout.codec != Codec::Jpx || has(doc, dict, b"ColorSpace") {
+        return Ok(d);
+    }
+    if has(doc, dict, b"CS")
+        && let Some(space) = d.remove(b"CS")
+    {
+        // The space of the samples; `/Decode` counts beside it.
+        let space = full_space(doc, &space, true, held, target)?.unwrap_or(space);
+        d.insert(Name::new("ColorSpace"), space);
+    } else {
         let space = match f.layout.jpx {
             Some(JpxColor::Cmyk) => "DeviceCMYK",
             Some(JpxColor::Gray) => "DeviceGray",
@@ -971,15 +1029,74 @@ fn new_dict(dict: &Dict, f: &Facts, shape: &Shape, enc: &Encoded, report: &mut R
         if !f.layout.stencil {
             d.remove(b"Decode");
         }
-        report.jpx_new_space += 1;
     }
-    d
+    report.jpx_new_space += 1;
+    Ok(d)
 }
 
-fn stream_dict(doc: &Document, id: ObjId) -> Option<(Dict, u64)> {
-    match &doc.get(id).ok()??.body {
-        Body::Stream(s) => Some((s.dict.clone(), s.data.range().len() as u64)),
-        Body::Object(_) => None,
+/// The colour space `value` with the abbreviations of Table 92 in full; `None`: it has none.
+///
+/// `outer`: the base of an Indexed space is looked at too. A base is never Indexed itself (ISO
+/// 32000-2, 8.6.6.3), so one step is enough, and a space that names itself as its base ends.
+/// A changed array is a copy, and many images can name one array: its values go to `held`.
+fn full_space(
+    doc: &Document,
+    value: &Object,
+    outer: bool,
+    held: &mut Held,
+    target: Target,
+) -> Result<Option<Object>, Error> {
+    let full = |name: &[u8]| {
+        Some(Object::Name(Name::new(match name {
+            b"G" => "DeviceGray",
+            b"RGB" => "DeviceRGB",
+            b"CMYK" => "DeviceCMYK",
+            b"I" => "Indexed",
+            _ => return None,
+        })))
+    };
+    let value = deref(doc, value);
+    if let Some(name) = value.as_ref().and_then(Lent::name) {
+        return Ok(full(name));
+    }
+    let Some(items) = value.as_ref().and_then(Lent::array) else {
+        return Ok(None);
+    };
+    let Some(family) = items.first().and_then(Object::as_name) else {
+        return Ok(None);
+    };
+    let (indexed, name) = (matches!(family, b"I" | b"Indexed"), full(family));
+    // The base of an Indexed space; any other family has no space under an abbreviation.
+    let base = match items.get(1).filter(|_| indexed && outer) {
+        Some(base) => full_space(doc, base, false, held, target)?,
+        None => None,
+    };
+    if name.is_none() && base.is_none() {
+        return Ok(None);
+    }
+    charge(
+        &mut held.sum,
+        items.iter().map(weight).sum(),
+        held.limit,
+        "new document data",
+        target,
+    )?;
+    let mut items = items.to_vec();
+    for (item, new) in items.iter_mut().zip([name, base]) {
+        if let Some(new) = new {
+            *item = new;
+        }
+    }
+    Ok(Some(Object::Array(items)))
+}
+
+/// What a copy of the value takes: 32 bytes and what it holds.
+fn weight(value: &Object) -> usize {
+    32 + match value {
+        Object::Array(items) => items.iter().map(weight).sum(),
+        Object::Dict(dict) => dict.iter().map(|(_, value)| weight(value)).sum(),
+        Object::Str(bytes) => bytes.len(),
+        _ => 0,
     }
 }
 
@@ -1001,17 +1118,22 @@ fn one(
     forced: Option<Option<Size>>,
     inline: Option<&InlineSrc>,
     soft: bool,
+    reading: Reading<'_>,
     held: &mut Held,
     report: &mut Report,
 ) -> Result<Prepared, Error> {
+    let object = Lent::of(doc, id);
     let source = match inline {
-        Some(src) => Some((src.dict.clone(), src.before)),
-        None => stream_dict(doc, id),
+        Some(src) => Some((&src.dict, src.before)),
+        None => object
+            .as_ref()
+            .and_then(Lent::stream)
+            .map(|stream| (&stream.dict, stream.data.range().len() as u64)),
     };
     let Some((dict, before)) = source else {
         return Ok(Err(Reason::Damaged("not a stream".into())));
     };
-    let f = facts(image, opened, &dict, soft);
+    let f = facts(doc, image, opened, dict, soft);
     let act = match forced {
         Some(Some(size)) => Action::Resample(size),
         Some(None) => return Ok(Ok(None)),
@@ -1064,7 +1186,10 @@ fn one(
         }
         depth = None;
     }
-    let read = match (samples(opened, &f, act, depth, limits, target), &unwritable) {
+    let mut work = Work::new(usize::MAX);
+    let read = samples(opened, &f, act, depth, limits, target, &mut work);
+    reading.ended(&work)?;
+    let read = match (read, &unwritable) {
         (Err(_), Some(reason)) => return Ok(Err(reason.clone())),
         (read, _) => read?,
     };
@@ -1085,6 +1210,7 @@ fn one(
         class_report(report, f.class).below += 1;
         return Ok(Ok(None));
     };
+    let sum = held.sum;
     let dict = match inline {
         Some(src) => {
             let false_ei = inline::false_ei(&enc.data, enc.filter.is_some());
@@ -1094,9 +1220,9 @@ fn one(
                 class_report(report, f.class).flate_instead = marks.1;
                 return Ok(Err(reason));
             }
-            inline::inline_dict(&dict, &shape, &enc, src.v20)
+            inline::inline_dict(dict, &shape, &enc, src.v20)
         }
-        None => new_dict(&dict, &f, &shape, &enc, report),
+        None => new_dict(doc, dict, &f, &shape, &enc, held, target, report)?,
     };
     charge(
         &mut held.sum,
@@ -1119,6 +1245,7 @@ fn one(
             id,
             dict,
             data: enc.data,
+            held: held.sum - sum,
         },
     ))))
 }
@@ -1140,9 +1267,9 @@ type Pending = (Target, Change, Option<(ObjId, Size)>, Option<Undo>);
 /// kept (T5).
 type Undo = ((Counts, u64, u64), (Counts, u64, u64), u64);
 
-/// The parent of a mask with `/Matte` is kept after all (T5): its count, bytes, filter replacement
-/// and new data — back, as for inline images.
-fn undo(report: &mut Report, held: &mut Held, target: Target, change: &Change, u: Option<&Undo>) {
+/// The parent of a mask with `/Matte` is kept after all (T5): its count, bytes and new data — back,
+/// as for inline images; its filter replacement goes with those of the others, by `undone`.
+fn undo(report: &mut Report, held: &mut Held, change: &Change, u: Option<&Undo>) {
     if let Some(((b, bb, ba), (a, ab, aa), jpx)) = u {
         back(&mut report.color, &b[0], &a[0]);
         back(&mut report.gray, &b[1], &a[1]);
@@ -1151,8 +1278,7 @@ fn undo(report: &mut Report, held: &mut Held, target: Target, change: &Change, u
         report.bytes_after -= aa - ba;
         report.jpx_new_space -= jpx;
     }
-    report.replaced.retain(|(t, _)| *t != target);
-    held.sum -= change.data.len() as u64;
+    held.sum -= change.held;
 }
 
 /// Class and byte counts before one image: a rollback if its write is not accepted.
@@ -1174,25 +1300,33 @@ fn back(c: &mut ClassReport, before: &ClassReport, after: &ClassReport) {
 }
 
 /// Inline images (T10): a decision by their own drawings, the key — (stream, place of `BI`).
+#[allow(clippy::too_many_arguments)]
 fn inline_images(
     doc: &Document,
     plan: &ImagePlan,
     limits: &Limits,
     scan: &Scan,
+    chosen: Option<&Chosen<'_>>,
+    reads: &Reads,
     kept: &mut BTreeMap<Target, Reason>,
     held: &mut Held,
+    undone: &mut BTreeSet<Target>,
     report: &mut Report,
 ) -> Result<Option<inline::Batch>, Error> {
     let v20 = doc.version() >= Version { major: 2, minor: 0 };
     let mut changes = Vec::new();
     let mut deltas = BTreeMap::new();
     for (target, painted) in &scan.painted {
-        let Target::Inline { stream, .. } = *target else {
+        let Target::Inline { stream, offset } = *target else {
             continue;
         };
+        if chosen.is_some_and(|chosen| !chosen.has_inline(stream, offset)) {
+            continue;
+        }
         let (Some(image), Some((span, page))) = (&painted.image, painted.inline) else {
             continue;
         };
+        let reading = reads.image(image, *target);
         let source = match (&image.dict, image.inline_data()) {
             (Src::Inline(Object::Dict(dict)), Some(data)) => Some((dict, data)),
             _ => None,
@@ -1204,7 +1338,8 @@ fn inline_images(
             // A refusal only of an image the plan may change; not every drawing is seen.
             let idle = source
                 .filter(|_| r.refuses())
-                .map(|(dict, data)| known(doc, image, dict, Some(data), limits))
+                .map(|(dict, data)| known(doc, image, dict, Some(data), limits, reading))
+                .transpose()?
                 .filter(|k| !k.changes(plan, None));
             match idle {
                 Some(k) => k.count(&painted.matrices, report),
@@ -1232,7 +1367,9 @@ fn inline_images(
             unwritable,
         };
         let mut work = Work::new(usize::MAX);
-        let mut opened = match ifpdf_image::open(doc, image, Some(data), &limits.image, &mut work) {
+        let opened = ifpdf_image::open(doc, image, Some(data), &limits.image, &mut work);
+        reading.ended(&work)?;
+        let mut opened = match opened {
             Ok(o) => o,
             Err(e) => {
                 let known = Known::image(doc, image, dict, false);
@@ -1255,6 +1392,7 @@ fn inline_images(
             None,
             Some(&src),
             false,
+            reading,
             held,
             report,
         )? {
@@ -1279,7 +1417,7 @@ fn inline_images(
         return Ok(None);
     }
     let mut refused_list = Vec::new();
-    let batch = inline::prepare(doc, changes, &mut refused_list);
+    let batch = inline::prepare(doc, changes, shared::AGAIN, &mut refused_list);
     for (target, reason) in refused_list {
         if let Some(((b, bb, ba), (a, ab, aa))) = deltas.remove(&target) {
             back(&mut report.color, &b[0], &a[0]);
@@ -1288,29 +1426,25 @@ fn inline_images(
             report.bytes_before -= ab - bb;
             report.bytes_after -= aa - ba;
         }
-        report.replaced.retain(|(t, _)| *t != target);
+        undone.insert(target);
         kept.insert(target, reason);
     }
     report.inline += deltas.len() as u64;
     Ok(batch)
 }
 
-/// An object past one reference; a stream — its dictionary.
-fn deref(doc: &Document, o: &Object) -> Option<Object> {
-    match o {
-        Object::Ref(r) => doc.get(*r).ok().flatten().map(|p| match &p.body {
-            Body::Object(x) => x.clone(),
-            Body::Stream(s) => Object::Dict(s.dict.clone()),
-        }),
-        x => Some(x.clone()),
-    }
+/// Whether `d` has the image key `key`: a null value is an absent key, also through a reference
+/// (ISO 32000-2 7.3.7, 7.3.10).
+fn has(doc: &Document, d: &Dict, key: &[u8]) -> bool {
+    let value = d.get(key).and_then(|o| deref(doc, o));
+    value.is_some_and(|value| value.object() != Some(&Object::Null))
 }
 
 /// The components of `/ColorSpace` and whether it is Indexed, by the dictionary alone; `None` —
 /// absent or not told by it.
 fn dict_space(doc: &Document, d: &Dict) -> Option<(usize, bool)> {
     let space = d.get(b"ColorSpace").and_then(|o| deref(doc, o))?;
-    let (family, second) = match &space {
+    let (family, second) = match space.object()? {
         Object::Name(n) => (n.as_bytes(), None),
         Object::Array(a) => (
             a.first().and_then(Object::as_name)?,
@@ -1324,14 +1458,11 @@ fn dict_space(doc: &Document, d: &Dict) -> Option<(usize, bool)> {
         b"DeviceCMYK" => 4,
         b"Indexed" => return Some((1, true)),
         b"ICCBased" => second?
-            .as_dict()?
+            .dict()?
             .get(b"N")
             .and_then(Object::as_int)
             .and_then(|n| usize::try_from(n).ok())?,
-        b"DeviceN" => match second? {
-            Object::Array(names) => names.len(),
-            _ => return None,
-        },
+        b"DeviceN" => second?.array()?.len(),
         _ => return None,
     };
     Some((components, false))
@@ -1341,32 +1472,29 @@ fn dict_space(doc: &Document, d: &Dict) -> Option<(usize, bool)> {
 /// is not parsed; `/ImageMask` or 1 bit not Indexed — M, a one-component space (a name or
 /// `/ICCBased` with `/N 1`) — G, other — C.
 fn dict_class(doc: &Document, d: &Dict) -> Class {
-    let deref = |o: &Object| deref(doc, o);
     if matches!(d.get(b"ImageMask"), Some(Object::Bool(true))) {
         return Class::Mono;
     }
-    let space = d.get(b"ColorSpace").and_then(deref);
-    let family = match &space {
-        Some(Object::Name(n)) => Some(n.as_bytes().to_vec()),
-        Some(Object::Array(a)) => a.first().and_then(Object::as_name).map(<[u8]>::to_vec),
-        _ => None,
+    let space = d.get(b"ColorSpace").and_then(|o| deref(doc, o));
+    let items = space.as_ref().and_then(Lent::array);
+    let family = match items {
+        Some(items) => items.first().and_then(Object::as_name),
+        None => space.as_ref().and_then(Lent::name),
     };
-    let indexed = matches!(family.as_deref(), Some(b"Indexed" | b"I"));
+    let indexed = matches!(family, Some(b"Indexed" | b"I"));
     if d.get(b"BitsPerComponent").and_then(Object::as_int) == Some(1) && !indexed {
         return Class::Mono;
     }
-    let one_component = match family.as_deref() {
+    let one_component = match family {
         Some(b"DeviceGray" | b"CalGray" | b"G") => true,
-        Some(b"ICCBased") => match &space {
-            Some(Object::Array(a)) => {
-                a.get(1).and_then(deref).and_then(|o| {
-                    o.as_dict()
-                        .and_then(|x| x.get(b"N"))
-                        .and_then(Object::as_int)
-                }) == Some(1)
-            }
-            _ => false,
-        },
+        Some(b"ICCBased") => {
+            let profile = items.and_then(|items| deref(doc, items.get(1)?));
+            let n = profile
+                .as_ref()
+                .and_then(Lent::dict)
+                .and_then(|d| d.get(b"N"));
+            n.and_then(Object::as_int) == Some(1)
+        }
         _ => false,
     };
     if one_component {
@@ -1379,11 +1507,14 @@ fn dict_class(doc: &Document, d: &Dict) -> Class {
 /// Undrawable (T13): image XObjects reachable from the trailer, without drawings and not masks of
 /// drawable ones. The same in the 'hidden layer' and the 'incomplete run' (they have no drawings: a
 /// form behind a hidden `Do`, an annotation with `/OC` off) — into `kept` with the pass reason
-/// (T1); in the 'incomplete run' only where the plan may change the image.
+/// (T1); in the 'incomplete run' only where the plan may change the image. With a list the named
+/// ones alone, and among them a mask that only images outside of the list are drawn with.
+#[allow(clippy::too_many_arguments)]
 fn unpainted(
     doc: &Document,
     plan: &ImagePlan,
     scan: &Scan,
+    chosen: Option<&Chosen<'_>>,
     masks: &BTreeSet<ObjId>,
     reached: &BTreeSet<ObjId>,
     kept: &mut BTreeMap<Target, Reason>,
@@ -1394,33 +1525,84 @@ fn unpainted(
         if scan.painted.contains_key(&target) || masks.contains(&id) {
             continue;
         }
-        let Some((d, _)) = stream_dict(doc, id) else {
-            continue;
-        };
-        if d.get(b"Subtype").and_then(Object::as_name) != Some(b"Image") {
+        if chosen.is_some_and(|chosen| !chosen.has(id) || chosen.left.contains(&id)) {
             continue;
         }
+        let object = Lent::of(doc, id);
+        let Some(d) = object.as_ref().and_then(Lent::stream).map(|s| &s.dict) else {
+            continue;
+        };
+        if !image_object(doc, scan, chosen, id, d) {
+            continue;
+        }
+        if let Some(chosen) = chosen {
+            let matrices = chosen.matrices(scan, id);
+            if !matrices.is_empty() {
+                if plan.skip.contains(&id) {
+                    kept.insert(target, Reason::Skip);
+                } else {
+                    Known::dict(doc, d, false).count(&matrices, report);
+                }
+                continue;
+            }
+        }
         match scan.kept(&target) {
-            Some(reason)
-                if !reason.refuses() || Known::dict(doc, &d, false).changes(plan, None) =>
-            {
+            Some(reason) if !reason.refuses() || Known::dict(doc, d, false).changes(plan, None) => {
                 kept.entry(target).or_insert(reason);
             }
-            _ => class_report(report, dict_class(doc, &d)).unpainted += 1,
+            _ => class_report(report, dict_class(doc, d)).unpainted += 1,
         }
     }
     Ok(())
 }
 
-/// All decisions: image XObjects (T1: one per object) and inline ones (T10).
+/// Whether the object `id` with the dictionary `d` is an image: without a list by a direct
+/// `/Subtype`, with one as the list takes it.
+fn image_object(
+    doc: &Document,
+    scan: &Scan,
+    chosen: Option<&Chosen<'_>>,
+    id: ObjId,
+    d: &Dict,
+) -> bool {
+    match chosen {
+        Some(_) => chosen::is_image(doc, scan, id),
+        None => d.get(b"Subtype").and_then(Object::as_name) == Some(b"Image"),
+    }
+}
+
+/// What [`decide`] gives to the writing.
+pub(crate) struct Decided {
+    pub changes: Vec<Change>,
+    pub inline: Option<inline::Batch>,
+    /// The masks that the drawn images are read with.
+    masks: BTreeSet<ObjId>,
+}
+
+impl Decided {
+    /// The images that change.
+    fn written(&self) -> BTreeSet<Target> {
+        let objects = self.changes.iter().map(|change| Target::Object(change.id));
+        let inline = self.inline.iter().flat_map(inline::Batch::targets);
+        objects.chain(inline).collect()
+    }
+}
+
+/// All decisions: image XObjects (T1: one per object) and inline ones (T10); with `chosen` those of
+/// the list and of the masks that go with them.
 pub(crate) fn decide(
     doc: &Document,
     plan: &ImagePlan,
     limits: &Limits,
     scan: &Scan,
+    chosen: Option<&Chosen<'_>>,
+    reads: &Reads,
     report: &mut Report,
-) -> Result<(Vec<Change>, Option<inline::Batch>), Error> {
+) -> Result<Decided, Error> {
     let mut changes = Vec::new();
+    let mut noted: BTreeSet<(Target, String)> = BTreeSet::new();
+    // The images whose change is taken back: their filter replacements go at the end, together.
+    let mut undone: BTreeSet<Target> = BTreeSet::new();
     let mut held = Held::new(limits);
     let mut masks: BTreeMap<ObjId, MaskUse> = BTreeMap::new();
     // Parents with a `/Matte` mask: the mask decision waits for the parent decision.
@@ -1434,7 +1616,14 @@ pub(crate) fn decide(
         let Target::Object(id) = *target else {
             continue;
         };
+        if chosen.is_some_and(|chosen| chosen.passes(id)) {
+            continue;
+        }
+        let left = chosen.is_some_and(|chosen| chosen.left.contains(&id));
         let Some(image) = &painted.image else {
+            if left {
+                continue;
+            }
             // Only a hidden `Do`: there is no image event — nothing to open with (T1).
             kept.insert(*target, Reason::HiddenLayer);
             continue;
@@ -1458,7 +1647,12 @@ pub(crate) fn decide(
             let src = Src::Value(mv);
             // The masks as the render reads them; a forbidden shape leaves the parent not drawn
             // and gives the mask no target of its own (D3).
-            match mask_route(doc, image, soft, mid, &src, limits, report) {
+            let mut note = |note: (Target, String)| {
+                if noted.insert(note.clone()) {
+                    report.notes.push(note);
+                }
+            };
+            match mask_route(doc, image, soft, mid, &src, limits, reads, &mut note)? {
                 Ok(MaskRoute::Target { matte }) => uses.push((mid, soft, matte, src)),
                 Ok(MaskRoute::None) => {}
                 Ok(MaskRoute::NotDrawn) => {
@@ -1474,8 +1668,8 @@ pub(crate) fn decide(
             }
         }
         if reason == Some(Reason::NotDrawn) {
-            if let Some((d, _)) = stream_dict(doc, id) {
-                class_report(report, dict_class(doc, &d)).unpainted += 1;
+            if let Some(stream) = Lent::of(doc, id).as_ref().and_then(Lent::stream) {
+                class_report(report, dict_class(doc, &stream.dict)).unpainted += 1;
             }
             kept.insert(*target, Reason::NotDrawn);
             continue;
@@ -1497,12 +1691,14 @@ pub(crate) fn decide(
                 matte_parents.insert(id, mid);
             }
         }
-        if let Some(r) = reason {
+        if let Some(r) = reason.filter(|_| !left) {
+            let shared = chosen.is_some_and(|chosen| chosen.idle(id));
             let known = event_dict(image)
                 .filter(|_| r.refuses())
-                .map(|dict| known(doc, image, dict, None, limits));
+                .map(|dict| known(doc, image, dict, None, limits, reads.image(image, *target)))
+                .transpose()?;
             match known {
-                Some(k) if !k.changes(plan, seen(&r, &painted.matrices)) => {
+                Some(k) if shared || !k.changes(plan, seen(&r, &painted.matrices)) => {
                     k.count(&painted.matrices, report);
                     idle.insert(*target);
                 }
@@ -1522,14 +1718,26 @@ pub(crate) fn decide(
     }
     // Holders of a `/Matte` mask outside the parents (hidden `Do`, not drawn): their size does not
     // change — the mask and all parents stay (Table 143, T5).
-    let reached = crate::write::reachable(doc.store(), limits.reachable)
-        .map_err(crate::write::limit_error)?;
+    let own;
+    let reached = match chosen {
+        Some(chosen) => &chosen.reached,
+        None => {
+            own = crate::write::reachable(doc.store(), limits.reachable)
+                .map_err(crate::write::limit_error)?;
+            &own
+        }
+    };
     if masks.values().any(|u| u.matte) {
-        for id in &reached {
-            let Some((d, _)) = stream_dict(doc, *id) else {
+        for id in reached {
+            // A mask with a user that is not named is shared: that user gives it no reason.
+            if chosen.is_some_and(|chosen| !chosen.has(*id)) {
+                continue;
+            }
+            let object = Lent::of(doc, *id);
+            let Some(d) = object.as_ref().and_then(Lent::stream).map(|s| &s.dict) else {
                 continue;
             };
-            if d.get(b"Subtype").and_then(Object::as_name) != Some(b"Image") {
+            if !image_object(doc, scan, chosen, *id, d) {
                 continue;
             }
             let Some(u) = d
@@ -1539,7 +1747,9 @@ pub(crate) fn decide(
             else {
                 continue;
             };
-            if !u.matte || u.parents.iter().any(|(p, _)| p == id) || u.kept.is_some() {
+            // The parents came in ascending order.
+            let parent = u.parents.binary_search_by_key(id, |(parent, _)| *parent);
+            if !u.matte || parent.is_ok() || u.kept.is_some() {
                 continue;
             }
             u.kept = Some(if scan.painted.contains_key(&Target::Object(*id)) {
@@ -1559,17 +1769,25 @@ pub(crate) fn decide(
         if kept.contains_key(target) || idle.contains(target) {
             continue;
         }
+        if chosen.is_some_and(|chosen| chosen.passes(id) || chosen.left.contains(&id)) {
+            continue;
+        }
         let Some(image) = &painted.image else {
             continue;
         };
         let Some(dict) = event_dict(image) else {
             continue;
         };
+        let reading = reads.image(image, *target);
+        if chosen.is_some_and(|chosen| chosen.idle(id)) {
+            known(doc, image, dict, None, limits, reading)?.count(&painted.matrices, report);
+            continue;
+        }
         let matte = matte_parents.get(&id).copied();
         if let Some(mid) = matte
             && masks.get(&mid).is_some_and(|u| u.kept.is_some())
         {
-            let known = known(doc, image, dict, None, limits);
+            let known = known(doc, image, dict, None, limits, reading)?;
             if known.changes(plan, Some(&painted.matrices)) {
                 kept.insert(*target, Reason::Matte);
             } else {
@@ -1578,7 +1796,9 @@ pub(crate) fn decide(
             continue;
         }
         let mut work = Work::new(usize::MAX);
-        let mut opened = match ifpdf_image::open(doc, image, None, &limits.image, &mut work) {
+        let opened = ifpdf_image::open(doc, image, None, &limits.image, &mut work);
+        reading.ended(&work)?;
+        let mut opened = match opened {
             Ok(o) => o,
             Err(e) => {
                 let known = Known::image(doc, image, dict, false);
@@ -1604,6 +1824,7 @@ pub(crate) fn decide(
             None,
             None,
             false,
+            reading,
             &mut held,
             report,
         )? {
@@ -1643,7 +1864,8 @@ pub(crate) fn decide(
             continue;
         };
         if matte_sizes.get(&mid).is_some_and(|s| s.len() > 1) {
-            undo(report, &mut held, target, &change, counted.as_ref());
+            undo(report, &mut held, &change, counted.as_ref());
+            undone.insert(target);
             kept.insert(target, Reason::Matte);
             kept.insert(Target::Object(mid), Reason::Matte);
             continue;
@@ -1652,7 +1874,8 @@ pub(crate) fn decide(
             if *ok {
                 changes.push(change);
             } else {
-                undo(report, &mut held, target, &change, counted.as_ref());
+                undo(report, &mut held, &change, counted.as_ref());
+                undone.insert(target);
                 kept.insert(target, Reason::Matte);
             }
             continue;
@@ -1662,12 +1885,16 @@ pub(crate) fn decide(
         let parent_image = scan.painted[&Target::Object(*pid)].image.as_ref();
         let done = match parent_image.map(|p| smask_image(doc, p)) {
             Some(Ok(mut sm)) => {
+                let reading = reads.image(&sm, Target::Object(mid));
                 let mut work = Work::new(usize::MAX);
-                match ifpdf_image::smask::open_smask(doc, &mut sm, &limits.image, &mut work) {
+                let opened = ifpdf_image::smask::open_smask(doc, &mut sm, &limits.image, &mut work);
+                reading.ended(&work)?;
+                match opened {
                     Ok((mut opened, sm)) => {
                         let l = opened.layout();
-                        let parent = stream_dict(doc, *pid);
-                        let same = parent.is_some_and(|(d, _)| {
+                        let parent = Lent::of(doc, *pid);
+                        let parent = parent.as_ref().and_then(Lent::stream);
+                        let same = parent.map(|stream| &stream.dict).is_some_and(|d| {
                             d.get(b"Width").and_then(Object::as_int) == Some(i64::from(l.width))
                                 && d.get(b"Height").and_then(Object::as_int)
                                     == Some(i64::from(l.height))
@@ -1685,6 +1912,7 @@ pub(crate) fn decide(
                                 Some(Some(size)),
                                 None,
                                 true,
+                                reading,
                                 &mut held,
                                 report,
                             )?
@@ -1710,7 +1938,8 @@ pub(crate) fn decide(
                 matte_done.insert(mid, true);
             }
             Err(r) => {
-                undo(report, &mut held, target, &change, counted.as_ref());
+                undo(report, &mut held, &change, counted.as_ref());
+                undone.insert(target);
                 kept.insert(Target::Object(mid), r);
                 kept.insert(target, Reason::Matte);
                 matte_done.insert(mid, false);
@@ -1721,6 +1950,18 @@ pub(crate) fn decide(
     // parents' drawings (T5).
     for (mid, u) in &masks {
         let target = Target::Object(*mid);
+        let parent = u.parents.first().map(|(id, _)| *id);
+        if let Some(chosen) = chosen {
+            if chosen.left.contains(mid) {
+                continue;
+            }
+            if chosen.idle(*mid) && !u.matte && u.kept.as_ref().is_none_or(Reason::refuses) {
+                if let Some(k) = mask_known(doc, scan, *mid, u.soft, parent, limits, reads)? {
+                    k.count(&chosen.matrices(scan, *mid), report);
+                }
+                continue;
+            }
+        }
         if u.matte {
             // Its size follows the parents: a refusal only with one of theirs.
             if let Some(r) = &u.kept
@@ -1734,10 +1975,10 @@ pub(crate) fn decide(
             continue;
         }
         if let Some(r) = &u.kept {
-            let known = r
-                .refuses()
-                .then(|| mask_known(doc, scan, *mid, u, limits))
-                .flatten();
+            let known = match r.refuses() {
+                true => mask_known(doc, scan, *mid, u.soft, parent, limits, reads)?,
+                false => None,
+            };
             match known {
                 Some(k) if !k.changes(plan, seen(r, &u.matrices)) => k.count(&u.matrices, report),
                 _ => {
@@ -1755,7 +1996,11 @@ pub(crate) fn decide(
             match smask_image(doc, parent) {
                 Ok(mut sm) => {
                     let known = event_dict(&sm).map(|d| Known::image(doc, &sm, d, true));
-                    match ifpdf_image::smask::open_smask(doc, &mut sm, &limits.image, &mut work) {
+                    let reading = reads.image(&sm, target);
+                    let opened =
+                        ifpdf_image::smask::open_smask(doc, &mut sm, &limits.image, &mut work);
+                    reading.ended(&work)?;
+                    match opened {
                         Ok((mut opened, sm)) => one(
                             doc,
                             plan,
@@ -1768,6 +2013,7 @@ pub(crate) fn decide(
                             None,
                             None,
                             true,
+                            reading,
                             &mut held,
                             report,
                         )?,
@@ -1782,10 +2028,10 @@ pub(crate) fn decide(
             }
         } else {
             let parent = scan.painted[&Target::Object(*pid)].image.as_ref();
-            match (
-                parent,
-                ifpdf_image::open_mask(doc, src, &limits.image, &mut work),
-            ) {
+            let reading = reads.mask(doc, src, target);
+            let opened = ifpdf_image::open_mask(doc, src, &limits.image, &mut work);
+            reading.ended(&work)?;
+            match (parent, opened) {
                 (Some(parent), Ok(mut opened)) => {
                     // A `/Mask` stream — class M (T4): a stencil mask, the event is the parent's.
                     let f_image = parent.clone();
@@ -1801,13 +2047,14 @@ pub(crate) fn decide(
                         None,
                         None,
                         false,
+                        reading,
                         &mut held,
                         report,
                     )?
                 }
-                (_, Err(e)) => match stream_dict(doc, *mid) {
-                    Some((d, _)) => {
-                        let known = Known::dict(doc, &d, true);
+                (_, Err(e)) => match Lent::of(doc, *mid).as_ref().and_then(Lent::stream) {
+                    Some(stream) => {
+                        let known = Known::dict(doc, &stream.dict, true);
                         unopened(plan, &known, &u.matrices, target, e, report)?
                             .map_or(Ok(None), Err)
                     }
@@ -1826,10 +2073,30 @@ pub(crate) fn decide(
     }
     let mut mask_ids: BTreeSet<ObjId> = masks.keys().copied().collect();
     mask_ids.extend(untargeted.iter().filter(|id| !masks.contains_key(id)));
-    unpainted(doc, plan, scan, &mask_ids, &reached, &mut kept, report)?;
-    let batch = inline_images(doc, plan, limits, scan, &mut kept, &mut held, report)?;
+    unpainted(
+        doc, plan, scan, chosen, &mask_ids, reached, &mut kept, report,
+    )?;
+    let inline = inline_images(
+        doc,
+        plan,
+        limits,
+        scan,
+        chosen,
+        reads,
+        &mut kept,
+        &mut held,
+        &mut undone,
+        report,
+    )?;
+    if !undone.is_empty() {
+        report.replaced.retain(|(t, _)| !undone.contains(t));
+    }
     report.kept.extend(kept);
     report.kept.sort();
     changes.sort_by_key(|c| c.id);
-    Ok((changes, batch))
+    Ok(Decided {
+        changes,
+        inline,
+        masks: masks.into_keys().collect(),
+    })
 }

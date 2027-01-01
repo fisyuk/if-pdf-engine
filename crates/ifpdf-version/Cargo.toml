@@ -23,9 +23,9 @@ ifpdf-cos = { workspace = true }
 ifpdf-flatten = { workspace = true }
 ifpdf-font = { workspace = true }
 ifpdf-image = { workspace = true }
-ifpdf-jpx = { workspace = true }
 ifpdf-model = { workspace = true }
 
 [dev-dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 ifpdf-cos = { path = "../ifpdf-cos", features = ["testing"] }
 ifpdf-render = { path = "../ifpdf-render" }

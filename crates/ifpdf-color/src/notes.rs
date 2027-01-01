@@ -12,7 +12,8 @@ pub use ifpdf_content::BY_STANDARD;
 /// The result of the page colour conversion.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Notes {
-    /// `pdf.gs_reading`, `pdf.content`, `pdf.gs_limit`, [`BY_STANDARD`], `render.draft`.
+    /// `pdf.gs_reading`, `pdf.content`, `pdf.gs_limit`, [`BY_STANDARD`], `render.draft`,
+    /// `render.profile`: a damaged profile of the options, once for each converter.
     pub warnings: Vec<Warning>,
     /// `pdf.gs_repair`: gs complaints (R11), the kind of a page refusal.
     pub repairs: Vec<Warning>,

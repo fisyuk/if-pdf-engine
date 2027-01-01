@@ -90,6 +90,28 @@ fn dda_floor_is_honest() {
     assert_eq!(ceil_div(-7, 2), -3);
 }
 
+/// The branches the random tests draw from.
+const BRANCHES: [Branch; 4] = [Branch::Mono, Branch::Color, Branch::Frac, Branch::Composite];
+
+//
+//
+fn along_by_table(p: &Placement, branch: Branch) -> Edge {
+    let landscape = p.orientation == Orientation::Landscape;
+    let (along, _) = p.axes();
+    let on_centre = |k: i64| along.at(k).rem_euclid(256) == 128;
+    if p.context == Context::Centres && (on_centre(0) || on_centre(along.n)) {
+        return Edge::Low;
+    }
+    match branch {
+        Branch::Mono => Edge::Low,
+        Branch::Color => Edge::High,
+        Branch::Frac if landscape => Edge::Low,
+        Branch::Frac => Edge::High,
+        Branch::Composite if landscape => Edge::High,
+        Branch::Composite => Edge::Low,
+    }
+}
+
 /// Placement pixels by brute force: for each pixel of the page — the sample whose intervals on both
 /// axes contain the centre (by `Dda::at`, without `step_at` and `cells`).
 fn brute_ortho(p: &Placement, page: &PixelRect) -> Vec<(i32, i32, u32, u32)> {
@@ -158,13 +180,14 @@ fn ortho_spans_match_brute_force() {
     for _ in 0..3000 {
         let ctm = random_ctm(&mut rng, false);
         let (w, h) = (rng.range(1, 7) as u32, rng.range(1, 7) as u32);
-        let branch = [Branch::Mono, Branch::Color, Branch::Frac][(rng.next() % 3) as usize];
+        let branch = BRANCHES[(rng.next() % 4) as usize];
         let kind = [Kind::Image, Kind::Stencil][(rng.next() % 2) as usize];
         let p = Placement::new(&ctm, w, h, branch, kind, Context::Page, &Rules::default());
         if p.orientation == Orientation::Skew {
             continue;
         }
         checked += 1;
+        assert_eq!(p.along, along_by_table(&p, branch), "{ctm:?} {branch:?}");
         assert_eq!(
             spans_of(&p, &page),
             brute_ortho(&p, &page),
@@ -191,13 +214,36 @@ fn offset_shifts_placement_exactly() {
         x1: 24,
         y1: 24,
     };
+    let mut slanted = 0;
     for n in 0..600 {
         let ctm = random_ctm(&mut rng, n % 3 == 0);
         let (w, h) = (rng.range(1, 7) as u32, rng.range(1, 7) as u32);
-        let branch = [Branch::Mono, Branch::Color, Branch::Frac][(rng.next() % 3) as usize];
+        let branch = BRANCHES[(rng.next() % 4) as usize];
         let kind = [Kind::Image, Kind::Stencil][(rng.next() % 2) as usize];
         let p = Placement::new(&ctm, w, h, branch, kind, Context::Page, &Rules::default());
         let want = spans_of(&p, &page);
+        // A slanted sample of `Composite` holds the centres moved by 1/256 to the right that lie
+        // in its parallelogram of any other branch, whose origin is not moved.
+        if p.orientation == Orientation::Skew && branch == Branch::Composite {
+            let rules = Rules::default();
+            let plates = Placement::new(&ctm, w, h, Branch::Color, kind, Context::Page, &rules);
+            let mut by_hand = Vec::new();
+            for (j, i) in (0..h).flat_map(|j| (0..w).map(move |i| (j, i))) {
+                let quad = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                    .map(|(i, j)| plates.corner(i, j));
+                for (y, x) in
+                    (page.y0..page.y1).flat_map(|y| (page.x0..page.x1).map(move |x| (y, x)))
+                {
+                    let at = (256 * i128::from(x) + 129, 256 * i128::from(y) + 128);
+                    if brute_inside(&quad, at.0, at.1) {
+                        by_hand.push((x, y, i, j));
+                    }
+                }
+            }
+            by_hand.sort();
+            assert_eq!(want, by_hand, "{ctm:?} {w}×{h}");
+            slanted += 1;
+        }
         for (dx, dy) in [(3, -5), (70_001, 90_003)] {
             let q = p.clone().with_offset(dx, dy);
             let seen = PixelRect {
@@ -218,6 +264,7 @@ fn offset_shifts_placement_exactly() {
             );
         }
     }
+    assert!(slanted > 20, "{slanted}");
 }
 
 /// A parallelogram pixel by brute force (§2.6): the centre (xc, yc) with y_min ≤ yc < y_max inside
@@ -1665,6 +1712,102 @@ fn window_row_equals_whole_row() {
     }
 }
 
+/// The output of the filter is the sums of samples by the weights of [`Taps`], written out by item
+/// 5: Σ sample·weight along x, (Σ + 2048) >> 12 to a byte, the same down y, of a row in the stream
+/// or turned, by all output columns or some, fed whole or by [`Filter::columns`].
+#[test]
+fn filter_rows_equal_the_weights() {
+    let mut rng = Rng(0x0415_2026);
+    for case in 0..340 {
+        // 1 to 60 samples to 1 to 60 columns, then far reductions.
+        let (n, m) = match case {
+            0..300 => (rng.range(1, 60), rng.range(1, 60)),
+            _ => (3000, rng.range(1, 5)),
+        };
+        let spec = FilterSpec {
+            x: Axis {
+                n: n as u32,
+                m: m as u32,
+            },
+            y: Axis {
+                n: rng.range(1, 5) as u32,
+                m: rng.range(1, 8) as u32,
+            },
+            components: rng.range(1, 4) as usize,
+            depth: match rng.range(0, 1) {
+                0 => Depth::Byte,
+                _ => Depth::Frac,
+            },
+            target: Target::Image,
+            reverse_row: rng.range(0, 1) == 1,
+        };
+        let comps = spec.components;
+        let (top, r) = match spec.depth {
+            Depth::Byte => (255, 1.0),
+            Depth::Frac => (32760, 255.0 / 32760.0),
+        };
+        let rows: Vec<Vec<u16>> = (0..spec.y.n)
+            .map(|_| {
+                (0..n as usize * comps)
+                    .map(|_| rng.range(0, top) as u16)
+                    .collect()
+            })
+            .collect();
+        let c0 = rng.range(0, m - 1) as u32;
+        let cols = c0..rng.range(i64::from(c0) + 1, m) as u32;
+        let rules = FilterRules::default();
+        let x = Taps::new(spec.x, r, cols.clone(), &rules, u64::MAX).unwrap();
+        let up = f64::from(FRAC_ONE) / 255.0;
+        let y = Taps::new(spec.y, up, 0..spec.y.m, &rules, u64::MAX).unwrap();
+        // The byte of the row `j` of the stream after the pass along x.
+        let byte = |j: u32, col: u32, comp: usize| {
+            let sum: i64 = (x.of(col).iter())
+                .map(|&(k, q)| {
+                    let k = match spec.reverse_row {
+                        true => spec.x.n - 1 - k,
+                        false => k,
+                    };
+                    i64::from(rows[j as usize][k as usize * comps + comp]) * i64::from(q)
+                })
+                .sum();
+            ((sum + 2048) >> 12).clamp(0, 255)
+        };
+        let want: Vec<Vec<u16>> = (0..spec.y.m)
+            .map(|i| {
+                (cols.clone())
+                    .flat_map(|col| (0..comps).map(move |comp| (col, comp)))
+                    .map(|(col, comp)| {
+                        let sum: i64 = (y.of(i).iter())
+                            .map(|&(j, q)| byte(j, col, comp) * i64::from(q))
+                            .sum();
+                        ((sum + 2048) >> 12).clamp(0, i64::from(FRAC_ONE)) as u16
+                    })
+                    .collect()
+            })
+            .collect();
+        let limits = crate::Limits::default();
+        for by_columns in [false, true] {
+            let mut filter =
+                Filter::new(&spec, cols.clone(), 0..spec.y.m, &rules, &limits).unwrap();
+            let part = match by_columns {
+                true => filter.columns(),
+                false => 0..spec.x.n,
+            };
+            let mut got = Vec::new();
+            for (j, row) in rows.iter().enumerate() {
+                let row = &row[part.start as usize * comps..part.end as usize * comps];
+                filter
+                    .push_window(j as u32, part.start, row, |_, out| {
+                        got.push(out.to_vec());
+                        ControlFlow::Continue(())
+                    })
+                    .unwrap();
+            }
+            assert!(got == want, "{spec:?} {cols:?} by columns {by_columns}");
+        }
+    }
+}
+
 /// A break of `emit` ends the push at that output row, though the input row gives more, and the
 /// work counted is that of the rows made.
 #[test]
@@ -1698,7 +1841,8 @@ fn a_break_ends_the_push() {
     let (cut, less) = given(2);
     assert_eq!((whole, cut), (100, 3));
     // One input row passes the axis x, 100 weights, and an output row takes 100.
-    assert_eq!((work, less), (100 + 100 * 100, 100 + 3 * 100));
+    let work_of = |rows: u64| 100u64.div_ceil(128) + (rows * 100).div_ceil(8);
+    assert_eq!((work, less), (work_of(100), work_of(3)));
 }
 
 /// The visible part: the output by the columns and rows of a subset equals the whole output (item
@@ -1830,7 +1974,8 @@ fn filter_limits() {
 
 /// Bomb A5: `ImageMask` 10⁸ × 1 at 30° in 1 pt. The slant walks over all samples of a row although
 /// one pixel is painted: without a check before the walk a row took 8.7 s (release). The remaining
-/// work is less than `width` — `Limit work` before the walk.
+/// work is less than a sixteenth of `width` — `Limit work` before the walk.
+///
 #[test]
 fn skew_row_work_is_checked_before_walk() {
     let width = 100_000_000u32;
@@ -1852,7 +1997,8 @@ fn skew_row_work_is_checked_before_walk() {
         x1: 2,
         y1: 2,
     };
-    let left = u64::from(width) - 1;
+    let need = u64::from(width).div_ceil(16);
+    let left = need - 1;
     // The time is the least of `cpu_time::ROUNDS` thread-CPU samples: one wall-clock sample
     // also measures the load of the machine. The work runs on the calling thread.
     //
@@ -1868,12 +2014,12 @@ fn skew_row_work_is_checked_before_walk() {
         err,
         crate::Error::Limit {
             what: "work",
-            need: u64::from(width),
+            need,
             limit: left
         }
     );
     assert!(elapsed.as_secs_f64() < 0.1, "{elapsed:?}");
-    // A small row under the same rule: the work — samples plus rows, in the remainder.
+    // A small row under the same rule: the work of the walk, in the remainder.
     let small = Placement::new(
         &page_ctm([4.0 * cos, 4.0 * sin, -sin, cos, 0.5, 0.5], 4.0, 72.0),
         4,
@@ -1890,7 +2036,7 @@ fn skew_row_work_is_checked_before_walk() {
         y1: 8,
     };
     let work = small.row_spans(0, &all, u64::MAX, |_, _, _, _| {}).unwrap();
-    assert!(work >= 4);
+    assert!(work >= 1);
     assert!(small.row_spans(0, &all, work, |_, _, _, _| {}).is_ok());
     assert!(matches!(
         small.row_spans(0, &all, work - 1, |_, _, _, _| {}),
@@ -1975,7 +2121,7 @@ fn pattern_image_fits_all_sides() {
     for _ in 0..1500 {
         let ctm = random_ctm(&mut rng, false);
         let (w, h) = (rng.range(1, 7) as u32, rng.range(1, 7) as u32);
-        let branch = [Branch::Mono, Branch::Color, Branch::Frac][(rng.next() % 3) as usize];
+        let branch = BRANCHES[(rng.next() % 4) as usize];
         let at = |kind: Kind, context: Context| {
             spans_of(
                 &Placement::new(&ctm, w, h, branch, kind, context, &rules),
@@ -2016,10 +2162,11 @@ fn pattern_image_fits_all_sides() {
     assert_eq!(columns(Context::Page), (Some(2), Some(16)), "page");
 }
 
-/// The filter work: multiplications of weights by samples. The filter count equals the count by
-/// the axis weights: each needed input row — Σ over the visible columns of the number of x-axis
-/// weights × components (the x pass), each output row — the number of y-axis weights × columns ×
-/// components (the y pass). Rows with no output add only the x pass.
+/// The filter work: of the multiplications of weights by samples, a 128th of those along the rows
+/// and an eighth of those down the columns. They equal the count by the axis weights: each needed
+/// input row — Σ over the visible columns of the number of x-axis weights × components (the x
+/// pass), each output row — the number of y-axis weights × columns × components (the y pass). Rows
+/// with no output add only the x pass.
 #[test]
 fn filter_work_counts_multiplications() {
     let rules = FilterRules::default();
@@ -2058,23 +2205,20 @@ fn filter_work_counts_multiplications() {
     );
     let row = vec![100u16; 7 * 3];
     let mut emitted = Vec::new();
-    let mut want = 0;
+    let (mut along, mut down) = (0u64, 0u64);
     for j in 0..spec.y.n {
-        let before = filter.work();
         let mut now = Vec::new();
         filter.push(j, &row, |i, _| now.push(i)).unwrap();
-        let mut step = 0;
         if filter.needs().contains(&j) {
-            step += x_pass;
+            along += x_pass;
         }
-        step += now.iter().map(|&i| y_pass(i)).sum::<u64>();
-        assert_eq!(filter.work() - before, step, "row {j}");
-        want += step;
+        down += now.iter().map(|&i| y_pass(i)).sum::<u64>();
+        let want = along.div_ceil(128) + down.div_ceil(8);
+        assert_eq!(filter.work(), want, "row {j}");
         emitted.extend(now);
     }
     assert!(filter.done());
     assert_eq!(emitted, rows.collect::<Vec<_>>());
-    assert_eq!(filter.work(), want);
 }
 
 /// §2.2 item 1: the linear part of the CTM equals ImageMatrix [w 0 0 −h 0 h] element by element —
@@ -2373,7 +2517,7 @@ fn portrait_rows_repeat_first_row() {
             rng.range(-200, 300) as f32 / 9.0,
         ];
         let (w, h) = (rng.range(1, 12) as u32, rng.range(1, 12) as u32);
-        let branch = [Branch::Mono, Branch::Color, Branch::Frac][(rng.next() % 3) as usize];
+        let branch = BRANCHES[(rng.next() % 4) as usize];
         let kind = [Kind::Image, Kind::Stencil][(rng.next() % 2) as usize];
         let p = Placement::new(&ctm, w, h, branch, kind, Context::Page, &Rules::default());
         if p.orientation != Orientation::Portrait {
@@ -2611,6 +2755,7 @@ fn t1_placement(
         height: h,
         along: Edge::Low,
         over: (false, false),
+        far: false,
         rules: Rules {
             row_dda: rng.next().is_multiple_of(2),
             ..Rules::default()
@@ -2696,7 +2841,8 @@ fn skew_lattice_equals_sample_walk() {
         for j in rows {
             let oracle: Walk = walk(|f| p.skew_walk(j, &visible, u64::MAX, f));
             let all = *oracle.1.as_ref().expect("no work limit");
-            let width = u64::from(w);
+            // The work of the row's samples if none painted: the check before the walk.
+            let width = u64::from(w).div_ceil(16);
             let lefts = [
                 u64::MAX,
                 [
@@ -2782,6 +2928,90 @@ fn skew_lattice_equals_sample_walk() {
             seen.get(name).is_some_and(|&n| n > 0),
             "route {name} never taken: {seen:?}"
         );
+    }
+}
+
+/// The work of a skewed row is its paints and a sixteenth of what is examined and paints nothing,
+/// both counted here pixel row by pixel row; of a row by [`Placement::met_row`], where all that is
+/// looked at paints, a quarter of its samples and rows.
+#[test]
+fn skew_work_weighs_what_paints_nothing() {
+    let turned = |(w, h): (u32, u32), size: f64| {
+        let (sin, cos) = 27f64.to_radians().sin_cos();
+        let (x, y) = (f64::from(w) * size, f64::from(h) * size);
+        let ctm = page_ctm(
+            [x * cos, x * sin, -y * sin, y * cos, 40.0, 10.0],
+            100.0,
+            72.0,
+        );
+        let (kind, context) = (Kind::Image, Context::Page);
+        Placement::new(&ctm, w, h, Branch::Color, kind, context, &Rules::default())
+    };
+    let ways = [
+        ("finer", (300, 6), 0.2),
+        ("wider", (8, 3), 5.0),
+        ("missed", (300, 6), 0.2),
+    ];
+    for (way, size, sample) in ways {
+        let p = turned(size, sample);
+        assert_eq!(p.orientation, Orientation::Skew);
+        let mut visible = p.bounds();
+        if way == "missed" {
+            // The rows of the image, columns beside it.
+            (visible.x0, visible.x1) = (visible.x1 + 10, visible.x1 + 20);
+        }
+        let (mut painted, mut examined) = (0u64, 0u64);
+        for j in 0..p.height {
+            let before = (painted, examined);
+            for i in 0..p.width {
+                let quad =
+                    [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(i, j)| p.corner(i, j));
+                let lo = quad.iter().map(|c| c.1).min().expect("four corners");
+                let hi = quad.iter().map(|c| c.1).max().expect("four corners");
+                examined += 1;
+                for y in visible.y0..visible.y1 {
+                    let centre = 256 * i64::from(y) + 128;
+                    if lo > centre || centre >= hi {
+                        continue;
+                    }
+                    let cells = quad_cells(&quad, i64::from(y)).is_some_and(|(a, b)| {
+                        a.max(i128::from(visible.x0)) < b.min(i128::from(visible.x1))
+                    });
+                    match cells {
+                        true => painted += 1,
+                        false => examined += 1,
+                    }
+                }
+            }
+            let (of_row, looked) = (painted - before.0, examined - before.1);
+            let mut calls = 0;
+            let work = p
+                .row_spans(j, &visible, u64::MAX, |_, _, _, _| calls += 1)
+                .expect("no limit");
+            assert_eq!(calls, of_row, "{way}, row {j}: the paints");
+            assert_eq!(
+                work,
+                of_row + looked.div_ceil(16),
+                "{way}, row {j}: the work"
+            );
+        }
+        assert_eq!(painted == 0, way == "missed", "{way}: {painted} painted");
+        assert!(examined > 0, "{way}");
+    }
+    // Every sample of `met_row` paints in each row it is looked at in.
+    let p = turned((300, 6), 0.2);
+    assert!(!p.skew_by_centres());
+    for j in 0..p.height {
+        let mut looked = 0u64;
+        let mut last = None;
+        let paint = |_, _, _, i| {
+            looked += 1 + u64::from(last != Some(i));
+            last = Some(i);
+        };
+        let work = p
+            .met_row(j, &p.bounds(), u64::MAX, paint)
+            .expect("no limit");
+        assert_eq!(work, looked.div_ceil(4), "row {j}");
     }
 }
 
@@ -2916,7 +3146,7 @@ fn centres_paint_the_half_open_region() {
             true => [0.0, a, d, 0.0, f, e],
             false => [a, 0.0, 0.0, d, e, f],
         };
-        let branch = [Branch::Mono, Branch::Color, Branch::Frac][(rng.next() % 3) as usize];
+        let branch = BRANCHES[(rng.next() % 4) as usize];
         let kind = [Kind::Image, Kind::Stencil][(rng.next() % 2) as usize];
         let mut p = Placement::new(
             &ctm,
@@ -2943,6 +3173,7 @@ fn centres_paint_the_half_open_region() {
             }
         }
         want.sort_unstable();
+        assert_eq!(p.along, along_by_table(&p, branch), "{label}: the rule");
         let own = spans_of(&p, &page);
         let got: Vec<(i64, i64)> = (own.iter())
             .map(|&(x, y, _, _)| (i64::from(x), i64::from(y)))
@@ -3053,8 +3284,9 @@ fn readers_follow_row_spans(p: &Placement, visible: &PixelRect, label: &str) {
     );
 }
 
-/// The corners of a placement saturate at the ends of `i32`, so nothing overflows in the
-/// parallelograms of a huge skew matrix (the test runs with overflow checks).
+/// The corners of a placement saturate, by the centres at 2⁴⁰, at 45 degrees with every side and
+/// the origin there, so nothing overflows in the parallelograms of a huge skew matrix (the test
+/// runs with overflow checks).
 #[test]
 fn huge_skew_matrices_saturate() {
     let page = PixelRect {
@@ -3063,7 +3295,7 @@ fn huge_skew_matrices_saturate() {
         x1: 100,
         y1: 100,
     };
-    let bound = 1i64 << 31;
+    let bound = 1i64 << 40;
     for v in [1e16f32, 1e30, f32::MAX] {
         for (a, b, c, d) in [
             (v, v, -v, v),
@@ -3071,12 +3303,15 @@ fn huge_skew_matrices_saturate() {
             (-v, v / 2.0, v / 3.0, v),
             (v, 7.0, -9.0, -v),
         ] {
-            for (e, f) in [(0.0, 0.0), (v, -v), (-v, v), (-v, -v)] {
+            for ((e, f), (w, h)) in [(0.0, 0.0), (v, -v), (-v, v), (-v, -v)]
+                .into_iter()
+                .flat_map(|at| [(3, 2), (1, 1), (2, 2)].map(|size| (at, size)))
+            {
                 let ctm = [a, b, c, d, e, f];
                 let p = Placement::new(
                     &ctm,
-                    3,
-                    2,
+                    w,
+                    h,
                     Branch::Color,
                     Kind::Image,
                     Context::Centres,
@@ -3095,6 +3330,57 @@ fn huge_skew_matrices_saturate() {
                     assert!(inside, "{ctm:?} row {j}");
                 }
             }
+        }
+    }
+}
+
+/// The pixels in the middle of an image 20 million px wide, past the 8.4 million of `int32` in
+/// `fixed`, take the samples of the exact map, upright and slanted. The middle lies at the corner
+/// of four samples; no centre lies on an edge.
+#[test]
+fn an_image_past_int32_keeps_its_samples() {
+    let page = PixelRect {
+        x0: 0,
+        y0: 0,
+        x1: 64,
+        y1: 64,
+    };
+    for (a, b, c, d) in [
+        (20_000_000i64, 0i64, 0i64, -20_000_000i64),
+        (0, 20_000_000, 20_000_000, 0),
+        (20_000_000, 6_000_000, -6_000_000, 20_000_000),
+    ] {
+        let (e, f) = (32 - (a + c) / 2, 32 - (b + d) / 2);
+        let ctm = [a, b, c, d, e, f].map(|v| v as f32);
+        let p = Placement::new(
+            &ctm,
+            2,
+            2,
+            Branch::Color,
+            Kind::Image,
+            Context::Centres,
+            &Rules::default(),
+        );
+        assert_eq!(p.interpolation(), None, "{ctm:?}: no size of the filter");
+        let mut got = vec![None; 64 * 64];
+        for j in 0..2 {
+            p.row_spans(j, &page, u64::MAX, |y, x0, x1, i| {
+                for x in x0..x1 {
+                    got[(y * 64 + x) as usize] = Some((i, j));
+                }
+            })
+            .unwrap();
+        }
+        for (at, got) in got.into_iter().enumerate() {
+            // Twice the centre less the origin; (u, v) of the unit square over twice the
+            // determinant, the rows from v = 1 down.
+            let (x, y) = (2 * (at as i64 % 64 - e) + 1, 2 * (at as i64 / 64 - f) + 1);
+            let det = i128::from(a * d - b * c);
+            let u = i128::from(d) * i128::from(x) - i128::from(c) * i128::from(y);
+            let v = i128::from(a) * i128::from(y) - i128::from(b) * i128::from(x);
+            let sample = |n: i128| (n * det.signum() > det.abs()) as u32;
+            let want = (sample(u), 1 - sample(v));
+            assert_eq!(got, Some(want), "{ctm:?}: pixel {}, {}", at % 64, at / 64);
         }
     }
 }
@@ -3262,7 +3548,7 @@ fn samples_meet_their_pixels() {
                 true => [0.0, a, d, 0.0, e, f],
                 false => [a, 0.0, 0.0, d, e, f],
             };
-            let branch = [Branch::Mono, Branch::Color, Branch::Frac][(rng.next() % 3) as usize];
+            let branch = BRANCHES[(rng.next() % 4) as usize];
             Placement::new(&ctm, w, h, branch, I, Context::Centres, &Rules::default())
         };
         let label = format!("case {case}: {p:?}");

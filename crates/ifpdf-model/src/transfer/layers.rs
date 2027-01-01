@@ -1,5 +1,5 @@
 //! Transfer layers (R15): the OCGs reached by the copy are entered into the target's
-//! `/OCProperties` with the source state by `/D` without `/AS` (the gs rule `Layers::base`);
+//! `/OCProperties` with the source state by `/D` without `/AS` (the rule of `Layers::base`);
 //! `/Order`, `/RBGroups`, `/Locked`, `/AS` are selected by the copies. OCGs with the same name stay
 //! different objects; a warning only with different states.
 //!
@@ -168,9 +168,13 @@ impl TargetProps {
         self.d.value.get(b"BaseState").and_then(Object::as_name) == Some(b"OFF")
     }
 
-    /// The state of a target OCG by `/D` without `/AS` (the gs rule `Layers::base`).
+    /// The state of a target OCG by `/D` without `/AS` (the rule of `Layers::base`).
     fn base(&self, ocg: ObjId) -> bool {
-        (!self.base_off() || self.on.contains(&ocg)) && !self.off.contains(&ocg)
+        if self.base_off() {
+            self.on.contains(&ocg)
+        } else {
+            !self.off.contains(&ocg)
+        }
     }
 }
 

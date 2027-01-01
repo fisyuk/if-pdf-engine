@@ -3,6 +3,7 @@
 //! Technical Note #5014). `ifpdf_content::cmap` does not export these facts. The reader
 //! is a PostScript tokenizer, linear in the bytes; it never fails: what it cannot read
 //! stays absent.
+use std::collections::BTreeSet;
 
 /// Facts of one CMap program.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -190,6 +191,7 @@ pub(crate) fn read(data: &[u8]) -> Facts {
     let mut previous: Option<Token<'_>> = None;
     let mut block = Block::None;
     let mut operands: Vec<Token<'_>> = Vec::new();
+    let mut used: BTreeSet<&[u8]> = BTreeSet::new();
     while let Some(token) = next(data, &mut at) {
         match (&token, block) {
             (Token::Op(b"begincidrange"), _) => {
@@ -202,8 +204,9 @@ pub(crate) fn read(data: &[u8]) -> Facts {
             }
             (Token::Op(b"endcidrange" | b"endcidchar"), _) => block = Block::None,
             (Token::Op(b"usecmap"), _) => {
+                crate::tally::add("usecmap", 1);
                 if let Some(Token::Name(name)) = &previous
-                    && !facts.usecmap.iter().any(|known| known == name)
+                    && used.insert(*name)
                 {
                     facts.usecmap.push(name.to_vec());
                 }
@@ -257,6 +260,7 @@ pub(crate) fn predefined(name: &[u8]) -> Option<Facts> {
     let (_, at, len, _) =
         ifpdf_content::cmap::index().find(|(known, ..)| known.as_bytes() == name)?;
     let blob = ifpdf_content::cmap::blob().ok()?;
+    crate::tally::add("cmaps", 1);
     blob.get(at..at.checked_add(len)?).map(read)
 }
 

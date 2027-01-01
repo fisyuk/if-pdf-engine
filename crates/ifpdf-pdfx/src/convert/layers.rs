@@ -4,21 +4,22 @@
 //! order.
 use std::collections::BTreeSet;
 
-use ifpdf_conform::Error;
+use ifpdf_conform::{Error, Limits};
 use ifpdf_cos::{Name, ObjId, Object};
+use ifpdf_host::Cancel;
 use ifpdf_model::Document;
 
 use super::steps::{Hop, edit, ways};
 use super::{Done, steps};
-use crate::facts::{Got, got};
-use crate::oc::{self, Config, Props};
+use crate::facts::{Got, PAST, got};
+use crate::oc::{self, Config, Orders, Props, Unknown};
 
 /// The name of a default configuration without one.
 const DEFAULT: &[u8] = b"Default";
 
 /// Whether `/D` gets the name, or why not (`None`: it has one).
 fn name(doc: &Document, props: &Props, own: &Config) -> Option<Result<(), String>> {
-    match got(doc, own.dict.get(b"Name")) {
+    match got(doc, own.dict().get(b"Name")) {
         Got::Missing => {}
         Got::Broken(reason) => return Some(Err(format!("/Name: {reason}"))),
         found => {
@@ -38,9 +39,16 @@ fn name(doc: &Document, props: &Props, own: &Config) -> Option<Result<(), String
     let itself = own.place.key.is_none()
         && variants()
             .any(|config| config.place.key.is_none() && config.place.object == own.place.object);
-    let same = variants().any(|config| {
-        matches!(got(doc, config.dict.get(b"Name")).object(),
-            Some(Object::Str(bytes)) if oc::name_key(bytes) == oc::name_key(DEFAULT))
+    // Each string once: many variants may share one.
+    let (mut met, default) = (BTreeSet::new(), oc::name_key(DEFAULT));
+    let same = variants().any(|config| match config.held(doc, b"Name") {
+        Got::Indirect(value) => match value.object() {
+            Some(Object::Str(bytes)) => {
+                met.insert(oc::at(&value)) && oc::name_key(bytes) == default
+            }
+            _ => false,
+        },
+        _ => false,
     });
     Some(if itself {
         Err("the default configuration is also listed in /Configs".into())
@@ -53,23 +61,28 @@ fn name(doc: &Document, props: &Props, own: &Config) -> Option<Result<(), String
 
 /// The complete `/Order` of `/D` and how many groups it lacked, or why it stays (`None`: it is
 /// complete, empty or absent).
-fn order(doc: &Document, props: &Props, own: &Config) -> Option<Result<(Object, usize), String>> {
-    let found = got(doc, own.dict.get(b"Order"));
-    match &found {
-        Got::Missing => return None,
+fn order(
+    doc: &Document,
+    props: &Props,
+    own: &Config,
+    orders: &mut Orders,
+) -> Option<Result<(Object, usize), String>> {
+    let found = match own.held(doc, b"Order") {
         Got::Broken(reason) => return Some(Err(format!("/Order: {reason}"))),
-        _ => {}
-    }
+        Got::Indirect(found) => found,
+        _ => return None,
+    };
     if matches!(found.object(), Some(Object::Array(items)) if items.is_empty()) {
         return None;
     }
     if let Some(reason) = props.ocgs_broken.first().or(props.broken.first()) {
         return Some(Err(reason.clone()));
     }
-    let missing = match props.missing(doc, &found) {
+    let missing = match orders.missing(doc, props, &found) {
         Ok(missing) if missing.is_empty() => return None,
         Ok(missing) => missing,
-        Err(reason) => return Some(Err(reason)),
+        Err(Unknown::Item(reason)) => return Some(Err(reason)),
+        Err(Unknown::Past) => return Some(Err(PAST.into())),
     };
     let Some(Object::Array(items)) = found.object() else {
         return Some(Err(
@@ -77,13 +90,15 @@ fn order(doc: &Document, props: &Props, own: &Config) -> Option<Result<(Object, 
         ));
     };
     let mut items = items.clone();
-    items.extend(missing.iter().map(|(_, held)| Object::Ref(*held)));
+    items.extend(missing.iter().map(|held| Object::Ref(*held)));
     Some(Ok((Object::Array(items), missing.len())))
 }
 
 /// The step. An indirect `/Order` becomes a direct one of `/D`: a variant may share it.
-pub(super) fn run(doc: &mut Document) -> Result<Done, Error> {
+pub(super) fn run(doc: &mut Document, limits: &Limits) -> Result<Done, Error> {
     let mut done = Done::default();
+    let mut orders = Orders::new(limits.ceiling.items);
+    let mut past = false;
     let props = match oc::props(doc) {
         Ok(Some(props)) => props,
         Ok(None) => return Ok(done),
@@ -108,7 +123,7 @@ pub(super) fn run(doc: &mut Document) -> Result<Done, Error> {
         Some(Err(reason)) => done.left.add(Some(id), reason),
         None => {}
     }
-    match order(doc, &props, own) {
+    match order(doc, &props, own, &mut orders) {
         Some(Ok((order, count))) => {
             set.push(("Order", order));
             tail.push(format!(
@@ -120,17 +135,32 @@ pub(super) fn run(doc: &mut Document) -> Result<Done, Error> {
     }
     for variant in props.configs.iter().filter(|config| !config.default) {
         let at = variant.place.object;
-        let name = got(doc, variant.dict.get(b"Name"));
+        let name = got(doc, variant.dict().get(b"Name"));
         if !matches!(name.object(), Some(Object::Str(_))) {
             done.left
                 .add(at, "a variant of /Configs without a string /Name");
         }
-        let order = got(doc, variant.dict.get(b"Order"));
+        let order = match variant.held(doc, b"Order") {
+            Got::Indirect(order) => order,
+            Got::Broken(reason) => {
+                done.left.add(at, format!("/Order: {reason}"));
+                continue;
+            }
+            _ => continue,
+        };
         let empty = matches!(order.object(), Some(Object::Array(items)) if items.is_empty());
-        let lacks = |missing: Vec<_>| !missing.is_empty();
-        if !order.missing() && !empty && props.missing(doc, &order).is_ok_and(lacks) {
-            done.left
-                .add(at, "a variant of /Configs with an incomplete /Order");
+        if empty || past {
+            continue;
+        }
+        match orders.lack(doc, &props, &order, &Cancel::new()) {
+            Ok((0, _)) | Err(Unknown::Item(_)) => {}
+            Ok(_) => done
+                .left
+                .add(at, "a variant of /Configs with an incomplete /Order"),
+            Err(Unknown::Past) => {
+                past = true;
+                done.left.add(at, PAST);
+            }
         }
     }
     if set.is_empty() {
@@ -163,4 +193,27 @@ fn place(doc: &Document, id: ObjId, path: &str) -> Option<(Object, Vec<Hop>)> {
     let object = steps::body(doc, id)?;
     let way = ways(&object, &BTreeSet::from([path])).remove(path)?;
     Some((object, way))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tally::{open, pages};
+
+    /// A variant whose `/Order` cannot be read is left with its reason, beside one that lacks a
+    /// group.
+    #[test]
+    fn a_broken_order_of_a_variant_is_named() {
+        let configs = "<< /Name (A) /Order 4 0 R >> << /Name (B) /Order [(b)] >>";
+        let catalog =
+            format!("/OCProperties << /OCGs [3 0 R] /D << /Name (D) >> /Configs [{configs}] >>");
+        let mut bodies = pages(&catalog, 5, 1, "");
+        bodies[2] = "<< /Type /OCG /Name (L) >>".into();
+        bodies[3] = "4 0 R".into();
+        let done = run(&mut open(&bodies), &Limits::default()).expect("the step");
+        let left = done.left.text().expect("two variants");
+        assert_eq!(left.matches("left 1 ").count(), 2, "{left}");
+        assert!(left.contains("/Order: object 4 0: "), "{left}");
+        assert!(left.contains("an incomplete /Order"), "{left}");
+    }
 }

@@ -19,16 +19,17 @@
 //! ([`Document::follow`]); a finding there has that object as its holder. A chain that ends at an
 //! undefined object or cannot be walked leads to no object; a chain that loops makes its link an
 //! object that cannot be read.
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use ifpdf_conform::Part;
 pub(crate) use ifpdf_content::edit::states::live;
 use ifpdf_host::Cancel;
-use ifpdf_model::{Body, Chain, Dict, Document, ObjId, Object};
+use ifpdf_model::{Body, Chain, Dict, Document, Name, ObjId, Object};
 
 use crate::X4p;
-use crate::facts::{Beat, named, polled};
+use crate::facts::{Beat, NAME_SHOWN, named, polled};
 
 pub(crate) const OPI: &str = "pdfx.external.opi";
 pub(crate) const REF: &str = "pdfx.external.ref";
@@ -199,11 +200,17 @@ pub(crate) struct Found {
     pub text: String,
 }
 
-/// A leaf of the page tree: its object and the nodes above it, nearest first (for inherited
-/// `MediaBox` and `CropBox`).
+/// A leaf of the page tree: its object and the node above it, by its place in [`Objects::tree`]
+/// (for inherited `MediaBox` and `CropBox`).
 pub(crate) struct Leaf {
     pub id: ObjId,
-    pub up: Vec<ObjId>,
+    pub up: Option<usize>,
+}
+
+/// An inner node of the page tree and the one above it.
+pub(crate) struct Node {
+    pub id: ObjId,
+    pub up: Option<usize>,
 }
 
 /// A name of 15930-7 §6.6 (`BaseFont`, `FontName`, a Separation colorant, a DeviceN
@@ -235,7 +242,7 @@ pub(crate) struct Forbidden {
     /// The halftone is the `/HT` of a graphics state.
     pub top: bool,
     /// The type 5 halftones (object, key path) whose primary ink leads here.
-    pub inks: Vec<(ObjId, String, Vec<u8>)>,
+    pub inks: Vec<(ObjId, String, Name)>,
 }
 
 /// The walk result: findings by rule and the `unchecked` causes.
@@ -244,8 +251,12 @@ pub(crate) struct Objects {
     pub found: Vec<Found>,
     /// The halftones behind the findings of `pdfx.gs.halftone`, by object and key path.
     pub screens: Vec<Screen>,
+    /// Further halftones are not in `screens`: their key paths passed [`HELD_BYTES`].
+    pub screens_over: bool,
     /// Leaves of the tree from `/Root /Pages` by `/Kids`, in tree order.
     pub pages: Vec<Leaf>,
+    /// The nodes above the leaves.
+    pub tree: Vec<Node>,
     /// Broken and unread objects: the `unchecked` text for all seven rules.
     pub unread: Option<String>,
     /// `/Filter` is not a name even after resolving references: the `unchecked` text of the filter
@@ -285,7 +296,7 @@ impl Objects {
 #[derive(Clone, Debug)]
 enum Lite {
     Ref(u32),
-    Name(Vec<u8>),
+    Name(Name),
     Bool(bool),
     Int(i64),
     /// A real (`/CA`, `/ca`, T39); elsewhere it counts as a value without a snapshot.
@@ -299,7 +310,7 @@ enum Lite {
     },
     Dict {
         stream: bool,
-        entries: Vec<(Vec<u8>, Lite)>,
+        entries: Vec<(Name, Lite)>,
     },
     /// All references of a value, deep (`/Resources`, `/Contents`, `/Group`).
     Refs(Vec<u32>),
@@ -344,11 +355,43 @@ const KEPT: [&[u8]; 31] = [
     b"ca",
 ];
 
-fn refs(object: &Object, out: &mut Vec<u32>) {
+/// The elements the snapshots may still copy.
+struct Room {
+    left: u64,
+    over: bool,
+}
+
+impl Room {
+    fn new(left: u64) -> Room {
+        Room { left, over: false }
+    }
+
+    /// Takes `count` elements before they are copied.
+    fn take(&mut self, count: usize) -> bool {
+        match self.left.checked_sub(count as u64) {
+            Some(left) => self.left = left,
+            None => {
+                *self = Room {
+                    left: 0,
+                    over: true,
+                }
+            }
+        }
+        !self.over
+    }
+}
+
+impl Default for Room {
+    fn default() -> Room {
+        Room::new(u64::MAX)
+    }
+}
+
+fn refs(object: &Object, out: &mut Vec<u32>, room: &mut Room) {
     match object {
-        Object::Ref(id) => out.push(id.num),
-        Object::Array(items) => items.iter().for_each(|item| refs(item, out)),
-        Object::Dict(dict) => dict.iter().for_each(|(_, value)| refs(value, out)),
+        Object::Ref(id) if room.take(1) => out.push(id.num),
+        Object::Array(items) => items.iter().for_each(|item| refs(item, out, room)),
+        Object::Dict(dict) => dict.iter().for_each(|(_, value)| refs(value, out, room)),
         _ => {}
     }
 }
@@ -361,55 +404,63 @@ fn halftone(dict: &Dict) -> bool {
 
 /// A dictionary snapshot: the [`KEPT`] keys; `wide` (an object dictionary, the value of
 /// `/ExtGState`) and a halftone — also all keys with a reference or a dictionary.
-fn lite_dict(dict: &Dict, stream: bool, wide: bool) -> Lite {
+fn lite_dict(dict: &Dict, stream: bool, wide: bool, room: &mut Room) -> Lite {
     let wide = wide || halftone(dict);
-    let entries = dict
-        .iter()
-        .filter_map(|(key, value)| {
-            let key = key.as_bytes();
-            let value = if [b"Resources".as_slice(), b"Contents", b"Group"].contains(&key) {
-                let mut found = Vec::new();
-                refs(value, &mut found);
-                Lite::Refs(found)
-            } else if key == b"ExtGState" {
-                lite_map(value)
-            } else if KEPT.contains(&key)
-                || (wide && matches!(value, Object::Ref(_) | Object::Dict(_)))
-            {
-                lite(value)
-            } else {
-                return None;
-            };
-            Some((key.to_vec(), value))
-        })
-        .collect();
+    let mut entries = Vec::new();
+    for (name, value) in dict.iter() {
+        let key = name.as_bytes();
+        let deep = [b"Resources".as_slice(), b"Contents", b"Group"].contains(&key);
+        let kept = deep
+            || KEPT.contains(&key)
+            || (wide && matches!(value, Object::Ref(_) | Object::Dict(_)));
+        if !kept {
+            continue;
+        }
+        if !room.take(1) {
+            break;
+        }
+        let value = if deep {
+            let mut found = Vec::new();
+            refs(value, &mut found, room);
+            Lite::Refs(found)
+        } else if key == b"ExtGState" {
+            lite_map(value, room)
+        } else {
+            lite(value, room)
+        };
+        entries.push((name.clone(), value));
+    }
     Lite::Dict { stream, entries }
 }
 
 /// A snapshot of a list dictionary (`/ExtGState` of resources, `/AA`): all keys with a reference or
 /// a dictionary.
-fn lite_map(value: &Object) -> Lite {
+fn lite_map(value: &Object, room: &mut Room) -> Lite {
     match value {
-        Object::Dict(dict) => lite_dict(dict, false, true),
-        other => lite(other),
+        Object::Dict(dict) => lite_dict(dict, false, true, room),
+        other => lite(other, room),
     }
 }
 
-fn lite(object: &Object) -> Lite {
+fn lite(object: &Object, room: &mut Room) -> Lite {
     match object {
         Object::Ref(id) => Lite::Ref(id.num),
-        Object::Name(name) => Lite::Name(name.as_bytes().to_vec()),
+        Object::Name(name) => Lite::Name(name.clone()),
         Object::Bool(value) => Lite::Bool(*value),
         Object::Int(value) => Lite::Int(*value),
         Object::Real(real) => Lite::Real(real.value()),
         Object::Null => Lite::Null,
         Object::Str(_) => Lite::Str,
+        Object::Array(items) if !room.take(items.len()) => Lite::Array {
+            len: items.len(),
+            items: Vec::new(),
+        },
         Object::Array(items) => Lite::Array {
             len: items.len(),
             items: items
                 .iter()
                 .enumerate()
-                .map(|(index, item)| (index, lite(item)))
+                .map(|(index, item)| (index, lite(item, room)))
                 .filter(|(_, item)| {
                     !matches!(
                         item,
@@ -418,7 +469,7 @@ fn lite(object: &Object) -> Lite {
                 })
                 .collect(),
         },
-        Object::Dict(dict) => lite_dict(dict, false, false),
+        Object::Dict(dict) => lite_dict(dict, false, false, room),
     }
 }
 
@@ -427,7 +478,7 @@ impl Lite {
         match self {
             Lite::Dict { entries, .. } => entries
                 .iter()
-                .find(|(name, _)| name.as_slice() == key)
+                .find(|(name, _)| name.as_bytes() == key)
                 .map(|(_, value)| value),
             _ => None,
         }
@@ -449,39 +500,180 @@ fn name<'d>(dict: &'d Dict, key: &[u8]) -> Option<&'d [u8]> {
     dict.get(key).and_then(Object::as_name)
 }
 
-/// A path step from a holder: a dictionary key or an array index.
-#[derive(Clone, Copy)]
-enum Seg<'v> {
-    Key(&'v [u8]),
+/// A key asked of the dictionary at a place: holder, path, key.
+type Entry = (usize, Path, &'static [u8]);
+
+/// A path step from a holder: a dictionary key or an array index. A key compares by its bytes,
+/// from the file and from the code alike.
+#[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
+enum Seg {
+    Key(Name),
     Index(usize),
 }
 
-fn join(path: &[Seg<'_>], tail: &[u8]) -> String {
-    let mut parts: Vec<String> = path
-        .iter()
-        .map(|seg| match seg {
-            Seg::Key(key) => String::from_utf8_lossy(key).into_owned(),
-            Seg::Index(index) => index.to_string(),
-        })
-        .collect();
-    if !tail.is_empty() {
-        parts.push(String::from_utf8_lossy(tail).into_owned());
+impl Seg {
+    /// The length of the step in a text: a byte that is no UTF-8 becomes U+FFFD, three bytes.
+    fn bytes(&self) -> usize {
+        match self {
+            Seg::Key(key) => {
+                crate::tally::add("measured", key.as_bytes().len());
+                key.as_bytes()
+                    .utf8_chunks()
+                    .map(|part| part.valid().len() + if part.invalid().is_empty() { 0 } else { 3 })
+                    .sum()
+            }
+            Seg::Index(index) => index.checked_ilog10().unwrap_or(0) as usize + 1,
+        }
     }
-    parts.join("/")
 }
 
-fn append(key: &str, tail: &str) -> String {
-    if key.is_empty() {
-        tail.to_string()
-    } else {
-        format!("{key}/{tail}")
+/// The path of a place in its holder, by its number in [`Paths`].
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct Path(usize);
+
+/// The path of the object itself.
+const ROOT: Path = Path(0);
+
+/// The paths of the places, each a step below another one: a key above many places is held once.
+#[derive(Default)]
+struct Paths {
+    /// The path of number `n + 1`: the one above, the step from it and the length of its text.
+    list: Vec<(Path, Seg, usize)>,
+    numbers: BTreeMap<(Path, Seg), Path>,
+}
+
+impl Paths {
+    fn enter(&mut self, up: Path, step: Seg) -> Path {
+        let step = (up, step);
+        if let Some(known) = self.numbers.get(&step) {
+            return *known;
+        }
+        crate::tally::add("steps", 1);
+        let above = match up {
+            ROOT => 0,
+            up => self.bytes(up).saturating_add(1),
+        };
+        let bytes = above.saturating_add(step.1.bytes());
+        self.list.push((up, step.1.clone(), bytes));
+        let path = Path(self.list.len());
+        self.numbers.insert(step, path);
+        path
+    }
+
+    /// The path above `path`, the step from it and the length of the text; `None` for [`ROOT`].
+    fn node(&self, path: Path) -> Option<&(Path, Seg, usize)> {
+        self.list.get(path.0.checked_sub(1)?)
+    }
+
+    /// The length of the text of `path`, measured when the path was entered.
+    fn bytes(&self, path: Path) -> usize {
+        self.node(path).map_or(0, |(.., bytes)| *bytes)
+    }
+
+    /// The steps of `path` from the holder down. A step leads into an array or a dictionary of
+    /// the holder's own value, a reference starts at [`ROOT`] again, so they are no more than
+    /// [`ifpdf_cos::Limits::depth`].
+    fn steps(&self, path: Path) -> Vec<&Seg> {
+        let mut steps = Vec::new();
+        let mut at = path;
+        while let Some((up, step, _)) = self.node(at) {
+            steps.push(step);
+            at = *up;
+        }
+        steps.reverse();
+        steps
+    }
+
+    /// The text of `path` within `room` bytes; `None`: it does not fit, and no step was read.
+    fn whole(&self, path: Path, room: &mut usize) -> Option<String> {
+        let bytes = self.bytes(path);
+        *room = room.checked_sub(bytes)?;
+        let steps = self.steps(path);
+        crate::tally::add("path", bytes);
+        let mut text = String::with_capacity(bytes);
+        for (index, step) in steps.into_iter().enumerate() {
+            if index > 0 {
+                text.push('/');
+            }
+            match step {
+                Seg::Key(key) => text.push_str(&String::from_utf8_lossy(key.as_bytes())),
+                Seg::Index(index) => text.push_str(&index.to_string()),
+            }
+        }
+        Some(text)
+    }
+
+    /// The text of `path` for a report: past `room` its first 127 bytes and `…`, and no more than
+    /// one byte past them is read.
+    fn text(&self, path: Path, room: &mut usize) -> String {
+        if let Some(text) = self.whole(path, room) {
+            return text;
+        }
+        let mut text = Vec::new();
+        for step in self.steps(path) {
+            if !text.is_empty() {
+                text.push(b'/');
+            }
+            let left = (NAME_SHOWN + 1).saturating_sub(text.len());
+            match step {
+                Seg::Key(key) => text.extend(key.as_bytes().iter().take(left)),
+                Seg::Index(index) => text.extend_from_slice(index.to_string().as_bytes()),
+            }
+            if text.len() > NAME_SHOWN {
+                break;
+            }
+        }
+        crate::tally::add("measured", text.len());
+        named(&text)
+    }
+
+    /// The first step of `path` is the key `key`.
+    fn starts(&self, path: Path, key: &[u8]) -> bool {
+        let mut first = None;
+        let mut at = path;
+        while let Some((up, step, _)) = self.node(at) {
+            first = Some(step);
+            at = *up;
+        }
+        matches!(first, Some(Seg::Key(name)) if name.as_bytes() == key)
+    }
+}
+
+/// The way of the walk from the holder to where it is. A level has a number once a place below it
+/// is recorded, so a value without places enters nothing in [`Paths`].
+#[derive(Default)]
+struct Way {
+    levels: Vec<(Seg, Option<Path>)>,
+}
+
+impl Way {
+    fn push(&mut self, step: Seg) {
+        self.levels.push((step, None));
+    }
+
+    fn pop(&mut self) {
+        self.levels.pop();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.levels.is_empty()
+    }
+
+    fn number(&mut self, paths: &mut Paths) -> Path {
+        let known = self.levels.iter().rposition(|(_, path)| path.is_some());
+        let mut up = known.and_then(|at| self.levels.get(at)?.1).unwrap_or(ROOT);
+        for (step, path) in self.levels.iter_mut().skip(known.map_or(0, |at| at + 1)) {
+            up = paths.enter(up, step.clone());
+            *path = Some(up);
+        }
+        up
     }
 }
 
 /// An annotation: holder, path from it, printing subtype, `/AP` edges.
 struct Annot {
     holder: usize,
-    path: String,
+    path: Path,
     printing: bool,
     ap: Vec<u32>,
     ap_index: Vec<usize>,
@@ -499,8 +691,8 @@ enum How {
     ProfileRef,
     /// The `/D` of MediaClipData: a specification, if not a stream.
     Mcd,
-    /// `/Filter` of a stream; `true`: of an Image XObject (§6.27).
-    Filter(bool),
+    /// `/Filter` of a stream; `Some`: of an Image XObject (§6.27), with its `/BitsPerComponent`.
+    Filter(Option<Lite>),
     Alternates,
     /// `/SMask` of an image (T39).
     ImageSMask,
@@ -511,7 +703,7 @@ enum How {
 struct Pending {
     how: How,
     holder: usize,
-    key: String,
+    key: Path,
     value: Lite,
 }
 
@@ -541,7 +733,7 @@ enum Role {
 struct Spot {
     role: Role,
     holder: usize,
-    key: String,
+    key: Path,
     value: Lite,
 }
 
@@ -549,7 +741,7 @@ struct Spot {
 struct Candidate {
     rule: &'static str,
     holder: usize,
-    key: String,
+    key: Path,
     text: String,
 }
 
@@ -590,6 +782,12 @@ struct Pass {
     /// an undefined object or one of another generation, or cannot be walked has no entry.
     ///
     ends: BTreeMap<usize, usize>,
+    paths: RefCell<Paths>,
+    /// What the snapshots made for places may still copy, apart from those of the objects: a
+    /// nested place is copied once for each level above it.
+    places: Room,
+    /// Where a key of a dictionary stands, by holder and path: many places may share one.
+    keys: RefCell<BTreeMap<Entry, Option<usize>>>,
     /// A link's chain loops: the link is in `unread`.
     looped: bool,
 }
@@ -603,25 +801,47 @@ struct Scan<'p> {
 }
 
 impl<'p> Scan<'p> {
-    fn pending(&mut self, how: How, key: String, value: &Object) {
+    /// The number of the place `tail` below `way`, of `way` itself where it is empty.
+    fn at(&self, way: &mut Way, tail: &[u8]) -> Path {
+        let path = way.number(&mut self.pass.paths.borrow_mut());
+        match tail {
+            b"" => path,
+            tail => self.pass.child(path, tail),
+        }
+    }
+
+    fn pending(&mut self, how: How, key: Path, value: &Object) {
+        let value = lite(value, &mut self.pass.places);
+        self.pend(how, key, value);
+    }
+
+    /// A place to resolve; one whose value was not copied whole is none.
+    fn pend(&mut self, how: How, key: Path, value: Lite) {
+        if self.pass.places.over {
+            return;
+        }
         self.pass.pending.push(Pending {
             how,
             holder: self.index,
             key,
-            value: lite(value),
+            value,
         });
     }
 
     fn candidate(&mut self, rule: &'static str, key: &str, text: impl Into<String>) {
+        let key = self.pass.child(ROOT, key.as_bytes());
         self.pass.candidates.push(Candidate {
             rule,
             holder: self.index,
-            key: key.to_string(),
+            key,
             text: text.into(),
         });
     }
 
-    fn spot(&mut self, role: Role, key: String, value: Lite) {
+    fn spot(&mut self, role: Role, key: Path, value: Lite) {
+        if self.pass.places.over {
+            return;
+        }
         self.pass.spots.push(Spot {
             role,
             holder: self.index,
@@ -630,43 +850,52 @@ impl<'p> Scan<'p> {
         });
     }
 
+    fn lite(&mut self, value: &Object) -> Lite {
+        lite(value, &mut self.pass.places)
+    }
+
     /// The dictionary itself as a place value: an object dictionary — by a reference to the object
     /// (its snapshot), a nested one — by its own snapshot.
-    fn own(&self, dict: &Dict, path: &[Seg<'_>], stream: bool) -> Lite {
+    fn own(&mut self, dict: &Dict, path: &Way, stream: bool) -> Lite {
         if path.is_empty() {
-            Lite::Ref(self.pass.nums.get(self.index).copied().unwrap_or(0))
+            Lite::Ref(self.pass.num(self.index))
         } else {
-            lite_dict(dict, stream, false)
+            lite_dict(dict, stream, false, &mut self.pass.places)
         }
     }
 
     /// P3b places recognized by the dictionary itself and its keys.
-    fn spots(&mut self, dict: &Dict, path: &[Seg<'_>], stream: bool) {
+    fn spots(&mut self, dict: &Dict, path: &mut Way, stream: bool) {
         for key in [b"Resources".as_slice(), b"DR"] {
             if let Some(value) = dict.get(key) {
-                self.spot(Role::Resources, join(path, key), lite(value));
+                let (key, value) = (self.at(path, key), self.lite(value));
+                self.spot(Role::Resources, key, value);
             }
         }
         let kind = name(dict, b"Type");
         if kind == Some(b"ExtGState") {
             let own = self.own(dict, path, stream);
-            self.spot(Role::ExtGState, join(path, b""), own);
+            let (key, value) = (self.at(path, b""), own);
+            self.spot(Role::ExtGState, key, value);
         }
         if matches!(dict.get(b"PatternType"), Some(Object::Int(2)))
             && let Some(value) = dict.get(b"ExtGState")
         {
-            self.spot(Role::ExtGState, join(path, b"ExtGState"), lite(value));
+            let (key, value) = (self.at(path, b"ExtGState"), self.lite(value));
+            self.spot(Role::ExtGState, key, value);
         }
         if halftone(dict) {
             let own = self.own(dict, path, stream);
-            self.spot(Role::Halftone, join(path, b""), own);
+            let (key, value) = (self.at(path, b""), own);
+            self.spot(Role::Halftone, key, value);
         }
         let subtype = name(dict, b"Subtype");
         if stream {
             if subtype == Some(b"Image")
                 && let Some(value) = dict.get(b"Intent")
             {
-                self.spot(Role::Intent, join(path, b""), lite(value));
+                let (key, value) = (self.at(path, b""), self.lite(value));
+                self.spot(Role::Intent, key, value);
             }
             return;
         }
@@ -675,11 +904,13 @@ impl<'p> Scan<'p> {
         if let Some(Object::Ref(id)) = dict.get(b"Sort") {
             self.pass.sorts.insert(id.num);
         }
-        let sorted = matches!(path.last(), Some(Seg::Key(key)) if *key == b"Sort");
+        let sorted =
+            matches!(path.levels.last(), Some((Seg::Key(key), _)) if key.as_bytes() == b"Sort");
         let action = name(dict, b"S").is_some_and(|s| ACTION_TYPES.contains(&s));
         if action && !sorted && matches!(kind, None | Some(b"Action")) {
             let own = self.own(dict, path, stream);
-            self.spot(Role::Action, join(path, b""), own);
+            let (key, value) = (self.at(path, b""), own);
+            self.spot(Role::Action, key, value);
         }
         // `/A` of a `/Movie` is an activation (Table 8.33), a bookmark's `/Next` is the adjacent
         // bookmark.
@@ -688,24 +919,29 @@ impl<'p> Scan<'p> {
         if (annot || outline)
             && let Some(value) = dict.get(b"A")
         {
-            self.spot(Role::Action, join(path, b"A"), lite(value));
+            let (key, value) = (self.at(path, b"A"), self.lite(value));
+            self.spot(Role::Action, key, value);
         }
         if let Some(value) = dict.get(b"OpenAction") {
-            self.spot(Role::Action, join(path, b"OpenAction"), lite(value));
+            let (key, value) = (self.at(path, b"OpenAction"), self.lite(value));
+            self.spot(Role::Action, key, value);
         }
         if let Some(value) = dict.get(b"AA") {
-            self.spot(Role::ActionMap, join(path, b"AA"), lite_map(value));
+            let (key, value) = (self.at(path, b"AA"), lite_map(value, &mut self.pass.places));
+            self.spot(Role::ActionMap, key, value);
         }
         if kind == Some(b"Page") {
             let own = self.own(dict, path, stream);
-            self.spot(Role::Page, join(path, b""), own);
+            let (key, value) = (self.at(path, b""), own);
+            self.spot(Role::Page, key, value);
             if let Some(group) = dict.get(b"Group") {
-                self.pending(How::Group(true), join(path, b"Group"), group);
+                let key = self.at(path, b"Group");
+                self.pending(How::Group(true), key, group);
             }
         }
     }
 
-    fn value<'v>(&mut self, value: &'v Object, path: &mut Vec<Seg<'v>>, ap: Option<usize>) {
+    fn value(&mut self, value: &Object, path: &mut Way, ap: Option<usize>) {
         match value {
             Object::Ref(id) => match ap.and_then(|a| self.pass.annots.get_mut(a)) {
                 Some(annot) => annot.ap.push(id.num),
@@ -716,8 +952,14 @@ impl<'p> Scan<'p> {
                     (items.first().and_then(Object::as_name), items.get(1))
                 {
                     match head {
-                        b"Separation" => self.spot(Role::Separation, join(path, b""), lite(second)),
-                        b"DeviceN" => self.spot(Role::DeviceN, join(path, b""), lite(second)),
+                        b"Separation" => {
+                            let (key, value) = (self.at(path, b""), self.lite(second));
+                            self.spot(Role::Separation, key, value);
+                        }
+                        b"DeviceN" => {
+                            let (key, value) = (self.at(path, b""), self.lite(second));
+                            self.spot(Role::DeviceN, key, value);
+                        }
                         _ => {}
                     }
                     self.held_array(head, second, path);
@@ -733,13 +975,7 @@ impl<'p> Scan<'p> {
         }
     }
 
-    fn dict<'v>(
-        &mut self,
-        dict: &'v Dict,
-        path: &mut Vec<Seg<'v>>,
-        ap: Option<usize>,
-        stream: bool,
-    ) {
+    fn dict(&mut self, dict: &Dict, path: &mut Way, ap: Option<usize>, stream: bool) {
         self.spots(dict, path, stream);
         self.held_dict(dict, path);
         let mut annot = None;
@@ -747,9 +983,10 @@ impl<'p> Scan<'p> {
             let subtype = name(dict, b"Subtype");
             if ap.is_none() && subtype.is_some_and(|subtype| ANNOTS.contains(&subtype)) {
                 let index = self.pass.annots.len();
+                let place = self.at(path, b"");
                 self.pass.annots.push(Annot {
                     holder: self.index,
-                    path: join(path, b""),
+                    path: place,
                     printing: matches!(subtype, Some(b"TrapNet" | b"PrinterMark")),
                     ap: Vec::new(),
                     ap_index: Vec::new(),
@@ -759,12 +996,14 @@ impl<'p> Scan<'p> {
                 if subtype == Some(b"FileAttachment")
                     && let Some(fs) = dict.get(b"FS")
                 {
-                    self.pending(How::Spec, join(path, b"FS"), fs);
+                    let key = self.at(path, b"FS");
+                    self.pending(How::Spec, key, fs);
                 }
                 if subtype == Some(b"Movie")
                     && let Some(movie) = dict.get(b"Movie")
                 {
-                    self.pending(How::WithF, join(path, b"Movie"), movie);
+                    let key = self.at(path, b"Movie");
+                    self.pending(How::WithF, key, movie);
                 }
             }
             self.places(dict, path);
@@ -775,54 +1014,41 @@ impl<'p> Scan<'p> {
                 Some(_) => None,
                 None => ap,
             };
-            path.push(Seg::Key(key.as_bytes()));
+            path.push(Seg::Key(key.clone()));
             self.value(value, path, child);
             path.pop();
         }
     }
 
     /// The places of file specifications recognized by the dictionary itself (T25).
-    fn places(&mut self, dict: &Dict, path: &[Seg<'_>]) {
+    fn places(&mut self, dict: &Dict, path: &mut Way) {
         if name(dict, b"Type") == Some(b"Filespec") {
-            if path.is_empty() {
-                let num = self.pass.nums.get(self.index).copied().unwrap_or(0);
-                self.pass.pending.push(Pending {
-                    how: How::Spec,
-                    holder: self.index,
-                    key: String::new(),
-                    value: Lite::Ref(num),
-                });
-            } else {
-                self.pass.pending.push(Pending {
-                    how: How::Spec,
-                    holder: self.index,
-                    key: join(path, b""),
-                    value: lite_dict(dict, false, false),
-                });
-            }
+            let value = self.own(dict, path, false);
+            let key = self.at(path, b"");
+            self.pend(How::Spec, key, value);
         }
         let action = name(dict, b"S");
         if action.is_some_and(|action| ACTIONS.contains(&action))
             && let Some(file) = dict.get(b"F")
         {
-            self.pending(How::Spec, join(path, b"F"), file);
+            let key = self.at(path, b"F");
+            self.pending(How::Spec, key, file);
         }
         if action == Some(b"MCD")
             && let Some(data) = dict.get(b"D")
         {
-            self.pending(How::Mcd, join(path, b"D"), data);
+            let key = self.at(path, b"D");
+            self.pending(How::Mcd, key, data);
         }
         if name(dict, b"Type") == Some(b"OPI")
             && let Some(file) = dict.get(b"F")
         {
-            self.pending(How::Spec, join(path, b"F"), file);
+            let key = self.at(path, b"F");
+            self.pending(How::Spec, key, file);
         }
         if let Some(reference) = dict.get(b"DestOutputProfileRef") {
-            self.pending(
-                How::ProfileRef,
-                join(path, b"DestOutputProfileRef"),
-                reference,
-            );
+            let key = self.at(path, b"DestOutputProfileRef");
+            self.pending(How::ProfileRef, key, reference);
         }
     }
 
@@ -831,19 +1057,22 @@ impl<'p> Scan<'p> {
         let subtype = name(dict, b"Subtype");
         if let Some(file) = dict.get(b"F") {
             self.candidate(STREAM_F, "F", "key /F in a stream dictionary");
-            self.pending(How::Spec, "F".to_string(), file);
+            let key = self.pass.child(ROOT, b"F");
+            self.pending(How::Spec, key, file);
         }
         if matches!(subtype, Some(b"Image" | b"Form"))
             && let Some(opi) = dict.get(b"OPI")
         {
             self.candidate(OPI, "OPI", "key /OPI in an XObject");
-            self.pending(How::Opi, "OPI".to_string(), opi);
+            let key = self.pass.child(ROOT, b"OPI");
+            self.pending(How::Opi, key, opi);
         }
         if subtype == Some(b"Form")
             && let Some(reference) = dict.get(b"Ref")
         {
             self.candidate(REF, "Ref", "key /Ref in a Form XObject");
-            self.pending(How::WithF, "Ref".to_string(), reference);
+            let key = self.pass.child(ROOT, b"Ref");
+            self.pending(How::WithF, key, reference);
         }
         if subtype == Some(b"PS") {
             self.candidate(PS, "Subtype", "PostScript XObject (/Subtype /PS)");
@@ -854,51 +1083,28 @@ impl<'p> Scan<'p> {
         if subtype == Some(b"Image")
             && let Some(alternates) = dict.get(b"Alternates")
         {
-            self.pending(How::Alternates, "Alternates".to_string(), alternates);
+            let key = self.pass.child(ROOT, b"Alternates");
+            self.pending(How::Alternates, key, alternates);
         }
         if subtype == Some(b"Image")
             && let Some(mask) = dict.get(b"SMask")
         {
-            self.pending(How::ImageSMask, "SMask".to_string(), mask);
+            let key = self.pass.child(ROOT, b"SMask");
+            self.pending(How::ImageSMask, key, mask);
         }
         if subtype == Some(b"Form")
             && let Some(group) = dict.get(b"Group")
         {
-            self.pending(How::Group(false), "Group".to_string(), group);
+            let key = self.pass.child(ROOT, b"Group");
+            self.pending(How::Group(false), key, group);
         }
         if let Some(filter) = dict.get(b"Filter") {
-            let image = subtype == Some(b"Image".as_slice());
-            self.pending(How::Filter(image), "Filter".to_string(), filter);
-        }
-        self.image_only(dict, subtype);
-    }
-
-    /// `pdfx.filter.image_only` (15930-1 §6.8): `DCTDecode` and `CCITTFaxDecode` name only
-    /// filters of Image XObjects, and `CCITTFaxDecode` only of a 1-bit image. The `/Filter`
-    /// value is read as written in the stream dictionary (a name or an array of names); the rule
-    /// applies to X-1:2001 and X-1a:2001 only.
-    fn image_only(&mut self, dict: &Dict, subtype: Option<&[u8]>) {
-        let names: Vec<&[u8]> = match dict.get(b"Filter") {
-            Some(Object::Array(items)) => items.iter().filter_map(Object::as_name).collect(),
-            Some(other) => other.as_name().into_iter().collect(),
-            None => Vec::new(),
-        };
-        let image = subtype == Some(b"Image".as_slice());
-        let text = names.iter().find_map(|filter| match *filter {
-            b"DCTDecode" | b"CCITTFaxDecode" if !image => Some(format!(
-                "filter /{} on a stream that is not an Image XObject",
-                named(filter)
-            )),
-            b"CCITTFaxDecode" => match dict.get(b"BitsPerComponent") {
-                Some(Object::Int(bits)) if *bits != 1 => Some(format!(
-                    "filter /CCITTFaxDecode on an image of {bits} bits per component"
-                )),
-                _ => None,
-            },
-            _ => None,
-        });
-        if let Some(text) = text {
-            self.candidate(IMAGE_ONLY, "Filter", text);
+            let bits = (subtype == Some(b"Image".as_slice())).then(|| {
+                dict.get(b"BitsPerComponent")
+                    .map_or(Lite::Null, |bits| self.lite(bits))
+            });
+            let key = self.pass.child(ROOT, b"Filter");
+            self.pending(How::Filter(bits), key, filter);
         }
     }
 
@@ -910,7 +1116,7 @@ impl<'p> Scan<'p> {
 
     /// Names of §6.6 in an array: the colorant of `[/Separation name …]`, the components
     /// of `[/DeviceN [names] …]`; an indirect one is read after the pass.
-    fn held_array(&mut self, head: &[u8], second: &Object, path: &[Seg<'_>]) {
+    fn held_array(&mut self, head: &[u8], second: &Object, path: &mut Way) {
         match (head, second) {
             (b"Separation", Object::Name(name)) => {
                 self.hold(|| held_key(path, b"1"), name.as_bytes());
@@ -933,7 +1139,7 @@ impl<'p> Scan<'p> {
     }
 
     /// Names of §6.6 in a dictionary: `/BaseFont`, `/FontName`, the keys of `/Colorants`.
-    fn held_dict(&mut self, dict: &Dict, path: &[Seg<'_>]) {
+    fn held_dict(&mut self, dict: &Dict, path: &mut Way) {
         for key in [b"BaseFont".as_slice(), b"FontName"] {
             match dict.get(key) {
                 Some(Object::Name(name)) => self.hold(|| held_key(path, key), name.as_bytes()),
@@ -958,6 +1164,21 @@ impl<'p> Scan<'p> {
 ///
 const HELD_BYTES: usize = 16 << 20;
 
+/// The most bytes of the key paths of [`Objects::screens`].
+fn screen_bytes() -> usize {
+    #[cfg(test)]
+    if SCREENS_OFF.get() {
+        return 0;
+    }
+    HELD_BYTES
+}
+
+#[cfg(test)]
+thread_local! {
+    /// No room for the key paths of halftones.
+    pub(crate) static SCREENS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Keep a §6.6 name with a byte outside 33–126 (an ASCII-printable name is UTF-8 and has
 /// nothing to escape). The bytes are tested before `key` is built.
 fn hold(pass: &mut Pass, holder: usize, key: impl FnOnce() -> String, name: &[u8]) {
@@ -975,13 +1196,14 @@ fn hold(pass: &mut Pass, holder: usize, key: impl FnOnce() -> String, name: &[u8
     pass.held.push((holder, key, name.to_vec()));
 }
 
-/// Key path of a held name: [`join`] with each segment cut to 127 bytes plus `…`, as a
+/// Key path of a held name: its text with each segment cut to 127 bytes plus `…`, as a
 /// name in a finding text ([`named`]).
-fn held_key(path: &[Seg<'_>], tail: &[u8]) -> String {
+fn held_key(path: &Way, tail: &[u8]) -> String {
     let mut parts: Vec<String> = path
+        .levels
         .iter()
-        .map(|seg| match seg {
-            Seg::Key(key) => named(key),
+        .map(|(seg, _)| match seg {
+            Seg::Key(key) => named(key.as_bytes()),
             Seg::Index(index) => index.to_string(),
         })
         .collect();
@@ -992,6 +1214,42 @@ fn held_key(path: &[Seg<'_>], tail: &[u8]) -> String {
 }
 
 impl Pass {
+    /// The path of the key `key` below `up`.
+    fn child(&self, up: Path, key: &[u8]) -> Path {
+        self.name(up, &Name::new(key))
+    }
+
+    fn name(&self, up: Path, key: &Name) -> Path {
+        self.paths.borrow_mut().enter(up, Seg::Key(key.clone()))
+    }
+
+    fn item(&self, up: Path, index: usize) -> Path {
+        self.paths.borrow_mut().enter(up, Seg::Index(index))
+    }
+
+    /// The value of `key` in the dictionary at `path` of `holder`, looked for once.
+    fn entry<'a>(
+        &self,
+        holder: usize,
+        path: Path,
+        dict: &'a Lite,
+        key: &'static [u8],
+    ) -> Option<&'a Lite> {
+        let Lite::Dict { entries, .. } = dict else {
+            return None;
+        };
+        let mut keys = self.keys.borrow_mut();
+        let at = keys.entry((holder, path, key)).or_insert_with(|| {
+            crate::tally::add("keys", entries.len());
+            entries.iter().position(|(name, _)| name.as_bytes() == key)
+        });
+        match entries.get((*at)?) {
+            Some((name, value)) if name.as_bytes() == key => Some(value),
+            // Another snapshot of the place, with other keys beside the ones all snapshots hold.
+            _ => dict.get(key),
+        }
+    }
+
     fn index(&self, num: u32) -> Option<usize> {
         self.nums.binary_search(&num).ok()
     }
@@ -1056,15 +1314,15 @@ impl Pass {
     fn deref<'a>(
         &'a self,
         holder: usize,
-        key: &str,
+        key: Path,
         value: &'a Lite,
-    ) -> Option<(usize, String, &'a Lite)> {
+    ) -> Option<(usize, Path, &'a Lite)> {
         match value {
             Lite::Ref(num) => {
                 let index = self.target(*num)?;
-                Some((index, String::new(), self.lite(index)))
+                Some((index, ROOT, self.lite(index)))
             }
-            other => Some((holder, key.to_string(), other)),
+            other => Some((holder, key, other)),
         }
     }
 }
@@ -1078,11 +1336,11 @@ struct Resolve<'a> {
     /// A part on base PDF 1.3 (T39: a page group counts).
     base13: bool,
     exempt_objects: BTreeSet<usize>,
-    exempt_places: BTreeSet<(usize, String)>,
+    exempt_places: BTreeSet<(usize, Path)>,
     seen_objects: BTreeSet<usize>,
-    seen_places: BTreeSet<(usize, String)>,
-    /// [`filter_seen`] of the indirect values.
-    filters_seen: BTreeMap<usize, (FilterSeen, bool)>,
+    seen_places: BTreeSet<(usize, Path)>,
+    /// [`filter_read`] of the indirect values.
+    filters_seen: BTreeMap<usize, FilterRead>,
     alternates_seen: BTreeMap<usize, Option<usize>>,
     candidates: Vec<Candidate>,
     not_name: Vec<usize>,
@@ -1090,7 +1348,7 @@ struct Resolve<'a> {
     jpx: Vec<usize>,
 }
 
-impl Resolve<'_> {
+impl<'a> Resolve<'a> {
     /// The `/URLs` elements of `DestOutputProfileRef` specifications: (holder, key, value). An
     /// indirect dictionary and `/URLs` array give their elements once per pass `done`: they have
     /// their own places, a repeat would add nothing, and a common array at M holders would give
@@ -1099,9 +1357,9 @@ impl Resolve<'_> {
         &self,
         done: &mut [BTreeSet<usize>; 2],
         holder: usize,
-        key: &str,
-        value: &Lite,
-    ) -> Vec<(usize, String, Lite)> {
+        key: Path,
+        value: &'a Lite,
+    ) -> Vec<(usize, Path, &'a Lite)> {
         let mut out = Vec::new();
         let Some((holder, key, reference)) = self.pass.deref(holder, key, value) else {
             return out;
@@ -1112,7 +1370,9 @@ impl Resolve<'_> {
         let Some(urls) = reference.get(b"URLs") else {
             return out;
         };
-        let Some((holder, key, list)) = self.pass.deref(holder, &append(&key, "URLs"), urls) else {
+        let Some((holder, key, list)) =
+            self.pass.deref(holder, self.pass.child(key, b"URLs"), urls)
+        else {
             return out;
         };
         if matches!(urls, Lite::Ref(_)) && !done[1].insert(holder) {
@@ -1121,13 +1381,13 @@ impl Resolve<'_> {
         let urls = list;
         if let Lite::Array { items, .. } = urls {
             for (index, item) in items {
-                out.push((holder, append(&key, &index.to_string()), item.clone()));
+                out.push((holder, self.pass.item(key, *index), item));
             }
         }
         out
     }
 
-    fn spec(&mut self, holder: usize, key: &str, value: &Lite) {
+    fn spec(&mut self, holder: usize, key: Path, value: &Lite) {
         match value {
             Lite::Ref(num) => {
                 let Some(index) = self.pass.target(*num) else {
@@ -1138,7 +1398,7 @@ impl Resolve<'_> {
                 }
                 let found = self.pass.lite(index);
                 if matches!(found, Lite::Str) || found.dict() {
-                    self.none(index, String::new(), found);
+                    self.none(index, ROOT, found);
                 }
                 let text = match found {
                     Lite::Str => "file specification is a string, without /EF",
@@ -1150,16 +1410,16 @@ impl Resolve<'_> {
                 self.candidates.push(Candidate {
                     rule: FILESPEC_EF,
                     holder: index,
-                    key: String::new(),
+                    key: ROOT,
                     text: text.to_string(),
                 });
             }
             Lite::Str | Lite::Dict { stream: false, .. } => {
-                let place = (holder, key.to_string());
+                let place = (holder, key);
                 if self.exempt_places.contains(&place) || !self.seen_places.insert(place) {
                     return;
                 }
-                self.none(holder, key.to_string(), value);
+                self.none(holder, key, value);
                 let text = match value {
                     Lite::Str => "file specification is a string, without /EF",
                     found if found.get(b"EF").is_none() => "file specification without /EF",
@@ -1168,7 +1428,7 @@ impl Resolve<'_> {
                 self.candidates.push(Candidate {
                     rule: FILESPEC_EF,
                     holder,
-                    key: key.to_string(),
+                    key,
                     text: text.to_string(),
                 });
             }
@@ -1176,41 +1436,50 @@ impl Resolve<'_> {
         }
     }
 
-    fn with_f(&mut self, holder: usize, key: &str, value: &Lite) {
+    fn with_f(&mut self, holder: usize, key: Path, value: &Lite) {
         if let Some((holder, key, dict)) = self.pass.deref(holder, key, value)
-            && let Some(file) = dict.get(b"F")
+            && let Some(file) = self.pass.entry(holder, key, dict, b"F")
         {
-            self.spec(holder, &append(&key, "F"), file);
+            self.spec(holder, self.pass.child(key, b"F"), file);
         }
     }
 
-    /// The holder's `/Filter`; an indirect object is parsed once for all holders.
-    fn filter(&mut self, holder: usize, value: &Lite, image: bool) {
-        let ((seen, jpx), direct) = match value {
+    /// The holder's `/Filter`, with the `/BitsPerComponent` of an Image XObject; an indirect object
+    /// is parsed once for all holders.
+    fn filter(&mut self, holder: usize, value: &Lite, bits: Option<&Lite>) {
+        let (read, direct) = match value {
             Lite::Ref(num) => {
                 let Some(index) = self.pass.target(*num) else {
                     return;
                 };
-                let seen = match self.filters_seen.get(&index) {
-                    Some(seen) => seen.clone(),
+                let read = match self.filters_seen.get(&index) {
+                    Some(read) => read.clone(),
                     None => {
-                        let seen = filter_seen(self.pass, self.pass.lite(index), self.old);
-                        self.filters_seen.insert(index, seen.clone());
-                        seen
+                        let read = filter_read(self.pass, self.pass.lite(index), self.old);
+                        self.filters_seen.insert(index, read.clone());
+                        read
                     }
                 };
-                (seen, false)
+                (read, false)
             }
-            other => (filter_seen(self.pass, other, self.old), true),
+            other => (filter_read(self.pass, other, self.old), true),
         };
-        if image && jpx {
+        if bits.is_some() && read.jpx {
             self.jpx.push(holder);
         }
-        match seen {
+        if let Some(text) = self.image_only(&read, bits) {
+            self.candidates.push(Candidate {
+                rule: IMAGE_ONLY,
+                holder,
+                key: self.pass.child(ROOT, b"Filter"),
+                text,
+            });
+        }
+        match read.seen {
             FilterSeen::Bad(index, text) => {
                 let key = match (index, direct) {
-                    (Some(index), true) => format!("Filter/{index}"),
-                    _ => "Filter".to_string(),
+                    (Some(index), true) => self.pass.item(self.pass.child(ROOT, b"Filter"), index),
+                    _ => self.pass.child(ROOT, b"Filter"),
                 };
                 self.candidates.push(Candidate {
                     rule: FILTER,
@@ -1224,8 +1493,27 @@ impl Resolve<'_> {
         }
     }
 
+    /// `pdfx.filter.image_only` (15930-1 §6.8): `DCTDecode` and `CCITTFaxDecode` name only
+    /// filters of Image XObjects, and `CCITTFaxDecode` only of a 1-bit image; one text for a
+    /// stream. The compression of the object is judged, so the values are read past references
+    /// (ISO 32000-2 §7.3.10); the rule applies to X-1:2001 and X-1a:2001 only.
+    fn image_only(&self, read: &FilterRead, bits: Option<&Lite>) -> Option<String> {
+        let Some(bits) = bits else {
+            let filter = read.compression?;
+            return Some(format!(
+                "filter /{filter} on a stream that is not an Image XObject"
+            ));
+        };
+        match self.pass.deref(0, ROOT, bits) {
+            Some((_, _, Lite::Int(bits))) if read.ccitt && *bits != 1 => Some(format!(
+                "filter /CCITTFaxDecode on an image of {bits} bits per component"
+            )),
+            _ => None,
+        }
+    }
+
     /// `/SMask` of an image (T39): any value but `null` or a missing object, old parts only.
-    fn image_smask(&mut self, holder: usize, key: &str, value: &Lite) {
+    fn image_smask(&mut self, holder: usize, key: Path, value: &Lite) {
         if !self.old {
             return;
         }
@@ -1236,7 +1524,7 @@ impl Resolve<'_> {
             self.candidates.push(Candidate {
                 rule: T_SMASK,
                 holder,
-                key: key.to_string(),
+                key,
                 text: "/SMask on an image XObject".to_string(),
             });
         }
@@ -1244,23 +1532,24 @@ impl Resolve<'_> {
 
     /// `/Group` with `/S /Transparency` (T39), old parts only: of a form, and of a page on
     /// base PDF 1.3 (on base 1.4 a page group is allowed).
-    fn group(&mut self, holder: usize, key: &str, value: &Lite, page: bool) {
+    fn group(&mut self, holder: usize, key: Path, value: &Lite, page: bool) {
         if !self.old || (page && !self.base13) {
             return;
         }
-        let Some((_, _, found)) = self.pass.deref(holder, key, value) else {
+        let Some((at, path, found)) = self.pass.deref(holder, key, value) else {
             return;
         };
-        let kind = found
-            .get(b"S")
+        let kind = self
+            .pass
+            .entry(at, path, found, b"S")
             .and_then(|s| self.pass.deref(holder, key, s))
             .map(|(_, _, s)| s);
-        if matches!(kind, Some(Lite::Name(name)) if name.as_slice() == b"Transparency") {
+        if matches!(kind, Some(Lite::Name(name)) if name.as_bytes() == b"Transparency") {
             let what = if page { "page" } else { "form XObject" };
             self.candidates.push(Candidate {
                 rule: T_GROUP,
                 holder,
-                key: key.to_string(),
+                key,
                 text: format!("transparency group (/S /Transparency) of a {what}"),
             });
         }
@@ -1288,24 +1577,24 @@ impl Resolve<'_> {
             self.candidates.push(Candidate {
                 rule: ALTERNATES,
                 holder,
-                key: format!("Alternates/{index}"),
+                key: self.pass.item(self.pass.child(ROOT, b"Alternates"), index),
                 text: "alternate with /DefaultForPrinting true".to_string(),
             });
         }
     }
 
-    fn opi(&mut self, holder: usize, key: &str, value: &Lite) {
+    fn opi(&mut self, holder: usize, key: Path, value: &Lite) {
         let Some((holder, key, opi)) = self.pass.deref(holder, key, value) else {
             return;
         };
-        for version in ["1.3", "2.0"] {
-            if let Some(dict) = opi.get(version.as_bytes()) {
-                self.with_f(holder, &append(&key, version), dict);
+        for version in [b"1.3".as_slice(), b"2.0"] {
+            if let Some(dict) = self.pass.entry(holder, key, opi, version) {
+                self.with_f(holder, self.pass.child(key, version), dict);
             }
         }
     }
 
-    fn mcd(&mut self, holder: usize, key: &str, value: &Lite) {
+    fn mcd(&mut self, holder: usize, key: Path, value: &Lite) {
         if let Lite::Ref(num) = value
             && let Some(index) = self.pass.target(*num)
             && matches!(self.pass.lite(index), Lite::Dict { stream: true, .. })
@@ -1317,7 +1606,7 @@ impl Resolve<'_> {
 
     /// `pdfx.external.filespec_none`: every file specification at a T25 place, with `/EF`
     /// or without, a string included.
-    fn none(&mut self, holder: usize, key: String, found: &Lite) {
+    fn none(&mut self, holder: usize, key: Path, found: &Lite) {
         let text = match found {
             Lite::Str => "file specification (a string)",
             _ => "file specification (a dictionary)",
@@ -1336,13 +1625,14 @@ impl Resolve<'_> {
         let Some(names) = pass.lite(catalog).get(b"Names") else {
             return;
         };
-        let Some((holder, key, names)) = pass.deref(catalog, "Names", names) else {
+        let Some((holder, key, names)) = pass.deref(catalog, pass.child(ROOT, b"Names"), names)
+        else {
             return;
         };
         let Some(root) = names.get(b"EmbeddedFiles") else {
             return;
         };
-        let mut stack = vec![(holder, append(&key, "EmbeddedFiles"), root.clone())];
+        let mut stack = vec![(holder, pass.child(key, b"EmbeddedFiles"), root)];
         let mut visited = BTreeSet::new();
         // Indirect `/Names` and `/Kids` — once for all nodes: a common array does not give K×L.
         let (mut names_seen, mut kids_seen) = (BTreeSet::new(), BTreeSet::new());
@@ -1351,34 +1641,30 @@ impl Resolve<'_> {
             if beat.stop() {
                 return;
             }
-            let Some((holder, key, node)) = pass.deref(holder, &key, &node) else {
+            let Some((holder, key, node)) = pass.deref(holder, key, node) else {
                 continue;
             };
-            if key.is_empty() && !visited.insert(holder) {
+            if key == ROOT && !visited.insert(holder) {
                 continue;
             }
             if let Some(list) = node.get(b"Names")
                 && let Some((list_holder, list_key, Lite::Array { items, .. })) =
-                    pass.deref(holder, &append(&key, "Names"), list)
+                    pass.deref(holder, pass.child(key, b"Names"), list)
                 && (!matches!(list, Lite::Ref(_)) || names_seen.insert(list_holder))
             {
                 for (index, item) in items {
                     if index % 2 == 1 {
-                        self.spec(list_holder, &append(&list_key, &index.to_string()), item);
+                        self.spec(list_holder, pass.item(list_key, *index), item);
                     }
                 }
             }
             if let Some(kids) = node.get(b"Kids")
                 && let Some((kids_holder, kids_key, Lite::Array { items, .. })) =
-                    pass.deref(holder, &append(&key, "Kids"), kids)
+                    pass.deref(holder, pass.child(key, b"Kids"), kids)
                 && (!matches!(kids, Lite::Ref(_)) || kids_seen.insert(kids_holder))
             {
                 for (index, item) in items.iter().rev() {
-                    stack.push((
-                        kids_holder,
-                        append(&kids_key, &index.to_string()),
-                        item.clone(),
-                    ));
+                    stack.push((kids_holder, pass.item(kids_key, *index), item));
                 }
             }
         }
@@ -1394,11 +1680,21 @@ enum FilterSeen {
     Fine,
 }
 
-/// The verdict on a `/Filter` value, references resolved, and whether one of its names is
-/// `JPXDecode`.
-fn filter_seen(pass: &Pass, top: &Lite, old: bool) -> (FilterSeen, bool) {
+/// What the rules take from a `/Filter` value, references resolved.
+#[derive(Clone)]
+struct FilterRead {
+    seen: FilterSeen,
+    /// One of the names is `JPXDecode`.
+    jpx: bool,
+    /// The first name of an image compression by 15930-1 §6.8.
+    compression: Option<&'static str>,
+    /// One of the names is `CCITTFaxDecode`.
+    ccitt: bool,
+}
+
+fn filter_read(pass: &Pass, top: &Lite, old: bool) -> FilterRead {
     let names: Vec<(Option<usize>, Option<&[u8]>)> = match top {
-        Lite::Name(name) => vec![(None, Some(name.as_slice()))],
+        Lite::Name(name) => vec![(None, Some(name.as_bytes()))],
         Lite::Array { len, items } => {
             let mut list: Vec<(Option<usize>, Option<&[u8]>)> =
                 (0..*len).map(|index| (Some(index), None)).collect();
@@ -1408,16 +1704,26 @@ fn filter_seen(pass: &Pass, top: &Lite, old: bool) -> (FilterSeen, bool) {
                     other => Some(other),
                 };
                 if let (Some(slot), Some(Lite::Name(name))) = (list.get_mut(*index), resolved) {
-                    slot.1 = Some(name.as_slice());
+                    slot.1 = Some(name.as_bytes());
                 }
             }
             list
         }
-        _ => return (FilterSeen::NotName, false),
+        _ => {
+            return FilterRead {
+                seen: FilterSeen::NotName,
+                jpx: false,
+                compression: None,
+                ccitt: false,
+            };
+        }
     };
-    let jpx = names
-        .iter()
-        .any(|(_, name)| *name == Some(b"JPXDecode".as_slice()));
+    let has = |filter: &[u8]| names.iter().any(|(_, name)| *name == Some(filter));
+    let compression = names.iter().find_map(|(_, name)| match name {
+        Some(b"DCTDecode") => Some("DCTDecode"),
+        Some(b"CCITTFaxDecode") => Some("CCITTFaxDecode"),
+        _ => None,
+    });
     let bad = names.iter().find_map(|(index, name)| match name {
         Some(name) if !filter_allowed(name, old) => Some((*index, *name)),
         _ => None,
@@ -1440,7 +1746,12 @@ fn filter_seen(pass: &Pass, top: &Lite, old: bool) -> (FilterSeen, bool) {
         None if names.iter().any(|(_, name)| name.is_none()) => FilterSeen::NotName,
         None => FilterSeen::Fine,
     };
-    (seen, jpx)
+    FilterRead {
+        seen,
+        jpx: has(b"JPXDecode"),
+        compression,
+        ccitt: has(b"CCITTFaxDecode"),
+    }
 }
 
 /// The number of the first alternate with `/DefaultForPrinting true`.
@@ -1449,9 +1760,13 @@ fn default_alternate(pass: &Pass, list: &Lite) -> Option<usize> {
         return None;
     };
     items.iter().find_map(|(index, item)| {
-        let (_, _, alternate) = pass.deref(0, "", item)?;
-        (alternate.dict() && matches!(alternate.get(b"DefaultForPrinting"), Some(Lite::Bool(true))))
-            .then_some(*index)
+        let (holder, _, alternate) = pass.deref(0, ROOT, item)?;
+        let key = b"DefaultForPrinting";
+        let default = match item {
+            Lite::Ref(_) => pass.entry(holder, ROOT, alternate, key),
+            _ => alternate.get(key),
+        };
+        (alternate.dict() && matches!(default, Some(Lite::Bool(true)))).then_some(*index)
     })
 }
 
@@ -1516,6 +1831,7 @@ impl Objects {
         let store = doc.store();
         let mut pass = Pass {
             cancel: cancel.clone(),
+            places: Room::new(items / 4),
             ..Pass::default()
         };
         for (num, r#gen) in live(store) {
@@ -1561,21 +1877,25 @@ impl Objects {
                 Body::Stream(stream) => {
                     scan.stream(&stream.dict);
                     if !service {
-                        scan.dict(&stream.dict, &mut Vec::new(), None, true);
+                        scan.dict(&stream.dict, &mut Way::default(), None, true);
                     }
-                    lite_dict(&stream.dict, true, false)
+                    lite_dict(&stream.dict, true, false, &mut Room::default())
                 }
                 Body::Object(object) => {
                     if !service {
-                        scan.value(object, &mut Vec::new(), None);
+                        scan.value(object, &mut Way::default(), None);
                     }
                     match object {
-                        Object::Dict(dict) => lite_dict(dict, false, true),
-                        other => lite(other),
+                        Object::Dict(dict) => lite_dict(dict, false, true, &mut Room::default()),
+                        other => lite(other, &mut Room::default()),
                     }
                 }
             };
             let (edges, annots) = (scan.edges, scan.annots);
+            if std::mem::take(&mut pass.places.over) {
+                pass.ceiling = true;
+                pass.unread.push(index);
+            }
             if let Some(slot) = pass.raw_edges.get_mut(index) {
                 *slot = edges;
             }
@@ -1735,26 +2055,34 @@ fn finish(
         }
     }
     // Placed annotations: the /Annots of the leaves.
-    let mut placed: BTreeSet<(usize, String)> = BTreeSet::new();
+    let mut placed: BTreeSet<(usize, Path)> = BTreeSet::new();
+    // An indirect list once: its places are its own, whatever page names it.
+    let mut listed = vec![false; size];
     for &(page, _) in polled(&cancel, &leaves) {
         let (holder, prefix, list) = match pass.lite(page).get(b"Annots") {
             Some(Lite::Ref(num)) => match pass.target(*num) {
-                Some(index) => (index, String::new(), pass.lite(index)),
-                None => continue,
+                Some(index) if !at(&listed, index) => {
+                    if let Some(slot) = listed.get_mut(index) {
+                        *slot = true;
+                    }
+                    (index, ROOT, pass.lite(index))
+                }
+                _ => continue,
             },
-            Some(other) => (page, "Annots".to_string(), other),
+            Some(other) => (page, pass.child(ROOT, b"Annots"), other),
             None => continue,
         };
         if let Lite::Array { items, .. } = list {
+            crate::tally::add("placed", items.len());
             for (index, item) in items {
                 match item {
                     Lite::Ref(num) => {
                         if let Some(annot) = pass.target(*num) {
-                            placed.insert((annot, String::new()));
+                            placed.insert((annot, ROOT));
                         }
                     }
                     Lite::Dict { .. } => {
-                        placed.insert((holder, append(&prefix, &index.to_string())));
+                        placed.insert((holder, pass.item(prefix, *index)));
                     }
                     _ => {}
                 }
@@ -1770,28 +2098,35 @@ fn finish(
             pass.gens.get(index).copied().unwrap_or(0),
         )
     };
-    let pages: Vec<Leaf> = polled(&cancel, &leaves)
-        .map(|&(leaf, _)| {
-            let mut up = Vec::new();
-            let mut at_node = parent.get(leaf).copied().flatten();
-            while let Some(node) = at_node {
-                up.push(leaf_id(node));
-                at_node = parent.get(node).copied().flatten();
-            }
-            Leaf {
-                id: leaf_id(leaf),
-                up,
-            }
+    let leaf_mask = mask(size, leaves.iter().map(|&(leaf, _)| leaf));
+    // The nodes above the leaves, each once with the one above it.
+    let inner: Vec<usize> = (0..size)
+        .filter(|index| at(&nodes, *index) && !at(&leaf_mask, *index))
+        .collect();
+    let number = |index: Option<usize>| inner.binary_search(&index?).ok();
+    let above = |index: usize| {
+        crate::tally::add("nodes", 1);
+        number(parent.get(index).copied().flatten())
+    };
+    let tree: Vec<Node> = polled(&cancel, &inner)
+        .map(|&index| Node {
+            id: leaf_id(index),
+            up: above(index),
         })
         .collect();
-    let leaf_mask = mask(size, leaves.iter().map(|&(leaf, _)| leaf));
+    let pages: Vec<Leaf> = polled(&cancel, &leaves)
+        .map(|&(leaf, _)| Leaf {
+            id: leaf_id(leaf),
+            up: above(leaf),
+        })
+        .collect();
     // The predicate 'printing' is one — for the roots P, the cut O and R.
     let printed: Vec<bool> = polled(&cancel, &pass.annots)
-        .map(|annot| annot.printing && placed.contains(&(annot.holder, annot.path.clone())))
+        .map(|annot| annot.printing && placed.contains(&(annot.holder, annot.path)))
         .collect();
     let mut trailer_refs = Vec::new();
     for (_, value) in trailer.iter() {
-        refs(value, &mut trailer_refs);
+        refs(value, &mut trailer_refs, &mut Room::default());
     }
     let trailer_roots: Vec<usize> = trailer_refs
         .iter()
@@ -1836,6 +2171,7 @@ fn finish(
     let r_roots: Vec<usize> = (0..size).filter(|index| at(&r, *index)).collect();
     let o = closure(&pass, &trailer_roots, &r, &printed);
     let mut p_roots = Vec::new();
+    let mut provided = vec![false; size];
     for &(page, resources) in polled(&cancel, &leaves) {
         let lite = pass.lite(page);
         for key in [b"Contents".as_slice(), b"Group"] {
@@ -1844,8 +2180,11 @@ fn finish(
             }
         }
         if let Some(provider) = resources
+            && let Some(slot @ false) = provided.get_mut(provider)
             && let Some(found) = pass.lite(provider).get(b"Resources")
         {
+            *slot = true;
+            crate::tally::add("resources", found.refs().len());
             p_roots.extend(found.refs().iter().filter_map(|num| pass.index(*num)));
         }
     }
@@ -1897,11 +2236,11 @@ fn finish(
         for pending in polled(&cancel, &pass.pending) {
             if matches!(pending.how, How::ProfileRef) {
                 for (holder, key, value) in
-                    resolve.urls(&mut done, pending.holder, &pending.key, &pending.value)
+                    resolve.urls(&mut done, pending.holder, pending.key, &pending.value)
                 {
                     match value {
                         Lite::Ref(num) => {
-                            if let Some(index) = pass.target(num) {
+                            if let Some(index) = pass.target(*num) {
                                 resolve.exempt_objects.insert(index);
                             }
                         }
@@ -1915,21 +2254,21 @@ fn finish(
     }
     let mut done = [BTreeSet::new(), BTreeSet::new()];
     for pending in polled(&cancel, &pass.pending) {
-        let (holder, key, value) = (pending.holder, pending.key.as_str(), &pending.value);
-        match pending.how {
+        let (holder, key, value) = (pending.holder, pending.key, &pending.value);
+        match &pending.how {
             How::Spec => resolve.spec(holder, key, value),
             How::WithF => resolve.with_f(holder, key, value),
             How::Opi => resolve.opi(holder, key, value),
             How::ProfileRef => {
                 for (holder, key, value) in resolve.urls(&mut done, holder, key, value) {
-                    resolve.spec(holder, &key, &value);
+                    resolve.spec(holder, key, value);
                 }
             }
             How::Mcd => resolve.mcd(holder, key, value),
-            How::Filter(image) => resolve.filter(holder, value, image),
+            How::Filter(bits) => resolve.filter(holder, value, bits.as_ref()),
             How::Alternates => resolve.alternates(holder, value),
             How::ImageSMask => resolve.image_smask(holder, key, value),
-            How::Group(page) => resolve.group(holder, key, value, page),
+            How::Group(page) => resolve.group(holder, key, value, *page),
         }
     }
     if let Some(catalog) = catalog {
@@ -1943,7 +2282,7 @@ fn finish(
     for spot in polled(&cancel, &pass.spots) {
         // An indirect value of `/Sort` is not an action.
         let sort = matches!(spot.role, Role::Action)
-            && spot.key.is_empty()
+            && spot.key == ROOT
             && pass
                 .nums
                 .get(spot.holder)
@@ -1953,7 +2292,7 @@ fn finish(
         }
     }
     for &(page, _) in polled(&cancel, &leaves) {
-        gs.page(page, String::new(), pass.lite(page));
+        gs.page(page, ROOT, pass.lite(page));
     }
     if let Some(catalog) = catalog {
         gs.javascript(catalog);
@@ -1983,9 +2322,9 @@ fn finish(
     };
     // A direct value under a leaf's own `/Resources` is printing (T2), the leaf counts as P for
     // that path.
-    let own_resources = |holder: usize, key: &str| {
-        at(&leaf_mask, holder) && (key == "Resources" || key.starts_with("Resources/"))
-    };
+    let paths = pass.paths.take();
+    let own_resources =
+        |holder: usize, key: Path| at(&leaf_mask, holder) && paths.starts(key, b"Resources");
     let id = |index: usize| {
         ObjId::new(
             pass.nums.get(index).copied().unwrap_or(0),
@@ -1994,35 +2333,56 @@ fn finish(
     };
     // T2: the old parts (`all`) exempt only colour; the rules of the walk apply to all
     // objects, non-printing appearances too.
+    let mut room = HELD_BYTES;
     let mut found: Vec<Found> = polled(&cancel, candidates)
         .filter(|candidate| {
             all || unsifted(candidate.rule)
                 || keep(candidate.holder)
-                || own_resources(candidate.holder, &candidate.key)
+                || own_resources(candidate.holder, candidate.key)
         })
         .map(|candidate| Found {
             rule: candidate.rule,
             object: id(candidate.holder),
-            key: (!candidate.key.is_empty()).then_some(candidate.key),
+            key: (candidate.key != ROOT).then(|| paths.text(candidate.key, &mut room)),
             text: candidate.text,
         })
         .collect();
     found.sort_by(|a, b| (a.object.num, a.rule, &a.key).cmp(&(b.object.num, b.rule, &b.key)));
-    let screens: Vec<Screen> = polled(&cancel, screens)
-        .filter(|((holder, key), ..)| all || keep(*holder) || own_resources(*holder, key))
-        .map(|((holder, key), name, transfer)| Screen {
-            object: id(holder),
-            key,
-            name,
-            transfer: transfer.map(|(needed, top, inks)| Forbidden {
-                needed,
-                top,
-                inks: polled(&cancel, inks)
-                    .map(|(five, ink)| (id(five.0), five.1.clone(), ink))
-                    .collect(),
-            }),
-        })
-        .collect();
+    // The conversion goes by these texts, so none is cut: past the room no further halftone is
+    // listed.
+    let mut room = screen_bytes();
+    let mut listed: Vec<Screen> = Vec::new();
+    let mut screens_over = false;
+    for ((holder, key), name, transfer) in polled(&cancel, screens) {
+        if !(all || keep(holder) || own_resources(holder, key)) {
+            continue;
+        }
+        let mut text = |key: Path| paths.whole(key, &mut room);
+        let screen = text(key).and_then(|key| {
+            let transfer = match transfer {
+                None => None,
+                Some((needed, top, inks)) => Some(Forbidden {
+                    needed,
+                    top,
+                    inks: polled(&cancel, inks)
+                        .map(|(five, ink)| Some((id(five.0), text(five.1)?, ink)))
+                        .collect::<Option<_>>()?,
+                }),
+            };
+            Some(Screen {
+                object: id(holder),
+                key,
+                name,
+                transfer,
+            })
+        });
+        let Some(screen) = screen else {
+            screens_over = true;
+            break;
+        };
+        listed.push(screen);
+    }
+    let screens = listed;
     if cancel.is_cancelled() {
         return Objects::default();
     }
@@ -2086,7 +2446,9 @@ fn finish(
     Objects {
         found,
         screens,
+        screens_over,
         pages,
+        tree,
         unread,
         not_name,
         halftone_unknown,
@@ -2114,14 +2476,10 @@ fn counted(num: u32) {
     let _ = num;
 }
 
-fn lossy(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
 /// A value in the text of a T39 finding.
 fn english(lite: &Lite) -> String {
     match lite {
-        Lite::Name(name) => format!("/{}", named(name)),
+        Lite::Name(name) => format!("/{}", named(name.as_bytes())),
         Lite::Int(value) => value.to_string(),
         Lite::Real(value) => value.to_string(),
         Lite::Bool(value) => value.to_string(),
@@ -2136,7 +2494,7 @@ fn english(lite: &Lite) -> String {
 /// A value in the finding text.
 fn shown(lite: &Lite) -> String {
     match lite {
-        Lite::Name(name) => format!("/{}", named(name)),
+        Lite::Name(name) => format!("/{}", named(name.as_bytes())),
         Lite::Int(value) => value.to_string(),
         Lite::Bool(value) => value.to_string(),
         Lite::Str => "string".to_string(),
@@ -2168,7 +2526,7 @@ enum Seen {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Pos {
     Top,
-    Component(Vec<u8>),
+    Component(Name),
 }
 
 struct Tone<'a> {
@@ -2181,10 +2539,10 @@ struct Tone<'a> {
 }
 
 /// A place of a halftone: holder and key path.
-type At = (usize, String);
+type At = (usize, Path);
 
 /// A primary colourant of the type 5 halftone at the place.
-type Ink = (Rc<At>, Vec<u8>);
+type Ink = (Rc<At>, Name);
 
 /// A reported halftone: its place, `/HalftoneName` there, the forbidden `/TransferFunction`
 /// (needed elsewhere, the `/HT` of a graphics state, the primary inks that lead here).
@@ -2204,14 +2562,17 @@ struct Gs<'a> {
     pass: &'a Pass,
     /// An old part: `/TR2` is forbidden with any value, `/Default` too (T20).
     old: bool,
-    /// The parsed place dictionary objects: (kind, number) — resources, `/ExtGState`, `/AA`.
+    /// The parsed place objects: (kind, number) — resources, `/ExtGState`, `/AA`, a list of `/Next`,
+    /// the names of a DeviceN.
     maps: BTreeSet<(u8, usize)>,
-    ext: BTreeSet<(usize, String)>,
-    tones: BTreeMap<(usize, String), Tone<'a>>,
-    actions: BTreeSet<(usize, String)>,
-    pages: BTreeSet<(usize, String)>,
-    colorants: BTreeSet<Vec<u8>>,
+    ext: BTreeSet<(usize, Path)>,
+    tones: BTreeMap<(usize, Path), Tone<'a>>,
+    actions: BTreeSet<(usize, Path)>,
+    pages: BTreeSet<(usize, Path)>,
+    colorants: BTreeSet<Name>,
     values: BTreeMap<(Want, usize), Seen>,
+    /// Whether an indirect `/BM` array holds only the modes without transparency.
+    normal: BTreeMap<usize, bool>,
     candidates: Vec<Candidate>,
     screens: Vec<Reported>,
 }
@@ -2228,16 +2589,17 @@ impl<'a> Gs<'a> {
             pages: BTreeSet::new(),
             colorants: BTreeSet::new(),
             values: BTreeMap::new(),
+            normal: BTreeMap::new(),
             candidates: Vec::new(),
             screens: Vec::new(),
         }
     }
 
-    fn candidate(&mut self, rule: &'static str, holder: usize, key: &str, text: String) {
+    fn candidate(&mut self, rule: &'static str, holder: usize, key: Path, text: String) {
         self.candidates.push(Candidate {
             rule,
             holder,
-            key: key.to_string(),
+            key,
             text,
         });
     }
@@ -2254,7 +2616,7 @@ impl<'a> Gs<'a> {
 
     /// A place: a reference — an object (holder, the path is empty), otherwise as is; `null` —
     /// `None`.
-    fn at(&self, holder: usize, key: &str, value: &'a Lite) -> Option<(usize, String, &'a Lite)> {
+    fn at(&self, holder: usize, key: Path, value: &'a Lite) -> Option<(usize, Path, &'a Lite)> {
         let found = self.pass.deref(holder, key, value)?;
         (!matches!(found.2, Lite::Null)).then_some(found)
     }
@@ -2264,9 +2626,9 @@ impl<'a> Gs<'a> {
         &mut self,
         kind: u8,
         holder: usize,
-        key: &str,
+        key: Path,
         value: &'a Lite,
-    ) -> Option<(usize, String, &'a Lite)> {
+    ) -> Option<(usize, Path, &'a Lite)> {
         if let Lite::Ref(num) = value {
             let index = self.pass.target(*num)?;
             if !self.maps.insert((kind, index)) {
@@ -2320,7 +2682,7 @@ impl<'a> Gs<'a> {
             }
         };
         let fine =
-            |lite: &Lite| matches!(lite, Lite::Name(name) if names.contains(&name.as_slice()));
+            |lite: &Lite| matches!(lite, Lite::Name(name) if names.contains(&name.as_bytes()));
         match found {
             // One pass: `items` — by ascending index, a skipped index is an element without a
             // snapshot (not a name).
@@ -2348,7 +2710,7 @@ impl<'a> Gs<'a> {
     }
 
     fn spot(&mut self, spot: &'a Spot) {
-        let (holder, key, value) = (spot.holder, spot.key.as_str(), &spot.value);
+        let (holder, key, value) = (spot.holder, spot.key, &spot.value);
         match spot.role {
             Role::Resources => self.resources(holder, key, value),
             Role::ExtGState => self.ext(holder, key, value),
@@ -2364,7 +2726,7 @@ impl<'a> Gs<'a> {
                     self.open(2, holder, key, value)
                 {
                     for (name, value) in entries {
-                        self.action(holder, &append(&key, &lossy(name)), value);
+                        self.action(holder, self.pass.name(key, name), value);
                     }
                 }
             }
@@ -2379,7 +2741,14 @@ impl<'a> Gs<'a> {
                 }
             }
             Role::DeviceN => {
+                if let Lite::Ref(num) = value
+                    && let Some(index) = self.pass.target(*num)
+                    && !self.maps.insert((4, index))
+                {
+                    return;
+                }
                 if let Some(Lite::Array { items, .. }) = self.resolve(value) {
+                    crate::tally::add("inks", items.len());
                     for (_, item) in items {
                         if let Some(Lite::Name(name)) = self.resolve(item) {
                             self.colorant(name);
@@ -2390,15 +2759,15 @@ impl<'a> Gs<'a> {
         }
     }
 
-    fn colorant(&mut self, name: &[u8]) {
-        if name != b"All" && name != b"None" {
-            self.colorants.insert(name.to_vec());
+    fn colorant(&mut self, name: &Name) {
+        if !matches!(name.as_bytes(), b"All" | b"None") {
+            self.colorants.insert(name.clone());
         }
     }
 
     /// A resources dictionary: the values of its `/ExtGState` are ExtGStates (all three levels —
     /// direct or by reference).
-    fn resources(&mut self, holder: usize, key: &str, value: &'a Lite) {
+    fn resources(&mut self, holder: usize, key: Path, value: &'a Lite) {
         let Some((holder, key, dict)) = self.open(0, holder, key, value) else {
             return;
         };
@@ -2412,32 +2781,32 @@ impl<'a> Gs<'a> {
                 stream: false,
                 entries,
             },
-        )) = self.open(1, holder, &append(&key, "ExtGState"), map)
+        )) = self.open(1, holder, self.pass.child(key, b"ExtGState"), map)
         {
             for (name, value) in polled(&self.pass.cancel, entries) {
-                self.ext(holder, &append(&key, &lossy(name)), value);
+                self.ext(holder, self.pass.name(key, name), value);
             }
         }
     }
 
     /// ExtGState: `/TR`, `/HTP`, `/TR2` (6.13), `/BM` (6.20), `/RI` (6.23), `/HT` — a halftone.
-    fn ext(&mut self, holder: usize, key: &str, value: &'a Lite) {
+    fn ext(&mut self, holder: usize, key: Path, value: &'a Lite) {
         let (holder, key, dict) = match value {
             Lite::Ref(num) => {
                 let Some(index) = self.pass.target(*num) else {
                     return;
                 };
-                if !self.ext.insert((index, String::new())) {
+                if !self.ext.insert((index, ROOT)) {
                     return;
                 }
                 counted(self.pass.num(index));
-                (index, String::new(), self.pass.lite(index))
+                (index, ROOT, self.pass.lite(index))
             }
             Lite::Dict { stream: false, .. } => {
-                if !self.ext.insert((holder, key.to_string())) {
+                if !self.ext.insert((holder, key)) {
                     return;
                 }
-                (holder, key.to_string(), value)
+                (holder, key, value)
             }
             _ => return,
         };
@@ -2458,36 +2827,36 @@ impl<'a> Gs<'a> {
             transfer.push(format!("/TR2 {text}"));
         }
         if !transfer.is_empty() {
-            self.candidate(TRANSFER, holder, &key, transfer.join(", "));
+            self.candidate(TRANSFER, holder, key, transfer.join(", "));
         }
         if let Seen::Bad(text) = self.seen(dict.get(b"BM"), Want::Blend) {
-            self.candidate(BLEND, holder, &key, format!("/BM {text}"));
+            self.candidate(BLEND, holder, key, format!("/BM {text}"));
         }
         if self.old {
-            self.transparency(holder, &key, dict);
+            self.transparency(holder, key, dict);
         }
         if let Seen::Bad(text) = self.seen(dict.get(b"RI"), Want::Intent) {
-            self.candidate(INTENT, holder, &key, format!("/RI {text}"));
+            self.candidate(INTENT, holder, key, format!("/RI {text}"));
         }
         if self.old && self.present(dict.get(b"RI")) {
             self.candidate(
                 INTENT_FORBIDDEN,
                 holder,
-                &key,
+                key,
                 "/RI in ExtGState".to_string(),
             );
         }
         if let Some(ht) = dict.get(b"HT")
             && !matches!(self.resolve(ht), None | Some(Lite::Name(_)))
         {
-            self.tone(holder, &append(&key, "HT"), ht, Some(Pos::Top));
+            self.tone(holder, self.pass.child(key, b"HT"), ht, Some(Pos::Top));
         }
     }
 
     /// Transparency of an ExtGState in the old parts (T39): `/SMask` other than `/None`, `/BM`
     /// other than `Normal` and `Compatible`, `/CA` and `/ca` other than 1.0.
-    fn transparency(&mut self, holder: usize, key: &str, dict: &'a Lite) {
-        let name = |lite: &Lite, names: &[&[u8]]| matches!(lite, Lite::Name(name) if names.contains(&name.as_slice()));
+    fn transparency(&mut self, holder: usize, key: Path, dict: &'a Lite) {
+        let name = |lite: &Lite, names: &[&[u8]]| matches!(lite, Lite::Name(name) if names.contains(&name.as_bytes()));
         if let Some(mask) = dict.get(b"SMask").and_then(|value| self.resolve(value))
             && !name(mask, &[b"None"])
         {
@@ -2498,17 +2867,35 @@ impl<'a> Gs<'a> {
                 format!("/SMask {} in an ExtGState", english(mask)),
             );
         }
-        if let Some(mode) = dict.get(b"BM").and_then(|value| self.resolve(value)) {
+        if let Some(value) = dict.get(b"BM")
+            && let Some(mode) = self.resolve(value)
+        {
             const NORMAL: [&[u8]; 2] = [b"Normal", b"Compatible"];
-            let fine = match mode {
+            let judge = || match mode {
                 // Numbers drop out of an array snapshot: a gap is an element that is no name.
                 Lite::Array { len, items } => {
+                    crate::tally::add("modes", items.len());
                     items.len() == *len
                         && items.iter().all(|(_, item)| {
                             self.resolve(item).is_some_and(|item| name(item, &NORMAL))
                         })
                 }
                 other => name(other, &NORMAL),
+            };
+            let index = match value {
+                Lite::Ref(num) => self.pass.target(*num),
+                _ => None,
+            };
+            let fine = match index {
+                Some(index) => match self.normal.get(&index) {
+                    Some(fine) => *fine,
+                    None => {
+                        let fine = judge();
+                        self.normal.insert(index, fine);
+                        fine
+                    }
+                },
+                None => judge(),
             };
             if !fine {
                 self.candidate(
@@ -2539,8 +2926,8 @@ impl<'a> Gs<'a> {
 
     /// A halftone and its places; for type 5 — the components under colourants (without recursion:
     /// a queue).
-    fn tone(&mut self, holder: usize, key: &str, value: &'a Lite, pos: Option<Pos>) {
-        let mut work = vec![(holder, key.to_string(), value, pos, None::<Rc<At>>)];
+    fn tone(&mut self, holder: usize, key: Path, value: &'a Lite, pos: Option<Pos>) {
+        let mut work = vec![(holder, key, value, pos, None::<Rc<At>>)];
         let mut beat = Beat::new(&self.pass.cancel);
         while let Some((holder, key, value, pos, five)) = work.pop() {
             if beat.stop() {
@@ -2548,7 +2935,7 @@ impl<'a> Gs<'a> {
             }
             let (holder, key, lite) = match value {
                 Lite::Ref(num) => match self.pass.target(*num) {
-                    Some(index) => (index, String::new(), self.pass.lite(index)),
+                    Some(index) => (index, ROOT, self.pass.lite(index)),
                     None => continue,
                 },
                 other => (holder, key, other),
@@ -2556,7 +2943,7 @@ impl<'a> Gs<'a> {
             if !matches!(lite, Lite::Dict { .. }) {
                 continue;
             }
-            let id = (holder, key.clone());
+            let id = (holder, key);
             let fresh = !self.tones.contains_key(&id);
             let tone = self.tones.entry(id).or_insert(Tone {
                 lite,
@@ -2566,7 +2953,7 @@ impl<'a> Gs<'a> {
             if let (Some(five), Some(Pos::Component(name))) = (five, &pos)
                 && PRIMARY
                     .iter()
-                    .any(|(_, names)| names.contains(&name.as_slice()))
+                    .any(|(_, names)| names.contains(&name.as_bytes()))
             {
                 tone.inks.push((five, name.clone()));
             }
@@ -2589,19 +2976,19 @@ impl<'a> Gs<'a> {
             if !five {
                 continue;
             }
-            let place = Rc::new((holder, key.clone()));
+            let place = Rc::new((holder, key));
             for (name, component) in entries.iter().rev() {
-                if TONE_OWN.contains(&name.as_slice())
+                if TONE_OWN.contains(&name.as_bytes())
                     || !matches!(self.resolve(component), Some(Lite::Dict { .. }))
                 {
                     continue;
                 }
-                if name != b"Default" {
+                if name.as_bytes() != b"Default" {
                     self.colorant(name);
                 }
                 work.push((
                     holder,
-                    append(&key, &lossy(name)),
+                    self.pass.name(key, name),
                     component,
                     Some(Pos::Component(name.clone())),
                     Some(place.clone()),
@@ -2628,9 +3015,9 @@ impl<'a> Gs<'a> {
         let nonprimary = self
             .colorants
             .iter()
-            .any(|colorant| !primary.unwrap_or(&eight).contains(&colorant.as_slice()));
+            .any(|colorant| !primary.unwrap_or(&eight).contains(&colorant.as_bytes()));
         let mut unknown = Vec::new();
-        let ids: Vec<(usize, String)> = self.tones.keys().cloned().collect();
+        let ids: Vec<At> = self.tones.keys().copied().collect();
         for id in polled(&self.pass.cancel, ids) {
             let Some(tone) = self.tones.get(&id) else {
                 continue;
@@ -2652,7 +3039,7 @@ impl<'a> Gs<'a> {
                     .iter()
                     .map(|pos| match pos {
                         Pos::Top => Tf::Bad,
-                        Pos::Component(name) if name == b"Default" => {
+                        Pos::Component(name) if name.as_bytes() == b"Default" => {
                             if nonprimary || broken {
                                 Tf::Fine
                             } else if primary.is_some() {
@@ -2662,9 +3049,9 @@ impl<'a> Gs<'a> {
                             }
                         }
                         Pos::Component(name) => match primary {
-                            Some(list) if list.contains(&name.as_slice()) => Tf::Bad,
+                            Some(list) if list.contains(&name.as_bytes()) => Tf::Bad,
                             Some(_) => Tf::Fine,
-                            None if eight.contains(&name.as_slice()) => Tf::Unknown,
+                            None if eight.contains(&name.as_bytes()) => Tf::Unknown,
                             None => Tf::Fine,
                         },
                     })
@@ -2673,8 +3060,9 @@ impl<'a> Gs<'a> {
                     Tf::Bad => {
                         keys.push("/TransferFunction".to_string());
                         let inks = self.tones.get(&id).map(|tone| {
-                            let ours =
-                                |name: &[u8]| primary.is_some_and(|list| list.contains(&name));
+                            let ours = |name: &Name| {
+                                primary.is_some_and(|list| list.contains(&name.as_bytes()))
+                            };
                             let own = polled(&self.pass.cancel, &tone.inks)
                                 .filter(|(_, name)| ours(name));
                             own.cloned().collect()
@@ -2690,7 +3078,7 @@ impl<'a> Gs<'a> {
                 }
             }
             if !keys.is_empty() {
-                self.candidate(HALFTONE, id.0, &id.1, keys.join(", "));
+                self.candidate(HALFTONE, id.0, id.1, keys.join(", "));
                 self.screens.push((id, named, transfer));
             }
         }
@@ -2698,35 +3086,40 @@ impl<'a> Gs<'a> {
     }
 
     /// An action and the `/Next` chain (a dictionary or an array; without recursion: a queue).
-    fn action(&mut self, holder: usize, key: &str, value: &'a Lite) {
-        let mut work = vec![(holder, key.to_string(), value)];
+    fn action(&mut self, holder: usize, key: Path, value: &'a Lite) {
+        let mut work = vec![(holder, key, value)];
         let mut beat = Beat::new(&self.pass.cancel);
         while let Some((holder, key, value)) = work.pop() {
             if beat.stop() {
                 return;
             }
-            let Some((holder, key, lite)) = self.at(holder, &key, value) else {
+            let Some((holder, key, lite)) = self.at(holder, key, value) else {
                 continue;
             };
-            if !lite.dict() || !self.actions.insert((holder, key.clone())) {
+            if !lite.dict() || !self.actions.insert((holder, key)) {
                 continue;
             }
             if matches!(value, Lite::Ref(_)) {
                 counted(self.pass.num(holder));
             }
             let text = match lite.get(b"S") {
-                Some(Lite::Name(kind)) => format!("action /S /{}", named(kind)),
+                Some(Lite::Name(kind)) => format!("action /S /{}", named(kind.as_bytes())),
                 _ => "action dictionary".to_string(),
             };
-            self.candidate(ACTION, holder, &key, text);
+            self.candidate(ACTION, holder, key, text);
             let Some(next) = lite.get(b"Next") else {
                 continue;
             };
-            let next_key = append(&key, "Next");
-            match self.at(holder, &next_key, next) {
+            let next_key = self.pass.child(key, b"Next");
+            match self.at(holder, next_key, next) {
                 Some((list_holder, list_key, Lite::Array { items, .. })) => {
+                    // An indirect list once: its items are places of their own.
+                    if matches!(next, Lite::Ref(_)) && !self.maps.insert((3, list_holder)) {
+                        continue;
+                    }
+                    crate::tally::add("next", items.len());
                     for (index, item) in items.iter().rev() {
-                        work.push((list_holder, append(&list_key, &index.to_string()), item));
+                        work.push((list_holder, self.pass.item(list_key, *index), item));
                     }
                 }
                 Some(_) => work.push((holder, next_key, next)),
@@ -2736,15 +3129,15 @@ impl<'a> Gs<'a> {
     }
 
     /// A page: `/PresSteps` (6.22).
-    fn page(&mut self, holder: usize, key: String, page: &'a Lite) {
-        if !page.dict() || !self.pages.insert((holder, key.clone())) {
+    fn page(&mut self, holder: usize, key: Path, page: &'a Lite) {
+        if !page.dict() || !self.pages.insert((holder, key)) {
             return;
         }
         if self.present(page.get(b"PresSteps")) {
             self.candidate(
                 PRESENTATIONS,
                 holder,
-                &key,
+                key,
                 "/PresSteps of a page".to_string(),
             );
         }
@@ -2756,13 +3149,15 @@ impl<'a> Gs<'a> {
         let Some(names) = self.pass.lite(catalog).get(b"Names") else {
             return;
         };
-        let Some((holder, key, names)) = self.at(catalog, "Names", names) else {
+        let Some((holder, key, names)) = self.at(catalog, self.pass.child(ROOT, b"Names"), names)
+        else {
             return;
         };
         let Some(tree) = names.get(b"JavaScript") else {
             return;
         };
-        let Some((holder, key, root)) = self.at(holder, &append(&key, "JavaScript"), tree) else {
+        let Some((holder, key, root)) = self.at(holder, self.pass.child(key, b"JavaScript"), tree)
+        else {
             return;
         };
         let full = [b"Names".as_slice(), b"Kids"].iter().any(|list| {
@@ -2775,7 +3170,7 @@ impl<'a> Gs<'a> {
             self.candidate(
                 ACTION,
                 holder,
-                &key,
+                key,
                 "non-empty /JavaScript tree in /Names".to_string(),
             );
         }
@@ -2784,6 +3179,56 @@ impl<'a> Gs<'a> {
 
 #[cfg(test)]
 mod tests {
+    /// Past the room a path is cut, a short one is not; the length is added up first.
+    #[test]
+    fn paths_are_cut_past_the_budget() {
+        use super::{Paths, ROOT, Seg};
+        let mut paths = Paths::default();
+        let mut enter = |up, key: &str| paths.enter(up, Seg::Key(ifpdf_model::Name::new(key)));
+        let up = enter(ROOT, "K");
+        let long = enter(up, &"n".repeat(90));
+        let longer = enter(up, &"m".repeat(300));
+        let short = enter(up, "s");
+        let item = paths.enter(short, Seg::Index(10));
+        let mut room = 100;
+        assert_eq!(paths.text(long, &mut room), format!("K/{}", "n".repeat(90)));
+        assert_eq!(room, 8);
+        assert_eq!(
+            paths.text(longer, &mut room),
+            format!("K/{}…", "m".repeat(125))
+        );
+        assert_eq!(room, 8);
+        assert_eq!(paths.text(item, &mut room), "K/s/10");
+        assert_eq!((room, paths.text(short, &mut room)), (2, "K/s".to_string()));
+    }
+
+    /// The findings under one key of 1 MB: past the room of the texts each reads what it shows,
+    /// and the key is measured once for the walk.
+    #[test]
+    fn a_refused_text_reads_what_it_shows() {
+        use crate::tally::{counting, open, pages};
+        const KEY: usize = 1 << 20;
+        const STATES: usize = 300;
+        let state = "<< /Type /ExtGState /TR /Identity >>";
+        let mut bodies = pages("", 5, 1, "");
+        bodies[2] = format!("<< /{} [{}] >>", "K".repeat(KEY), state.repeat(STATES));
+        let doc = open(&bodies);
+        let (keys, measured) = counting("measured", || {
+            let facts = crate::facts::Facts::read(&doc, &crate::X4, &Default::default());
+            let found = &facts.objects().found;
+            found
+                .iter()
+                .filter_map(|found| found.key.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(keys.len(), STATES);
+        let cut = format!("{}…", "K".repeat(super::NAME_SHOWN));
+        let refused = keys.iter().filter(|key| **key == cut).count();
+        // `K…/<index>`: 15 texts of over 1 MB go into 16 MB.
+        assert_eq!(refused, STATES - (super::HELD_BYTES / KEY - 1));
+        assert!((KEY..KEY + (STATES << 8)).contains(&measured), "{measured}");
+    }
+
     use ifpdf_conform::{Options, Report};
     use ifpdf_model::Bytes;
 

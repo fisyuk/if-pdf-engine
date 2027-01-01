@@ -207,7 +207,7 @@ fn paint(f: &mut Filler<'_, '_, '_>, back: &[f64; 6], domain: [f64; 4], coverage
         // The raster row of the device row, its centre.
         let j = f64::from(y) - f64::from(shift.1) + 0.5;
         for (x0, x1) in spans {
-            if !f.canvas.count(u64::try_from(x1 - x0).unwrap_or(0)) {
+            if !f.canvas.count_computed(u64::try_from(x1 - x0).unwrap_or(0)) {
                 break 'rows;
             }
             // The run of painted pixels `[start, x)`, its values in `values`.

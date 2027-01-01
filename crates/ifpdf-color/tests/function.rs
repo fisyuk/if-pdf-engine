@@ -178,7 +178,6 @@ fn by_standard_warnings() {
     for flag in [
         Quirks::NO_EXPONENT,
         Quirks::EIGHT_LETTERS,
-        Quirks::LONG_NUMBER,
         Quirks::BOOL_INT,
         Quirks::BARE_IF,
     ] {
@@ -275,14 +274,18 @@ fn five_inputs_follow_a_linear_form() {
     }
 }
 
-/// An input whose position is not a number (0 / 0 of a `/Domain` of one point; ∞ × 0 of an
-/// `/Encode` whose width overflows) makes the evaluation a fault of the same kind for 2 and for 40
-/// inputs, and at once: its two branches are not walked, for an input of size 1 they are not in the
-/// cost.
+/// An input whose position is not a number (0 / 0 of a `/Domain` of one point) makes the evaluation
+/// a fault of the same kind for 2 and for 40 inputs, and at once: its two branches are not walked,
+/// for an input of size 1 they are not in the cost. An `/Encode` whose width overflows gives a
+/// position, on the one node of its input, at that cost.
 #[test]
 fn position_that_is_no_number_walks_no_nodes() {
     let wide = format!("3{0}.0 -3{0}.0", "0".repeat(38));
-    for (domain, encode) in [("0 0", None), ("0 1", Some(wide))] {
+    let sample = 7.0 / 255.0;
+    for (domain, encode, want) in [
+        ("0 0", None, Err(Fault::NotFinite)),
+        ("0 1", Some(wide), Ok(sample)),
+    ] {
         // The size of the first input: with 1 for all, `/Order 3` is taken as `/Order 1`.
         for (order, first) in [(1, 1u32), (3, 4)] {
             let costs = [2usize, 4, 40].map(|m| {
@@ -303,11 +306,8 @@ fn position_that_is_no_number_walks_no_nodes() {
                 let samples = vec![7u8; first as usize];
                 let function = parse(stream(&dict, &samples), Reading::Gs).expect("function");
                 let mut out = [0f32; 1];
-                assert_eq!(
-                    function.eval(&vec![0.0; m], &mut out, Reading::Gs),
-                    Err(Fault::NotFinite),
-                    "{dict}"
-                );
+                let answer = function.eval(&vec![0.0; m], &mut out, Reading::Gs);
+                assert_eq!(answer.map(|_| out[0]), want, "{dict}");
                 function.cost()
             });
             assert_eq!(costs, [costs[0]; 3], "order {order}");
@@ -533,29 +533,53 @@ fn own_range_clips() {
     assert!(!quirks.contains(Quirks::RANGE));
 }
 
-/// F3: number tokens longer than the parse limit.
+/// ISO 32000-2 7.10.5.2, 7.3.3: a number of a program is read whole, with its sign, in both
+/// readings; an integer beyond 32 bits is a real of its value. The numbers are those of the measure
+/// `s458_calc`, where gs differs in each: the note. Catches a valid number cut, refused, wrapped or
+/// read as 0.
 #[test]
 fn long_number_tokens() {
-    let value = |token: &str| -> Option<f32> {
-        let function = parse(t4(&format!("{{ pop {token} 0 0 0 }}")), Reading::Gs).ok()?;
-        let mut out = [0f32; 4];
-        function
-            .eval(&[0.5], &mut out, Reading::Gs)
-            .expect("evaluation");
-        Some(out[0])
-    };
-    assert_eq!(value("0000000000000001"), Some(1.0));
-    assert_eq!(value("00000000000000001"), None);
-    assert_eq!(value("000000000000000.5"), Some(0.0));
-    assert_eq!(value("0000000000000000.5"), Some(0.0));
-    assert_eq!(value("00000000000000000.5"), None);
-    assert_eq!(value("-0000000000000001"), None);
-    assert_eq!(
-        alternate_c(value("0000000000000.987654321").expect("number")),
-        64225
-    );
-    let function = parse(t4("{ pop 000000000000000.5 0 0 0 }"), Reading::Gs).expect("function");
-    assert!(function.quirks().contains(Quirks::LONG_NUMBER));
+    for (text, expected, noted) in [
+        ("0000000000000001", 1.0, false),
+        ("-1 neg", 1.0, false),
+        ("2147483647 2147483647.0 div", 1.0, false),
+        ("0.25000000000000000000", 0.25, true),
+        ("000000000000000.5", 0.5, true),
+        ("00000000000000000.5", 0.5, true),
+        ("+0.5", 0.5, true),
+        ("00000000000000001", 1.0, true),
+        ("+1", 1.0, true),
+        ("0.000000000000005 100000000000000.0 mul", 0.5, true),
+        ("99999999999 200000000000.0 div", 0.5, true),
+        (
+            "100000000000000000000 200000000000000000000.0 div",
+            0.5,
+            true,
+        ),
+    ] {
+        for reading in [Reading::Gs, Reading::Standard] {
+            let function = parse(t4(&format!("{{ pop {text} 0 0 0 }}")), reading)
+                .unwrap_or_else(|e| panic!("{text}, {reading:?}: {e:?}"));
+            let mut out = [0f32; 4];
+            function
+                .eval(&[0.5], &mut out, reading)
+                .expect("evaluation");
+            assert!((out[0] - expected).abs() < 1e-6, "{text}: {}", out[0]);
+            assert_eq!(
+                function.quirks().contains(Quirks::LONG_NUMBER),
+                noted,
+                "{text}"
+            );
+        }
+    }
+    for text in ["1+", "+", "+-1", "++1"] {
+        assert!(
+            parse(t4(&format!("{{ pop {text} 0 0 0 }}")), Reading::Gs).is_err(),
+            "{text}"
+        );
+    }
+    let (code, _) = Quirks::LONG_NUMBER.warning().expect("warning");
+    assert_eq!(code, ifpdf_color::BY_STANDARD);
 }
 
 /// S4, ISO 32000-1 §7.10.1, Table 38: 'Input values outside the declared domain shall be clipped' —
@@ -1353,4 +1377,46 @@ fn tint_check_by_value_and_target() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A tree of type 3 functions, each level ten references to the next, 32 levels deep
+/// (`shared_subfunctions` of the bombs, with a cubic table as the leaf): its [`Function::tables`]
+/// are those of the leaf, and the answer does not walk the 10³² paths.
+#[test]
+fn tables_of_shared_subfunctions() {
+    let (send, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let tenths = |shift: u32| -> String {
+            (0..10)
+                .map(|j| format!(" {:.1}", f64::from(j + shift) / 10.0))
+                .collect()
+        };
+        let encode: String = (0..10)
+            .map(|j| format!(" {:.1} {:.1}", f64::from(j) / 10.0, f64::from(j + 1) / 10.0))
+            .collect();
+        let bounds = &tenths(1)[..9 * 4];
+        let mut objects = BTreeMap::new();
+        for num in 10..42 {
+            let refs = format!(" {} 0 R", num + 1).repeat(10);
+            let body = format!(
+                "<</FunctionType 3 /Domain [0 1] /Functions [{refs}] /Bounds [{bounds}] /Encode \
+                 [{encode}]>>"
+            );
+            objects.insert(num, body.into_bytes());
+        }
+        let leaf = "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [4] /BitsPerSample 8 /Order 3";
+        objects.insert(42, stream(leaf, &[0, 85, 170, 255]));
+        let doc = open(file(b"", "<<>>", &objects));
+        let function = parse_in(&doc, &Limits::default(), Reading::Gs)
+            .expect("within the limit")
+            .expect("function");
+        send.send((function.tables(), function.lattice()))
+    });
+    let (tables, lattice) = done
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("tables() ends");
+    assert_eq!(
+        (tables.cubic, tables.cubic_encode, tables.wide, lattice),
+        (true, false, false, true)
+    );
 }

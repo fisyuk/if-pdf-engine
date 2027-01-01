@@ -1,6 +1,8 @@
 //! Operators, `ri`, inline images and limits of P4 (design "P4", step 3): `edit::each_operator`
 //! over the streams the census ran in printing scopes (pages, forms, cells, Type 3 glyphs,
 //! soft-mask groups, printing appearances).
+use std::collections::{BTreeMap, BTreeSet};
+
 use ifpdf_conform::{Cause, Collector, Level, Place};
 use ifpdf_content::ColorSpace;
 use ifpdf_content::edit::{OpTarget, each_operator};
@@ -49,6 +51,12 @@ const MAX_Q: usize = 28;
 const MAX_DEVICEN: usize = 32;
 const MAX_CID: u32 = 65_535;
 
+/// The most different words one rule lists for one stream, and the most findings of all operator
+/// rules for the document: bounds of the engine, the standard has none. One content stream may
+/// serve every page, and the conversion holds the list several times for each part.
+const WORDS: usize = 1024;
+const LISTED: usize = 16_384;
+
 /// One finding of the operator pass.
 pub(crate) struct Found {
     pub(crate) rule: &'static str,
@@ -59,10 +67,85 @@ pub(crate) struct Found {
 }
 
 /// Findings of every operator rule, and streams that could not be read.
-#[derive(Default)]
 pub(crate) struct Ops {
     pub(crate) found: Vec<Found>,
     pub(crate) failed: Vec<String>,
+}
+
+/// The findings of the operator rules within the two bounds.
+struct List {
+    found: Vec<Found>,
+    /// [`WORDS`] and [`LISTED`].
+    words: usize,
+    listed: usize,
+    /// The rules that have a finding, and whether one of theirs was left out.
+    rules: BTreeMap<&'static str, bool>,
+}
+
+impl List {
+    fn new(words: usize, listed: usize) -> List {
+        List {
+            found: Vec::new(),
+            words,
+            listed,
+            rules: BTreeMap::new(),
+        }
+    }
+
+    /// Lists the finding. Past the bound a rule still lists its first one, so no verdict changes,
+    /// and says once that it leaves others out.
+    fn push(&mut self, mut found: Found) {
+        let full = self.found.len() >= self.listed;
+        match self.rules.get_mut(found.rule) {
+            Some(true) => return,
+            Some(over) if full => {
+                *over = true;
+                found.text = "the list of findings in content streams is full, the rest is not \
+                              listed"
+                    .to_string();
+            }
+            Some(_) => {}
+            None => _ = self.rules.insert(found.rule, false),
+        }
+        self.found.push(found);
+    }
+}
+
+/// The words of one stream that broke a rule.
+struct Words<'l> {
+    list: &'l mut List,
+    page: u32,
+    object: Option<ObjId>,
+    /// By rule: the words listed, and whether there were more.
+    seen: BTreeMap<&'static str, (BTreeSet<Vec<u8>>, bool)>,
+}
+
+impl Words<'_> {
+    /// A word `key` that breaks `rule`: listed once in a stream.
+    fn add(&mut self, rule: &'static str, level: Level, key: &[u8], text: &dyn Fn() -> String) {
+        crate::tally::add("words", 1);
+        if self.list.rules.get(rule) == Some(&true) {
+            return;
+        }
+        let (seen, over) = self.seen.entry(rule).or_default();
+        if *over || seen.contains(key) {
+            return;
+        }
+        *over = seen.len() >= self.list.words;
+        let text = if *over {
+            "more than 1,024 different values in this stream, the rest is not listed".to_string()
+        } else {
+            seen.insert(key.to_vec());
+            text()
+        };
+        self.list.push(Found {
+            rule,
+            level,
+            page: self.page,
+            object: self.object,
+            text,
+        });
+    }
 }
 
 fn shown(bytes: &[u8]) -> String {
@@ -77,7 +160,8 @@ fn shown(bytes: &[u8]) -> String {
 /// Walk the streams of the census once.
 pub(crate) fn read(facts: &Facts<'_>) -> Ops {
     let content = facts.content();
-    let mut ops = Ops::default();
+    let mut list = List::new(WORDS, LISTED);
+    let mut failed = Vec::new();
     let doc = facts.doc;
     let mut targets: Vec<(u32, Option<ObjId>, bool)> = Vec::new();
     for (page, id) in &content.pages {
@@ -94,61 +178,52 @@ pub(crate) fn read(facts: &Facts<'_>) -> Ops {
         if facts.cancel.is_cancelled() {
             break;
         }
-        let mut seen: Vec<(&'static str, Vec<u8>)> = Vec::new();
-        let mut add = |rule: &'static str, level: Level, key: &[u8], text: String| {
-            if !seen.iter().any(|(r, k)| *r == rule && k == key) {
-                seen.push((rule, key.to_vec()));
-                ops.found.push(Found {
-                    rule,
-                    level,
-                    page,
-                    object: id,
-                    text,
-                });
-            }
+        let mut words = Words {
+            list: &mut list,
+            page,
+            object: id,
+            seen: BTreeMap::new(),
         };
+        let mut add = |rule: &'static str, level: Level, key: &[u8], text: &dyn Fn() -> String| {
+            words.add(rule, level, key, text);
+        };
+        // The end of the record before, where it is an inline image.
+        let mut image_end = None;
         let mut visit = |record: ifpdf_content::edit::OpRecord| {
             if facts.cancel.is_cancelled() {
                 return false;
             }
             let name = record.name.as_slice();
-            if !OPERATORS.contains(&name) {
-                add(
-                    UNKNOWN_OPERATOR,
-                    Level::Error,
-                    name,
+            // An operator read apart from the `EI` it is glued to (`EIQ`) is one token of the file.
+            // An operand there starts a token of its own (`EI/G0 gs`).
+            let glued = image_end == Some(record.span.from) && record.operands.is_empty();
+            image_end = record.inline.is_some().then_some(record.span.to);
+            if glued || !OPERATORS.contains(&name) {
+                let token = [if glued { &b"EI"[..] } else { b"" }, name].concat();
+                add(UNKNOWN_OPERATOR, Level::Error, &token, &|| {
                     format!(
                         "operator {} outside PDF Reference 1.6 tab. A.1",
-                        shown(name)
-                    ),
-                );
+                        shown(&token)
+                    )
+                });
             }
             if name == b"BX" {
-                add(
-                    BX,
-                    Level::Warning,
-                    b"",
-                    "BX in a content stream".to_string(),
-                );
+                add(BX, Level::Warning, b"", &|| {
+                    "BX in a content stream".to_string()
+                });
             }
             if x1 && name == b"ri" {
-                add(
-                    walk::INTENT_FORBIDDEN,
-                    Level::Warning,
-                    b"ri",
-                    "ri operator in a content stream".to_string(),
-                );
+                add(walk::INTENT_FORBIDDEN, Level::Warning, b"ri", &|| {
+                    "ri operator in a content stream".to_string()
+                });
             }
             if name == b"ri"
                 && let Some(Object::Name(intent)) = record.operands.first()
                 && !walk::INTENTS.contains(&intent.as_bytes())
             {
-                add(
-                    walk::INTENT,
-                    Level::Error,
-                    intent.as_bytes(),
-                    format!("ri /{}", shown(intent.as_bytes())),
-                );
+                add(walk::INTENT, Level::Error, intent.as_bytes(), &|| {
+                    format!("ri /{}", shown(intent.as_bytes()))
+                });
             }
             for operand in &record.operands {
                 limits(operand, 0, &mut add);
@@ -174,23 +249,17 @@ pub(crate) fn read(facts: &Facts<'_>) -> Ops {
                         .find(|(short, _)| *short == n)
                         .map_or(n, |(_, full)| *full);
                     if !walk::filter_allowed(full, crate::old(facts.part)) {
-                        add(
-                            walk::FILTER,
-                            Level::Error,
-                            full,
-                            format!("inline image filter /{}", shown(n)),
-                        );
+                        add(walk::FILTER, Level::Error, full, &|| {
+                            format!("inline image filter /{}", shown(n))
+                        });
                     }
                 }
                 if let Some(Object::Name(intent)) = dict.get(b"Intent")
                     && !walk::INTENTS.contains(&intent.as_bytes())
                 {
-                    add(
-                        walk::INTENT,
-                        Level::Error,
-                        intent.as_bytes(),
-                        format!("inline image /Intent /{}", shown(intent.as_bytes())),
-                    );
+                    add(walk::INTENT, Level::Error, intent.as_bytes(), &|| {
+                        format!("inline image /Intent /{}", shown(intent.as_bytes()))
+                    });
                 }
                 for (key, value) in dict.iter() {
                     limits(&Object::Name(key.clone()), 0, &mut add);
@@ -211,12 +280,12 @@ pub(crate) fn read(facts: &Facts<'_>) -> Ops {
             }
         };
         if let Err(error) = result {
-            ops.failed.push(format!("page {page}: {error}"));
+            failed.push(format!("page {page}: {error}"));
         }
     }
     for (page, depth) in content.q_depth.iter().map(|(p, d, _)| (*p, *d)) {
         if depth > MAX_Q {
-            ops.found.push(Found {
+            list.push(Found {
                 rule: Q_DEPTH,
                 level: Level::Error,
                 page,
@@ -227,7 +296,7 @@ pub(crate) fn read(facts: &Facts<'_>) -> Ops {
     }
     for (page, code) in &content.cid {
         if *code > MAX_CID {
-            ops.found.push(Found {
+            list.push(Found {
                 rule: CID,
                 level: Level::Error,
                 page: *page,
@@ -236,7 +305,7 @@ pub(crate) fn read(facts: &Facts<'_>) -> Ops {
             });
         }
     }
-    let mut devicen = std::collections::BTreeSet::new();
+    let mut devicen = BTreeSet::new();
     for Use { page, space, .. } in facts.polled(&content.uses) {
         let mut stack: Vec<&ColorSpace> = vec![space];
         while let Some(space) = stack.pop() {
@@ -245,7 +314,7 @@ pub(crate) fn read(facts: &Facts<'_>) -> Ops {
                     names, alternate, ..
                 } => {
                     if names.len() > MAX_DEVICEN && devicen.insert((*page, names.len())) {
-                        ops.found.push(Found {
+                        list.push(Found {
                             rule: DEVICEN,
                             level: Level::Error,
                             page: *page,
@@ -266,7 +335,10 @@ pub(crate) fn read(facts: &Facts<'_>) -> Ops {
             }
         }
     }
-    ops
+    Ops {
+        found: list.found,
+        failed,
+    }
 }
 
 /// `pdfx.limits.objects`: counts `walk::live` only, without the content census, so a page whose
@@ -289,7 +361,7 @@ fn objects_over(count: usize) -> Option<Found> {
 }
 
 /// Receiver of one operator finding: rule, level, key of its once-per-stream entry, text.
-type Add<'a> = dyn FnMut(&'static str, Level, &[u8], String) + 'a;
+type Add<'a> = dyn FnMut(&'static str, Level, &[u8], &dyn Fn() -> String) + 'a;
 
 /// Limits of one operand (T16): lengths after escapes and `#xx`.
 fn limits(object: &Object, depth: usize, add: &mut Add<'_>) {
@@ -298,27 +370,25 @@ fn limits(object: &Object, depth: usize, add: &mut Add<'_>) {
     }
     match object {
         Object::Int(int) if i32::try_from(*int).is_err() => {
-            add(INTEGER, Level::Error, b"", format!("integer {int}"))
+            add(INTEGER, Level::Error, b"", &|| format!("integer {int}"))
         }
         Object::Real(real) if real.value().abs() > MAX_REAL => {
-            add(REAL, Level::Error, b"", format!("real {}", real.value()))
+            add(REAL, Level::Error, b"", &|| {
+                format!("real {}", real.value())
+            })
         }
-        Object::Str(bytes) if bytes.len() > MAX_STRING => add(
-            STRING,
-            Level::Error,
-            b"",
-            format!("string of {} bytes > {MAX_STRING}", bytes.len()),
-        ),
-        Object::Name(name) if name.as_bytes().len() > MAX_NAME => add(
-            NAME,
-            Level::Error,
-            b"",
-            format!(
-                "name /{} of {} bytes > {MAX_NAME}",
-                shown(name.as_bytes()),
-                name.as_bytes().len()
-            ),
-        ),
+        Object::Str(bytes) if bytes.len() > MAX_STRING => add(STRING, Level::Error, b"", &|| {
+            format!("string of {} bytes > {MAX_STRING}", bytes.len())
+        }),
+        Object::Name(name) if name.as_bytes().len() > MAX_NAME => {
+            add(NAME, Level::Error, b"", &|| {
+                format!(
+                    "name /{} of {} bytes > {MAX_NAME}",
+                    shown(name.as_bytes()),
+                    name.as_bytes().len()
+                )
+            })
+        }
         Object::Array(items) => {
             for item in items {
                 limits(item, depth + 1, add);
@@ -387,6 +457,40 @@ rules!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rule that comes once the list is full has its first finding, and each its one last line.
+    #[test]
+    fn a_full_list_keeps_the_verdict() {
+        let mut list = List::new(3, 5);
+        for page in 1..=3 {
+            let mut words = Words {
+                list: &mut list,
+                page,
+                object: None,
+                seen: BTreeMap::new(),
+            };
+            for index in 0..5u8 {
+                let text = || index.to_string();
+                words.add(UNKNOWN_OPERATOR, Level::Error, &[index], &text);
+            }
+            if page > 1 {
+                for index in 0..3u8 {
+                    words.add(NAME, Level::Error, &[index], &|| format!("name {index}"));
+                }
+            }
+        }
+        let of = |rule| -> Vec<(u32, &str)> {
+            let found = list.found.iter().filter(|found| found.rule == rule);
+            found
+                .map(|found| (found.page, found.text.as_str()))
+                .collect()
+        };
+        let more = "more than 1,024 different values in this stream, the rest is not listed";
+        let full = "the list of findings in content streams is full, the rest is not listed";
+        let own = [(1, "0"), (1, "1"), (1, "2"), (1, more), (2, "0"), (2, full)];
+        assert_eq!(of(UNKNOWN_OPERATOR), own);
+        assert_eq!(of(NAME), [(2, "name 0"), (2, full)]);
+    }
 
     /// Tab. C.1: 8 388 607 indirect objects is the limit; a file past it is not built in a
     /// test (hundreds of MB), so the count is given directly.

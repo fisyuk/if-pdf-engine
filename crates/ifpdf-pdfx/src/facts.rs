@@ -2,9 +2,9 @@
 //! annotations. A broken object — the cause is in the fact (the rule gives `unchecked`, cause
 //! `File`), not a refusal of the check (principle 7).
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use ifpdf_conform::{Cause, Limits, Part};
+use ifpdf_conform::{Cause, Date, Limits, Part};
 use ifpdf_host::Cancel;
 use ifpdf_model::filter::Work;
 use ifpdf_model::{Annotation, Chain, Dict, Document, ErrorKind, ObjId, Object, Stream, Value};
@@ -18,6 +18,9 @@ pub(crate) const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 pub(crate) const XMP_MM: &str = "http://ns.adobe.com/xap/1.0/mm/";
 /// `xmpRights` is a predefined schema of ISO 16684-1 §8.5 (T10).
 pub(crate) const XMP_RIGHTS: &str = "http://ns.adobe.com/xap/1.0/rights/";
+
+/// The date properties of the namespace [`XMP`] that 15930-7 §6.10.4 requires.
+pub(crate) const DATES: [&str; 3] = ["CreateDate", "ModifyDate", "MetadataDate"];
 
 /// The decompression ceiling of one intent profile. The rules need only the header ([`HEADER`]),
 /// but decompression of a stream by a callback does not stop: the stream is decompressed whole,
@@ -69,14 +72,16 @@ pub(crate) fn polled<I: IntoIterator>(
 /// The value by key: none (or `null`, or a reference to a missing object — §7.3.10), direct,
 /// indirect or unreadable. From [`got`] a reference chain is read to its end, and a chain that
 /// loops is [`Got::Broken`].
-pub(crate) enum Got {
+pub(crate) enum Got<'o> {
     Missing,
-    Direct(Object),
+    /// Where it lies.
+    Direct(&'o Object),
+    /// The object at the end of the chain, or what [`held`] was given.
     Indirect(Value),
     Broken(String),
 }
 
-impl Got {
+impl Got<'_> {
     pub(crate) fn object(&self) -> Option<&Object> {
         match self {
             Got::Direct(object) => Some(object),
@@ -116,53 +121,92 @@ impl Got {
 /// §7.3.10): the value is the object at the chain's end ([`got_past`]). A chain that loops is
 /// [`Got::Broken`] with the text "object N G: a reference chain that loops at object M G", N G
 /// the entry's own reference, M G the object the chain loops at.
-pub(crate) fn got(doc: &Document, object: Option<&Object>) -> Got {
-    match (object, got_past(doc, object)) {
-        (_, Ok(found)) => found,
-        (Some(Object::Ref(id)), Err(at)) => Got::Broken(format!(
-            "object {} {}: a reference chain that loops at object {} {}",
-            id.num, id.r#gen, at.num, at.r#gen
-        )),
-        (_, Err(at)) => Got::Broken(format!(
-            "a reference chain that loops at object {} {}",
-            at.num, at.r#gen
-        )),
-    }
-}
-
-/// Dereference a key value one reference deep: the referred object's value as it is, a
-/// reference included.
-fn got_one(doc: &Document, object: Option<&Object>) -> Got {
+pub(crate) fn got<'o>(doc: &Document, object: Option<&'o Object>) -> Got<'o> {
     match object {
         None | Some(Object::Null) => Got::Missing,
-        Some(Object::Ref(id)) => match doc.value(*id) {
-            Ok(Some(value)) if matches!(value.object(), Some(Object::Null)) => Got::Missing,
-            Ok(Some(value)) => Got::Indirect(value),
-            Ok(None) => Got::Missing,
-            Err(error) => Got::Broken(format!("object {} {}: {error}", id.num, id.r#gen)),
-        },
-        Some(other) => Got::Direct(other.clone()),
+        Some(Object::Ref(id)) => got_id(doc, *id),
+        Some(other) => Got::Direct(other),
     }
 }
 
-/// Dereference a key value past a reference chain (ISO 32000-2 §7.3.10): as [`got_one`], but when
+/// [`got`] of a reference to `id`.
+pub(crate) fn got_id(doc: &Document, id: ObjId) -> Got<'static> {
+    past(doc, id).unwrap_or_else(|at| {
+        Got::Broken(format!(
+            "object {} {}: a reference chain that loops at object {} {}",
+            id.num, id.r#gen, at.num, at.r#gen
+        ))
+    })
+}
+
+/// [`got`] of a value that is kept: a direct one stays where it is, without an [`Got::id`].
+pub(crate) fn held(doc: &Document, value: Option<Value>) -> Got<'static> {
+    let Some(value) = value else {
+        return Got::Missing;
+    };
+    match value.object() {
+        Some(Object::Null) => Got::Missing,
+        Some(Object::Ref(id)) => got_id(doc, *id),
+        _ => Got::Indirect(value),
+    }
+}
+
+/// The value of `key` of the catalog, as it is written there.
+pub(crate) fn catalog_value(doc: &Document, key: &[u8]) -> Option<Value> {
+    doc.value(doc.store().root()?).ok()??.key(key)
+}
+
+/// The object `id` one reference deep: its value as it is, a reference included.
+fn one(doc: &Document, id: ObjId) -> Got<'static> {
+    match doc.value(id) {
+        Ok(Some(value)) if matches!(value.object(), Some(Object::Null)) => Got::Missing,
+        Ok(Some(value)) => Got::Indirect(value),
+        Ok(None) => Got::Missing,
+        Err(error) => Got::Broken(format!("object {} {}: {error}", id.num, id.r#gen)),
+    }
+}
+
+/// Dereference a key value past a reference chain (ISO 32000-2 §7.3.10): as [`one`], but when
 /// the referred object's value is itself a reference, the value of the object at the end of its
 /// chain, walked by the document model ([`Document::follow`] of the first link). A `null` or
 /// undefined end is [`Got::Missing`]. `Err` — the chain loops at that object. A failed walk is
 /// [`Got::Broken`] naming the first link; a failed read of the end, the end.
-pub(crate) fn got_past(doc: &Document, object: Option<&Object>) -> Result<Got, ObjId> {
-    let found = got_one(doc, object);
-    let (Some(Object::Ref(id)), Some(Object::Ref(_))) = (object, found.object()) else {
+pub(crate) fn got_past<'o>(doc: &Document, object: Option<&'o Object>) -> Result<Got<'o>, ObjId> {
+    match object {
+        None | Some(Object::Null) => Ok(Got::Missing),
+        Some(Object::Ref(id)) => past(doc, *id),
+        Some(other) => Ok(Got::Direct(other)),
+    }
+}
+
+/// [`got_past`] of a reference to `id`.
+fn past(doc: &Document, id: ObjId) -> Result<Got<'static>, ObjId> {
+    let found = one(doc, id);
+    if !matches!(found.object(), Some(Object::Ref(_))) {
         return Ok(found);
-    };
-    match doc.follow(*id) {
-        Ok(Chain::End(end)) => Ok(got_one(doc, Some(&Object::Ref(end)))),
+    }
+    match doc.follow(id) {
+        Ok(Chain::End(end)) => Ok(one(doc, end)),
         Ok(Chain::Loop(at)) => Err(at),
         Err(error) => Ok(Got::Broken(format!(
             "object {} {}: {error}",
             id.num, id.r#gen
         ))),
     }
+}
+
+/// Why a rule is left where [`Facts::items`] is used up.
+pub(crate) const PAST: &str = "past the cap of entries compared (Limits::ceiling.items)";
+
+/// An empty dictionary, for a kept value that is none.
+fn empty() -> &'static Dict {
+    static EMPTY: std::sync::OnceLock<Dict> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(Dict::default)
+}
+
+/// The dictionary of a kept value.
+pub(crate) fn dict_of(value: &Value) -> &Dict {
+    value.dict().unwrap_or_else(|| empty())
 }
 
 /// A PDF string as text (§7.9.2.2) or a name as text; anything else is `None`.
@@ -174,8 +218,13 @@ pub(crate) fn text_of(object: Option<&Object>) -> Option<String> {
     }
 }
 
+/// A date of `/Info`: a text string (ISO 32000-2, 7.9.4), so the string is decoded, then parsed.
+pub(crate) fn pdf_date(bytes: &[u8]) -> Result<Date, ifpdf_conform::Error> {
+    Date::parse_pdf(ifpdf_info::text(bytes).as_bytes())
+}
+
 /// Longest name shown whole in a finding text: 127 bytes (PDF Reference 1.6, table C.1).
-const NAME_SHOWN: usize = 127;
+pub(crate) const NAME_SHOWN: usize = 127;
 
 /// A name in a finding text: cut to [`NAME_SHOWN`] bytes plus `…`.
 pub(crate) fn named(bytes: &[u8]) -> String {
@@ -193,15 +242,32 @@ pub(crate) fn info_text(doc: &Document, key: &[u8]) -> Option<String> {
     text_of(found.object())
 }
 
-/// The value of `pdfxid:GTS_PDFXVersion` of the catalog packet, if it is plain text.
-pub(crate) fn xmp_version(doc: &Document, limits: &Limits) -> Option<String> {
-    match metadata(doc, limits) {
-        Xmp::Read(read) => match &read.packet.get(PDFXID, "GTS_PDFXVersion")?.value {
-            ifpdf_xmp::Value::Text(text) => Some(text.clone()),
-            _ => None,
-        },
-        _ => None,
+/// The simple text values of `pdfxid:GTS_PDFXVersion` of the catalog packet, each once and in its
+/// order: all that name a part of the set, and the first of those that name none. A value of
+/// another form is passed over. One unknown value a reading: each removal reads the packet anew,
+/// and a packet full of them must not set the number of readings.
+pub(crate) fn xmp_versions(doc: &Document, limits: &Limits) -> Vec<String> {
+    let Xmp::Read(read) = metadata(doc, limits) else {
+        return Vec::new();
+    };
+    let mut unknown = false;
+    let mut values: Vec<String> = Vec::new();
+    for property in read.packet.properties() {
+        let ifpdf_xmp::Value::Text(value) = &property.value else {
+            continue;
+        };
+        if property.uri != PDFXID || property.name != "GTS_PDFXVersion" {
+            continue;
+        }
+        let wanted = match crate::claims::part_of(value) {
+            Some(_) => !values.contains(value),
+            None => !std::mem::replace(&mut unknown, true),
+        };
+        if wanted {
+            values.push(value.clone());
+        }
     }
+    values
 }
 
 /// The read XMP packet of the catalog.
@@ -234,11 +300,13 @@ pub(crate) enum Xmp {
 /// `Limits::ceiling.decoded` (its own counter per call), parsing with the RDF kind.
 pub(crate) fn metadata(doc: &Document, limits: &Limits) -> Xmp {
     let ceiling = usize::try_from(limits.ceiling.decoded).unwrap_or(usize::MAX);
-    read_metadata(doc, &mut Work::new(ifpdf_xmp::XMP_BUDGET.min(ceiling)))
+    let mut work = Work::new(ifpdf_xmp::XMP_BUDGET.min(ceiling));
+    read_metadata(doc, &mut work, &Cancel::new())
 }
 
-/// [`metadata`] counting in the decompression counter `work`.
-fn read_metadata(doc: &Document, work: &mut Work) -> Xmp {
+/// [`metadata`] counting in the decompression counter `work`; the search for repeated names ends once
+/// the flag is set.
+fn read_metadata(doc: &Document, work: &mut Work, cancel: &Cancel) -> Xmp {
     let found = got(doc, doc.catalog().get(b"Metadata"));
     let object = found.id();
     let stream = match &found {
@@ -272,7 +340,9 @@ fn read_metadata(doc: &Document, work: &mut Work) -> Xmp {
             };
         }
     }
-    match ifpdf_xmp::shape(&bytes) {
+    // A name given twice is a violation too (ISO 16684-1, 6.1).
+    let shape = ifpdf_xmp::shape(&bytes);
+    match shape.map(|shape| shape.with_repeats_until(&|| cancel.is_cancelled())) {
         Ok(shape) if shape.packet.truncated() => Xmp::Unread {
             reason: "XMP: nesting deeper than the model limit".to_string(),
             cause: Cause::File,
@@ -299,15 +369,18 @@ fn read_metadata(doc: &Document, work: &mut Work) -> Xmp {
     }
 }
 
-/// An output intent dictionary.
+/// An output intent: a dictionary where it lies.
 pub(crate) struct Intent {
-    pub object: Option<ObjId>,
-    pub dict: Dict,
+    pub value: Value,
 }
 
 impl Intent {
+    pub(crate) fn dict(&self) -> &Dict {
+        dict_of(&self.value)
+    }
+
     pub(crate) fn gts(&self) -> bool {
-        self.dict.get(b"S").and_then(Object::as_name) == Some(b"GTS_PDFX".as_slice())
+        self.dict().get(b"S").and_then(Object::as_name) == Some(b"GTS_PDFX".as_slice())
     }
 }
 
@@ -320,23 +393,19 @@ pub(crate) enum Intents {
 }
 
 fn intents(doc: &Document) -> Intents {
-    let found = got(doc, doc.catalog().get(b"OutputIntents"));
-    let items = match (&found, found.object()) {
+    let found = held(doc, catalog_value(doc, b"OutputIntents"));
+    let (array, count) = match (&found, found.object()) {
         (Got::Missing, _) => return Intents::Absent,
         (Got::Broken(reason), _) => return Intents::Broken(reason.clone()),
-        (_, Some(Object::Array(items))) => items.clone(),
+        (Got::Indirect(array), Some(Object::Array(items))) => (array, items.len()),
         _ => return Intents::Broken("/OutputIntents is not an array".to_string()),
     };
     let mut list = Vec::new();
     let mut broken = Vec::new();
-    for item in &items {
-        let found = got(doc, Some(item));
-        match (&found, found.dict()) {
-            (Got::Broken(reason), _) => broken.push(reason.clone()),
-            (_, Some(dict)) => list.push(Intent {
-                object: found.id(),
-                dict: dict.clone(),
-            }),
+    for index in 0..count {
+        match held(doc, array.item(index)) {
+            Got::Broken(reason) => broken.push(reason),
+            Got::Indirect(value) if value.dict().is_some() => list.push(Intent { value }),
             _ => broken.push("an item of /OutputIntents is not a dictionary".to_string()),
         }
     }
@@ -355,15 +424,24 @@ pub(crate) enum Profile {
 /// The TrapNet annotations of all pages in order (a repeated page is a repeat of annotations).
 fn trapnets(doc: &Document, cancel: &Cancel) -> Result<Vec<Annotation>, String> {
     let mut list = Vec::new();
+    let mut shared = BTreeSet::new();
     for number in 1..=doc.page_count() {
         if cancel.is_cancelled() {
             break;
         }
         let Some(page) = doc.page(number) else { break };
         let page = page.map_err(|error| format!("page {number}: {error}"))?;
+        // A shared list once, by the object at the end of its chain.
+        if let Some(Object::Ref(id)) = page.dict().get(b"Annots")
+            && let Ok(Chain::End(end)) = doc.follow(*id)
+            && !shared.insert(end)
+        {
+            continue;
+        }
         let annotations = page
             .annotations()
             .map_err(|error| format!("annotations of page {number}: {error}"))?;
+        crate::tally::add("annots", annotations.value.len());
         list.extend(
             annotations
                 .value
@@ -391,7 +469,7 @@ pub struct Facts<'a> {
     /// intents and annotations ask for it.
     profiles: RefCell<BTreeMap<ObjId, Profile>>,
     /// The ceiling of elements of the read objects of the walk: `Limits::ceiling.items`.
-    items: u64,
+    pub(crate) items: u64,
     /// The object walk with the T41 classes ([`Facts::objects`]): once per check and only if a rule
     /// that needs it runs.
     objects: OnceCell<crate::walk::Objects>,
@@ -421,7 +499,7 @@ impl<'a> Facts<'a> {
         cancel: &Cancel,
     ) -> Facts<'a> {
         let mut work = Work::new(usize::try_from(limits.ceiling.decoded).unwrap_or(usize::MAX));
-        let xmp = read_metadata(doc, &mut work);
+        let xmp = read_metadata(doc, &mut work, cancel);
         Facts {
             doc,
             part,
@@ -467,7 +545,7 @@ impl<'a> Facts<'a> {
     /// the common counter of the pass; when the counter is exhausted — `Broken`, and this answer is
     /// likewise given once.
     pub(crate) fn profile(&self, intent: &Intent) -> Profile {
-        let found = got(self.doc, intent.dict.get(b"DestOutputProfile"));
+        let found = got(self.doc, intent.dict().get(b"DestOutputProfile"));
         let stream = match &found {
             Got::Missing => return Profile::Missing,
             Got::Broken(reason) => return Profile::Broken(reason.clone()),
@@ -576,7 +654,7 @@ impl<'a> Facts<'a> {
         let [intent] = gts.as_slice() else {
             return Err("no single GTS_PDFX output intent".to_string());
         };
-        let found = got(self.doc, intent.dict.get(b"DestOutputProfile"));
+        let found = got(self.doc, intent.dict().get(b"DestOutputProfile"));
         let Some(stream) = found.stream() else {
             return Err("/DestOutputProfile is not a stream".to_string());
         };
@@ -649,7 +727,7 @@ impl<'a> Facts<'a> {
             let [intent] = gts.as_slice() else {
                 return Err("no single GTS_PDFX intent".to_string());
             };
-            let reference = got(self.doc, intent.dict.get(b"DestOutputProfileRef"));
+            let reference = got(self.doc, intent.dict().get(b"DestOutputProfileRef"));
             let Some(dict) = reference.dict() else {
                 return Err("DestOutputProfileRef is not a dictionary".to_string());
             };
@@ -701,7 +779,7 @@ mod tests {
     use ifpdf_cos::testing::{document, stream_object};
     use ifpdf_model::{Bytes, Document};
 
-    use super::{Cancel, Facts, Limits, ObjId, Object, Profile};
+    use super::{Cancel, Facts, Limits, ObjId, Profile};
 
     const GIVEN: usize = 10_000;
 
@@ -721,7 +799,7 @@ mod tests {
     fn spent(read: impl FnOnce(&Facts<'_>, &ifpdf_model::Stream)) -> usize {
         let doc = broken_profile();
         let facts = Facts::read(&doc, &crate::X4, &Limits::default());
-        let value = super::got(&doc, Some(&Object::Ref(ObjId::new(4, 0))));
+        let value = super::got_id(&doc, ObjId::new(4, 0));
         let before = facts.work.get().left();
         read(&facts, value.stream().unwrap());
         before - facts.work.get().left()

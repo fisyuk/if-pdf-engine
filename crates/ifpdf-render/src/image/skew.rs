@@ -476,16 +476,19 @@ impl SkewComposed {
         };
         let blocks = 0..to.saturating_sub(from).div_ceil(rows);
         let ahead = crate::ahead::colors::start(dev, measure, blocks, |dev| {
-            let fork = dev.converter.as_mut()?.image_fork(
-                &colors.space,
-                &colors.scratch,
-                colors.intent,
-                colors.flag,
-                0,
-                colors.padded,
-                colors.exact,
-                true,
-            )?;
+            let converter = dev.converter.as_mut()?;
+            let fork = converter.with_default_mark(colors.default_in_mask, |converter| {
+                converter.image_fork(
+                    &colors.space,
+                    &colors.scratch,
+                    colors.intent,
+                    colors.flag,
+                    0,
+                    colors.padded,
+                    colors.exact,
+                    true,
+                )
+            })?;
             Some(Blocks {
                 kept,
                 decode: sampler.decode.clone(),

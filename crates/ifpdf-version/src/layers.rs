@@ -16,14 +16,14 @@
 //! form starts with the mode where it is invoked).
 use std::collections::{BTreeMap, BTreeSet};
 
-use ifpdf_content::edit::{OpRecord, OpTarget, Prepared, Rewrite, Scope, operators, resolve};
-use ifpdf_content::{Flow, Operator, Options, Sink, Span};
-use ifpdf_model::{
-    Category, Document, EditOptions, Layers, ObjId, Object, PageEdit, Put, Resources, Value,
-};
+use ifpdf_content::edit::{OpRecord, OpTarget, each_operator};
+use ifpdf_content::{Flow, Operator, Options, Sink, Span, Unread, Visibility};
+use ifpdf_model::{Category, Dict, Document, ObjId, Object, PageEdit, Put, Resources, Step, Value};
 
 use crate::census::Place;
 use crate::error::Error;
+use crate::held::{end, end_id};
+use crate::shared::{self, AGAIN, Again, At, Content};
 use crate::{LayersReport, Limits, dict_of};
 
 /// The kind of a carrier: where its text rendering mode starts.
@@ -36,17 +36,17 @@ enum Kind {
 }
 
 /// A content stream to analyse.
-struct Carrier<'d> {
+pub(crate) struct Carrier<'d> {
     /// `None` — the page content (its `/Contents` parts joined).
-    id: Option<ObjId>,
-    page: usize,
+    pub(crate) id: Option<ObjId>,
+    pub(crate) page: usize,
     kind: Kind,
-    resources: Option<Resources<'d>>,
+    pub(crate) resources: Option<Resources<'d>>,
 }
 
 /// The carriers of a document and the annotations of its pages, in document order.
-struct Walk<'d> {
-    carriers: Vec<Carrier<'d>>,
+pub(crate) struct Walk<'d> {
+    pub(crate) carriers: Vec<Carrier<'d>>,
     /// Page (from 1), the page object, the annotation.
     annotations: Vec<(usize, ObjId, ObjId)>,
     /// Every appearance stream of every annotation, one entry per link.
@@ -64,14 +64,60 @@ struct Appearance {
     annot: ObjId,
 }
 
-/// Every resource dictionary reachable from a page; `visit` returning `false` stops the walk.
+/// Why the carriers cannot be listed.
+pub(crate) enum Unwalked {
+    /// The annotations up to this page (from 1) are over `Limits::walk`.
+    Annotations {
+        page: usize,
+        walk: usize,
+    },
+    Read(Error),
+}
+
+impl From<Error> for Unwalked {
+    fn from(error: Error) -> Unwalked {
+        Unwalked::Read(error)
+    }
+}
+
+impl From<ifpdf_model::Error> for Unwalked {
+    fn from(error: ifpdf_model::Error) -> Unwalked {
+        Unwalked::Read(error.into())
+    }
+}
+
+impl From<Unwalked> for Error {
+    fn from(unwalked: Unwalked) -> Error {
+        match unwalked {
+            Unwalked::Read(error) => error,
+            Unwalked::Annotations { page, walk } => {
+                let why = format!(
+                    "more than {walk} elements of /Annots, each counted as {ELEMENT}, and appearance states per document (Limits::walk)"
+                );
+                let mut error = Error::unconvertible("annotations", &why);
+                error.page = Some(page);
+                error
+            }
+        }
+    }
+}
+
+/// What an element of `/Annots` takes of `Limits::walk`, as in `ifpdf-flatten`: itself and the keys
+/// `/F`, `/AP`, `/OC`.
+const ELEMENT: usize = 4;
+
+/// Every resource dictionary reachable from a page, each once; `visit` returning `false` stops the
+/// walk.
 pub(crate) fn each_resources(
     doc: &Document,
     visit: &mut dyn FnMut(&Resources<'_>) -> Result<bool, ifpdf_model::Error>,
 ) -> Result<(), Error> {
-    let walk = walk(doc)?;
+    // The bound is the same at every resolution.
+    let walk = walk(doc, Limits::for_ppi(72).walk)?;
+    let mut seen = BTreeSet::new();
     for carrier in &walk.carriers {
         if let Some(resources) = &carrier.resources
+            && seen.insert(shared::at(resources))
             && !visit(resources)?
         {
             break;
@@ -80,84 +126,125 @@ pub(crate) fn each_resources(
     Ok(())
 }
 
-fn walk(doc: &Document) -> Result<Walk<'_>, Error> {
+/// The states of an `/AP` entry, or the entry itself.
+fn views(
+    doc: &Document,
+    entry: &Object,
+    state: Option<&[u8]>,
+    take: &mut dyn FnMut(usize) -> Result<(), Unwalked>,
+) -> Result<Vec<(ObjId, bool)>, Unwalked> {
+    let value;
+    let states = match entry {
+        Object::Ref(id) => {
+            value = doc.value(*id)?;
+            match &value {
+                Some(value) if value.stream().is_some() => {
+                    take(1)?;
+                    return Ok(vec![(*id, true)]);
+                }
+                value => value.as_ref().and_then(Value::dict),
+            }
+        }
+        entry => entry.as_dict(),
+    };
+    let Some(states) = states else {
+        return Ok(Vec::new());
+    };
+    take(states.len())?;
+    let views = states.iter().filter_map(|(name, entry)| {
+        let id = entry.as_ref_id()?;
+        Some((id, Some(name.as_bytes()) == state))
+    });
+    Ok(views.collect())
+}
+
+/// The carriers and the annotations. The lists of the annotations are counted against `limit` before
+/// they grow: many pages can share one `/Annots`, many annotations one appearance.
+pub(crate) fn walk(doc: &Document, limit: usize) -> Result<Walk<'_>, Unwalked> {
     let mut out = Walk {
         carriers: Vec::new(),
         annotations: Vec::new(),
         appearances: Vec::new(),
     };
+    let mut left = limit;
     let mut seen = BTreeSet::new();
+    let mut listed = Listed::new();
+    // The resources read last: pages in a row mostly name equal ones, and all that an equal
+    // dictionary leads to is `seen`.
+    let mut last: Option<(At, Resources<'_>)> = None;
     for number in 1..=doc.page_count() {
         let Some(page) = doc.page(number) else {
             continue;
         };
         let page = page?;
+        let mut take = |count: usize| {
+            left = left.checked_sub(count).ok_or(Unwalked::Annotations {
+                page: number,
+                walk: limit,
+            })?;
+            Ok::<_, Unwalked>(())
+        };
         let fallback = page.resources().clone();
+        // First in, first out; a stream once.
         let mut queue: Vec<(ObjId, Kind)> = Vec::new();
-        discover(doc, &fallback, &mut queue)?;
+        let mut push = |queue: &mut Vec<(ObjId, Kind)>, id, kind| {
+            if seen.insert(id) {
+                queue.push((id, kind));
+            }
+        };
+        let place = shared::at(&fallback);
+        let known = last
+            .as_ref()
+            .is_some_and(|(at, last)| *at == place || last.dict() == fallback.dict());
+        if !known {
+            discover(doc, &fallback, &mut listed, &mut |id| {
+                push(&mut queue, id, Kind::Inherited)
+            })?;
+            last = Some((place, fallback.clone()));
+        }
         out.carriers.push(Carrier {
             id: None,
             page: number,
             kind: Kind::Fresh,
             resources: Some(fallback.clone()),
         });
-        if let Some(annots) = page.dict().get(b"Annots") {
-            let list = match resolve(doc, annots)? {
-                Some(Object::Array(items)) => items,
-                _ => Vec::new(),
-            };
-            for item in list {
+        let annots = match page.dict().get(b"Annots") {
+            Some(annots) => end(doc, annots)?,
+            None => None,
+        };
+        if let Some(Object::Array(items)) = annots.as_ref().and_then(|annots| annots.object()) {
+            take(items.len().saturating_mul(ELEMENT))?;
+            for item in items {
                 let Object::Ref(annot) = item else {
                     continue;
                 };
                 if let Some(holder) = page.id() {
-                    out.annotations.push((number, holder, annot));
+                    out.annotations.push((number, holder, *annot));
                 }
-                let Some(Object::Dict(dict)) = resolve(doc, &Object::Ref(annot))? else {
+                let held = end(doc, item)?;
+                let Some(dict) = held.as_ref().and_then(|held| held.dict()) else {
                     continue;
                 };
                 let Some(ap) = dict.get(b"AP") else {
                     continue;
                 };
-                let Some(Object::Dict(ap)) = resolve(doc, ap)? else {
+                let ap = end(doc, ap)?;
+                let Some(ap) = ap.as_ref().and_then(|ap| ap.dict()) else {
                     continue;
                 };
                 let state = dict.get(b"AS").and_then(Object::as_name);
                 for key in [&b"N"[..], b"R", b"D"] {
-                    let normal = key == b"N";
-                    let mut found: Vec<(ObjId, bool)> = Vec::new();
-                    match ap.get(key) {
-                        Some(Object::Ref(id)) => match doc.value(*id)? {
-                            Some(value) if value.stream().is_some() => found.push((*id, normal)),
-                            Some(value) => {
-                                if let Some(states) = value.dict() {
-                                    for (name, entry) in states.iter() {
-                                        if let Object::Ref(id) = entry {
-                                            let shown = normal && Some(name.as_bytes()) == state;
-                                            found.push((*id, shown));
-                                        }
-                                    }
-                                }
-                            }
-                            None => {}
-                        },
-                        Some(Object::Dict(states)) => {
-                            for (name, entry) in states.iter() {
-                                if let Object::Ref(id) = entry {
-                                    found.push((*id, normal && Some(name.as_bytes()) == state));
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                    for (id, shown) in found {
-                        queue.push((id, Kind::Fresh));
+                    let Some(entry) = ap.get(key) else {
+                        continue;
+                    };
+                    for (id, shown) in views(doc, entry, state, &mut take)? {
+                        push(&mut queue, id, Kind::Fresh);
                         out.appearances.push(Appearance {
                             stream: id,
-                            shown,
+                            shown: shown && key == b"N",
                             page: number,
                             holder: page.id(),
-                            annot,
+                            annot: *annot,
                         });
                     }
                 }
@@ -166,29 +253,49 @@ fn walk(doc: &Document) -> Result<Walk<'_>, Error> {
         let mut at = 0;
         while let Some((id, kind)) = queue.get(at).copied() {
             at += 1;
-            if !seen.insert(id) {
-                continue;
-            }
             let Some(value) = doc.value(id)? else {
                 continue;
             };
             if value.stream().is_none() {
                 continue;
             }
+            // Without resources of its own it takes those of the page, which are listed.
             let own = own_resources(doc, &value)?;
-            let resources = own.or_else(|| Some(fallback.clone()));
-            if let Some(resources) = &resources {
-                discover(doc, resources, &mut queue)?;
+            if let Some(resources) = &own {
+                discover(doc, resources, &mut listed, &mut |id| {
+                    push(&mut queue, id, Kind::Inherited)
+                })?;
             }
             out.carriers.push(Carrier {
                 id: Some(id),
                 page: number,
                 kind,
-                resources,
+                resources: own.or_else(|| Some(fallback.clone())),
             });
         }
     }
     Ok(out)
+}
+
+/// The dictionaries listed by [`discover`]: the object, the path of a direct one in it (one object
+/// can hold several), the key it stands under.
+type Listed = BTreeSet<(ObjId, Vec<Step>, &'static str)>;
+
+/// Whether the value of `key` in a dictionary at `holder` and `path` is listed for the first time.
+fn first(
+    doc: &Document,
+    listed: &mut Listed,
+    dict: &Dict,
+    key: &'static str,
+    at: Option<(ObjId, &[Step])>,
+) -> bool {
+    let place = match (dict.get(key.as_bytes()), at) {
+        (None, _) => return false,
+        (Some(Object::Ref(id)), _) => (end_id(doc, *id), Vec::new(), key),
+        (Some(_), Some((holder, path))) => (holder, path.to_vec(), key),
+        (Some(_), None) => return true,
+    };
+    listed.insert(place)
 }
 
 fn own_resources<'d>(doc: &'d Document, value: &Value) -> Result<Option<Resources<'d>>, Error> {
@@ -200,36 +307,44 @@ fn own_resources<'d>(doc: &'d Document, value: &Value) -> Result<Option<Resource
 fn discover(
     doc: &Document,
     resources: &Resources<'_>,
-    queue: &mut Vec<(ObjId, Kind)>,
+    listed: &mut Listed,
+    push: &mut dyn FnMut(ObjId),
 ) -> Result<(), Error> {
-    for (_, value) in resources.entries(Category::XObject)?.value {
+    let at = resources.holder().map(|holder| (holder, resources.path()));
+    let mut entries = |category, key| -> Result<Vec<_>, Error> {
+        if !first(doc, listed, resources.dict(), key, at) {
+            return Ok(Vec::new());
+        }
+        Ok(resources.entries(category)?.value)
+    };
+    for (_, value) in entries(Category::XObject, "XObject")? {
         if let (Some(id), Some(stream)) = (value.id(), value.stream())
             && stream.dict.get(b"Subtype").and_then(Object::as_name) == Some(b"Form")
         {
-            queue.push((id, Kind::Inherited));
+            push(id);
         }
     }
-    for (_, value) in resources.entries(Category::Pattern)?.value {
+    for (_, value) in entries(Category::Pattern, "Pattern")? {
         if let (Some(id), Some(stream)) = (value.id(), value.stream())
             && stream.dict.get(b"PatternType").and_then(Object::as_int) == Some(1)
         {
-            queue.push((id, Kind::Inherited));
+            push(id);
         }
     }
-    for (_, value) in resources.entries(Category::ExtGState)?.value {
+    for (_, value) in entries(Category::ExtGState, "ExtGState")? {
         let Some(dict) = value.dict() else {
             continue;
         };
         let Some(mask) = dict.get(b"SMask") else {
             continue;
         };
-        if let Some(Object::Dict(mask)) = resolve(doc, mask)?
-            && let Some(Object::Ref(group)) = mask.get(b"G")
-        {
-            queue.push((*group, Kind::Inherited));
+        let mask = end(doc, mask)?;
+        let mask = mask.as_ref().and_then(|mask| mask.dict());
+        if let Some(Object::Ref(group)) = mask.and_then(|mask| mask.get(b"G")) {
+            push(*group);
         }
     }
-    for (_, value) in resources.entries(Category::Font)?.value {
+    for (_, value) in entries(Category::Font, "Font")? {
         let Some(dict) = value.dict() else {
             continue;
         };
@@ -239,10 +354,15 @@ fn discover(
         let Some(procs) = dict.get(b"CharProcs") else {
             continue;
         };
-        if let Some(Object::Dict(procs)) = resolve(doc, procs)? {
+        let at = Some((value.holder(), value.path()));
+        if !first(doc, listed, dict, "CharProcs", at) {
+            continue;
+        }
+        let procs = end(doc, procs)?;
+        if let Some(procs) = procs.as_ref().and_then(|procs| procs.dict()) {
             for (_, glyph) in procs.iter() {
                 if let Object::Ref(id) = glyph {
-                    queue.push((*id, Kind::Inherited));
+                    push(*id);
                 }
             }
         }
@@ -250,20 +370,23 @@ fn discover(
     Ok(())
 }
 
-/// An edit of a carrier: the span and its new bytes (a space for a removal).
-type Edit = (Span, Vec<u8>);
+/// The edits of the carriers: a span and its new bytes (a space for a removal).
+pub(crate) type Edits = BTreeMap<Span, Vec<u8>>;
 
 /// The analysis of a document's optional content.
 pub(crate) struct Plan {
     /// The catalog has `/OCProperties`.
     properties: bool,
-    edits: Vec<Edit>,
+    edits: Edits,
+    /// The content streams are edited; [`Plan::edits`] takes the edits out.
+    edited: bool,
     /// Objects losing `/OC` (visible XObjects and annotations, appearance streams).
     keys: BTreeSet<ObjId>,
     /// Annotations removed for a hidden `/OC`: page (from 1), the page object, the annotation.
     removed: Vec<(usize, ObjId, ObjId)>,
-    refusals: Vec<(Place, String)>,
-    /// Carriers with a 16-bit inline image outside hidden content.
+    /// One for each carrier and reason.
+    refusals: Vec<(Place, &'static str)>,
+    /// Carriers with a 16-bit inline image outside hidden content, each once.
     images16: Vec<Place>,
     report: LayersReport,
 }
@@ -273,48 +396,30 @@ impl Plan {
         &self.images16
     }
 
-    pub(crate) fn refusals(&self) -> &[(Place, String)] {
+    pub(crate) fn refusals(&self) -> &[(Place, &'static str)] {
         &self.refusals
     }
 
     /// The document has optional content to resolve.
     pub(crate) fn present(&self) -> bool {
-        self.properties || !self.edits.is_empty() || !self.keys.is_empty()
+        self.properties || self.edited || !self.keys.is_empty()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
         !self.present() && self.removed.is_empty()
     }
 
-    /// The stream edits, prepared on `doc` before the transaction; the content of the `flattened`
-    /// pages (from 1) is replaced by the flattening and is not edited.
-    pub(crate) fn rewrite(&self, doc: &Document, flattened: &[usize]) -> Result<Prepared, Error> {
-        let mut skip = BTreeSet::new();
-        for number in flattened {
-            if let Some(page) = doc.page(*number) {
-                for part in page?.contents()?.value {
-                    if let Some(id) = part.id() {
-                        skip.insert(id);
-                    }
-                }
-            }
-        }
-        let mut rewrite = Rewrite::new();
-        for (span, bytes) in &self.edits {
-            if skip.contains(&span.from.stream.id()) {
-                continue;
-            }
-            rewrite.replace(Scope::Object, *span, bytes.clone());
-        }
-        Ok(rewrite.prepare(doc)?)
+    /// Takes out the edits of the content streams, for [`crate::lists::Plan::prepare`].
+    pub(crate) fn edits(&mut self) -> Edits {
+        std::mem::take(&mut self.edits)
     }
 
-    /// The edits in the caller's transaction: `/OC` keys, hidden annotations, `/OCProperties`,
-    /// then the streams. The annotations of the `flattened` pages are left to the flattening.
+    /// The edits in the caller's transaction: `/OC` keys, hidden annotations, `/OCProperties`;
+    /// the edits of the streams are the caller's. The annotations of the `flattened` pages are left
+    /// to the flattening.
     pub(crate) fn commit(
         &self,
         edit: &mut PageEdit<'_>,
-        rewrite: Prepared,
         flattened: &[usize],
     ) -> Result<LayersReport, ifpdf_model::Error> {
         let mut report = self.report.clone();
@@ -326,15 +431,19 @@ impl Plan {
                 Ok(())
             })?;
         }
-        let mut by_page: BTreeMap<ObjId, Vec<ObjId>> = BTreeMap::new();
+        let mut by_page: BTreeMap<ObjId, BTreeSet<ObjId>> = BTreeMap::new();
+        let flattened: BTreeSet<_> = flattened.iter().collect();
+        // An entry of `removed` for each naming counts, as many as it has.
+        let mut counts: BTreeMap<ObjId, usize> = BTreeMap::new();
         for (number, page, annot) in &self.removed {
             if !flattened.contains(number) {
-                by_page.entry(*page).or_default().push(*annot);
+                by_page.entry(*page).or_default().insert(*annot);
+                *counts.entry(*page).or_default() += 1;
             }
         }
         for (page, gone) in by_page {
             remove_annotations(edit, page, &gone)?;
-            report.annotations += gone.len();
+            report.annotations += counts.get(&page).copied().unwrap_or(0);
         }
         if self.properties
             && let Some(root) = edit.batch().store().root()
@@ -346,7 +455,6 @@ impl Plan {
                 Ok(())
             })?;
         }
-        rewrite.commit(edit, &EditOptions::default(), &[], &[])?;
         Ok(report)
     }
 }
@@ -356,7 +464,7 @@ impl Plan {
 fn remove_annotations(
     edit: &mut PageEdit<'_>,
     page: ObjId,
-    gone: &[ObjId],
+    gone: &BTreeSet<ObjId>,
 ) -> Result<(), ifpdf_model::Error> {
     let annots = match edit.batch().get(page)?.as_deref() {
         Some(ifpdf_model::Parsed {
@@ -390,57 +498,112 @@ fn remove_annotations(
 
 /// The analysis (T306) of every carrier: the edits, the keys, the annotations and the refusals.
 pub(crate) fn plan(doc: &Document, limits: &Limits) -> Result<Plan, Error> {
-    let layers = doc.layers()?;
+    plan_within(doc, limits, AGAIN)
+}
+
+/// [`plan`] with `again` bytes of shared content to read again.
+fn plan_within(doc: &Document, limits: &Limits, again: u64) -> Result<Plan, Error> {
+    let mut layers = Visibility::new(doc, doc.layers()?, limits.walk);
     let mut plan = Plan {
         properties: doc.catalog().contains_key(b"OCProperties"),
-        edits: Vec::new(),
+        edits: Edits::new(),
+        edited: false,
         keys: BTreeSet::new(),
         removed: Vec::new(),
         refusals: Vec::new(),
         images16: Vec::new(),
         report: LayersReport::default(),
     };
-    let walk = walk(doc)?;
+    let walk = walk(doc, limits.walk)?;
     let mut verdicts: BTreeMap<ObjId, bool> = BTreeMap::new();
     let mut inherited: Vec<(Place, Span)> = Vec::new();
-    let mut done: BTreeSet<Span> = BTreeSet::new();
+    let mut left = limits.walk;
+    // What a content gave, for the pages that share it: alone where nothing of the resources was
+    // asked for, else with their place.
+    let mut answers: BTreeMap<(Content, Option<At>), Answer> = BTreeMap::new();
+    let mut again = Again::new(again, limits.content.decoded);
     for carrier in &walk.carriers {
-        let records = match carrier.id {
-            Some(id) => operators(doc, OpTarget::Stream(id))?,
-            None => match doc.page(carrier.page) {
-                Some(page) => operators(doc, OpTarget::Page(&page?))?,
-                None => continue,
-            },
-        };
         let place = Place {
             page: Some(carrier.page),
             object: carrier.id,
         };
+        let content = match carrier.id {
+            Some(_) => None,
+            None => shared::content(doc, carrier.page),
+        };
+        let at = carrier.resources.as_ref().map(shared::at);
+        let keys = content
+            .clone()
+            .map(|content| [(content.clone(), None), (content, at)]);
+        let known = keys.iter().flatten().find_map(|key| answers.get(key));
+        if let Some(answer) = known {
+            answer.repeat(&mut plan, place);
+            continue;
+        }
+        if carrier.id.is_none() && !again.take(doc, carrier.page) {
+            return Err(Error::unconvertible(
+                "optional content",
+                "the content streams that pages share are read again past the limit (image_work)",
+            ));
+        }
         let mut stream = Stream {
-            layers: &layers,
+            limits,
+            layers: &mut layers,
             resources: carrier.resources.as_ref(),
             verdicts: &mut verdicts,
             plan: &mut plan,
             place,
-            kind: carrier.kind,
             inherited: &mut inherited,
-            done: &mut done,
+            left: &mut left,
+            answer: Answer::default(),
+            marks: Vec::new(),
+            hidden: 0,
+            text: false,
+            dirty: false,
+            mode: match carrier.kind {
+                Kind::Fresh => Some(0),
+                Kind::Inherited => None,
+            },
+            saved: Vec::new(),
         };
-        stream.run(&records)?;
+        // An error of a step waits for the end of the reading, whose own error comes first.
+        let mut step = Ok(());
+        let mut visit = |record: OpRecord| {
+            if step.is_ok() {
+                step = stream.step(&record);
+            }
+            true
+        };
+        match carrier.id {
+            Some(id) => each_operator(doc, OpTarget::Stream(id), &mut visit)?,
+            None => match doc.page(carrier.page) {
+                Some(page) => each_operator(doc, OpTarget::Page(&page?), &mut visit)?,
+                None => continue,
+            },
+        }
+        step?;
+        let answer = stream.close();
+        answer.repeat(&mut plan, place);
+        if let Some([alone, with]) = keys {
+            answers.insert(if answer.asked { with } else { alone }, answer);
+        }
     }
     for (number, page, annot) in &walk.annotations {
-        let Some(Object::Dict(dict)) = resolve(doc, &Object::Ref(*annot))? else {
+        let annot_ref = Object::Ref(*annot);
+        let annotation = end(doc, &annot_ref)?;
+        let Some(dict) = annotation.as_ref().and_then(|held| held.dict()) else {
             continue;
         };
         let Some(oc) = dict.get(b"OC") else {
             continue;
         };
-        if visible(&layers, oc)? {
+        if visible(&mut layers, oc)? {
             plan.keys.insert(*annot);
         } else {
             plan.removed.push((*number, *page, *annot));
         }
     }
+    let mut gone: BTreeSet<_> = plan.removed.iter().copied().collect();
     // An appearance's own `/OC` (8.11.3.3): visible — the key goes; hidden on the shown
     // appearance — the annotation goes; hidden on another — refused (the annotation stays).
     for appearance in &walk.appearances {
@@ -452,14 +615,14 @@ pub(crate) fn plan(doc: &Document, limits: &Limits) -> Result<Plan, Error> {
         let Some(oc) = oc else {
             continue;
         };
-        if visible(&layers, &oc)? {
+        if visible(&mut layers, &oc)? {
             plan.keys.insert(appearance.stream);
             continue;
         }
         match appearance.holder {
             Some(holder) if appearance.shown => {
                 let entry = (appearance.page, holder, appearance.annot);
-                if !plan.removed.contains(&entry) {
+                if gone.insert(entry) {
                     plan.removed.push(entry);
                 }
             }
@@ -468,32 +631,41 @@ pub(crate) fn plan(doc: &Document, limits: &Limits) -> Result<Plan, Error> {
                     page: Some(appearance.page),
                     object: Some(appearance.stream),
                 },
-                "hidden optional content on an annotation appearance other than the one shown"
-                    .into(),
+                "hidden optional content on an annotation appearance other than the one shown",
             )),
         }
     }
     plan.report.keys = plan.keys.len();
     if !inherited.is_empty() {
-        let modes = modes(doc, limits)?;
+        let spans = inherited.iter().map(|(_, span)| (*span, 0)).collect();
+        let modes = modes(doc, limits, spans)?;
+        let mut last = None;
         for (place, span) in inherited {
             let mode = modes.get(&span).copied().unwrap_or(0);
-            if mode & 0xF0 != 0 {
+            // The spans of a carrier stand together: one refusal for it.
+            if mode & 0xF0 != 0 && last.replace(place) != Some(place) {
                 plan.refusals.push((
                     place,
-                    "hidden text showing under text rendering mode 4-7 (its glyphs would join the clip, ISO 32000-2, 9.3.6)".into(),
+                    "hidden text showing under text rendering mode 4-7 (its glyphs would join the clip, ISO 32000-2, 9.3.6)",
                 ));
             }
         }
     }
+    plan.edited = !plan.edits.is_empty();
     Ok(plan)
 }
 
-fn visible(layers: &Layers<'_>, oc: &Object) -> Result<bool, Error> {
-    match oc {
-        Object::Ref(_) | Object::Dict(_) => Ok(layers.visible(oc)?.value),
-        _ => Ok(true),
+fn visible(layers: &mut Visibility<'_>, oc: &Object) -> Result<bool, Error> {
+    if !matches!(oc, Object::Ref(_) | Object::Dict(_)) {
+        return Ok(true);
     }
+    layers.visible(oc).map_err(|unread| match unread {
+        Unread::File(error) => error.into(),
+        Unread::Limit => Error::unconvertible(
+            "optional content",
+            "its membership dictionaries have more elements than the limit (Limits::walk)",
+        ),
+    })
 }
 
 /// A marked-content entry of a stream.
@@ -502,31 +674,91 @@ struct Mark {
     hidden: bool,
 }
 
+/// What the reading of a content gives besides the edits and the keys, for each page that has it.
+#[derive(Clone, Default)]
+struct Answer {
+    spans: usize,
+    hidden: usize,
+    operators: usize,
+    images16: bool,
+    refused: Vec<&'static str>,
+    /// A name was looked up in the resources, or an inline image names a colour space of them.
+    asked: bool,
+}
+
+impl Answer {
+    fn repeat(&self, plan: &mut Plan, place: Place) {
+        plan.report.spans += self.spans;
+        plan.report.hidden += self.hidden;
+        plan.report.operators += self.operators;
+        if self.images16 {
+            plan.images16.push(place);
+        }
+        plan.refusals
+            .extend(self.refused.iter().map(|why| (place, *why)));
+    }
+}
+
 struct Stream<'a, 'd> {
-    layers: &'a Layers<'d>,
+    limits: &'a Limits,
+    layers: &'a mut Visibility<'d>,
     resources: Option<&'a Resources<'d>>,
     verdicts: &'a mut BTreeMap<ObjId, bool>,
     plan: &'a mut Plan,
     place: Place,
-    kind: Kind,
     inherited: &'a mut Vec<(Place, Span)>,
-    done: &'a mut BTreeSet<Span>,
+    /// What is left of `Limits::walk` for `inherited` and the edits.
+    left: &'a mut usize,
+    answer: Answer,
+    marks: Vec<Mark>,
+    hidden: usize,
+    text: bool,
+    dirty: bool,
+    mode: Option<i64>,
+    saved: Vec<Option<i64>>,
 }
 
 impl Stream<'_, '_> {
-    fn refuse(&mut self, why: &str) {
-        self.plan.refusals.push((self.place, why.into()));
+    fn refuse(&mut self, why: &'static str) {
+        if !self.answer.refused.contains(&why) {
+            self.answer.refused.push(why);
+        }
     }
 
-    fn edit(&mut self, span: Span, bytes: &[u8]) {
-        if self.done.insert(span) {
-            self.plan.edits.push((span, bytes.to_vec()));
+    fn take(&mut self, count: usize) -> Result<(), Error> {
+        *self.left = self.left.checked_sub(count).ok_or_else(|| {
+            Error::unconvertible(
+                "optional content",
+                "its hidden operators and marks are more than the limit (Limits::walk)",
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The first edit of a span stays: a part that pages share can get another on the second.
+    fn edit(&mut self, span: Span, bytes: &[u8]) -> Result<(), Error> {
+        if !self.plan.edits.contains_key(&span) {
+            self.take(weight(bytes))?;
+            self.plan.edits.insert(span, bytes.to_vec());
         }
+        Ok(())
+    }
+
+    /// Whether one more state or mark may be open.
+    fn deeper(&self, open: usize, limit: usize) -> Result<(), Error> {
+        if open < limit {
+            return Ok(());
+        }
+        Err(Error::unconvertible(
+            "optional content",
+            "the graphics states or the marked-content sequences of a stream are nested deeper than the limit",
+        ))
     }
 
     /// The verdict of an XObject's `/OC` for `Do`: `true` — painted. An XObject with `/OC` loses
     /// the key: a hidden one is not invoked any more, a visible one is painted.
     fn xobject(&mut self, name: &[u8]) -> Result<bool, Error> {
+        self.answer.asked = true;
         let Some(resources) = self.resources else {
             return Ok(true);
         };
@@ -554,6 +786,7 @@ impl Stream<'_, '_> {
     fn marked(&mut self, operand: Option<&Object>) -> Result<bool, Error> {
         match operand {
             Some(Object::Name(name)) => {
+                self.answer.asked = true;
                 let Some(resources) = self.resources else {
                     return Ok(true);
                 };
@@ -574,129 +807,140 @@ impl Stream<'_, '_> {
         }
     }
 
-    fn run(&mut self, records: &[OpRecord]) -> Result<(), Error> {
-        let mut marks: Vec<Mark> = Vec::new();
-        let mut hidden = 0usize;
-        let mut text = false;
-        let mut dirty = false;
-        let mut mode: Option<i64> = match self.kind {
-            Kind::Fresh => Some(0),
-            Kind::Inherited => None,
-        };
-        let mut saved: Vec<Option<i64>> = Vec::new();
-        for record in records {
-            let name = record.name.as_slice();
-            let tag = record.operands.first().and_then(Object::as_name);
-            if hidden == 0
-                && let Some(dict) = record.inline.as_ref().and_then(|i| i.dict.as_ref())
-                && [&b"BPC"[..], b"BitsPerComponent"]
-                    .iter()
-                    .any(|key| dict.get(key).and_then(Object::as_int) == Some(16))
-            {
-                self.plan.images16.push(self.place);
-            }
-            match name {
-                b"BMC" => marks.push(Mark {
+    /// One operator.
+    fn step(&mut self, record: &OpRecord) -> Result<(), Error> {
+        let name = record.name.as_slice();
+        let tag = record.operands.first().and_then(Object::as_name);
+        self.answer.asked |= shared::names_space(record);
+        if self.hidden == 0
+            && let Some(dict) = record.inline.as_ref().and_then(|i| i.dict.as_ref())
+            && [&b"BPC"[..], b"BitsPerComponent"]
+                .iter()
+                .any(|key| dict.get(key).and_then(Object::as_int) == Some(16))
+        {
+            self.answer.images16 = true;
+        }
+        match name {
+            b"BMC" => {
+                self.deeper(self.marks.len(), self.limits.content.marks)?;
+                self.marks.push(Mark {
                     oc: false,
                     hidden: false,
-                }),
-                b"BDC" => {
-                    let oc = tag == Some(b"OC");
-                    let mut shut = false;
-                    if oc {
-                        shut = !self.marked(record.operands.get(1))?;
-                        self.edit(record.span, b" ");
-                        self.plan.report.spans += 1;
-                        if shut {
-                            self.plan.report.hidden += 1;
-                            hidden += 1;
-                        }
-                    }
-                    marks.push(Mark { oc, hidden: shut });
-                }
-                b"EMC" => {
-                    if let Some(mark) = marks.pop() {
-                        if mark.oc {
-                            self.edit(record.span, b" ");
-                        }
-                        if mark.hidden {
-                            hidden -= 1;
-                            if hidden == 0 && text && dirty {
-                                self.refuse("hidden text showing in a text object that continues after EMC (it moves the text position)");
-                            }
-                        }
+                });
+            }
+            b"BDC" => {
+                self.deeper(self.marks.len(), self.limits.content.marks)?;
+                let oc = tag == Some(b"OC");
+                let mut shut = false;
+                if oc {
+                    shut = !self.marked(record.operands.get(1))?;
+                    self.edit(record.span, b" ")?;
+                    self.answer.spans += 1;
+                    if shut {
+                        self.answer.hidden += 1;
+                        self.hidden += 1;
                     }
                 }
-                b"DP" if tag == Some(b"OC") => self.edit(record.span, b" "),
-                b"BT" => {
-                    text = true;
-                    dirty = false;
-                }
-                b"ET" => {
-                    text = false;
-                    dirty = false;
-                }
-                b"Td" | b"TD" | b"T*" | b"Tm" => dirty = false,
-                b"q" => saved.push(mode),
-                b"Q" => {
-                    if let Some(previous) = saved.pop() {
-                        mode = previous;
+                self.marks.push(Mark { oc, hidden: shut });
+            }
+            b"EMC" => {
+                if let Some(mark) = self.marks.pop() {
+                    if mark.oc {
+                        self.edit(record.span, b" ")?;
+                    }
+                    if mark.hidden {
+                        self.hidden -= 1;
+                        if self.hidden == 0 && self.text && self.dirty {
+                            self.refuse("hidden text showing in a text object that continues after EMC (it moves the text position)");
+                        }
                     }
                 }
-                b"Tr" => mode = record.operands.first().and_then(Object::as_int),
-                b"Tj" | b"TJ" | b"'" | b"\"" if hidden > 0 => {
-                    match mode {
+            }
+            b"DP" if tag == Some(b"OC") => self.edit(record.span, b" ")?,
+            b"BT" => {
+                self.text = true;
+                self.dirty = false;
+            }
+            b"ET" => {
+                self.text = false;
+                self.dirty = false;
+            }
+            b"Td" | b"TD" | b"T*" | b"Tm" => self.dirty = false,
+            b"q" => {
+                self.deeper(self.saved.len(), self.limits.content.saves)?;
+                self.saved.push(self.mode);
+            }
+            b"Q" => {
+                if let Some(previous) = self.saved.pop() {
+                    self.mode = previous;
+                }
+            }
+            b"Tr" => self.mode = record.operands.first().and_then(Object::as_int),
+            b"Tj" | b"TJ" | b"'" | b"\"" if self.hidden > 0 => {
+                match self.mode {
                         Some(4..=7) => self.refuse("hidden text showing under text rendering mode 4-7 (its glyphs would join the clip, ISO 32000-2, 9.3.6)"),
                         Some(_) => {}
-                        None => self.inherited.push((self.place, record.span)),
-                    }
-                    let bytes = match name {
-                        b"'" => b" T* ".to_vec(),
-                        b"\"" => {
-                            let mut out = b" ".to_vec();
-                            for (operand, op) in record.operands.iter().zip([&b"Tw"[..], b"Tc"]) {
-                                out.extend(number(operand));
-                                out.push(b' ');
-                                out.extend(op);
-                                out.push(b' ');
-                            }
-                            out.extend(b"T* ");
-                            out
+                        None => {
+                            self.take(4)?;
+                            self.inherited.push((self.place, record.span));
                         }
-                        _ => b" ".to_vec(),
-                    };
-                    self.edit(record.span, &bytes);
-                    self.plan.report.operators += 1;
-                    if text {
-                        dirty = true;
                     }
-                }
-                b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" if hidden > 0 => {
-                    self.edit(record.span, b" n ");
-                    self.plan.report.operators += 1;
-                }
-                b"sh" | b"BI" if hidden > 0 => {
-                    self.edit(record.span, b" ");
-                    self.plan.report.operators += 1;
-                }
-                b"Do" => {
-                    let shown = match tag {
-                        Some(xobject) => self.xobject(xobject)?,
-                        None => true,
-                    };
-                    if hidden > 0 || !shown {
-                        self.edit(record.span, b" ");
-                        self.plan.report.operators += 1;
+                let bytes = match name {
+                    b"'" => b" T* ".to_vec(),
+                    b"\"" => {
+                        let mut out = b" ".to_vec();
+                        for (operand, op) in record.operands.iter().zip([&b"Tw"[..], b"Tc"]) {
+                            out.extend(number(operand));
+                            out.push(b' ');
+                            out.extend(op);
+                            out.push(b' ');
+                        }
+                        out.extend(b"T* ");
+                        out
                     }
+                    _ => b" ".to_vec(),
+                };
+                self.edit(record.span, &bytes)?;
+                self.answer.operators += 1;
+                if self.text {
+                    self.dirty = true;
                 }
-                _ => {}
             }
-        }
-        if marks.iter().any(|mark| mark.oc) {
-            self.refuse("an optional content span that does not close in the same stream");
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" if self.hidden > 0 => {
+                self.edit(record.span, b" n ")?;
+                self.answer.operators += 1;
+            }
+            b"sh" | b"BI" if self.hidden > 0 => {
+                self.edit(record.span, b" ")?;
+                self.answer.operators += 1;
+            }
+            b"Do" => {
+                let shown = match tag {
+                    Some(xobject) => self.xobject(xobject)?,
+                    None => true,
+                };
+                if self.hidden > 0 || !shown {
+                    self.edit(record.span, b" ")?;
+                    self.answer.operators += 1;
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
+
+    /// The end of the stream.
+    fn close(mut self) -> Answer {
+        if self.marks.iter().any(|mark| mark.oc) {
+            self.refuse("an optional content span that does not close in the same stream");
+        }
+        self.answer
+    }
+}
+
+/// What an edit takes of `Limits::walk`: 4, and 1 for each whole 32 bytes of its text.
+pub(crate) fn weight(bytes: &[u8]) -> usize {
+    4 + bytes.len() / 32
 }
 
 /// The lexeme of a numeric operand.
@@ -708,16 +952,21 @@ fn number(object: &Object) -> Vec<u8> {
     }
 }
 
-/// The text rendering modes the interpreter met at each text showing (a bit per mode), over every
-/// page and its printable annotations.
-fn modes(doc: &Document, limits: &Limits) -> Result<BTreeMap<Span, u8>, Error> {
+/// The text rendering modes the interpreter met at each text showing of `spans` (a bit per mode),
+/// over every page and its printable annotations.
+fn modes(
+    doc: &Document,
+    limits: &Limits,
+    spans: BTreeMap<Span, u8>,
+) -> Result<BTreeMap<Span, u8>, Error> {
     struct Modes(BTreeMap<Span, u8>);
     impl Sink for Modes {
         fn omitted(&mut self, _: ifpdf_content::Omitted) {}
         fn operator(&mut self, op: &Operator<'_>) -> Flow {
-            if matches!(op.name, b"Tj" | b"TJ" | b"'" | b"\"") {
-                let bit = 1u8 << (op.state.text.render & 7);
-                *self.0.entry(op.span).or_default() |= bit;
+            if matches!(op.name, b"Tj" | b"TJ" | b"'" | b"\"")
+                && let Some(modes) = self.0.get_mut(&op.span)
+            {
+                *modes |= 1u8 << (op.state.text.render & 7);
             }
             Flow::Continue
         }
@@ -727,11 +976,35 @@ fn modes(doc: &Document, limits: &Limits) -> Result<BTreeMap<Span, u8>, Error> {
         ..Options::default()
     };
     let interpreter = ifpdf_content::Interpreter::new(doc, options)?.value;
-    let mut sink = Modes(BTreeMap::new());
+    let mut sink = Modes(spans);
     for number in 1..=doc.page_count() {
         if let Some(page) = doc.page(number) {
             interpreter.run(&page?, &mut sink)?;
         }
     }
     Ok(sink.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lists::tests::pages;
+
+    /// Pages with one part among parts of their own: what is read again is counted, and past the
+    /// count the change stops. Catches: the shared part read for every such page without a count.
+    #[test]
+    fn what_pages_read_again_is_counted() {
+        let shared = "0 0 5 5 re f ".repeat(10);
+        let size = shared.len() as u64;
+        let streams = [shared, "q Q ".to_owned(), "n ".to_owned()];
+        let contents = ["[3 0 R 4 0 R]", "[3 0 R 5 0 R]"];
+        let doc = pages(&streams, &contents.map(|content| (content, "/DeviceGray")));
+        let limits = Limits::for_ppi(72);
+        assert!(plan_within(&doc, &limits, size).is_ok());
+        let Err(error) = plan_within(&doc, &limits, size - 1) else {
+            panic!("over the count");
+        };
+        assert_eq!(error.code, crate::LOWER);
+        assert!(error.text.contains("image_work"), "{error}");
+    }
 }

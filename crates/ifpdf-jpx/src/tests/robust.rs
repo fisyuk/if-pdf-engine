@@ -1,7 +1,7 @@
 //! Robustness and bombs. The result is `Ok` or `Err`, no panic.
 
 use super::{XorShift, fixture_files};
-use crate::{ErrorKind, Limits, Options, decode, jp2h, read_header};
+use crate::{ErrorKind, Limits, Options, decode, header_memory, jp2h, read_header};
 
 fn fixture(name: &str) -> Vec<u8> {
     fixture_files()
@@ -142,6 +142,68 @@ fn bomb_many_tiles_is_limit_or_malformed() {
         "{error}"
     );
     assert!(crate::ffi::alloc_used() <= limits.max_memory);
+}
+
+/// The memory of the header is known from SIZ before OpenJPEG takes it. Two points, one for the
+/// tiles and one for the tiles of several components: OpenJPEG structures of another size, as after
+/// an update of the vendored copy, leave these bounds.
+#[test]
+fn header_memory_bounds_the_counted_memory() {
+    for (side, components) in [(8, 1), (16, 4)] {
+        let data = with_siz(side, side, (1, 1), components);
+        let counted = read_header(&data, &Limits::default()).unwrap().memory;
+        let bound = header_memory(&data).unwrap();
+        assert!(
+            (counted..=counted + (128 << 10)).contains(&bound),
+            "{side} x {side} tiles, {components} components: {counted} counted, {bound}"
+        );
+    }
+}
+
+/// A declared tile without a tile-part is drawn, as gs draws it, but not silently.
+#[test]
+fn a_tile_without_data_is_a_warning() {
+    let data = fixture("gray8_tiles.jp2");
+    let soc = data
+        .windows(4)
+        .position(|at| at == jp2h::SOC_SIZ.as_slice());
+    let whole = &data[soc.unwrap()..];
+    let last = whole.windows(4).rposition(|at| at == [0xFF, 0x90, 0, 10]);
+    let cut = [&whole[..last.unwrap()], &[0xFF, 0xD9]].concat();
+    for (stream, warnings) in [
+        (whole, vec![]),
+        (&cut, vec!["1 of 12 tiles have no data".to_string()]),
+    ] {
+        let decoded = decode(stream, &Limits::default(), &Options::default()).unwrap();
+        assert_eq!(decoded.warning_count, warnings.len() as u64);
+        assert_eq!(decoded.warnings, warnings);
+    }
+}
+
+/// OpenJPEG reads on where the segments fill a tile-part, or Psot is 12, the SOT alone: the COD
+/// there holds, so the estimate counts it too. The main header has a COD of fewer levels.
+#[test]
+fn a_cod_behind_the_end_of_a_tile_part_counts() {
+    let data = fixture("gray8_raw.j2k");
+    let place = |marker: [u8; 4]| data.windows(4).position(|at| at == marker).unwrap();
+    let (cod, sot) = (place([0xFF, 0x52, 0, 12]), place([0xFF, 0x90, 0, 10]));
+    let options = Options::default();
+    let whole = decode(&data, &Limits::default(), &options).unwrap();
+    let tables = |data: &[u8]| read_header(data, &Limits::default()).unwrap().tables;
+    for length in [12, 26] {
+        let mut stream = data[..sot].to_vec();
+        stream[cod + 9] = 0;
+        // Isot, Psot, TPsot 0 of TNsot 2, the COD of the file, no data.
+        stream.extend_from_slice(&[0xFF, 0x90, 0, 10, 0, 0, 0, 0, 0, length, 0, 2]);
+        stream.extend_from_slice(&data[cod..cod + 14]);
+        stream.extend_from_slice(&[0xFF, 0x93]);
+        let second = stream.len();
+        stream.extend_from_slice(&data[sot..]);
+        stream[second + 10..second + 12].copy_from_slice(&[1, 2]);
+        let decoded = decode(&stream, &Limits::default(), &options).unwrap();
+        assert_eq!(decoded.planes, whole.planes, "Psot {length}");
+        assert_eq!(tables(&stream), tables(&data), "Psot {length}");
+    }
 }
 
 #[test]

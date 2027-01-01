@@ -17,7 +17,8 @@ use ifpdf_host::{AccessError, Permit, open_permitted, open_regular};
 
 use crate::bytes::Bytes;
 use crate::error::{
-    Error, ErrorKind, Limits, STRUCTURAL_BASE, Warning, limit, malformed, quote, unsupported,
+    Error, ErrorKind, Limits, STRUCTURAL_BASE, Warning, limit, malformed, quote, quote_path,
+    unsupported,
 };
 use crate::filter::{self, Filter, Params, Predictor, PredictorKind, Work};
 use crate::indirect::{self, Closing, Fix, Head, HeadKind, Length, Reach, Word};
@@ -152,6 +153,9 @@ struct Located {
     data: Option<Range<usize>>,
 }
 
+/// From how many items on an object is heavy ([`File::heavy`]).
+const HEAVY: usize = 1024;
+
 /// Cache of [`File::get`] with the shared limit `Limits::cache_items`: an entry weighs as many
 /// items as the value has (at least 1), the oldest are evicted over the limit.
 #[derive(Debug, Default)]
@@ -160,6 +164,9 @@ struct Cache {
     /// Insertion order.
     order: VecDeque<ObjId>,
     items: usize,
+    /// The heavy objects read so far, held in `values` or not. An entry costs the file more than
+    /// [`HEAVY`] items.
+    heavy: BTreeSet<ObjId>,
 }
 
 impl Cache {
@@ -171,6 +178,9 @@ impl Cache {
     /// change the count; a value heavier than the limit is not cached.
     fn insert(&mut self, id: ObjId, result: Result<Arc<Parsed>, Error>, weight: usize, cap: usize) {
         let weight = weight.max(1);
+        if weight > HEAVY && result.is_ok() {
+            self.heavy.insert(id);
+        }
         if weight > cap || self.values.contains_key(&id) {
             return;
         }
@@ -369,7 +379,9 @@ pub struct File {
     header: Version,
     index: Index,
     root: ObjId,
+    /// `file_bytes` is the value in force for this file ([`Limits::file_bytes`]).
     limits: Limits,
+    given_bytes: usize,
     /// The set of repair kinds the file is opened with.
     repair: Repair,
     warnings: Vec<Warning>,
@@ -498,9 +510,15 @@ impl File {
         self.header
     }
 
-    /// The limits the file is opened with.
+    /// The limits the file is opened with, `file_bytes` as in force for this file
+    /// ([`Limits::file_bytes`]).
     pub(crate) fn limits(&self) -> &Limits {
         &self.limits
+    }
+
+    /// [`Limits::file_bytes`] as given on opening.
+    pub(crate) fn given_bytes(&self) -> usize {
+        self.given_bytes
     }
 
     pub fn index(&self) -> &Index {
@@ -1112,6 +1130,18 @@ impl File {
         )
     }
 
+    /// Whether the object `id` was read and has more than 1,024 items. Such an object is an array,
+    /// a dictionary or a stream, so a question that a reference, a name or a number answers needs
+    /// no read of it, which may be a whole parse again.
+    #[doc(hidden)]
+    pub fn heavy(&self, id: ObjId) -> bool {
+        self.cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .heavy
+            .contains(&id)
+    }
+
     /// How many items the `get` cache holds.
     #[cfg(any(test, feature = "testing"))]
     pub fn cached_items(&self) -> usize {
@@ -1441,7 +1471,7 @@ impl File {
     /// [`File::decode`] reads and for every other refusal. References in `/Filter` and
     /// `/DecodeParms` are resolved in this file.
     pub fn unreadable_filter(&self, dict: &Dict) -> Option<String> {
-        unreadable_filter_with(dict, &|id| self.get(id))
+        unreadable_filter_with(dict, &|id| self.get(id), &|id| self.heavy(id))
     }
 }
 
@@ -1562,7 +1592,7 @@ pub(crate) fn decode_with(
                 "pdf.by_standard",
                 format!(
                     "stream data read from the external file {} (ISO 32000-2, 7.3.8.2)",
-                    path.display()
+                    shown_path(path)
                 ),
             )
             .at(object, at),
@@ -1657,13 +1687,10 @@ impl Externals<'_> {
         let bytes = match spec {
             Spec::Path(bytes) => bytes,
             Spec::Url(url) => {
-                return Err(format!(
-                    "{}: a URL is not read",
-                    String::from_utf8_lossy(url)
-                ));
+                return Err(format!("{}: a URL is not read", quote_path(url)));
             }
         };
-        let shown = String::from_utf8_lossy(bytes).into_owned();
+        let shown = quote_path(bytes);
         let foreign = |(from, names): &(ExternalFiles, BTreeSet<Vec<u8>>)| {
             from != self.setting && names.contains(bytes)
         };
@@ -1776,7 +1803,7 @@ impl Externals<'_> {
     /// swap (ruling 5 (3)). No byte is read before these checks.
     ///
     fn open(&self, path: &Path, budget: usize) -> Result<std::fs::File, String> {
-        let shown = path.display();
+        let shown = shown_path(path);
         let reason = |error: AccessError| format!("{shown}: {}", access_reason(error));
         let file = match self.setting {
             ExternalFiles::Off => return Err(format!("{shown}: external files are off")),
@@ -1802,7 +1829,7 @@ impl Externals<'_> {
     /// `budget` (ruling 6 (a)).
     fn read(&self, path: &Path, budget: usize) -> Result<Vec<u8>, String> {
         use std::io::Read as _;
-        let shown = path.display();
+        let shown = shown_path(path);
         let file = self.open(path, budget)?;
         let (cap, over) = self.cap(budget);
         let mut bytes = Vec::new();
@@ -1814,6 +1841,11 @@ impl Externals<'_> {
         }
         Ok(bytes)
     }
+}
+
+/// `path` for the text of an error or warning ([`quote_path`]).
+fn shown_path(path: &Path) -> String {
+    quote_path(path.as_os_str().as_encoded_bytes())
 }
 
 /// The real path of the opened `file` (symbolic links resolved by the system) lies under the real
@@ -2193,14 +2225,20 @@ fn not_first_crypt() -> Error {
 /// The filter of a stream dictionary the engine cannot read: a name `chain_of` refuses as "filter
 /// /X in the stream" (outside the general filters, their abbreviations and the image codecs), or
 /// a `/Crypt` D1 does not read. `None` for a readable chain and for every other refusal of the
-/// chain.
-fn unreadable_filter_with(dict: &Dict, get: &Getter<'_>) -> Option<String> {
+/// chain. A value of the array that is `heavy` ([`File::heavy`]) is no name and is passed over
+/// without a read.
+fn unreadable_filter_with(
+    dict: &Dict,
+    get: &Getter<'_>,
+    heavy: &dyn Fn(ObjId) -> bool,
+) -> Option<String> {
     let resolve = |value: &Object| resolve_with(value, get).ok();
     let filter = dict.get(b"Filter").and_then(resolve)?;
     let names: Vec<Name> = match filter {
         Object::Name(name) => vec![name],
         Object::Array(items) => items
             .iter()
+            .filter(|item| !matches!(item, Object::Ref(id) if heavy(*id)))
             .filter_map(|item| match resolve(item)? {
                 Object::Name(name) => Some(name),
                 _ => None,
@@ -2955,7 +2993,8 @@ impl<'l> Opener<'l> {
             structural_used: self.structural_used(),
             #[cfg(any(test, feature = "testing"))]
             index_charged: self.ledger.highest(),
-            limits: self.limits,
+            limits: self.limits.in_force(self.input.len()),
+            given_bytes: self.limits.file_bytes,
             repair: self.repair,
             located,
             containers,
@@ -4303,7 +4342,7 @@ fn read_header(
                 RepairKind::Header.code(),
                 format!(
                     "PDF header version '{}' is not M.m: read as 1.0",
-                    String::from_utf8_lossy(&shown)
+                    quote(&shown)
                 ),
             )
             .at(None, 0),

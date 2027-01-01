@@ -15,7 +15,9 @@ mod place;
 #[cfg(test)]
 mod tests;
 
-pub use filter::{Axis, Depth, FRAC_ONE, Filter, FilterRules, FilterSpec, Taps, Target, blend};
+pub use filter::{
+    Along, Axis, Depth, FRAC_ONE, Filter, FilterRules, FilterSpec, Taps, Target, blend,
+};
 pub use interp::{Interpolation, mask_upscale_on};
 pub use place::{
     Branch, Context, Joint, Kind, Met, Orientation, Placement, PortraitPlan, RowPlan, Rules,

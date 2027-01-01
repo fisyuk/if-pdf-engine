@@ -16,7 +16,7 @@ use ifpdf_model::{Dict, Document, Name, ObjId, Object, Value};
 use crate::numbers;
 use crate::pass::{
     Collected, Colors, FunctionUse, Kind, ResDict, ResEntry, SetKey, SpaceEntry, TableUse, Way,
-    contains_ref,
+    contains_ref, name_token,
 };
 use crate::plan::Model;
 use crate::tint::{At, Colours};
@@ -623,6 +623,10 @@ pub(crate) struct Rewrite<'a> {
     pub device_n: usize,
     /// `/Colorants` entries rewritten as Separation.
     pub colorants: usize,
+    /// The place of the space object being rewritten.
+    pub at: Option<String>,
+    /// `pdf.gs_reading` lines with their places: a tint read as an ink ([`Rewrite::read_as_inks`]).
+    pub notes: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl<'a> Rewrite<'a> {
@@ -650,6 +654,8 @@ impl<'a> Rewrite<'a> {
             separations: 0,
             device_n: 0,
             colorants: 0,
+            at: None,
+            notes: BTreeMap::new(),
         }
     }
 }
@@ -671,8 +677,10 @@ impl Rewrite<'_> {
             let resolved = ifpdf_content::edit::resolve(self.doc, object)
                 .map_err(|e| format!("{e:?}"))?
                 .ok_or("color space object not found")?;
-            let new = self.node(colors, &resolved, space)?;
-            self.objects.insert(*id, new);
+            let at = self.at.replace(format!("obj {} {}", id.num, id.r#gen));
+            let new = self.node(colors, &resolved, space);
+            self.at = at;
+            self.objects.insert(*id, new?);
         }
         Ok(object.clone())
     }
@@ -735,6 +743,7 @@ impl Rewrite<'_> {
             }
             (
                 ColorSpace::DeviceN {
+                    names,
                     alternate,
                     tint,
                     attributes,
@@ -746,6 +755,7 @@ impl Rewrite<'_> {
                     self.alternate(colors, alternate, tint, alternate_slot, tint_slot)?;
                 }
                 if let (Some(Src::Value(value)), Some(slot)) = (attributes, rest.first_mut()) {
+                    self.read_as_inks(colors, names, value);
                     self.in_place(colors, value, slot, Self::attributes)?;
                 }
                 self.device_n += 1;
@@ -931,9 +941,66 @@ impl Rewrite<'_> {
         Ok(false)
     }
 
-    /// DeviceN attributes: `/Colorants` and `/Process`; at gray and RGB a `/Process` of another
-    /// space is removed and the space is written as a DeviceN (`/Process` and `/Subtype` are
-    /// optional, ISO 32000-2 Table 70).
+    /// The space of the `/Process` of DeviceN attributes.
+    fn process_space(&self, value: &Value) -> Option<ColorSpace> {
+        let read = |value: &Value, key: &[u8]| {
+            let value = value.key(key)?;
+            crate::attributes::resolved(self.doc, value)
+        };
+        let space = read(&read(value, b"Process")?, b"ColorSpace")?;
+        Some(crate::attributes::simple(self.doc, &space).ok()?.0)
+    }
+
+    /// An NChannel space with a CMYK `/Process` of another profile, removed, that names a component
+    /// of the space: by the standard its tint is a value of that profile, as an ink of a DeviceN it
+    /// goes to the plate as it is.
+    fn read_as_inks(&mut self, colors: &mut Colors<'_>, names: &[Name], value: &Value) {
+        let of = |value: &Value, key: &[u8]| {
+            let value = value.key(key)?;
+            crate::attributes::resolved(self.doc, value)
+        };
+        let is =
+            |object: Option<&Object>, name: &[u8]| object.and_then(Object::as_name) == Some(name);
+        let nchannel = of(value, b"Subtype").is_some_and(|kind| is(kind.object(), b"NChannel"));
+        let space = self.process_space(value).filter(|_| nchannel);
+        if colors.target.model != Model::Cmyk
+            || !space.is_some_and(|space| space.components() == 4 && colors.drops_process(&space))
+        {
+            return;
+        }
+        let components = of(value, b"Process").and_then(|process| of(&process, b"Components"));
+        let Some(components) = components else {
+            return;
+        };
+        let process: BTreeSet<Name> = (0..4)
+            .filter_map(|at| crate::attributes::resolved(self.doc, components.item(at)?))
+            .filter_map(|name| {
+                Some(ifpdf_content::ink_name(&Name::new(
+                    name.object()?.as_name()?,
+                )))
+            })
+            .collect();
+        let tokens = |names: &mut dyn Iterator<Item = &Name>| {
+            names
+                .map(|name| name_token(name.as_bytes()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let read = tokens(&mut names.iter().filter(|name| process.contains(name)));
+        if read.is_empty() {
+            return;
+        }
+        let text = format!(
+            "NChannel space [{}] with a CMYK /Process of another profile: the tint of {read} is a \
+             value of that profile (ISO 32000-2, 8.6.6.5); written as an ink of a DeviceN space",
+            tokens(&mut names.iter())
+        );
+        self.notes.entry(text).or_default().extend(self.at.clone());
+    }
+
+    /// DeviceN attributes: `/Colorants` and `/Process`; a `/Process` of another space is removed
+    /// and the space is written as a DeviceN (`/Process` and `/Subtype` are optional, ISO 32000-2
+    /// Table 70).
     fn attributes(
         &mut self,
         colors: &mut Colors<'_>,
@@ -944,13 +1011,8 @@ impl Rewrite<'_> {
             return Ok(false);
         };
         let mut changed = false;
-        let process = value
-            .key(b"Process")
-            .and_then(|v| crate::attributes::resolved(self.doc, v))
-            .and_then(|v| v.key(b"ColorSpace"))
-            .and_then(|v| crate::attributes::resolved(self.doc, v))
-            .and_then(|v| crate::attributes::simple(self.doc, &v).ok());
-        if process.is_some_and(|(space, _)| colors.drops_process(&space)) {
+        let process = self.process_space(value);
+        if process.is_some_and(|space| colors.drops_process(&space)) {
             if dict.get(b"Process").is_some_and(contains_ref) {
                 self.removed_refs += 1;
             }
@@ -1030,8 +1092,7 @@ impl Rewrite<'_> {
     }
 
     /// `/Process` that stays ([`Colors::drops_process`]): `/ColorSpace` ICC = P → the target's
-    /// Device space (T3); the target's Device space — as is (at CMYK the pass refused anything
-    /// else).
+    /// Device space (T3); the target's Device space — as is.
     fn process(
         &mut self,
         colors: &mut Colors<'_>,

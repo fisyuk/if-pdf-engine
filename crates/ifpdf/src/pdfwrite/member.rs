@@ -180,9 +180,7 @@ pub(super) fn integers(
              reference to {} {}: written as the integer {}",
             member.num, member.r#gen, to.num, to.r#gen, to.num
         );
-        if !report.warnings.contains(&line) {
-            report.warnings.push(line);
-        }
+        report.once(line);
     }
     Ok(())
 }
@@ -249,5 +247,50 @@ fn refuse(doc: &Document, member: ObjId, label: &str) -> Result<(), CliError> {
                 member.num, member.r#gen
             ),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::join::names::steps;
+    use super::*;
+    use ifpdf_cos::testing::{Builder, Row, object_stream};
+
+    /// The lines of a thousand members are not compared by pairs.
+    #[test]
+    fn the_lines_of_many_members_are_looked_up() {
+        const MANY: usize = 1_000;
+        let items: String = (0..MANY).map(|n| format!("{} 0 R ", n + 5)).collect();
+        let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /ArtBox [{items}] >>");
+        let members: Vec<(u32, &[u8])> = (5..).take(MANY).map(|n| (n, &b"3 0 R"[..])).collect();
+        let mut file = Builder::new("1.7");
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            page.into_bytes(),
+            object_stream(&members),
+        ];
+        let mut rows = vec![(0, Row::Free(u16::MAX))];
+        for (n, body) in (1..).zip(&objects) {
+            rows.push((n, Row::At(file.obj(n, 0, body), 0)));
+        }
+        rows.extend(
+            (5..)
+                .zip(0..)
+                .take(MANY)
+                .map(|(n, at)| (n, Row::Packed(4, at))),
+        );
+        let size = MANY + 6;
+        let dict = format!("/Size {size} /Root 1 0 R");
+        let at = file.stream(u32::try_from(size - 1).expect("small"), &rows, &dict, true);
+        file.startxref(at);
+        let limits = ifpdf_model::Limits::default();
+        let mut doc = Document::open(file.0.into(), &limits).expect("synthetics");
+        let mut report = Report::default();
+        steps::take();
+        integers(&mut doc, "x", &mut report).expect("writes");
+        let steps = steps::take();
+        assert_eq!(report.warnings.len(), MANY);
+        assert!(steps <= 2 * MANY, "{steps}");
     }
 }

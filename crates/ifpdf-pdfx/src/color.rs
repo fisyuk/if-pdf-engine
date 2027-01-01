@@ -3,14 +3,17 @@
 //! (the interpreter substitutes it, B0); bases of Indexed and Pattern and alternates of Separation
 //! and DeviceN count (6.4.3.1, 6.4.3.4). Without a single `GTS_PDFX` intent the rules comparing
 //! with the printing condition are `unchecked` `File` (T43).
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_conform::{Cause, Collector, Level, Place};
 use ifpdf_content::{ColorSpace, Src};
-use ifpdf_model::{Object, Value};
+use ifpdf_model::{Dict, Name, ObjId, Object, Stream, Value};
+use sha2::{Digest, Sha256};
 
 use crate::content::{Content, Painted, Use};
-use crate::facts::{Facts, Profile};
+use crate::facts::{Facts, Got, PAST, Profile, got, held, named};
+use crate::oc::{At, at};
 
 pub(crate) const DEVICE_SPACE: &str = "pdfx.color.device_space";
 pub(crate) const ICC_VERSION: &str = "pdfx.color.icc_version";
@@ -690,15 +693,26 @@ fn specials<'f>(facts: &'f Facts<'_>) -> Vec<(u32, &'f ColorSpace)> {
     list
 }
 
+/// [`specials`], each space once at its first page: for the rules that report no other page. The
+/// address stands for the space while the content of `facts` holds it.
+fn distinct<'f>(facts: &'f Facts<'_>) -> Vec<(u32, &'f ColorSpace)> {
+    let mut met: BTreeSet<*const ColorSpace> = BTreeSet::new();
+    let mut list = specials(facts);
+    list.retain(|(_, space)| met.insert(std::ptr::from_ref(*space)));
+    list
+}
+
 /// Spot names of a DeviceN: not process (CMYK names or NChannel `/Process`), not `None`.
 pub(crate) fn spots<'s>(
     names: &'s [ifpdf_model::Name],
     process: &[ifpdf_model::Name],
 ) -> Vec<&'s [u8]> {
+    crate::tally::add("spots", names.len() + process.len());
+    let process: BTreeSet<&[u8]> = process.iter().map(|name| name.as_bytes()).collect();
     names
         .iter()
         .map(|n| n.as_bytes())
-        .filter(|n| !PROCESS.contains(n) && !process.iter().any(|p| p.as_bytes() == *n))
+        .filter(|n| !PROCESS.contains(n) && !process.contains(n))
         .collect()
 }
 
@@ -707,7 +721,7 @@ pub(crate) fn devicen_colorants(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, DEVICEN_COLORANTS, out);
     let mut found = BTreeMap::new();
-    for (page, space) in facts.polled(specials(facts)) {
+    for (page, space) in facts.polled(distinct(facts)) {
         if let ColorSpace::DeviceN {
             names,
             colorants,
@@ -715,8 +729,9 @@ pub(crate) fn devicen_colorants(facts: &Facts<'_>, out: &mut Collector) {
             ..
         } = space
         {
+            let colorants: BTreeSet<&[u8]> = colorants.iter().map(|c| c.as_bytes()).collect();
             for spot in spots(names, process) {
-                if !colorants.iter().any(|c| c.as_bytes() == spot) {
+                if !colorants.contains(spot) {
                     found.entry(spot.to_vec()).or_insert(page);
                 }
             }
@@ -747,7 +762,7 @@ pub(crate) fn spot_name_confusing(facts: &Facts<'_>, out: &mut Collector) {
     let content = facts.content();
     failed(content, SPOT_NAME_CONFUSING, out);
     let mut found = BTreeMap::new();
-    for (page, space) in facts.polled(specials(facts)) {
+    for (page, space) in facts.polled(distinct(facts)) {
         let names: Vec<&[u8]> = match space {
             ColorSpace::Separation { name, .. } => vec![name.as_bytes()],
             ColorSpace::DeviceN { names, process, .. } => spots(names, process),
@@ -769,83 +784,265 @@ pub(crate) fn spot_name_confusing(facts: &Facts<'_>, out: &mut Collector) {
     }
 }
 
-/// Structural form of an object (6.4.3.4): streams by decoded data, dictionaries without
-/// `/Filter`, `/DecodeParms`, `/Length`; direct or indirect alike.
-pub(crate) fn structure(
-    facts: &Facts<'_>,
-    value: &Value,
-    depth: usize,
-    out: &mut Vec<u8>,
-) -> Result<(), String> {
-    if depth > 32 {
-        return Err("objects nested deeper than 32".to_string());
-    }
-    let dict_items = |dict: &ifpdf_model::Dict, out: &mut Vec<u8>| -> Result<(), String> {
-        let mut keys: Vec<&ifpdf_model::Name> = dict
-            .iter()
-            .map(|(k, _)| k)
-            .filter(|k| !matches!(k.as_bytes(), b"Filter" | b"DecodeParms" | b"Length"))
-            .collect();
-        keys.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-        out.extend_from_slice(b"<<");
-        for key in keys {
-            out.push(b'/');
-            out.extend_from_slice(key.as_bytes());
-            out.push(b' ');
-            match value.key(key.as_bytes()) {
-                Some(item) => structure(facts, &item, depth + 1, out)?,
-                None => out.extend_from_slice(b"null"),
-            }
-        }
-        out.extend_from_slice(b">>");
-        Ok(())
-    };
-    if let Some(stream) = value.stream() {
-        dict_items(&stream.dict, out)?;
-        let data = facts.bytes(stream)?;
-        out.extend_from_slice(format!("stream{}:", data.len()).as_bytes());
-        out.extend_from_slice(&data);
-        return Ok(());
-    }
-    match value.object() {
-        Some(Object::Dict(dict)) => dict_items(dict, out)?,
-        Some(Object::Array(items)) => {
-            out.push(b'[');
-            for index in 0..items.len() {
-                match value.item(index) {
-                    Some(item) => structure(facts, &item, depth + 1, out)?,
-                    None => out.extend_from_slice(b"null"),
-                }
-                out.push(b' ');
-            }
-            out.push(b']');
-        }
-        Some(Object::Real(real)) => out.extend_from_slice(format!("{}", real.value()).as_bytes()),
-        Some(Object::Int(int)) => out.extend_from_slice(format!("{}", *int as f64).as_bytes()),
-        Some(other) => out.extend_from_slice(format!("{other:?}").as_bytes()),
-        None => out.extend_from_slice(b"null"),
-    }
-    Ok(())
+/// The structural form of a value (6.4.3.4) by its digest: direct or indirect alike, a stream by its
+/// decoded data, a dictionary without `/Filter`, `/DecodeParms`, `/Length`.
+pub(crate) type Form = [u8; 32];
+
+/// The deepest nesting of a value with a form.
+const DEEPEST: usize = 32;
+
+/// Why a value has no form.
+#[derive(Clone)]
+enum NoForm {
+    /// It is in the value: kept with the object.
+    Own(String),
+    /// Deeper than [`DEEPEST`] from where the walk began: not kept.
+    Deep,
 }
 
-/// Structural form of a parsed alternate space: device spaces by name, others by the
-/// object they came from.
-fn alternate_form(facts: &Facts<'_>, space: &ColorSpace) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    match space {
-        ColorSpace::IccBased {
-            profile: Src::Value(value),
-            ..
-        } => {
-            out.extend_from_slice(b"ICCBased ");
-            structure(facts, value, 0, &mut out)?;
-        }
-        other => match device(other) {
-            Some(name) => out.extend_from_slice(name.as_bytes()),
-            None => out.extend_from_slice(format!("{other:?}").as_bytes()),
-        },
+impl From<String> for NoForm {
+    fn from(reason: String) -> NoForm {
+        NoForm::Own(reason)
     }
-    Ok(out)
+}
+
+impl From<NoForm> for String {
+    fn from(fault: NoForm) -> String {
+        match fault {
+            NoForm::Own(reason) => reason,
+            NoForm::Deep => format!("objects nested deeper than {DEEPEST}"),
+        }
+    }
+}
+
+/// A form and how deep the value goes, 0 for one with nothing in it.
+type Known = (Form, usize);
+
+/// The forms of values, built from below: a nested value stands in the form of its container as its
+/// digest, so each object is read once, however many name it.
+pub(crate) struct Forms<'f, 'd> {
+    facts: &'f Facts<'d>,
+    /// By object; `None`: the walk is inside it.
+    known: BTreeMap<ObjId, Option<Result<Known, String>>>,
+    /// The digests of the decoded data of streams.
+    data: BTreeMap<ObjId, Result<Form, String>>,
+    /// The entries still to read, a string or name by each 64 bytes: `Limits::ceiling.items`.
+    room: u64,
+}
+
+/// The form of a value that has nothing nested in it: its kind and its bytes.
+fn leaf(kind: &[u8], bytes: &[u8]) -> Form {
+    let mut sum = Sha256::new();
+    sum.update((kind.len() as u64).to_be_bytes());
+    sum.update(kind);
+    sum.update(bytes);
+    sum.finalize().into()
+}
+
+/// The form of a device space by its name.
+pub(crate) fn device_form(name: &[u8]) -> Form {
+    leaf(b"device", name)
+}
+
+impl<'f, 'd> Forms<'f, 'd> {
+    pub(crate) fn new(facts: &'f Facts<'d>) -> Forms<'f, 'd> {
+        Forms {
+            facts,
+            known: BTreeMap::new(),
+            data: BTreeMap::new(),
+            room: facts.items,
+        }
+    }
+
+    /// The form of `value` past a reference chain; an error where it has none.
+    pub(crate) fn value(&mut self, value: &Value) -> Result<Form, String> {
+        let found = match value.object() {
+            Some(object) if value.id().is_none() || matches!(object, Object::Ref(_)) => {
+                self.item(object, 0)
+            }
+            _ => self.whole(value, 0),
+        };
+        Ok(found?.ok_or("no value")?.0)
+    }
+
+    /// Whether the data of `value` can be read, where it is a stream: what is not compared, being
+    /// one object, is not read further.
+    pub(crate) fn decodes(&mut self, value: &Value) -> Result<(), String> {
+        match (value.id(), value.stream()) {
+            (Some(id), Some(stream)) => self.data(id, stream).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+
+    /// The form of an alternate space: a device space by its name, an ICCBased one by its profile,
+    /// the others by their kind and dictionary.
+    fn space(&mut self, space: &ColorSpace) -> Result<Form, String> {
+        let (kind, src) = match space {
+            ColorSpace::IccBased { profile, .. } => ("ICCBased", profile),
+            ColorSpace::CalGray(src) => ("CalGray", src),
+            ColorSpace::CalRGB(src) => ("CalRGB", src),
+            ColorSpace::CalCMYK(src) => ("CalCMYK", src),
+            ColorSpace::Lab(src) => ("Lab", src),
+            other => {
+                let name = device(other).ok_or("an alternate space that is no plain one")?;
+                return Ok(device_form(name.as_bytes()));
+            }
+        };
+        Ok(leaf(kind.as_bytes(), &self.src(src)?))
+    }
+
+    fn src(&mut self, src: &Src) -> Result<Form, String> {
+        match src {
+            Src::Value(value) => self.value(value),
+            Src::Inline(object) => Ok(self.item(object, 0)?.ok_or("no value")?.0),
+        }
+    }
+
+    /// Takes `entries` entries and `bytes` bytes from the room, before they are read.
+    fn take(&mut self, entries: usize, bytes: usize) -> Result<(), NoForm> {
+        let cost = (entries + bytes / 64) as u64;
+        let rest = self.room.checked_sub(cost);
+        self.room = rest.unwrap_or(0);
+        match rest {
+            Some(_) if !self.facts.cancel.is_cancelled() => Ok(()),
+            _ => Err(NoForm::Own(PAST.to_string())),
+        }
+    }
+
+    fn data(&mut self, id: ObjId, stream: &Stream) -> Result<Form, String> {
+        if let Some(known) = self.data.get(&id) {
+            return known.clone();
+        }
+        let data = self.facts.bytes(stream).map(|data| leaf(b"data", &data));
+        self.data.insert(id, data.clone());
+        data
+    }
+
+    /// The form of the value of a whole object, read once; `None`: `null`.
+    fn whole(&mut self, value: &Value, depth: usize) -> Result<Option<Known>, NoForm> {
+        let id = value.holder();
+        let found = match self.known.get(&id) {
+            Some(Some(known)) => known.clone(),
+            Some(None) => Err(format!(
+                "a value that contains itself: object {} {}",
+                id.num, id.r#gen
+            )),
+            None => {
+                self.known.insert(id, None);
+                let found = match (value.stream(), value.object()) {
+                    (Some(stream), _) => self.stream(id, stream, depth),
+                    (None, Some(object)) => match self.item(object, depth) {
+                        Ok(Some(found)) => Ok(found),
+                        Ok(None) => {
+                            self.known.remove(&id);
+                            return Ok(None);
+                        }
+                        Err(fault) => Err(fault),
+                    },
+                    (None, None) => Err(NoForm::Own("no value".to_string())),
+                };
+                let found = match found {
+                    Ok(found) => Ok(found),
+                    Err(NoForm::Own(reason)) => Err(reason),
+                    Err(NoForm::Deep) => {
+                        self.known.remove(&id);
+                        return Err(NoForm::Deep);
+                    }
+                };
+                self.known.insert(id, Some(found.clone()));
+                found
+            }
+        };
+        let (form, height) = found?;
+        if depth + height > DEEPEST {
+            return Err(NoForm::Deep);
+        }
+        Ok(Some((form, height)))
+    }
+
+    /// The form of a value in a container; `None`: `null` or a missing object.
+    fn item(&mut self, object: &Object, depth: usize) -> Result<Option<Known>, NoForm> {
+        let form = match object {
+            // What is not there has no depth either: it leaves no height in the forms kept.
+            Object::Null => return Ok(None),
+            Object::Ref(_) => {
+                return match got(self.facts.doc, Some(object)) {
+                    Got::Missing => Ok(None),
+                    _ if depth > DEEPEST => Err(NoForm::Deep),
+                    Got::Broken(reason) => Err(NoForm::Own(reason)),
+                    Got::Indirect(value) => self.whole(&value, depth),
+                    Got::Direct(_) => Err(NoForm::Own("no value".to_string())),
+                };
+            }
+            _ if depth > DEEPEST => return Err(NoForm::Deep),
+            Object::Bool(on) => leaf(b"boolean", &[u8::from(*on)]),
+            Object::Int(int) => leaf(b"number", &(*int as f64).to_be_bytes()),
+            Object::Real(real) => leaf(b"number", &real.value().to_be_bytes()),
+            Object::Str(bytes) => {
+                self.take(0, bytes.len())?;
+                leaf(b"string", bytes)
+            }
+            Object::Name(name) => {
+                self.take(0, name.as_bytes().len())?;
+                leaf(b"name", name.as_bytes())
+            }
+            Object::Array(items) => {
+                self.take(items.len(), 0)?;
+                let mut forms = Vec::with_capacity(items.len() * size_of::<Form>());
+                let mut height = 0;
+                for item in items {
+                    let (form, own) = match self.item(item, depth + 1)? {
+                        Some(found) => found,
+                        None => (leaf(b"null", &[]), 0),
+                    };
+                    forms.extend_from_slice(&form);
+                    height = height.max(own + 1);
+                }
+                return Ok(Some((leaf(b"array", &forms), height)));
+            }
+            Object::Dict(dict) => {
+                let (entries, height) = self.entries(dict, depth)?;
+                return Ok(Some((leaf(b"dictionary", &entries), height)));
+            }
+        };
+        Ok(Some((form, 0)))
+    }
+
+    fn stream(&mut self, id: ObjId, stream: &Stream, depth: usize) -> Result<Known, NoForm> {
+        let data = self.data(id, stream)?;
+        let (mut entries, height) = self.entries(&stream.dict, depth)?;
+        entries.extend_from_slice(&data);
+        Ok((leaf(b"stream", &entries), height))
+    }
+
+    /// The entries of a dictionary by key, each a digest of the key and that of the value. One whose
+    /// value is `null` or missing is as one that is not there (ISO 32000-2, 7.3.7, 7.3.10).
+    fn entries(&mut self, dict: &Dict, depth: usize) -> Result<(Vec<u8>, usize), NoForm> {
+        self.take(dict.len(), 0)?;
+        let mut pairs: Vec<(&Name, &Object)> = dict
+            .iter()
+            .filter(|(key, _)| !matches!(key.as_bytes(), b"Filter" | b"DecodeParms" | b"Length"))
+            .collect();
+        pairs.sort_by(|(a, _), (b, _)| a.as_bytes().cmp(b.as_bytes()));
+        let mut out = Vec::new();
+        let mut height = 0;
+        for (key, value) in pairs {
+            let Some((form, own)) = self.item(value, depth + 1)? else {
+                continue;
+            };
+            self.take(0, key.as_bytes().len())?;
+            out.extend_from_slice(&leaf(b"key", key.as_bytes()));
+            out.extend_from_slice(&form);
+            height = height.max(own + 1);
+        }
+        Ok((out, height))
+    }
+}
+
+/// The first definition of an ink, and its form once another one had to be compared with it.
+struct Defined<'s> {
+    space: &'s ColorSpace,
+    form: Option<Result<(Form, Form), String>>,
 }
 
 /// `pdfx.color.separation_consistent` (6.4.3.4): Separations of one name have the same
@@ -859,7 +1056,10 @@ pub(crate) fn separation_consistent(facts: &Facts<'_>, out: &mut Collector) {
     };
     let content = facts.content();
     failed(content, SEPARATION_CONSISTENT, out);
-    let mut forms: BTreeMap<Vec<u8>, (u32, Vec<u8>)> = BTreeMap::new();
+    let mut forms = Forms::new(facts);
+    // What the comparison of definitions as objects may read of the file.
+    let mut steps = usize::try_from(facts.items).unwrap_or(usize::MAX);
+    let mut inks: BTreeMap<&[u8], Defined<'_>> = BTreeMap::new();
     let mut reported = std::collections::BTreeSet::new();
     for (page, space) in specials(facts) {
         if facts.cancel.is_cancelled() {
@@ -874,46 +1074,57 @@ pub(crate) fn separation_consistent(facts: &Facts<'_>, out: &mut Collector) {
         else {
             continue;
         };
-        if matches!(name.as_bytes(), b"All" | b"None") {
+        let name = name.as_bytes();
+        if matches!(name, b"All" | b"None") {
             continue;
         }
-        let form = (|| -> Result<Vec<u8>, String> {
-            let mut form = alternate_form(facts, alternate)?;
-            form.push(b'|');
-            match tint {
-                Src::Value(value) => structure(facts, value, 0, &mut form)?,
-                Src::Inline(object) => form.extend_from_slice(format!("{object:?}").as_bytes()),
-            }
-            Ok(form)
-        })();
-        let form = match form {
-            Ok(form) => form,
-            Err(reason) => {
-                out.unchecked(
-                    SEPARATION_CONSISTENT,
-                    format!("page {page}: {reason}"),
-                    Cause::File,
-                );
+        let mut unread = |reason: String| {
+            let text = format!("page {page}: {reason}");
+            out.unchecked(SEPARATION_CONSISTENT, text, Cause::File);
+        };
+        let profile = match &**alternate {
+            ColorSpace::IccBased { profile, .. } => profile.value(),
+            _ => None,
+        };
+        let mut streams = [profile, tint.value()].into_iter().flatten();
+        if let Err(reason) = streams.try_for_each(|value| forms.decodes(value)) {
+            unread(reason);
+            continue;
+        }
+        let known = match inks.entry(name) {
+            Entry::Vacant(entry) => {
+                entry.insert(Defined { space, form: None });
                 continue;
             }
+            Entry::Occupied(entry) => entry.into_mut(),
         };
-        let key = name.as_bytes().to_vec();
-        match forms.get(&key) {
-            None => {
-                forms.insert(key, (page, form));
-            }
-            Some((_, known)) if *known != form && reported.insert(key.clone()) => {
+        // One and the same objects are equal whatever is in them.
+        if reported.contains(name) || space.same_within(known.space, &mut steps) == Some(true) {
+            continue;
+        }
+        let mut form = |space: &ColorSpace| match space {
+            ColorSpace::Separation {
+                alternate, tint, ..
+            } => Ok((forms.space(alternate)?, forms.src(tint)?)),
+            _ => Err("no Separation".to_string()),
+        };
+        let first = known.form.get_or_insert_with(|| form(known.space));
+        match (first, form(space)) {
+            (Err(reason), _) => unread(reason.clone()),
+            (_, Err(reason)) => unread(reason),
+            (Ok(first), Ok(own)) if *first == own => {}
+            _ => {
+                reported.insert(name);
                 out.finding(
                     SEPARATION_CONSISTENT,
                     level,
                     place(page),
                     format!(
                         "Separation /{} with another tintTransform or alternateSpace",
-                        String::from_utf8_lossy(&key)
+                        named(name)
                     ),
                 );
             }
-            Some(_) => {}
         }
     }
 }
@@ -933,24 +1144,70 @@ fn attributes(facts: &Facts<'_>) -> Vec<(u32, Value)> {
     list
 }
 
+/// The attributes in the text of a reason.
+const ATTRIBUTES: &str = "attributes of a DeviceN";
+
+/// The places a rule has read: a value many spaces name is read once, at its first page.
+#[derive(Default)]
+struct Read(BTreeSet<(&'static str, At)>);
+
+impl Read {
+    /// `value`, the `what` of a space, past a reference chain (ISO 32000-2, 7.3.10) where it was not
+    /// read as one before; one that cannot be read leaves `rule` unchecked.
+    fn first(
+        &mut self,
+        facts: &Facts<'_>,
+        out: &mut Collector,
+        rule: &'static str,
+        what: &'static str,
+        value: Option<Value>,
+    ) -> Option<Value> {
+        // The place of the reference first: a chain that breaks is said once for it.
+        let value = value.filter(|value| self.0.insert((what, at(value))))?;
+        let own = at(&value);
+        match held(facts.doc, Some(value)) {
+            Got::Indirect(value) => {
+                let end = at(&value);
+                (end == own || self.0.insert((what, end))).then_some(value)
+            }
+            Got::Broken(reason) => {
+                out.unchecked(rule, format!("{what}: {reason}"), Cause::File);
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
 /// `pdfx.color.process_space` (6.4.3.4): `/Process /ColorSpace` of an NChannel is the
 /// device space of the condition (or DeviceGray under CMYK).
 pub(crate) fn process_space(facts: &Facts<'_>, out: &mut Collector) {
+    let rule = PROCESS_SPACE;
     let content = facts.content();
-    failed(content, PROCESS_SPACE, out);
+    failed(content, rule, out);
     let list = attributes(facts);
+    let mut read = Read::default();
     let mut found = BTreeMap::new();
     let mut condition_space = None;
     for (page, value) in facts.polled(list) {
-        let Some(space) = value.key(b"Process").and_then(|p| p.key(b"ColorSpace")) else {
+        let Some(space) = read
+            .first(facts, out, rule, ATTRIBUTES, Some(value))
+            .and_then(|value| read.first(facts, out, rule, "/Process", value.key(b"Process")))
+            .and_then(|process| process.key(b"ColorSpace"))
+        else {
             continue;
         };
         if condition_space.is_none() {
-            condition_space = Some(condition(facts, PROCESS_SPACE, out));
+            condition_space = Some(condition(facts, rule, out));
         }
         let Some(Some(cond)) = condition_space else {
             return;
         };
+        let space = held(facts.doc, Some(space));
+        if let Got::Broken(reason) = &space {
+            out.unchecked(rule, format!("/Process /ColorSpace: {reason}"), Cause::File);
+            continue;
+        }
         let name = match space.object() {
             Some(Object::Name(name)) => String::from_utf8_lossy(name.as_bytes()).into_owned(),
             _ => "a non-device space".to_string(),
@@ -963,7 +1220,7 @@ pub(crate) fn process_space(facts: &Facts<'_>, out: &mut Collector) {
     }
     for (name, page) in found {
         out.finding(
-            PROCESS_SPACE,
+            rule,
             Level::Error,
             place(page),
             format!("/Process /ColorSpace {name} does not match the output intent"),
@@ -973,21 +1230,44 @@ pub(crate) fn process_space(facts: &Facts<'_>, out: &mut Collector) {
 
 /// `pdfx.color.mixing_dotgain` (6.4.3.4): `/MixingHints` without `/DotGain`.
 pub(crate) fn mixing_dotgain(facts: &Facts<'_>, out: &mut Collector) {
+    let rule = MIXING_DOTGAIN;
     let content = facts.content();
-    failed(content, MIXING_DOTGAIN, out);
-    let mut pages = std::collections::BTreeSet::new();
+    failed(content, rule, out);
+    let mut pages = BTreeSet::new();
+    // Every page has its line, so the answers are kept: by the place of the attributes and by that
+    // of the hints.
+    let mut known: BTreeMap<At, bool> = BTreeMap::new();
+    let mut dotgain: BTreeMap<At, bool> = BTreeMap::new();
     for (page, value) in facts.polled(attributes(facts)) {
-        if value
-            .key(b"MixingHints")
-            .and_then(|m| m.key(b"DotGain"))
-            .is_some()
-        {
+        let own = at(&value);
+        let has = match known.get(&own) {
+            Some(has) => *has,
+            None => {
+                let hints = match held(facts.doc, Some(value)) {
+                    Got::Indirect(value) => held(facts.doc, value.key(b"MixingHints")),
+                    other => other,
+                };
+                let has = match hints {
+                    Got::Indirect(hints) => *dotgain
+                        .entry(at(&hints))
+                        .or_insert_with(|| hints.key(b"DotGain").is_some()),
+                    Got::Broken(reason) => {
+                        out.unchecked(rule, format!("/MixingHints: {reason}"), Cause::File);
+                        false
+                    }
+                    _ => false,
+                };
+                known.insert(own, has);
+                has
+            }
+        };
+        if has {
             pages.insert(page);
         }
     }
     for page in pages {
         out.finding(
-            MIXING_DOTGAIN,
+            rule,
             Level::Error,
             place(page),
             "/MixingHints with /DotGain",
@@ -995,51 +1275,103 @@ pub(crate) fn mixing_dotgain(facts: &Facts<'_>, out: &mut Collector) {
     }
 }
 
-fn names(value: &Value) -> Vec<Vec<u8>> {
-    match value.object() {
-        Some(Object::Array(items)) => items
-            .iter()
-            .filter_map(|item| match item {
-                Object::Name(name) => Some(name.as_bytes().to_vec()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
+/// A `/PrintingOrder`: its names in order, repeated ones too, and to ask for one.
+struct Printing {
+    order: Vec<Name>,
+    names: BTreeSet<Name>,
+}
+
+impl Printing {
+    fn new(value: &Value) -> Printing {
+        let order: Vec<Name> = match value.object() {
+            Some(Object::Array(items)) => {
+                let names = items.iter().filter_map(|item| match item {
+                    Object::Name(name) => Some(name.clone()),
+                    _ => None,
+                });
+                names.collect()
+            }
+            _ => Vec::new(),
+        };
+        let names = order.iter().cloned().collect();
+        Printing { order, names }
+    }
+
+    /// Whether the inks both have follow in the same order.
+    fn agrees(&self, other: &Printing) -> bool {
+        let own = self.order.iter().filter(|name| other.names.contains(*name));
+        let others = other.order.iter().filter(|name| self.names.contains(*name));
+        own.eq(others)
+    }
+
+    /// What a comparison of the two costs.
+    fn cost(&self, other: &Printing) -> usize {
+        self.order.len() + other.order.len()
     }
 }
 
 /// `pdfx.color.mixing_consistent` (6.4.3.4, T7): common inks of any two `/PrintingOrder`
 /// in one order; one `/Solidities` value per ink.
 pub(crate) fn mixing_consistent(facts: &Facts<'_>, out: &mut Collector) {
+    let rule = MIXING_CONSISTENT;
     let content = facts.content();
-    failed(content, MIXING_CONSISTENT, out);
-    let mut orders: Vec<(u32, Vec<Vec<u8>>)> = Vec::new();
-    let mut solidities: BTreeMap<Vec<u8>, f64> = BTreeMap::new();
+    failed(content, rule, out);
+    let mut read = Read::default();
+    let mut orders: Vec<Printing> = Vec::new();
+    let mut met: BTreeSet<Vec<Name>> = BTreeSet::new();
+    // The comparisons left; `None`: one found a difference, which is all the rule says, or there
+    // were too many.
+    let mut room = Some(facts.items);
+    let mut solidities: BTreeMap<Name, f64> = BTreeMap::new();
     let mut found = BTreeMap::new();
     for (page, value) in facts.polled(attributes(facts)) {
-        let Some(hints) = value.key(b"MixingHints") else {
+        let Some(hints) = read
+            .first(facts, out, rule, ATTRIBUTES, Some(value))
+            .and_then(|value| {
+                read.first(facts, out, rule, "/MixingHints", value.key(b"MixingHints"))
+            })
+        else {
             continue;
         };
-        if let Some(order) = hints.key(b"PrintingOrder") {
-            let order = names(&order);
-            for (_, other) in facts.polled(&orders) {
-                let a: Vec<&Vec<u8>> = order.iter().filter(|n| other.contains(n)).collect();
-                let b: Vec<&Vec<u8>> = other.iter().filter(|n| order.contains(n)).collect();
-                if a != b {
-                    found.entry("/PrintingOrder".to_string()).or_insert(page);
-                }
-            }
-            orders.push((page, order));
-        }
-        if let Some(Object::Dict(dict)) = hints.key(b"Solidities").as_ref().and_then(Value::object)
+        if room.is_some()
+            && let Some(order) = read.first(
+                facts,
+                out,
+                rule,
+                "/PrintingOrder",
+                hints.key(b"PrintingOrder"),
+            )
         {
-            for (ink, number) in dict.iter() {
+            let order = Printing::new(&order);
+            crate::tally::add("hints", order.order.len());
+            if met.insert(order.order.clone()) {
+                for other in facts.polled(&orders) {
+                    let cost = order.cost(other);
+                    room = room.and_then(|left| left.checked_sub(cost as u64));
+                    if room.is_none() {
+                        out.unchecked(rule, PAST, Cause::File);
+                        break;
+                    }
+                    crate::tally::add("inks_compared", cost);
+                    if !order.agrees(other) {
+                        found.insert("/PrintingOrder".to_string(), page);
+                        room = None;
+                        break;
+                    }
+                }
+                orders.push(order);
+            }
+        }
+        let list = read.first(facts, out, rule, "/Solidities", hints.key(b"Solidities"));
+        if let Some(Object::Dict(dict)) = list.as_ref().and_then(Value::object) {
+            crate::tally::add("hints", dict.len());
+            for (ink, number) in facts.polled(dict.iter()) {
                 let number = match number {
                     Object::Int(int) => *int as f64,
                     Object::Real(real) => real.value(),
                     _ => continue,
                 };
-                let known = *solidities.entry(ink.as_bytes().to_vec()).or_insert(number);
+                let known = *solidities.entry(ink.clone()).or_insert(number);
                 if known != number {
                     found
                         .entry(format!(
@@ -1053,7 +1385,7 @@ pub(crate) fn mixing_consistent(facts: &Facts<'_>, out: &mut Collector) {
     }
     for (what, page) in found {
         out.finding(
-            MIXING_CONSISTENT,
+            rule,
             Level::Error,
             place(page),
             format!("{what} differs between /MixingHints"),

@@ -482,6 +482,30 @@ fn pngalpha_antialias() {
     assert_ne!(one, four);
 }
 
+/// An input over the reading limit is refused by its length, before it is read, by `info` and by a
+/// device. The text is that of the check before the reading: the one after it says "file size limit
+/// exceeded" with the same code.
+#[test]
+fn input_over_the_limit_is_not_read() {
+    let d = dir("s1453_sparse");
+    let file = std::fs::File::create(d.join("in.pdf")).expect("input");
+    std::io::Write::write_all(&mut &file, b"%PDF-1.7\n").expect("header");
+    file.set_len(3 << 30).expect("a sparse file");
+    for args in [
+        &["info", "in.pdf"][..],
+        &["-sDEVICE=png16m", "-o", "o.png", "in.pdf"],
+    ] {
+        let run = call(&bin(), args, &d);
+        let text = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.code(), Some(1), "{text}");
+        assert!(
+            text.contains("Error: pdf.limit: in.pdf: input is larger than "),
+            "{text}"
+        );
+    }
+    let _ = std::fs::remove_file(d.join("in.pdf"));
+}
+
 /// `--memory` on the device path: on `png16m` and `pnggray` a limit the page fits gives the
 /// bytes of the run without the switch; one byte below the memory of the device page
 /// (`device_memory` of the output size and channels) is the `memory` refusal before rendering:
@@ -508,6 +532,35 @@ fn memory_switch_on_device() {
                     need - 1
                 )),
             "{device}: {e}"
+        );
+    }
+}
+
+/// `--limit` on the three paths of a page into a file, the separation, the device path and the
+/// screened device path: a page of more than one sample is refused by the quantity the key names,
+/// with its value as the limit; the same page with a large one is drawn.
+#[test]
+fn limit_switch_on_devices() {
+    let d = dir("s1453_limit");
+    let pdf = fill("0 0 0 1 k");
+    for (device, out) in [
+        ("tiffsep", "o_1.tif"),
+        ("png16m", "o.png"),
+        ("tiffsep1", "o_1.tif"),
+    ] {
+        let dev = format!("-sDEVICE={device}");
+        let e = cli(&d, &pdf, &[&dev, "--limit=pixels=1"], out).unwrap_err();
+        assert!(
+            e.contains("render.limit: ") && e.contains("pixels: need ") && e.contains(", limit 1"),
+            "{device}: {e}"
+        );
+        // `tiffsep1` writes plates alone, no file of the name given.
+        let args = ["-q", &dev, "--limit=pixels=1000000", "-o", out, "in.pdf"];
+        let drawn = call(&bin(), &args, &d);
+        assert!(
+            drawn.status.success(),
+            "{device}: {}",
+            String::from_utf8_lossy(&drawn.stderr)
         );
     }
 }
@@ -658,13 +711,14 @@ fn tint_function_short_in_mask_group_drops_mask() {
 ///
 #[test]
 fn all_named_devicen_drop_painted_through_alternate() {
-    let page = |names: &str| {
+    let page = |names: &str, state: &str| {
         square(
             &format!(
                 "/ColorSpace << /NV [/DeviceN [{names}] /DeviceCMYK 5 0 R] /SB [/Separation /SpotB \
-                 /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >>"
+                 /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] >> \
+                 /ExtGState << /O << /op true >> >>"
             ),
-            "/NV cs 0.5 1 scn 0 0 5 10 re f /SB cs 1 scn 5 0 5 10 re f",
+            &format!("/NV cs 0.5 1 scn 0 0 5 10 re f {state} /SB cs 1 scn 5 0 5 10 re f"),
             "",
             "",
             &[stream(
@@ -681,7 +735,7 @@ fn all_named_devicen_drop_painted_through_alternate() {
             if stop {
                 args.push("-dPDFSTOPONERROR");
             }
-            let tif = cli(&d, &page(names), &args, "out.tif")
+            let tif = cli(&d, &page(names, ""), &args, "out.tif")
                 .unwrap_or_else(|err| panic!("{names} (switch {stop}): {err}"));
             got.push((names, stop, tif));
         }
@@ -695,4 +749,9 @@ fn all_named_devicen_drop_painted_through_alternate() {
             "{names} (switch {stop}): the raster differs from the twin"
         );
     }
+    // Under overprint the page is drawn as in print, its spot inks as planes; `SpotB` has none.
+    let args = ["-sDEVICE=tiff32nc", "-r72"];
+    let tif = cli(&d, &page("/All /SpotB", "/O gs"), &args, "out.tif").expect("under overprint");
+    let strips = common::onebit::tiff(&tif).strips;
+    assert_eq!(strips[strips.len() - 4..], [0, 255, 0, 0], "the last pixel");
 }

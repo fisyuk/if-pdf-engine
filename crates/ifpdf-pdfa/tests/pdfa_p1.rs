@@ -1648,28 +1648,15 @@ fn bytes_ceiling_covers_every_body_rule() {
     );
 }
 
-/// The best of three check times for part 2, in seconds. CPU time of the test thread (`cpu_time`),
-/// not the wall clock; each of the three samples repeats the check up to `cpu_time::FLOOR`, so a
-/// coarse clock cannot read 0.
-fn best_time(bytes: &[u8]) -> f64 {
-    (0..3)
-        .map(|_| {
-            cpu_time::per_run(|| (), |()| ours(bytes, &A2B))
-                .0
-                .as_secs_f64()
-        })
-        .fold(f64::INFINITY, f64::min)
-}
-
-/// Doubling the input — the time is less than ×3 (a quadratic pass gives ×4).
-fn assert_linear(what: &str, make: impl Fn(u32) -> Vec<u8>, size: u32) {
-    let short = best_time(&make(size));
-    let long = best_time(&make(size * 2));
-    println!("{what}: {size} — {short:.3} s, {} — {long:.3} s", size * 2);
-    assert!(
-        long < short * 3.0,
-        "{what}: time is not linear: {short} → {long}"
-    );
+/// Doubling the input: the time of the check for part 2 is less than ×3 (a quadratic pass gives
+/// ×4). CPU time of the test thread by [`cpu_time::assert_ratio_below`]: the two sizes take turns and
+/// a ratio over the bound is measured again. One pair of samples alone was red on a loaded CI machine
+/// (31.12.2026, 0.307 s and 1.423 s).
+fn assert_linear(make: impl Fn(u32) -> Vec<u8>, size: u32) {
+    let files = [make(size), make(size * 2)];
+    cpu_time::assert_ratio_below([size as usize, size as usize * 2], 3.0, |index| {
+        cpu_time::per_run(|| (), |()| ours(&files[index], &A2B)).0
+    });
 }
 
 /// Flat tree bomb: N pages under one `/Pages`, the pages have no `CropBox` — the search for the
@@ -1690,7 +1677,7 @@ fn flat_page_tree_scales_linearly() {
         }
         pdf(&objects, ID)
     };
-    assert_linear("flat page tree", flat, 10_000);
+    assert_linear(flat, 10_000);
 }
 
 /// The work of the check by part 2 in steps of its budget: the least step ceiling

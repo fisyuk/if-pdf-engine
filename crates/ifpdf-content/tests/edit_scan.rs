@@ -3,10 +3,10 @@
 //! names.
 mod common;
 
-use common::{Page, Recorder, has, open, run};
-use ifpdf_content::edit::{Scan, scan};
+use common::{Event, Page, Recorder, has, open, run};
+use ifpdf_content::edit::{OpTarget, Rewrite, Scan, Scope, operators, scan};
 use ifpdf_content::{Interpreter, Options, Outcome};
-use ifpdf_model::Category;
+use ifpdf_model::{Category, EditOptions, ErrorKind};
 
 fn scanned(page: &Page) -> Scan {
     let doc = open(&page.bytes());
@@ -269,9 +269,9 @@ fn inline_length_matches_the_interpreter() {
 
 /// An unfiltered inline image of 12 W·H bytes whose `EI` is not at them: the scanner resumes where
 /// the interpreter resumes, so the name and the operator inside the image bytes are neither a
-/// resource use nor an operator for either, and what follows is content for both. Where `EI` is
-/// glued to an operator the interpreter goes on and the scanner refuses the edit: under the gs
-/// reading the span of the image takes in that operator.
+/// resource use nor an operator for either, and what follows is content for both. An operator glued
+/// to `EI` is no part of the span of the image: the next operator for both.
+///
 #[test]
 fn inline_read_past_ei_resumes_with_the_interpreter() {
     let cases: [(&str, &str, &str, bool); 4] = [
@@ -291,9 +291,9 @@ fn inline_read_past_ei_resumes_with_the_interpreter() {
         ),
         (
             "abc /A gs klEIQ z",
-            "content read on after its W·H bytes",
+            "inline image ended by EIQ: read as EI Q",
             "z",
-            true,
+            false,
         ),
     ];
     for (data, note, expected, broken) in cases {
@@ -359,4 +359,114 @@ fn integer_beyond_64_bits_does_not_end_the_scan() {
         let used = [(Category::XObject, "Im".to_string())];
         assert_eq!(names(&scan), used[usize::from(broken)..], "{scan:?}");
     }
+}
+
+/// The end of an inline image is one place for the interpreter and for the editor, whatever the
+/// interpreter makes of its dictionary: a stray `]` is refused by the plain reading and passed over
+/// by the gs one, with `/L` over an inner `EI` and without a filter; coded data with an inner `EI`
+/// and with bytes after their end; an operator glued to that `EI`. So an edit after the image is
+/// accepted.
+#[test]
+fn the_editor_ends_an_image_where_the_interpreter_does() {
+    let images: [(&str, &[u8], &str); 6] = [
+        (
+            "/W 5 /H 1 /CS /G /BPC 8 ] /F /RL /L 7",
+            b"\x04a EI \x80",
+            "",
+        ),
+        ("/W 5 /H 1 /CS /G /BPC 8 /F /RL", b"\x04a EI \x80", ""),
+        ("/W 2 /H 1 /CS /G /BPC 8 /F /RL", b"\x01ab\x80xyz", ""),
+        (
+            "/W 18 /H 1 /CS /CS0 /BPC 8 ]",
+            b"ab EI 1 0 0 rg cdefghijklmnopqrstuvwxyzabcdefghijklmno",
+            "",
+        ),
+        ("/W 2 /H 1 /CS /G /BPC 8 /F /RL", b"\x01ab\x80", "q"),
+        ("/W 2 /H 1 /CS /G /BPC 8 ] /F /RL", b"\x01ab\x80", "q"),
+    ];
+    let resources = b"<< /ColorSpace << /CS0 [/CalRGB << /WhitePoint [0.9505 1 1.089] >>] >> >>";
+    for (keys, data, glued) in images {
+        let tail = format!(" EI{glued} 0 0 1 rg");
+        let content = [b"BI ", keys.as_bytes(), b" ID ", data, tail.as_bytes()].concat();
+        let colour = (content.len() - b"0 0 1 rg".len()) as u64;
+        let after = colour - 1 - glued.len() as u64;
+        let bytes = Page::new(&content, resources).bytes();
+        let mut doc = open(&bytes);
+        let page = doc.page(1).unwrap().unwrap();
+        let records = operators(&doc, OpTarget::Page(&page)).unwrap();
+        let named: Vec<_> = records.iter().map(|op| op.name.as_slice()).collect();
+        let expected: &[&[u8]] = match glued {
+            "" => &[b"BI", b"rg"],
+            _ => &[b"BI", b"q", b"rg"],
+        };
+        assert_eq!(named, expected, "{keys}");
+        assert_eq!(records[0].span.to.offset, after, "{keys}: editor");
+        for gs in [false, true] {
+            let mut interpreter = Interpreter::new(&doc, Options::default()).unwrap().value;
+            interpreter.set_gs_reading(gs);
+            let mut sink = Recorder::default();
+            interpreter.run(&page, &mut sink).unwrap();
+            let ran: Vec<_> = (sink.events.iter())
+                .filter_map(|event| match event {
+                    Event::Operator { name, span, .. } => Some((name.as_slice(), *span)),
+                    _ => None,
+                })
+                .collect();
+            let (last, before) = ran.split_last().unwrap();
+            assert_eq!(
+                (last.0, last.1.from.offset),
+                (&b"rg"[..], colour),
+                "{keys}, gs {gs}"
+            );
+            // The plain reading refuses the image with the stray `]` and tells no `BI`.
+            for (name, span) in before {
+                let end = if *name == b"BI" { after } else { colour - 1 };
+                assert_eq!(span.to.offset, end, "{keys}, gs {gs}");
+            }
+            let ran = before.iter().filter(|(name, _)| *name == b"q").count();
+            assert_eq!(ran, glued.len(), "{keys}, gs {gs}");
+        }
+        drop(page);
+        let mut rewrite = Rewrite::new();
+        let at = records[records.len() - 1].span.from;
+        rewrite.insert(Scope::Page(1), at, b"0 g ".to_vec());
+        rewrite
+            .apply(&mut doc, &EditOptions::default())
+            .expect(keys);
+    }
+}
+
+/// A space over 10^6 `/Components` costs the scan its steps once where an object holds it,
+/// and at each image where the resources do: 1,000 images end with `Limit`.
+#[test]
+fn a_heavy_space_of_inline_images_has_a_count() {
+    // Nine bytes of data for three components; by another size the image ends at the first `EI`, and
+    // `cde` is an unknown operator.
+    let content = "BI /W 3 /H 1 /CS /S /BPC 8 ID ab EI cde EI\n".repeat(1_000);
+    let components = |count: usize| format!("[{}]", "0 ".repeat(count));
+    let space = |components: &str| {
+        format!(
+            "[/DeviceN [/A /B /C] /DeviceGray 6 0 R << /Process << /ColorSpace /DeviceCMYK /Components {components} >> >>]"
+        )
+    };
+    let page = |resources: &str| {
+        let function = "<< /FunctionType 4 /Domain [0 1 0 1 0 1] /Range [0 1] /Length 9 >>\nstream\n{pop pop}\nendstream";
+        Page::new(
+            content.as_bytes(),
+            format!("<</ColorSpace <</S {resources}>>>>").as_bytes(),
+        )
+        .obj(5, space("7 0 R").as_bytes())
+        .obj(6, function.as_bytes())
+        .obj(7, components(999_999).as_bytes())
+    };
+    let found = scanned(&page("5 0 R"));
+    assert!(!found.broken && found.unknown.is_empty(), "{found:?}");
+    // The whole space is in the resources: no object is read for it, its elements alone count. The
+    // page object is one of 10^6 items at most.
+    let doc = open(&page(&space(&components(990_000))).bytes());
+    let first = doc.page(1).unwrap().unwrap();
+    let error = scan(&doc, &first).expect_err("the steps of the call");
+    assert_eq!(error.kind, ErrorKind::Limit, "{error:?}");
+    let text = "colour spaces of inline images";
+    assert!(error.message.contains(text), "{error:?}");
 }

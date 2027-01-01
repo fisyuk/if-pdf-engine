@@ -220,6 +220,21 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         r.spent.stroke_gs_differs
     };
     differs(job, count)?;
+    if let Some((input, options)) = gs_mode(job) {
+        let render =
+            |pdf: &[u8], options: &Options| own(pdf, options).map_err(|e| format!("рендер: {e}"));
+        let gs = render(&input, &options)?;
+        if gs.hash == hash {
+            return Err("by the standard = the gs mode, but the case is by the gs mode".into());
+        }
+        if gs.spent.stroke_gs_differs != 0 {
+            return Err("a difference counted in the gs mode".into());
+        }
+        if render(&input, &job.options())?.hash != hash {
+            return Err("the gs input gives another picture than the case".into());
+        }
+        return Ok((gs.hash.clone(), gs.size()));
+    }
     if matches!(
         standard(job),
         Some(cases::Standard {
@@ -235,6 +250,15 @@ fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
         }
     }
     Ok((hash, r.size()))
+}
+
+/// The gs input and the options of the gs mode for a case whose reference is that mode's
+/// ([`cases::Standard::gs_mode`]).
+fn gs_mode(job: &Job<'_>) -> Option<(Vec<u8>, Options)> {
+    standard(job).filter(|s| s.gs_mode)?;
+    let mut options = job.options();
+    options.gs_mode = true;
+    Some((gs_input(job).0, options))
 }
 
 /// The known difference of a case at the resolution of the job.
@@ -309,7 +333,8 @@ fn hashes() {
     let file = read_file();
     let names: std::collections::BTreeSet<&str> = cases.iter().map(|c| c.name.as_str()).collect();
     for name in cases::standard_names() {
-        assert!(names.contains(name), "cases::STANDARD: no case {name}");
+        let known = names.iter().any(|case| cases::named(name, case));
+        assert!(known, "cases::STANDARD or WIDTHS: no case {name}");
     }
     let errors: Vec<String> = parallel(&jobs, |job| {
         let sha = gsref::hex(&gsref::sha256(&gs_input(job).0));
@@ -422,9 +447,10 @@ fn with_gs() {
         }
         // The own render once per job; the raster again only for a difference to dump
         // (principle 5).
-        let side = match own(&job.case.pdf, &job.options()) {
+        let (pdf, options) = gs_mode(job).unwrap_or_else(|| (job.case.pdf.clone(), job.options()));
+        let side = match own(&pdf, &options) {
             Ok(seen) if unmatched(job) || seen.hash == gs_hash => Ok(None),
-            Ok(_) => ours(&job.case.pdf, &job.options()).map(Some),
+            Ok(_) => ours(&pdf, &options).map(Some),
             Err(e) => Err(e),
         };
         match side {
@@ -554,7 +580,8 @@ fn default_stroke_adjust_is_false() {
         let expected = if ppi < 150 { 2 } else { 0 };
         assert_eq!(count(&page(&body)), expected, "{ppi}");
         assert_eq!(count(&page(&format!("/S0 gs {body}"))), 0, "{ppi}");
-        assert_eq!(count(&page(&format!("/S1 gs {body}"))), 0, "{ppi}");
+        // By the standard the fitting is another than that of gs (10.7.5).
+        assert_eq!(count(&page(&format!("/S1 gs {body}"))), 2, "{ppi}");
     }
 }
 

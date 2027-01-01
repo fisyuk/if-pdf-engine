@@ -109,6 +109,8 @@ pub(crate) struct Oc<'d> {
     /// membership dictionary).
     entries: Vec<(OcEntry, bool, u64)>,
     keys: BTreeMap<Key, u32>,
+    /// The names of the groups by their object: one text for every entry and list that has it.
+    names: HashMap<ObjId, Arc<str>>,
     lists: BTreeMap<Vec<u32>, Found>,
     /// The ids of the stacks' membership lists: (the id below, the entry) to the id.
     trie: HashMap<(u32, u32), u32>,
@@ -163,6 +165,7 @@ impl<'d> Oc<'d> {
             top: None,
             entries: Vec::new(),
             keys: BTreeMap::new(),
+            names: HashMap::new(),
             lists: BTreeMap::new(),
             trie: HashMap::new(),
             found: HashMap::new(),
@@ -275,18 +278,22 @@ impl<'d> Oc<'d> {
         let weight = 1 + groups.len() as u64;
         self.charge(weight)?;
         let entry = if ocmd {
-            let groups = groups
-                .into_iter()
-                .map(|id| (id_of(id), self.group_name(id)))
-                .collect();
+            let mut named = Vec::with_capacity(groups.len());
+            for id in groups {
+                named.push((id_of(id), self.group_name(id)?));
+            }
             OcEntry::Membership {
                 object: value.id().map(id_of),
-                groups,
+                groups: named,
             }
         } else {
+            let name = match value.id() {
+                Some(id) => self.name(id, dict.get(b"Name"))?,
+                None => self.held(dict.get(b"Name"))?,
+            };
             OcEntry::Group {
                 object: value.id().map_or([0, 0], id_of),
-                name: name_of(dict.get(b"Name")),
+                name,
             }
         };
         let at = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
@@ -295,14 +302,31 @@ impl<'d> Oc<'d> {
         Ok(Some(at))
     }
 
-    fn group_name(&self, id: ObjId) -> String {
+    /// The name of the group `id`, read once.
+    fn group_name(&mut self, id: ObjId) -> Result<Arc<str>, Error> {
+        if let Some(name) = self.names.get(&id) {
+            return Ok(Arc::clone(name));
+        }
         let value = self.doc.value(id).ok().flatten();
-        let name = value
-            .as_ref()
-            .and_then(Value::dict)
-            .and_then(|dict| dict.get(b"Name"))
-            .cloned();
-        name_of(name.as_ref())
+        let dict = value.as_ref().and_then(Value::dict);
+        self.name(id, dict.and_then(|dict| dict.get(b"Name")))
+    }
+
+    /// The text of the group `id`, whose `/Name` is `name`.
+    fn name(&mut self, id: ObjId, name: Option<&Object>) -> Result<Arc<str>, Error> {
+        if let Some(name) = self.names.get(&id) {
+            return Ok(Arc::clone(name));
+        }
+        let name = self.held(name)?;
+        self.names.insert(id, Arc::clone(&name));
+        Ok(name)
+    }
+
+    /// A name about to be held: each 16 bytes of its text count one, as those of an ink do.
+    fn held(&mut self, name: Option<&Object>) -> Result<Arc<str>, Error> {
+        let name = name_of(name);
+        self.charge(name.len() as u64 / 16)?;
+        Ok(Arc::from(name))
     }
 
     /// The membership list in effect with the frame-held entries `held` (each with the stack

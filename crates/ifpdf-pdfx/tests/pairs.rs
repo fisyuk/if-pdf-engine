@@ -177,6 +177,28 @@ fn metadata() {
     pair(&b, &X4, &["pdfx.meta.required"], &[], |m| {
         m.set("<xmp:MetadataDate", None)
     });
+    // A date is a date; one without a time is one (15930-7, 6.10.2).
+    for (value, found) in [
+        ("yesterday", true),
+        ("<rdf:Bag><rdf:li>2004-04-02</rdf:li></rdf:Bag>", true),
+        ("2004-04-02", false),
+    ] {
+        let rule: &[&str] = if found { &["pdfx.meta.required"] } else { &[] };
+        pair(&b, &X4, rule, &[], |m| {
+            let date = format!("<xmp:MetadataDate>{value}</xmp:MetadataDate>");
+            m.set("<xmp:MetadataDate", Some(&date))
+        });
+    }
+    // A date of `/Info` in UTF-16BE (ISO 32000-2, 7.9.4).
+    let own = "/CreationDate (D:20260101120000+01'00')";
+    pair(&b, &X4, &[], &[], |m| {
+        let wide = common::utf16("D:20260101120000+01'00'");
+        swap(&mut m.info, own, &format!("/CreationDate {wide}"))
+    });
+    pair(&b, &X4, &["pdfx.meta.info_xmp"], &[], |m| {
+        let wide = common::utf16("yesterday");
+        swap(&mut m.info, own, &format!("/CreationDate {wide}"))
+    });
     pair(
         &b,
         &X4,
@@ -189,6 +211,17 @@ fn metadata() {
     });
     pair(&b, &X4, &["pdfx.meta.wellformed"], &[], |m| {
         m.props.push("<pdf:Broken>".to_string())
+    });
+    // A name is given once in the packet (ISO 16684-1, 6.1), and once in each structure.
+    let format = "<dc:format>application/pdf</dc:format>";
+    pair(&b, &X4, &["pdfx.meta.wellformed"], &[], |m| {
+        m.props.extend([format.to_string(), format.to_string()])
+    });
+    pair(&b, &X4, &[], &[], |m| {
+        let item = format!("<rdf:li rdf:parseType=\"Resource\">{format}</rdf:li>");
+        let bag = format!("<rdf:Bag>{item}{item}</rdf:Bag>");
+        m.props
+            .push(format!("<xmpMM:Ingredients>{bag}</xmpMM:Ingredients>"))
     });
     pair(
         &b,
@@ -394,6 +427,43 @@ fn claims_and_parts() {
         "{:?}",
         report.notes
     );
+    // Every version of the packet is a claim: the parts, their order and the notes.
+    let twice =
+        |version: &str| format!("<pdfxid:GTS_PDFXVersion>{version}</pdfxid:GTS_PDFXVersion>");
+    let rows: [(&str, &str, &[&str], &[&str]); 4] = [
+        (
+            "PDF/X-4p",
+            "/GTS_PDFXVersion (PDF/X-4)",
+            &["PDF/X-4", "PDF/X-4p"],
+            &["pdfx.id.copy", "pdfx.id.multiple"],
+        ),
+        ("PDF/X-9", "", &["PDF/X-4"], &["pdfx.id.unknown"]),
+        (
+            "<rdf:Bag><rdf:li>x</rdf:li></rdf:Bag>",
+            "",
+            &["PDF/X-4"],
+            &[],
+        ),
+        (
+            "PDF/X-1a:2003",
+            "/GTS_PDFXVersion (PDF/X-1a:2003)",
+            &["PDF/X-4", "PDF/X-1a:2003"],
+            &["pdfx.id.copy", "pdfx.id.multiple"],
+        ),
+    ];
+    for (other, info, parts, notes) in rows {
+        let mut two = Base::x4();
+        // The value that is no claim of the engine first, a second claim after X-4.
+        let at = usize::from(parts.len() > 1);
+        two.props.insert(at, twice(other));
+        swap(&mut two.info, "/GTS_PDFXVersion (PDF/X-4)", info);
+        let report = two.report(None);
+        let found: Vec<&str> = report.claims.iter().map(|claim| claim.part.name).collect();
+        assert_eq!(found, parts, "{other}");
+        let mut codes: Vec<&str> = report.notes.iter().map(|note| note.code).collect();
+        codes.retain(|code| code.starts_with("pdfx.id."));
+        assert_eq!(codes, notes, "{other}: {:?}", report.notes);
+    }
     // An unfamiliar value: no part is taken.
     let mut x6 = Base::x4();
     x6.set(

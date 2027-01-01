@@ -1,5 +1,6 @@
 //! The document: catalog, version, trailer `/Info`, page tree (§7.7).
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem::replace;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,10 +14,10 @@ use crate::edit::Watch;
 use crate::intents;
 use crate::page::{BoxKind, Page};
 use crate::read::{
-    self, ABSENT, Defect, Ends, Got, NullItem, Reach, Reader, Refusal, STOP, kind_of, malformed,
-    number, warning,
+    self, ABSENT, Defect, Ends, Got, NullItem, Reader, Refusal, STOP, kind_of, malformed, number,
+    warning,
 };
-use crate::tree::{self, Tree};
+use crate::tree::{self, End, Tree};
 use crate::value::{Value, empty};
 
 /// An open document. Shared between threads; pages and other lazy calls read objects through the
@@ -51,6 +52,8 @@ pub struct Document {
     gs_stop: bool,
     /// A drawing copy ([`Document::edits_for_drawing`]).
     drawing_copy: bool,
+    /// The open [`Document::all_or_nothing`] calls, the innermost last.
+    pub(crate) asides: Vec<Aside>,
     /// The run set by [`Document::set_run`]; `None` — all pages in order.
     run: Option<Vec<usize>>,
     /// The start size of [`Document::set_page_sizes`]: the size of a page with no `/MediaBox` as
@@ -172,10 +175,7 @@ impl Document {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn open_with(bytes: Bytes, limits: &Limits, repair: Repair) -> Result<Document, Error> {
-        Document::from_store(
-            Store::from_file(File::open_with(bytes, limits, repair)?),
-            limits,
-        )
+        Document::opened(File::open_with(bytes, limits, repair)?, false, false)
     }
 
     /// Open for drawing and reporting, with the gs reading: as [`Document::open_with`], and a null
@@ -211,12 +211,7 @@ impl Document {
         limits: &Limits,
         repair: Repair,
     ) -> Result<Document, Error> {
-        Document::build(
-            Store::from_file(File::open_with(bytes, limits, repair)?),
-            limits,
-            true,
-            false,
-        )
+        Document::opened(File::open_with(bytes, limits, repair)?, true, false)
     }
 
     /// Open with the gs reading as Ghostscript reads under `-dPDFSTOPONERROR`: as
@@ -230,12 +225,7 @@ impl Document {
         limits: &Limits,
         repair: Repair,
     ) -> Result<Document, Error> {
-        Document::build(
-            Store::from_file(File::open_with(bytes, limits, repair)?),
-            limits,
-            true,
-            true,
-        )
+        Document::opened(File::open_with(bytes, limits, repair)?, true, true)
     }
 
     /// The document is opened with the gs reading ([`Document::open_gs_reading`],
@@ -406,6 +396,14 @@ impl Document {
         Document::build(store, limits, false, false)
     }
 
+    /// The document of an opened file, by the limits in force for it and not by those of the caller
+    /// ([`Limits::file_bytes`]).
+    fn opened(file: File, gs_reading: bool, gs_stop: bool) -> Result<Document, Error> {
+        let store = Store::from_file(file);
+        let limits = *store.limits();
+        Document::build(store, &limits, gs_reading, gs_stop)
+    }
+
     /// [`Document::from_store`] with the gs reading `gs_reading` and its stop variant `gs_stop`.
     fn build(
         store: Store,
@@ -433,6 +431,7 @@ impl Document {
             gs_reading,
             gs_stop,
             drawing_copy: false,
+            asides: Vec::new(),
             run: None,
             start: LETTER,
             sizes: BTreeMap::new(),
@@ -745,12 +744,13 @@ impl Document {
     /// itself when its value is no reference, or [`Chain::Loop`] with the object the chain comes
     /// back to, the object a walk from `id` meets a second time. Each chain is walked once per
     /// document: the ends are remembered until the next edit. A read that fails on `id` is its
-    /// error; on a later link the chain ends there, and the read of that end fails.
+    /// error; on a later link the chain ends there, and the read of that end fails. An object
+    /// that was read and has more than 1,024 items is an end without a further read.
     pub fn follow(&self, id: ObjId) -> Result<Chain, Error> {
         let mut reader = self.reader();
-        Ok(match reader.reach(id, false)? {
-            Reach::At(end, _) => Chain::End(end),
-            Reach::Loop(at) => Chain::Loop(at),
+        Ok(match reader.end(id)? {
+            End::At(end) => Chain::End(end),
+            End::Loop(at) => Chain::Loop(at),
         })
     }
 
@@ -781,25 +781,54 @@ impl Document {
         reader
     }
 
-    /// A new opening view after an edit (R3).
-    pub(crate) fn set_view(&mut self, view: View) {
-        self.catalog = view.catalog;
-        self.info = view.info;
-        self.version = view.version;
-        self.warnings = view.warnings;
-        self.refusals = view.refusals;
-        self.opened = view.opened;
-        self.tree = view.tree;
-        self.watch = view.watch;
+    /// A new opening view after an edit (R3); the one it replaces is returned.
+    pub(crate) fn set_view(&mut self, view: View) -> View {
+        let before = View {
+            catalog: replace(&mut self.catalog, view.catalog),
+            info: replace(&mut self.info, view.info),
+            version: replace(&mut self.version, view.version),
+            warnings: replace(&mut self.warnings, view.warnings),
+            refusals: replace(&mut self.refusals, view.refusals),
+            opened: replace(&mut self.opened, view.opened),
+            tree: replace(&mut self.tree, view.tree),
+            watch: replace(&mut self.watch, view.watch),
+        };
         // The new view has the run of all pages; the run set before applies again. The page sizes
         // of `set_page_sizes` stay: they were taken before the edit, with the keys of the caller.
         if let Some(run) = &self.run {
             self.tree.run(run.iter().copied());
         }
+        before
+    }
+
+    /// Note what an [`Document::all_or_nothing`] that starts now puts back.
+    pub(crate) fn put_aside(&mut self) {
+        self.asides.push(Aside {
+            view: None,
+            version: self.version,
+        });
+    }
+
+    /// The opening view and the version of [`Aside`] again.
+    pub(crate) fn put_back(&mut self, aside: Aside) {
+        if let Some(view) = aside.view {
+            self.set_view(view);
+        }
+        self.version = aside.version;
     }
 }
 
+/// What an open [`Document::all_or_nothing`] puts back beside the store.
+#[derive(Debug)]
+pub(crate) struct Aside {
+    /// The opening view of its start, set aside by the first rebuild inside it.
+    pub(crate) view: Option<View>,
+    /// The version of its start: [`Document::set_version`] changes it without a rebuild.
+    version: Version,
+}
+
 /// The open view: what `open` reads and checks at once.
+#[derive(Debug)]
 pub(crate) struct View {
     catalog: Value,
     info: Option<Info>,

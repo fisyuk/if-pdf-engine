@@ -12,6 +12,13 @@ use crate::Error;
 use crate::device::compose::{Compose, SpanInk};
 use crate::list::Target;
 
+/// The samples a segment counts in [`crate::Limits::pixels`] beside its own: 80 to 100 ns.
+///
+const SEGMENT: u64 = 64;
+
+/// The samples that a pixel computed for itself counts beside its own: 65 to 124 ns.
+const COMPUTED: u64 = 64;
+
 /// Where a shading writes: the planes, the region, `R`, the drawn plane mask, the count.
 pub(crate) struct Canvas<'a> {
     pub(crate) target: &'a mut Target,
@@ -67,7 +74,7 @@ pub(crate) struct Canvas<'a> {
     /// The coverage mode of a type 1 shading: the writers record their region-clipped
     /// segments here instead of writing, and count no pixels.
     pub(crate) coverage: Option<Coverage>,
-    /// The coverage mode of an element of types 4 and 5: the same, one list.
+    /// The coverage mode of a mesh element: the same, one list.
     pub(crate) flat: Option<Spans>,
     /// The probe mode of a cut shading draw: the writers take the branch of the coverage mode (no
     /// count, no write; a type 1 shading runs its coverage pass alone), and the first
@@ -188,8 +195,21 @@ impl Canvas<'_> {
             .is_some_and(|f| x0 < x1 && (row < f.y0 || row >= f.y1 || x0 < f.x0 || x1 > f.x1))
     }
 
-    /// Charges `n` pixels of one segment: the error, the cancel poll and the `pixels` limit.
+    /// Charges one segment of `n` pixels, which costs [`SEGMENT`] samples beside its own: the
+    /// error, the cancel poll and the `pixels` limit.
     pub(crate) fn count(&mut self, n: u64) -> bool {
+        self.charge(n, n.saturating_add(SEGMENT))
+    }
+
+    /// [`Canvas::count`] of a segment whose pixels are computed one by one, each a colour of its
+    /// own: types 1 and 4 to 7.
+    pub(crate) fn count_computed(&mut self, n: u64) -> bool {
+        let pixels = n.saturating_mul(COMPUTED + 1);
+        self.charge(n, pixels.saturating_add(SEGMENT))
+    }
+
+    /// Charges `price` for a segment of `n` pixels.
+    fn charge(&mut self, n: u64, price: u64) -> bool {
         if self.error.is_some() {
             return false;
         }
@@ -198,16 +218,16 @@ impl Canvas<'_> {
             self.error = Some(Error::Cancelled);
             return false;
         }
-        if n > self.left {
+        if price > self.left {
             self.error = Some(Error::Limit {
                 what: "pixels",
-                need: self.before.saturating_add(self.pixels).saturating_add(n),
+                need: (self.before.saturating_add(self.pixels)).saturating_add(price),
                 limit: self.limit,
             });
             return false;
         }
-        self.left -= n;
-        self.pixels += n;
+        self.left -= price;
+        self.pixels += price;
         self.uncut_drew |= self.whole > 0 && n > 0;
         true
     }
@@ -1451,8 +1471,8 @@ mod tests {
         assert_eq!(row_end(il, il + 3), Some(il + 3));
     }
 
-    /// The painted rows of a solid piece on a 20 × 30 canvas (one plane).
-    fn painted(quad: bool, q: [P; 4]) -> Vec<(usize, usize)> {
+    /// `draw` on a 20 × 30 canvas (one plane), and the plane.
+    fn on_canvas(draw: impl FnOnce(&mut Canvas<'_>)) -> Target {
         let mut planes = Target::Band(crate::band::Band::new(
             20,
             30,
@@ -1497,11 +1517,36 @@ mod tests {
             flat: None,
             probe: false,
         };
-        if quad {
-            solid_quadrangle(&mut canvas, q, &[65535], None);
-        } else {
-            solid_polygon(&mut canvas, &q, &[65535]);
+        draw(&mut canvas);
+        planes
+    }
+
+    /// A segment of n pixels costs n + 64, one of computed pixels 65 n + 64.
+    #[test]
+    fn a_segment_and_a_computed_pixel_have_a_price() {
+        for n in [1, 7, 1200] {
+            for (computed, price) in [(false, n + 64), (true, 65 * n + 64)] {
+                on_canvas(|canvas| {
+                    let go = match computed {
+                        true => canvas.count_computed(n),
+                        false => canvas.count(n),
+                    };
+                    assert!(go);
+                    assert_eq!(canvas.pixels, price, "{n}, computed {computed}");
+                });
+            }
         }
+    }
+
+    /// The painted rows of a solid piece on a 20 × 30 canvas (one plane).
+    fn painted(quad: bool, q: [P; 4]) -> Vec<(usize, usize)> {
+        let planes = on_canvas(|canvas| {
+            if quad {
+                solid_quadrangle(canvas, q, &[65535], None);
+            } else {
+                solid_polygon(canvas, &q, &[65535]);
+            }
+        });
         let Target::Band(planes) = planes else {
             return Vec::new();
         };

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_cos::filter::Work;
 use ifpdf_cos::testing::broken::{cases, dup_with_zero, inks};
-use ifpdf_cos::testing::{zlib, zlib_unfinished};
+use ifpdf_cos::testing::{steps, zlib, zlib_unfinished};
 use ifpdf_cos::{
     Body, Bytes, Error, ErrorKind, ExternalFiles, File, Limits, ObjId, Object, Permit, Repair,
     RepairKind, SaveOptions, Store,
@@ -1382,6 +1382,58 @@ fn broken_prev_keeps_a_beyond_entry_as_the_chain_reads_it() {
     );
 }
 
+/// The object stream of each entry of a kept section is found by its number: 1,000 entries that
+/// name no stream of the file and 1,000 streams are not looked through by pairs. The entry of the
+/// last stream still leads to its member.
+#[test]
+fn kept_entries_find_their_streams_by_number() {
+    const MANY: usize = 1_000;
+    let (streams, absent) = (10, 5_000);
+    let mut objs = vec![
+        (1, CATALOG.to_vec()),
+        (2, PAGES.to_vec()),
+        (3, PAGE.to_vec()),
+        (4, stream_body(b"", SQUARE)),
+    ];
+    // Stream 10 + n has the one member 2,000 + n.
+    objs.extend((0..MANY as u32).map(|n| {
+        let member = format!("{} 0 (member) ", 2_000 + n);
+        let head = format!("/Type /ObjStm /N 1 /First {}", member.len() - 9);
+        (streams + n, stream_body(head.as_bytes(), member.as_bytes()))
+    }));
+    let mut out = classic_file(&objs);
+    let first = startxref(&out);
+    // The update lists 2,999 (the member of the last stream), 3,000 and on in an absent stream, and
+    // itself, the object 4,000.
+    let at = out.len();
+    let mut rows = Vec::new();
+    let last = streams + MANY as u32 - 1;
+    let packed = std::iter::once(last).chain(std::iter::repeat_n(absent, MANY));
+    for (kind, value) in packed.map(|num| (2u8, num)).chain([(1, at as u32)]) {
+        rows.push(kind);
+        rows.extend_from_slice(&value.to_be_bytes());
+        rows.extend_from_slice(&[0, 0]);
+    }
+    let dict = format!(
+        "/Type /XRef /Size 4001 /W [1 4 2] /Index [2999 {}] /Root 1 0 R /Prev {}",
+        MANY + 2,
+        first + 7
+    );
+    out.extend_from_slice(b"4000 0 obj\n");
+    out.extend_from_slice(&stream_body(dict.as_bytes(), &rows));
+    out.extend_from_slice(format!("\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+    steps::take();
+    let file = open(&out, default_set()).expect("the sections read are kept");
+    let looked = steps::take();
+    assert!(repair_codes(&file).contains(X), "{:?}", file.warnings());
+    let member = file.get(ObjId::new(2_999, 0)).unwrap().unwrap();
+    assert!(
+        matches!(&member.body, Body::Object(Object::Str(text)) if text == b"member"),
+        "{member:?}"
+    );
+    assert!(looked <= (MANY + 1) + MANY, "{looked}");
+}
+
 /// An `/ObjStm` whose deflate data break and lose only members after the break (`os_end_sp`)
 /// opens without the kind `objstm`; the first read of a lost member refuses naming the kind.
 /// With the kind a lost member is null, as before.
@@ -1632,6 +1684,58 @@ fn external_path_components_are_plain_names() {
         );
     }
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A name of an external file is one line of a bounded length in every text: the refusals before
+/// and after the look at the file system, and the warning of a file that is read (Unix only:
+/// Windows has no such names).
+#[test]
+fn an_external_name_is_one_short_line() {
+    let folder = std::env::temp_dir().join(format!(
+        "an_external_name_is_one_short_line-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&folder).unwrap();
+    let _cleanup = Cleanup(folder.clone());
+    let said = |entries: &str, setting: ExternalFiles| {
+        let mut file = open(&content_file(entries.as_bytes(), b"junk"), Repair::off()).unwrap();
+        file.set_external_files(setting);
+        match decoded(&file, 4) {
+            Ok((_, warnings)) => {
+                let read = warnings.iter().find(|w| w.code == "pdf.by_standard");
+                (true, read.expect("the warning of the read").text.clone())
+            }
+            Err(error) => (false, error.message),
+        }
+    };
+    let inside = || ExternalFiles::InFolder(folder.clone());
+    let one_line = |text: &str| {
+        assert!(!text.contains(char::is_control), "{text:?}");
+        assert!(text.contains("a#0Ab#1B[31mc"), "{text:?}");
+    };
+    // `a`, a line end, `b`, ESC, `[31mc`.
+    let forged = "<610A621B5B33316D63>";
+    for (entries, setting) in [
+        (format!("/F {forged}"), ExternalFiles::Off),
+        (format!("/F {forged}"), inside()),
+        (format!("/F << /FS /URL /F {forged} >>"), inside()),
+    ] {
+        let (read, text) = said(&entries, setting);
+        assert!(!read, "{text:?}");
+        one_line(&text);
+    }
+    if cfg!(unix) {
+        std::fs::write(folder.join("a\nb\x1b[31mc"), SQUARE).unwrap();
+        let (read, text) = said(&format!("/F {forged}"), inside());
+        assert!(read, "{text:?}");
+        one_line(&text);
+    }
+    let long = format!("/F ({})", "n".repeat(2_000));
+    for setting in [ExternalFiles::Off, inside()] {
+        let (read, text) = said(&long, setting);
+        assert!(!read && text.contains("bytes)"), "{text:?}");
+        assert!(text.len() < 1_500, "{} bytes", text.len());
+    }
 }
 
 /// An external file is read through one handle that must be a regular file within

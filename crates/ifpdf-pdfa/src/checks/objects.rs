@@ -12,10 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_conform::{Cause, Place};
 use ifpdf_cos::{Body, Dict, ErrorKind, ObjId, Object};
+use ifpdf_host::Cancel;
+use ifpdf_model::{Chain, Document};
 
 /// The conditions of the graphics rules the conversion asks too.
 pub(crate) use super::graphics::{NOT_COMPONENT, blend_ok, blend_taken, tails, transfer_required};
 use super::{Ctx, Found, Got, Intent, Spec, at, at_key};
+use crate::chain;
 
 /// The step ceiling of the tree traversals (fields, bookmarks, actions).
 const STEPS: usize = 1_000_000;
@@ -23,7 +26,8 @@ const STEPS: usize = 1_000_000;
 /// The limit of the length of a name and a string in a finding text, in bytes.
 const TEXT: usize = 256;
 
-fn text(bytes: &[u8]) -> String {
+/// `bytes` of a name or a string for a finding, cut at [`TEXT`].
+pub(crate) fn text(bytes: &[u8]) -> String {
     let cut = bytes.get(..TEXT).unwrap_or(bytes);
     let mut text = String::from_utf8_lossy(cut).into_owned();
     if cut.len() < bytes.len() {
@@ -97,7 +101,7 @@ pub(super) fn run(cx: &mut Ctx<'_>) {
 /// `/OCProperties`, `/Perms`, `/OpenAction`.
 fn catalog_rules(cx: &mut Ctx<'_>, catalog: &Dict, root: Option<ObjId>, actions: &mut Actions) {
     let one = cx.number == 1;
-    if let Some(aa) = catalog.get(b"AA") {
+    if let Some(aa) = given(cx.doc, catalog, b"AA") {
         cx.fail(
             if one { "6.6.2-3" } else { "6.5.2-1" },
             at_key(root, "AA"),
@@ -109,7 +113,7 @@ fn catalog_rules(cx: &mut Ctx<'_>, catalog: &Dict, root: Option<ObjId>, actions:
         actions.push((open.clone(), Site::object(root)));
     }
     if one {
-        if catalog.contains_key(b"OCProperties") {
+        if given(cx.doc, catalog, b"OCProperties").is_some() {
             cx.fail(
                 "6.1.13-1",
                 at_key(root, "OCProperties"),
@@ -118,14 +122,14 @@ fn catalog_rules(cx: &mut Ctx<'_>, catalog: &Dict, root: Option<ObjId>, actions:
         }
         return;
     }
-    if catalog.contains_key(b"NeedsRendering") {
+    if given(cx.doc, catalog, b"NeedsRendering").is_some() {
         cx.fail(
             "6.4.2-2",
             at_key(root, "NeedsRendering"),
             "/NeedsRendering in the catalog",
         );
     }
-    if catalog.contains_key(b"Requirements") {
+    if given(cx.doc, catalog, b"Requirements").is_some() {
         cx.fail(
             "6.11-1",
             at_key(root, "Requirements"),
@@ -136,7 +140,7 @@ fn catalog_rules(cx: &mut Ctx<'_>, catalog: &Dict, root: Option<ObjId>, actions:
         && let Some(names) = cx.read(names, &["6.10-1"])
         && names
             .any_dict()
-            .is_some_and(|dict| dict.contains_key(b"AlternatePresentations"))
+            .is_some_and(|dict| given(cx.doc, dict, b"AlternatePresentations").is_some())
     {
         cx.fail(
             "6.10-1",
@@ -270,9 +274,9 @@ fn layers(cx: &mut Ctx<'_>, ocp: &Object) {
             name_of(slot).is_some_and(|name| counts.get(name).is_some_and(|count| *count > 1))
         })
         .collect();
-    // The result of comparing `/OCGs` with `/Order` by reference: the text of the 6.9-3 finding or
+    // The result of comparing `/OCGs` with `/Order` by what it holds ([`order_key`]): the text of the 6.9-3 finding or
     // none.
-    let mut orders: BTreeMap<ObjId, Option<String>> = BTreeMap::new();
+    let mut orders: BTreeMap<Vec<ObjId>, Option<String>> = BTreeMap::new();
     // The budget ran out on `/Order`: 6.9-3 is already 'unchecked', the `/Order` comparison of the
     // other configurations is skipped, while 6.9-1, -2, -4 spend no budget and run to the end.
     let mut order_out = false;
@@ -299,7 +303,10 @@ fn layers(cx: &mut Ctx<'_>, ocp: &Object) {
         if !first {
             continue;
         }
-        if config.contains_key(b"AS") {
+        if config
+            .get(b"AS")
+            .is_some_and(|value| !no_value(cx.doc, value))
+        {
             cx.fail("6.9-4", at_key(*id, "AS"), "/AS in the layer configuration");
         }
         if order_out {
@@ -308,17 +315,29 @@ fn layers(cx: &mut Ctx<'_>, ocp: &Object) {
         let Some(order) = config.get(b"Order") else {
             continue;
         };
-        let order_id = cx.end_of(order);
-        let known = order_id.and_then(|order_id| orders.get(&order_id).cloned());
+        let end = |object: &Object| {
+            crate::tally::add("orders", 1);
+            cx.end_of(object)
+        };
+        let key = order_key(order, end, &cx.cancel);
+        let known = key.as_ref().and_then(|key| orders.get(key).cloned());
         let gap = match known {
-            Some(gap) => gap,
+            Some(gap) => {
+                let held = key.as_ref().map_or(0, Vec::len);
+                if !cx.spend(u64::try_from(held).unwrap_or(u64::MAX)) {
+                    cx.exhausted(&["6.9-3"], "/Order");
+                    order_out = true;
+                    continue;
+                }
+                gap
+            }
             None => {
                 let Some(gap) = order_gap(cx, order, &ocgs) else {
                     order_out = true;
                     continue;
                 };
-                if let Some(order_id) = order_id {
-                    orders.insert(order_id, gap.clone());
+                if let Some(key) = key {
+                    orders.insert(key, gap.clone());
                 }
                 gap
             }
@@ -329,6 +348,30 @@ fn layers(cx: &mut Ctx<'_>, ocp: &Object) {
     }
 }
 
+/// What decides the groups an `/Order` holds: the ends of the references it is or has in its direct
+/// part, in their order. None if anything but arrays and labels stands there, or a reference without an
+/// `end`, or the flag is set: such an `/Order` is walked each time.
+pub(crate) fn order_key(
+    order: &Object,
+    mut end: impl FnMut(&Object) -> Option<ObjId>,
+    cancel: &Cancel,
+) -> Option<Vec<ObjId>> {
+    let mut key = Vec::new();
+    let mut open = vec![order];
+    while let Some(item) = open.pop() {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        match item {
+            Object::Ref(_) => key.push(end(item)?),
+            Object::Array(items) => open.extend(items.iter().rev()),
+            Object::Str(_) => {}
+            _ => return None,
+        }
+    }
+    Some(key)
+}
+
 /// The OCGs of `/OCGs` and their names ([`ocg_name`]).
 type Groups = BTreeMap<ObjId, Option<Vec<u8>>>;
 
@@ -337,6 +380,7 @@ type Groups = BTreeMap<ObjId, Option<Vec<u8>>>;
 /// the common budget; when it ran out — `None` and 6.9-3 'unchecked'.
 fn order_gap(cx: &mut Ctx<'_>, order: &Object, ocgs: &Groups) -> Option<Option<String>> {
     let listed = order_members(cx, order)?;
+    crate::tally::add("orders", ocgs.len() + listed.len());
     if !cx.spend((ocgs.len() + listed.len()) as u64) {
         cx.exhausted(&["6.9-3"], "/Order");
         return None;
@@ -371,6 +415,27 @@ fn order_gap(cx: &mut Ctx<'_>, order: &Object, ocgs: &Groups) -> Option<Option<S
     )))
 }
 
+/// `value` is null or a reference that leads to null or to no object: the entry is as good as absent (ISO
+/// 32000-1, 7.3.7, 7.3.10). A chain that loops or cannot be read is none of these.
+pub(crate) fn no_value(doc: &Document, value: &Object) -> bool {
+    match value {
+        Object::Null => true,
+        Object::Ref(id) => match (doc.follow(*id), chain::get(doc, *id)) {
+            (Ok(Chain::End(_)), Ok(end)) => {
+                end.is_none_or(|(_, end)| matches!(end.body, Body::Object(Object::Null)))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The value of `key` in `dict` as it is written, unless [`no_value`]: the test of every rule on the
+/// presence of a key.
+pub(crate) fn given<'d>(doc: &Document, dict: &'d Dict, key: &[u8]) -> Option<&'d Object> {
+    dict.get(key).filter(|value| !no_value(doc, value))
+}
+
 /// Object `id` is not in the file, or it is `null`. A broken object is not `null`.
 fn is_null(cx: &Ctx<'_>, id: ObjId) -> bool {
     match cx.doc.get(id) {
@@ -388,14 +453,13 @@ fn ocg_name(cx: &Ctx<'_>, id: ObjId) -> Option<Vec<u8>> {
     let Body::Object(Object::Dict(dict)) = &parsed.body else {
         return None;
     };
-    let end = |key: &[u8]| crate::chain::object(cx.doc, dict.get(key)?);
-    if end(b"Type")?.as_name() != Some(b"OCG") {
+    let end = |key: &[u8]| crate::chain::read(cx.doc, dict.get(key)?);
+    if end(b"Type")?.name() != Some(b"OCG") {
         return None;
     }
-    match end(b"Name") {
-        Some(Object::Str(name)) => Some(name.get(..TEXT).unwrap_or(&name).to_vec()),
-        _ => None,
-    }
+    let name = end(b"Name")?;
+    let name = name.string()?;
+    Some(name.get(..TEXT).unwrap_or(name).to_vec())
 }
 
 /// The OCG references in `/Order` (nested arrays); the budget ran out — `None` and 6.9-3
@@ -405,6 +469,7 @@ fn order_members(cx: &mut Ctx<'_>, order: &Object) -> Option<BTreeSet<ObjId>> {
     let mut seen = BTreeSet::new();
     let mut stack = vec![order.clone()];
     while let Some(item) = stack.pop() {
+        crate::tally::add("orders", 1);
         if !cx.spend(1) {
             cx.exhausted(&["6.9-3"], "/Order");
             return None;
@@ -447,8 +512,9 @@ fn permissions(cx: &mut Ctx<'_>, perms: &Object, root: Option<ObjId>, fields: &S
     let Some(perms) = perms.dict() else {
         return;
     };
-    for (key, _) in perms.iter() {
-        if key.as_bytes() != b"UR3" && key.as_bytes() != b"DocMDP" {
+    for (key, value) in perms.iter() {
+        let known = [&b"UR3"[..], b"DocMDP"].contains(&key.as_bytes());
+        if !known && !no_value(cx.doc, value) {
             cx.fail(
                 "6.1.12-1",
                 at_key(root, &text(key.as_bytes())),
@@ -489,7 +555,7 @@ fn permissions(cx: &mut Ctx<'_>, perms: &Object, root: Option<ObjId>, fields: &S
                 continue;
             };
             for key in [&b"DigestLocation"[..], b"DigestMethod", b"DigestValue"] {
-                if reference.contains_key(key) {
+                if given(cx.doc, reference, key).is_some() {
                     cx.fail(
                         "6.1.12-2",
                         at_key(*owner, &text(key)),
@@ -554,7 +620,10 @@ fn intents_of(
         };
         let subtype = cx.value(intent, b"S", &rules);
         let subtype = subtype.as_ref().and_then(Got::name);
-        if !one && subtype == Some(b"GTS_PDFX") && intent.contains_key(b"DestOutputProfileRef") {
+        if !one
+            && subtype == Some(b"GTS_PDFX")
+            && given(cx.doc, intent, b"DestOutputProfileRef").is_some()
+        {
             cx.fail(
                 "6.2.3-3",
                 at_key(owner, "DestOutputProfileRef"),
@@ -747,7 +816,7 @@ fn forms(cx: &mut Ctx<'_>, catalog: &Dict, actions: &mut Actions) -> Signatures 
             "NeedAppearances true",
         );
     }
-    if !one && form.contains_key(b"XFA") {
+    if !one && given(cx.doc, form, b"XFA").is_some() {
         cx.fail("6.4.2-1", at_key(owner, "XFA"), "/XFA in /AcroForm");
     }
     let mut signatures: Signatures = Vec::new();
@@ -777,7 +846,7 @@ fn forms(cx: &mut Ctx<'_>, catalog: &Dict, actions: &mut Actions) -> Signatures 
         let Some(dict) = got.dict() else {
             continue;
         };
-        if let Some(aa) = dict.get(b"AA") {
+        if let Some(aa) = given(cx.doc, dict, b"AA") {
             cx.fail(field_aa, at_key(id, "AA"), "/AA of a form field");
             additional(cx, aa, Site::object(id), actions);
         }
@@ -787,7 +856,9 @@ fn forms(cx: &mut Ctx<'_>, catalog: &Dict, actions: &mut Actions) -> Signatures 
         // reads it the same way.
         if !one
             && let Some(value) = dict.get(b"V")
-            && (dict.contains_key(b"FT") || dict.contains_key(b"T"))
+            && [&b"FT"[..], b"T"]
+                .into_iter()
+                .any(|key| given(cx.doc, dict, key).is_some())
             && field_is(cx, dict, b"Sig", &["6.4.3-1", "6.1.12-2"])
             && let Some((key, signature)) = cx.open(value, &["6.4.3-1", "6.1.12-2"])
             && let Some(signature) = signature.dict()
@@ -920,14 +991,14 @@ fn pages(cx: &mut Ctx<'_>, output: Option<[u8; 4]>, actions: &mut Actions) {
         let Some(page) = got.dict() else {
             continue;
         };
-        if let Some(aa) = page.get(b"AA") {
+        if let Some(aa) = given(cx.doc, page, b"AA") {
             if !one {
                 cx.fail("6.5.2-2", at_key(Some(id), "AA"), "/AA of a page");
             }
             additional(cx, aa, Site::object(Some(id)), actions);
         }
         if !one {
-            if page.contains_key(b"PresSteps") {
+            if given(cx.doc, page, b"PresSteps").is_some() {
                 cx.fail(
                     "6.10-2",
                     at_key(Some(id), "PresSteps"),
@@ -1139,6 +1210,8 @@ fn annotation(
     actions: &mut Actions,
 ) {
     let one = cx.number == 1;
+    let doc = cx.doc;
+    let has = |key: &[u8]| given(doc, dict, key).is_some();
     // All annotation rules depend on the type: a broken `/Subtype` makes them 'unchecked'.
     let subtype = cx.value(dict, b"Subtype", &PAGE_RULES);
     let subtype: &[u8] = subtype.as_ref().and_then(Got::name).unwrap_or_default();
@@ -1175,7 +1248,7 @@ fn annotation(
         {
             cx.fail("6.5.3-1", site.key("CA"), format!("/CA {ca}"));
         }
-        if (dict.contains_key(b"C") || dict.contains_key(b"IC")) && output != Some(*b"RGB ") {
+        if (has(b"C") || has(b"IC")) && output != Some(*b"RGB ") {
             cx.fail(
                 "6.5.3-3",
                 site.key("C"),
@@ -1183,7 +1256,7 @@ fn annotation(
             );
         }
     } else {
-        if !popup && !dict.contains_key(b"F") {
+        if !popup && !has(b"F") {
             cx.fail("6.3.2-1", site.key("F"), "annotation has no /F");
         }
         if let Some(f) = flags
@@ -1199,13 +1272,13 @@ fn annotation(
     appearance(cx, site, dict, subtype, widget);
     if widget {
         if one {
-            if dict.contains_key(b"A") {
+            if has(b"A") {
                 cx.fail("6.6.1-3", site.key("A"), "/A of a widget");
             }
-            if dict.contains_key(b"AA") {
+            if has(b"AA") {
                 cx.fail("6.6.2-1", site.key("AA"), "/AA of a widget");
             }
-        } else if dict.contains_key(b"A") || dict.contains_key(b"AA") {
+        } else if has(b"A") || has(b"AA") {
             cx.fail("6.4.1-1", site.key("A"), "/A or /AA of a widget");
         }
     }
@@ -1247,7 +1320,11 @@ fn appearance(cx: &mut Ctx<'_>, site: Site, dict: &Dict, subtype: &[u8], widget:
     };
     // Not a dictionary — as an empty dictionary: it is not 'only /N'.
     let ap = ap.dict().filter(|ap| ap.contains_key(b"N"));
-    if ap.is_none_or(|ap| ap.len() > 1) {
+    let others = |ap: &Dict| {
+        let mut others = ap.iter().filter(|(key, _)| key.as_bytes() != b"N");
+        others.any(|(_, value)| !no_value(cx.doc, value))
+    };
+    if ap.is_none_or(others) {
         cx.fail(only_n, site.key("AP"), "/AP has more than /N");
     }
     // `/N` is judged beside other keys too: a conversion takes only those out.
@@ -1505,7 +1582,7 @@ fn reachable(cx: &mut Ctx<'_>) {
         if !one {
             unicode_names(cx, id, &root);
         }
-        scan(&root, id, &mut queue, &mut found);
+        scan(cx.doc, &root, id, &mut queue, &mut found);
     }
     if chained {
         ends(cx, &mut found);
@@ -1536,7 +1613,7 @@ fn ends(cx: &Ctx<'_>, found: &mut Found) {
 /// The references of value `root` of object `id` and the findings for P2a: the `/Metadata` streams,
 /// the dictionaries with `/EF` (the top dictionary of an object — with its own number), the
 /// elements of `/AF` arrays.
-fn scan(root: &Object, id: ObjId, queue: &mut Vec<ObjId>, found: &mut Found) {
+fn scan(doc: &Document, root: &Object, id: ObjId, queue: &mut Vec<ObjId>, found: &mut Found) {
     // The value, whether it is the top one, a direct element of a direct `/AF` array, a direct
     // `/FS` value of a `FileAttachment` annotation, a direct `/FS` value of a dictionary with a
     // `/Subtype` by reference — the number of the `/Subtype` (T33).
@@ -1551,7 +1628,7 @@ fn scan(root: &Object, id: ObjId, queue: &mut Vec<ObjId>, found: &mut Found) {
                 if let Some(Object::Ref(stream)) = dict.get(b"Metadata") {
                     found.metadata.insert(*stream);
                 }
-                if !matches!(dict.get(b"EF"), None | Some(Object::Null)) {
+                if given(doc, dict, b"EF").is_some() {
                     found.specs.push(Spec {
                         owner: id,
                         id: top.then_some(id),

@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 
 pub mod error;
+mod files;
 pub mod gs;
 mod info;
 pub mod pdfwrite;
@@ -72,12 +73,13 @@ pub fn run(
 }
 
 /// [`run`] for the binary: on Unix a raster run (the devices of `ifpdf_separate` and
-/// `ifpdf_preview`) is cancelled by SIGINT or SIGTERM. It then removes its files, prints nothing
-/// of the error, flushes `out` and `err` and ends the process by the same signal, as Ghostscript
-/// 10.08 ends. A `pdfwrite` run that writes files ends so too from its first new file on: before
-/// the first rename every target is left as it was; before that file the default action ends it
-/// at once. Other commands and devices keep the default signal action. [`run`] installs nothing,
-/// for in-process callers.
+/// `ifpdf_preview`) is cancelled by SIGINT or SIGTERM. It then removes its new files, prints
+/// nothing of the error, flushes `out` and `err` and ends the process by the same signal, as
+/// Ghostscript 10.08 ends. A `pdfwrite` or `txtwrite` run that writes files ends so too from its
+/// first new file on; before that file the default action ends it at once. Before the first rename
+/// every target is left as it was. Other commands and devices keep the default signal action.
+/// [`run`] installs nothing, for in-process callers.
+///
 pub fn run_with_signals(
     args: &[OsString],
     env: &GsEnv,

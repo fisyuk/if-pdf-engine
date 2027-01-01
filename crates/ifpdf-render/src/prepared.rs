@@ -1517,6 +1517,7 @@ fn same_color(owned: &ColorOwned, color: &Color<'_>) -> bool {
         && color.pattern.is_none()
         && Arc::ptr_eq(&owned.space, &color.space)
         && Arc::ptr_eq(&owned.components, &color.components)
+        && owned.default_for_mask() == color.default_for_mask()
         && owned.set_by == color.set_by
 }
 

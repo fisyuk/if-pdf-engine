@@ -811,8 +811,13 @@ fn parse(layout: &Layout, data: &[u8], kind: i64, per_row: usize) -> Option<Cell
         }
         5 => {
             let mut rows: Vec<Vec<Vertex>> = Vec::new();
-            let mut row = Vec::with_capacity(per_row);
             let bits = 2 * u64::from(layout.coord) + layout.n as u64 * u64::from(layout.comp);
+            // A row the data cannot hold, or a vertex of no bits, before the row is allocated.
+            let fit = b.left().checked_div(bits.div_ceil(8) * 8)?;
+            if per_row as u64 > fit {
+                return None;
+            }
+            let mut row = Vec::with_capacity(per_row);
             while b.left() >= bits {
                 row.push(layout.vertex(&mut b)?);
                 if row.len() == per_row {

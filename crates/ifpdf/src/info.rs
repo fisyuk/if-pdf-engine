@@ -8,7 +8,7 @@ use std::io::Write;
 
 use ifpdf_model::{Bytes, Document};
 
-use crate::gs::exec::{file_access, repair_set};
+use crate::gs::exec::{InputLimit, file_access, read_file, repair_set};
 use crate::gs::parse::REPAIR;
 use crate::{BIN, CliError, fail};
 
@@ -80,12 +80,12 @@ fn report(line: &Line<'_>) -> Result<(String, Vec<String>), CliError> {
 }
 
 /// Read and open a PDF with the repair set (`info` has no `-dPDFSTOPONERROR`). No file
-/// is `input.not_found`; it did not open — the core code. The document is for reporting: it has
+/// is `input.not_found`, one over the reading limit is refused unread; it did not open — the core
+/// code. The document is for reporting: it has
 /// the gs reading.
 fn open(line: &Line<'_>) -> Result<Document, CliError> {
     let path = line.path;
-    let bytes = std::fs::read(path)
-        .map_err(|e| CliError::new("input.not_found", format!("{path}: {e}")))?;
+    let bytes = read_file(path, InputLimit::here())?;
     let repair = repair_set(false, line.repair);
     let mut doc =
         Document::open_gs_reading(Bytes::from(bytes), &ifpdf_model::Limits::default(), repair)

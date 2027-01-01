@@ -156,6 +156,51 @@ fn x4_from_rgb_under_ca() {
     assert_eq!(verdict(&out, &X4), Verdict::Conforms);
 }
 
+/// One page out of 20 as PDF/X-4. Catches `SaveOptions::dense` lost on the way to the PDF/X
+/// write: most numbers of the output name no object.
+#[test]
+fn a_page_out_of_a_book_has_no_gaps_in_its_numbers() {
+    let d = dir("s1430-pdfx-dense");
+    definition(&d, "def.ps", "/Title (Own title) /Trapped /False");
+    let kids: Vec<String> = (0..20).map(|n| format!("{} 0 R", 4 + 2 * n)).collect();
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!("<< /Type /Pages /Kids [{}] /Count 20 >>", kids.join(" ")),
+        DATES.to_owned(),
+    ];
+    for n in 0..20 {
+        objs.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] /Resources << >> /Contents {} 0 R >>",
+            5 + 2 * n
+        ));
+        objs.push(stream("", &format!("0.2 0.4 0.8 rg {n} 10 9 9 re f")));
+    }
+    std::fs::write(d.join("in.pdf"), with_info(&objs, 3)).expect("input");
+    let args = [
+        "-dPDFX=4",
+        "-sColorConversionStrategy=CMYK",
+        "-sPageList=20",
+        "def.ps",
+        "in.pdf",
+    ];
+    let out = twice(&d, &args);
+    assert!(claims_x4(&out), "no PDF/X-4 claim");
+    assert_eq!(verdict(&out, &X4), Verdict::Conforms);
+    let doc = Document::open(Bytes::from(out), &ifpdf_model::Limits::default()).expect("open");
+    let file = doc.store().file().expect("a file");
+    let index = file.index();
+    let live = index.entries.keys().filter(|number| {
+        let id = ifpdf_model::ObjId::new(**number, 0);
+        matches!(file.get(id), Ok(Some(_)))
+    });
+    let live = live.count();
+    assert!(
+        2 * live >= index.size as usize - 1,
+        "{live} of {}",
+        index.size
+    );
+}
+
 /// (b) Catches the lowering skipped under `X3` and the claim of the definition file lost.
 #[test]
 fn x3_lowers_and_keeps_the_claim() {

@@ -84,8 +84,9 @@ const UNMARKED: [&[u8]; 4] = [
 
 /// Parse a packet and check the RDF shape.
 ///
-/// Failures are as for [`crate::parse`] (`Limit` — the pre-check and the node limit, `Malformed` —
-/// encoding and XML), except the engine's restrictions: UTF-32 by mark and DTD — `Unsupported`.
+/// Failures are as for [`crate::parse`] (`Limit` — the pre-check, the node limit and the bounds on
+/// the namespace URIs, values and texts of the properties, `Malformed` — encoding and XML), except
+/// the engine's restrictions: UTF-32 by mark and DTD — `Unsupported`.
 pub fn shape(bytes: &[u8]) -> Result<Shape, Error> {
     if bytes.starts_with(&[0, 0, 0xFE, 0xFF]) || bytes.starts_with(&[0xFF, 0xFE, 0, 0]) {
         return Err(Error::new(ErrorKind::Unsupported, "UTF-32 is unreadable"));
@@ -121,7 +122,7 @@ pub fn shape(bytes: &[u8]) -> Result<Shape, Error> {
             ));
         }
     };
-    let packet = model::build(&tree, &decoded);
+    let packet = model::build(&tree, &decoded)?;
     let mut violations = faults(&tree);
     violations.sort_by_key(|violation| (violation.at.start, violation.at.end));
     locate(&mut violations, &decoded);

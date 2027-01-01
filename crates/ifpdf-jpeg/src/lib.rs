@@ -1149,12 +1149,12 @@ pub fn encode(image: &Image<'_>, options: &EncodeOptions) -> Result<Vec<u8>, Err
 }
 
 /// Profile data in one APP2 `ICC_PROFILE` marker: 65 533 bytes of marker data without the
-/// 14 bytes of the signature `ICC_PROFILE\0`, the chunk number and the chunk count (ICC.1:2022,
-/// Annex B.4).
+/// 14 bytes of the signature `ICC_PROFILE\0`, the chunk number and the chunk count (ICC.1:2010,
+/// B.4).
 pub const ICC_CHUNK: usize = 65_519;
 
-/// At most 255 APP2 chunks: the chunk number and the chunk count are one byte each (ICC.1:2022,
-/// Annex B.4).
+/// At most 255 APP2 chunks: the chunk number and the chunk count are one byte each (ICC.1:2010,
+/// B.4).
 pub const ICC_CHUNKS_MAX: usize = 255;
 
 /// APP2 marker bytes of a profile of length `len`: the profile plus 18 bytes per chunk: marker (2),
@@ -1181,9 +1181,9 @@ fn check_icc(icc: Option<&[u8]>) -> Result<&[u8], Error> {
     }
 }
 
-/// [`encode`] with an ICC profile in APP2 `ICC_PROFILE` markers (ICC.1:2022, Annex B.4): the
-/// markers go after JFIF or Adobe, before the tables. `None` gives the same bytes as [`encode`].
-/// An empty profile and a profile of more than 255 chunks give [`ErrorKind::Usage`].
+/// [`encode`] with an ICC profile in APP2 `ICC_PROFILE` markers (ICC.1:2010, B.4): the markers go
+/// after JFIF or Adobe, before the tables. `None` gives the same bytes as [`encode`]. An empty
+/// profile and a profile of more than 255 chunks give [`ErrorKind::Usage`].
 ///
 pub fn encode_with_icc(
     image: &Image<'_>,

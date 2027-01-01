@@ -27,6 +27,10 @@ pub struct Standard {
     pub reason: &'static str,
     /// The input on which gs draws what the standard demands on the original.
     pub gs_input: Equivalent,
+    /// The reference is that of the gs mode (ISO 32000-2 10.7.5: a line of an adjusted stroke as
+    /// thick as it is wide, a line within a pixel of it more in gs): by default the case and its
+    /// gs input give one picture, another than gs.
+    pub gs_mode: bool,
     /// The resolutions where the rule fires; `None` is all the resolutions of the case.
     pub ppis: Option<&'static [u32]>,
 }
@@ -58,7 +62,12 @@ enum Change {
     Contour,
     /// [`Equivalent::None`].
     None,
+    /// The case itself, in the gs mode ([`Standard::gs_mode`]).
+    GsMode,
 }
+
+//
+const WIDTH: &str = "ISO 32000-2 10.7.5: with /SA true a line along an axis is the whole number of pixels nearest to its width, a dot is no less than a pixel; gs draws it up to a pixel thicker, or not at all";
 
 /// A thin non-zero stroke.
 const THIN: &str = "ISO 32000-1 §10.6.4: non-zero width — every touched pixel; gs has a thin path; gs input — a contour of pieces by fill";
@@ -121,9 +130,33 @@ const STANDARD: [(&str, Change, Option<&[u32]>, &str); 42] = [
     ("Л-поворот-uu", Change::Contour, None, THIN),
 ];
 
+/// The cases by [`Change::GsMode`], a name with `*` at its end for a family; their reason is
+/// [`WIDTH`].
+const WIDTHS: &[(&str, Option<&[u32]>)] = &[
+    ("S-Е12", Some(&[300])),
+    ("S-Е13", Some(&[300])),
+    ("З7-*", None),
+    ("Л-ось-72-S1", None),
+    ("Л-ось-300-S1", None),
+    ("Л-гребёнка-*", None),
+    ("Л-re0-0", None),
+];
+
+/// Whether `name` is the name or of the family `pattern` of [`WIDTHS`].
+pub fn named(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(start) => name.starts_with(start),
+        None => name == pattern,
+    }
+}
+
 /// The difference of the case `name` from its equivalent input from `pdf`.
 fn standard(name: &str, pdf: &Pdf) -> Option<Standard> {
-    let (_, change, ppis, reason) = STANDARD.iter().find(|(n, ..)| *n == name)?;
+    let width = WIDTHS.iter().find(|(pattern, _)| named(pattern, name));
+    let width = width.map(|(_, ppis)| (&Change::GsMode, ppis, &WIDTH));
+    let listed = || STANDARD.iter().find(|(n, ..)| *n == name);
+    let (change, ppis, reason) =
+        width.or_else(|| listed().map(|(_, change, ppis, reason)| (change, ppis, reason)))?;
     let gs_input = match *change {
         Change::Replace("", _) => Equivalent::Bytes(pdf.bytes()),
         Change::Replace(from, to) => {
@@ -135,17 +168,20 @@ fn standard(name: &str, pdf: &Pdf) -> Option<Standard> {
         }
         Change::Contour => Equivalent::Contour,
         Change::None => Equivalent::None,
+        Change::GsMode => Equivalent::Bytes(pdf.bytes()),
     };
     Some(Standard {
         reason,
         gs_input,
+        gs_mode: matches!(change, Change::GsMode),
         ppis: *ppis,
     })
 }
 
 /// All the names of [`STANDARD`] are among the cases (a typo in the list is an error).
 pub fn standard_names() -> impl Iterator<Item = &'static str> {
-    STANDARD.iter().map(|(n, ..)| *n)
+    let widths = WIDTHS.iter().map(|(n, _)| *n);
+    STANDARD.iter().map(|(n, ..)| *n).chain(widths)
 }
 
 /// The seeds of the families.
@@ -235,6 +271,7 @@ pub fn thin_cases() -> Vec<Case> {
                 standard: Some(Standard {
                     reason: THIN,
                     gs_input: Equivalent::Bytes(other.bytes()),
+                    gs_mode: false,
                     ppis: None,
                 }),
             }
@@ -328,6 +365,7 @@ pub fn standard_cases() -> Vec<Case> {
                 standard: Some(Standard {
                     reason: "ISO 32000-1 §8.4.3.6: a dash pattern finer than the gs threshold gives dashes; the gs input is dashes as subpaths",
                     gs_input: Equivalent::Bytes(other.bytes()),
+                    gs_mode: name == "мелкий-подгонка",
                     ppis: None,
                 }),
             }
@@ -520,12 +558,13 @@ fn step4() -> Vec<Case> {
                  /ColorSpace << /NN [/Separation /None /DeviceGray << /FunctionType 2 \
                  /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>] >>"
                 .into();
+            let name = format!("З7-{name}");
             Case {
-                name: format!("З7-{name}"),
+                standard: standard(&name, &pdf),
+                name,
                 pdf: pdf.bytes(),
                 ppis: vec![72],
                 draft: false,
-                standard: None,
             }
         })
         .collect()

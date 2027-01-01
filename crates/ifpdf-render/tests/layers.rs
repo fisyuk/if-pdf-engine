@@ -46,6 +46,11 @@ const OCGS_ABSENT: &str = "ISO 32000-2 §7.3.7, Table 97";
 const NO_GROUP: &str = "ISO 32000-2 Table 97";
 /// An OCMD is drawn by its visibility expression, which gs does not read.
 const EXPRESSION: &str = "ISO 32000-2 §8.11.2.2";
+/// The `/P` of an OCMD reads the state that `/AS` sets: gs reads `/Usage` over the `/P` of one
+/// group and leaves `/AS` out for an array.
+const APPLIED: &str = "ISO 32000-2 §8.11.2.2, §8.11.4.4";
+/// Under `/BaseState /OFF` only `/ON` changes a state; gs applies `/OFF` after it.
+const BASE_STATE: &str = "ISO 32000-2 §8.11.4.5 b";
 
 /// A PDF from object bodies by number; gaps are free.
 fn build(bodies: &[(u32, String)]) -> Vec<u8> {
@@ -117,7 +122,9 @@ fn with_ocmd(props: Option<&str>, l2: &str, body: &str) -> Vec<u8> {
 fn model_rows() -> Vec<Case> {
     let base_off = props(&format!("/BaseState /OFF /ON [{L1}]"));
     let l2_off = props(&format!("/OFF [{L2}]"));
-    let standard: [(&str, &str, Vec<u8>); 8] = [
+    let l2_base_on = props(&format!("/BaseState /OFF /ON [{L2}]"));
+    let both_base_on = props(&format!("/BaseState /OFF /ON [{L1} {L2}]"));
+    let standard: [(&str, &str, Vec<u8>); 13] = [
         (
             "oc_intent_design",
             INTENT,
@@ -154,6 +161,31 @@ fn model_rows() -> Vec<Case> {
             "ocmd_null_base_off",
             OCGS_ABSENT,
             with_ocmd(Some(&base_off), "", ""),
+        ),
+        (
+            "ocmd_dict_as_alloff",
+            APPLIED,
+            with_ocmd(Some(&l2_off), "", &format!("/OCGs {L2} /P /AllOff")),
+        ),
+        (
+            "ocmd_array_as_print",
+            APPLIED,
+            with_ocmd(Some(&props("")), "", &format!("/OCGs [{L2}]")),
+        ),
+        (
+            "oc_base_on_on_off",
+            BASE_STATE,
+            layered(Some(&l2_base_on), L2, "", &[], LAYERED),
+        ),
+        (
+            "base_off_on_off",
+            BASE_STATE,
+            layered(Some(&both_base_on), L2, "", &[], LAYERED),
+        ),
+        (
+            "off_on_base_off_order",
+            BASE_STATE,
+            layered(Some(&l2_base_on), L2, "", &[], LAYERED),
         ),
         (
             "ocmd_ve_and",
@@ -272,7 +304,7 @@ fn z1_rows() -> Vec<Case> {
             with_ocmd(Some(&off("")), PRINT_ON, &format!("/OCGs {L2}")),
         )
         .standard_as(USAGE, with_ocmd(Some(&off("")), "", &format!("/OCGs {L2}"))),
-        // An OCG from `/AS` of an OCMD as a dictionary — as gs.
+        // `/P` reads the state `/AS` sets; the twins write that state in `/D`.
         case(
             "З1-ocmd_dict_as_alloff",
             with_ocmd(
@@ -281,7 +313,10 @@ fn z1_rows() -> Vec<Case> {
                 &format!("/OCGs {L2} /P /AllOff"),
             ),
         )
-        .warns("pdf.gs_reading"),
+        .standard_as(
+            APPLIED,
+            with_ocmd(Some(&off("")), "", &format!("/OCGs {L2} /P /AllOff")),
+        ),
         case(
             "З1-ocmd_dict_as_anyon",
             with_ocmd(Some(&props(&as_print())), PRINT_OFF, &format!("/OCGs {L2}")),
@@ -289,6 +324,10 @@ fn z1_rows() -> Vec<Case> {
         case(
             "З1-ocmd_array_as_on",
             with_ocmd(Some(&off(&as_print())), PRINT_ON, &format!("/OCGs [{L2}]")),
+        )
+        .standard_as(
+            APPLIED,
+            with_ocmd(Some(&props("")), "", &format!("/OCGs [{L2}]")),
         ),
         case(
             "З1-ocmd_array_as_off",
@@ -297,6 +336,10 @@ fn z1_rows() -> Vec<Case> {
                 PRINT_OFF,
                 &format!("/OCGs [{L2}]"),
             ),
+        )
+        .standard_as(
+            APPLIED,
+            with_ocmd(Some(&off("")), "", &format!("/OCGs [{L2}]")),
         ),
         case(
             "З1-intent_design_off",

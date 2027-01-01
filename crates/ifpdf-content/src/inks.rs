@@ -19,10 +19,10 @@ use ifpdf_model::{
 
 use crate::census::Feature;
 use crate::cie::{IccHeader, icc_header};
-use crate::color::{ColorSpace, Src, colorant_key, ink_name};
-use crate::memo::{ENTRY, IccRead, Owner, Place};
+use crate::color::{ColorSpace, Src, ink_name};
+use crate::memo::{ENTRY, IccRead, InkNames, Owner, Place};
 use crate::read::{Reads, items, number, resolve};
-use crate::run::{CANCELLED, Run};
+use crate::run::{CANCELLED, Run, quoted};
 use crate::space::{Node, declared, parse, parse_entry};
 
 /// gs sets at most 60 spot colourants (`-dMaxSpots`).
@@ -40,6 +40,10 @@ const ICC_LINKS: usize = 8;
 /// ([`crate::Interpreter::set_ink_definitions`]): their `Arc` is new at every `BI`, so each is
 /// compared by content with those kept.
 const INLINE_SPACES: usize = 256;
+
+/// The steps of these comparisons in a run, at most ([`ColorSpace::same_within`]): some 50 ms.
+#[doc(hidden)]
+pub const INLINE_STEPS: usize = 1 << 24;
 
 /// What one element read by [`colorant_entries`] takes from its budget: a budget of 256 MiB reads
 /// 32 million elements.
@@ -134,23 +138,42 @@ impl Eq for Further {}
 #[derive(Default)]
 pub(crate) struct Recorder {
     pub(crate) further: Vec<Further>,
-    /// Recording ended at a bound: the bytes of the switch or [`INLINE_SPACES`].
+    /// Recording ended at a bound: the bytes of the switch, [`INLINE_SPACES`] or [`INLINE_STEPS`].
     pub(crate) cut: bool,
     /// The spaces from the memory by place already set: the address and the `Arc` that keeps it.
     placed: BTreeMap<usize, Arc<ColorSpace>>,
     /// The registering spaces of inline images already set, by content.
     inline: Vec<Arc<ColorSpace>>,
+    /// The steps the comparisons with `inline` took.
+    steps: usize,
     /// The bytes of the records (an estimate), apart from [`crate::Limits::held`].
     bytes: usize,
 }
 
 impl Recorder {
     /// Whether this is the first setting of the space at `address` whose plates `owner` registers.
-    fn new_space(&self, address: usize, owner: &ColorSpace, shared: bool) -> bool {
-        match shared {
-            true => !self.placed.contains_key(&address),
-            false => !self.inline.iter().any(|known| known.same(owner)),
+    /// Out of steps it is not known, and recording ends.
+    fn new_space(&mut self, address: usize, owner: &ColorSpace, shared: bool) -> bool {
+        if shared {
+            return !self.placed.contains_key(&address);
         }
+        let mut left = INLINE_STEPS.saturating_sub(self.steps);
+        let mut new = true;
+        for known in &self.inline {
+            match known.same_within(owner, &mut left) {
+                Some(false) => {}
+                Some(true) => {
+                    new = false;
+                    break;
+                }
+                None => {
+                    self.cut = true;
+                    return false;
+                }
+            }
+        }
+        self.steps = INLINE_STEPS.saturating_sub(left);
+        new
     }
 
     /// Remember the space `space` at its first setting and record its plates `plates` (the index
@@ -214,7 +237,8 @@ pub(crate) struct Registrar {
     pub(crate) capacity: Option<usize>,
     /// Spaces with more than `REMEMBER` spot colourants, all of whose spot colourants have already
     /// been registered: a repeat changes nothing. The key is the address of the `Arc`, the value
-    /// holds the `Arc`, so the address is not reused within a run.
+    /// holds the `Arc`, so the address is not reused within a run. The space itself is charged by
+    /// [`Run::space_at`], here and in the maps below.
     registered: BTreeMap<usize, Arc<ColorSpace>>,
     /// Answers of the ICCBased check ([`Run::icc_owner`]) for spaces from the memo by place:
     /// how many `/Alternate` links the registration follows. Key — the `Arc` address, the
@@ -222,6 +246,20 @@ pub(crate) struct Registrar {
     icc: BTreeMap<usize, (Arc<ColorSpace>, usize)>,
     /// The further definitions, with [`crate::Interpreter::set_ink_definitions`].
     pub(crate) recorder: Recorder,
+}
+
+/// The `/Colorants` of a DeviceN for one registration: the dictionary, and the first key of each
+/// ink in dictionary order, as [`crate::colorant_key`] finds it. The key may hold byte 0
+/// ([`ink_name`]).
+struct Entries {
+    colorants: Value,
+    keys: BTreeMap<Name, Name>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The keys gone through for [`Entries`].
+    static KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Run<'_, '_> {
@@ -307,6 +345,8 @@ impl Run<'_, '_> {
         // The copy of the base of Indexed or Pattern is one per registration, shared by its spot
         // colourants.
         let mut base = None;
+        // The `/Colorants` of the space, gone through at its first plate that needs an entry.
+        let mut entries = None;
         // Beyond the capacity gs leaves the colourant off its separation, a limit of its own making:
         // the colourant is registered like any other (ISO 32000-2 §8.6.6.5). A colourant of a
         // DeviceN that names `All` is broken by §8.6.6.5 and keeps the drop, also where a later
@@ -328,7 +368,16 @@ impl Run<'_, '_> {
             let beyond = self.inks.spots.len() >= capacity;
             if !beyond || !(all_named || inline_written || self.inks.dropped_set.contains(name)) {
                 self.memo.retain(3 * ENTRY, None)?;
-                let first = self.first(space, owner, name, component, &mut base)?;
+                let first = match component {
+                    Some(component) => Some(self.first(space, owner, component, &mut base)?),
+                    None => {
+                        let entries = match &mut entries {
+                            Some(entries) => entries,
+                            none => none.insert(self.entries(owner)?),
+                        };
+                        self.first_entry(entries, name)?
+                    }
+                };
                 self.inks.set.insert(name.clone(), self.inks.spots.len());
                 self.inks.spots.push(name.clone());
                 self.inks.first.push(first);
@@ -337,7 +386,7 @@ impl Run<'_, '_> {
                         "pdf.gs_limit",
                         format!(
                             "spot colourant {} beyond the page capacity: drawn as a colourant of its own (ISO 32000-2 8.6.6.5)",
-                            String::from_utf8_lossy(name.as_bytes())
+                            quoted(name.as_bytes())
                         ),
                         at,
                     );
@@ -371,7 +420,7 @@ impl Run<'_, '_> {
                     self.content(
                         format!(
                             "BI: spot colourant {} of a colour space written in the inline image (ISO 32000-2 8.9.7: a device space, an Indexed over one or a /ColorSpace resource name) beyond the page capacity: no plate on a separation device, painted through its alternate on a composite one",
-                            String::from_utf8_lossy(name.as_bytes())
+                            quoted(name.as_bytes())
                         ),
                         at,
                     );
@@ -436,70 +485,94 @@ impl Run<'_, '_> {
         Some(links)
     }
 
-    /// The first registration of a spot colourant: the space, the component, the rendering intent
-    /// (R10 item 11). For an entry of `/Colorants`, its Separation from the DeviceN attributes
+    /// The `/Colorants` of the DeviceN `owner` for one registration ([`Entries`]); `None`: none.
+    fn entries(&mut self, owner: &ColorSpace) -> Result<Option<Entries>, Error> {
+        let ColorSpace::DeviceN {
+            attributes: Some(Src::Value(attributes)),
+            ..
+        } = owner
+        else {
+            return Ok(None);
+        };
+        let colorants = match attributes.key(b"Colorants") {
+            Some(child) => resolve(&mut self.memo, child)?,
+            None => None,
+        };
+        let Some(colorants) = colorants else {
+            return Ok(None);
+        };
+        let mut keys = BTreeMap::new();
+        if let Some(dict) = colorants.dict() {
+            self.memo.retain(dict.len().saturating_mul(ENTRY), None)?;
+            for (key, _) in dict.iter() {
+                #[cfg(test)]
+                KEYS.with(|keys| keys.set(keys.get() + 1));
+                keys.entry(self.memo.ink(key)?)
+                    .or_insert_with(|| key.clone());
+            }
+        }
+        Ok(Some(Entries { colorants, keys }))
+    }
+
+    /// The intent and the black point compensation at the setting.
+    fn setting(&self) -> (Name, crate::BlackPoint) {
+        let state = self.frame().map(|frame| &frame.state);
+        (
+            state
+                .map(|state| state.intent.clone())
+                .unwrap_or_else(|| Name::new(&b"RelativeColorimetric"[..])),
+            state.map(|state| state.black_point).unwrap_or_default(),
+        )
+    }
+
+    /// The first registration of the entry of `/Colorants` with the ink `name`: its Separation
     /// (pdfi sets every entry as a Separation before the DeviceN itself); `None` if it did not
-    /// parse. `base` is the copy of the Indexed or Pattern base (or of the `/Alternate` of a not
-    /// processed ICCBased) of this registration, made once. `owner` is the space that registers
-    /// ([`Run::icc_owner`]).
+    /// parse.
+    fn first_entry(
+        &mut self,
+        entries: &Option<Entries>,
+        name: &Name,
+    ) -> Result<Option<First>, Error> {
+        let entry = entries.as_ref().and_then(|entries| {
+            let key = entries.keys.get(name)?;
+            entries.colorants.key(key.as_bytes())
+        });
+        let entry = match entry {
+            Some(child) => resolve(&mut self.memo, child)?,
+            None => None,
+        };
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        Ok(match self.entry_parse(Node::File(entry)) {
+            Ok(Ok(separation @ ColorSpace::Separation { .. })) => {
+                self.memo.retain(separation.weight(), None)?;
+                let (intent, black_point) = self.setting();
+                Some(First {
+                    space: Arc::new(separation),
+                    component: 0,
+                    intent,
+                    black_point,
+                })
+            }
+            Ok(_) => None,
+            Err(error) if error.kind == ErrorKind::Limit => return Err(error),
+            Err(_) => None,
+        })
+    }
+
+    /// The first registration of a spot colourant: the space, the component, the rendering intent
+    /// (R10 item 11). `base` is the copy of the Indexed or Pattern base (or of the `/Alternate` of
+    /// a not processed ICCBased) of this registration, made once. `owner` is the space that
+    /// registers ([`Run::icc_owner`]).
     fn first(
         &mut self,
         space: &Arc<ColorSpace>,
         owner: &ColorSpace,
-        name: &Name,
-        component: Option<usize>,
+        component: usize,
         base: &mut Option<Arc<ColorSpace>>,
-    ) -> Result<Option<First>, Error> {
-        let intent = self
-            .frame()
-            .map(|frame| frame.state.intent.clone())
-            .unwrap_or_else(|| Name::new(&b"RelativeColorimetric"[..]));
-        let black_point = self
-            .frame()
-            .map(|frame| frame.state.black_point)
-            .unwrap_or_default();
-        let Some(component) = component else {
-            let ColorSpace::DeviceN {
-                attributes: Some(Src::Value(attributes)),
-                ..
-            } = owner
-            else {
-                return Ok(None);
-            };
-            let colorants = match attributes.key(b"Colorants") {
-                Some(child) => resolve(&mut self.memo, child)?,
-                None => None,
-            };
-            // The entry by the ink name of the parse: the key may hold byte 0 (`ink_name`).
-            let entry = colorants.and_then(|colorants| {
-                let key = colorants
-                    .dict()
-                    .and_then(|dict| colorant_key(dict.iter().map(|(key, _)| key), name))?
-                    .clone();
-                colorants.key(key.as_bytes())
-            });
-            let entry = match entry {
-                Some(child) => resolve(&mut self.memo, child)?,
-                None => None,
-            };
-            let Some(entry) = entry else {
-                return Ok(None);
-            };
-            return Ok(match self.entry_parse(Node::File(entry)) {
-                Ok(Ok(separation @ ColorSpace::Separation { .. })) => {
-                    self.memo.retain(separation.weight(), None)?;
-                    Some(First {
-                        space: Arc::new(separation),
-                        component: 0,
-                        intent,
-                        black_point,
-                    })
-                }
-                Ok(_) => None,
-                Err(error) if error.kind == ErrorKind::Limit => return Err(error),
-                Err(_) => None,
-            });
-        };
+    ) -> Result<First, Error> {
+        let (intent, black_point) = self.setting();
         let shared = if std::ptr::eq(owner, &**space) {
             space.clone()
         } else if let Some(copy) = base {
@@ -510,12 +583,12 @@ impl Run<'_, '_> {
             *base = Some(copy.clone());
             copy
         };
-        Ok(Some(First {
+        Ok(First {
             space: shared,
             component,
             intent,
             black_point,
-        }))
+        })
     }
 
     /// Where gs reads the space otherwise than the standard (1≠): `All` in a DeviceN is a gs
@@ -750,6 +823,9 @@ impl Run<'_, '_> {
     }
 }
 
+/// The refusal of a reading of [`colorant_entries`] past its budget.
+const ENTRIES_SPENT: &str = "the budget of the /Colorants entries is spent";
+
 /// The document read after a run for [`colorant_entries`], as the gs reading of the run reads it
 /// but for a resource name inside the entry: the resources of the run are gone, so none is held.
 ///
@@ -757,17 +833,21 @@ struct EntryReads<'d, 'w> {
     doc: &'d Document,
     work: &'w mut Work,
     icc: IccRead,
+    /// The inks of the cut names read ([`Reads::ink`]).
+    inks: InkNames,
+}
+
+/// Take `bytes` from the budget of [`colorant_entries`]; `false` once it is spent.
+fn take(work: &mut Work, bytes: usize) -> bool {
+    let left = work.left().saturating_sub(bytes);
+    *work = Work::new(left);
+    left > 0
 }
 
 impl EntryReads<'_, '_> {
     /// Take the reading of `count` elements from the budget; `false` once it is spent.
     fn spend(&mut self, count: usize) -> bool {
-        let left = self
-            .work
-            .left()
-            .saturating_sub(count.saturating_mul(ELEMENT));
-        *self.work = Work::new(left);
-        left > 0
+        take(self.work, count.saturating_mul(ELEMENT))
     }
 }
 
@@ -777,10 +857,7 @@ impl Reads for EntryReads<'_, '_> {
             return Ok(None);
         };
         if !self.spend(parsed.items) {
-            return Err(crate::memo::limit(
-                "the budget of the /Colorants entries is spent",
-                Some(id),
-            ));
+            return Err(crate::memo::limit(ENTRIES_SPENT, Some(id)));
         }
         self.doc.value(id)
     }
@@ -793,6 +870,21 @@ impl Reads for EntryReads<'_, '_> {
         let (header, spent) = icc_header(self.doc, profile, self.work.left());
         *self.work = Work::new(self.work.left().saturating_sub(spent));
         header
+    }
+
+    fn ink(&mut self, written: &Name) -> Result<Name, Error> {
+        let work = &mut *self.work;
+        self.inks.ink(written, |bytes| match take(work, bytes) {
+            true => Ok(()),
+            false => Err(crate::memo::limit(ENTRIES_SPENT, None)),
+        })
+    }
+
+    fn walked(&mut self, elements: usize) -> Result<(), Error> {
+        match self.spend(elements) {
+            true => Ok(()),
+            false => Err(crate::memo::limit(ENTRIES_SPENT, None)),
+        }
     }
 
     fn device_by_n(&self) -> bool {
@@ -824,6 +916,7 @@ pub fn colorant_entries(
         doc,
         work,
         icc: IccRead::of(true, doc.gs_stop()),
+        inks: InkNames::default(),
     };
     let ColorSpace::DeviceN {
         attributes: Some(Src::Value(attributes)),
@@ -841,7 +934,7 @@ pub fn colorant_entries(
     let Some(dict) = colorants.dict() else {
         return found;
     };
-    // The first key of each ink, as `colorant_key` takes it.
+    // The first key of each ink, as `Run::entries` takes it.
     let mut keys: BTreeMap<&Name, Option<&Name>> = names.iter().map(|name| (*name, None)).collect();
     for (key, _) in dict.iter() {
         if let Some(slot @ None) = keys.get_mut(&ink_name(key)) {
@@ -988,5 +1081,80 @@ mod tests {
         assert_eq!(low, off);
         assert!(cut);
         assert_eq!(further.len(), 1);
+    }
+
+    /// Inline images over 40 spaces of the page that differ in the last element of their functions,
+    /// or in the last byte of their names, end the recording by the steps of their comparisons
+    /// alone.
+    #[test]
+    fn comparisons_of_inline_spaces_have_a_count() {
+        let zeros = "0 ".repeat(4_000);
+        let letters = "n".repeat(60_000);
+        let functions = |at: usize| {
+            format!(
+                "[/Separation /X /DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 /Z [{zeros}{at}]>>]"
+            )
+        };
+        let names = |at: usize| format!("[/Separation /{letters}{at:02} /DeviceGray 5 0 R]");
+        let cut = |space: &dyn Fn(usize) -> String, images: usize| {
+            let spaces: String = (0..40).map(|at| format!("/S{at} {} ", space(at))).collect();
+            let content: String = (0..40)
+                .chain(std::iter::repeat_n(39, images))
+                .map(|at| format!("BI /W 1 /H 1 /BPC 8 /CS [/I /S{at} 0 <00>] ID 0 EI\n"))
+                .collect();
+            let doc = page(
+                &content,
+                &format!("<</ColorSpace <<{spaces}>>>>"),
+                &["<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>"],
+            );
+            let mut interpreter = Interpreter::new(&doc, Options::default())
+                .expect("interpreter")
+                .value;
+            interpreter.set_gs_reading(true);
+            interpreter.set_ink_definitions(Some(usize::MAX));
+            let page = doc.page(1).expect("page").expect("page");
+            interpreter.inks(&page).expect("run").inks.further_cut
+        };
+        assert!(cut(&functions, 150), "functions");
+        assert!(cut(&names, 600), "names");
+    }
+
+    /// A registration goes through the `/Colorants` keys once, not once an entry; of two keys
+    /// with one ink the first in dictionary order gives the entry.
+    #[test]
+    fn colorants_are_gone_through_once() {
+        let tint = "/DeviceGray <</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>";
+        let registered = |colorants: &str| {
+            let resources = format!(
+                "<</ColorSpace <</N [/DeviceN [/Own] {tint} <</Colorants <<{colorants}>>>>]>>>>"
+            );
+            let doc = page("/N cs", &resources, &[]);
+            let interpreter = Interpreter::new(&doc, Options::default())
+                .expect("interpreter")
+                .value;
+            let page = doc.page(1).expect("page").expect("page");
+            KEYS.with(|keys| keys.set(0));
+            let outcome = interpreter.inks(&page).expect("run");
+            (outcome.inks, KEYS.with(std::cell::Cell::get))
+        };
+        let fifty: String = (0..50)
+            .map(|index| format!("/K{index} [/Separation /K{index} {tint}] "))
+            .collect();
+        let (inks, keys) = registered(&fifty);
+        assert_eq!(inks.spots.len(), 51);
+        assert!(inks.first.iter().all(Option::is_some));
+        assert_eq!(keys, 50);
+
+        let (inks, _) = registered(&format!(
+            "/X#00a [/Separation /P {tint}] /X#00b [/Separation /Q {tint}]"
+        ));
+        let entry = inks.first.first().and_then(Option::as_ref).expect("entry");
+        let ColorSpace::Separation { name, .. } = &*entry.space else {
+            panic!("the entry: {entry:?}");
+        };
+        assert_eq!(
+            (inks.spots[0].as_bytes(), name.as_bytes()),
+            (&b"X"[..], &b"P"[..])
+        );
     }
 }

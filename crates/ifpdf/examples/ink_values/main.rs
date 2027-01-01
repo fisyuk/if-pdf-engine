@@ -4,19 +4,28 @@
 //! ```text
 //! cargo run --release -p ifpdf --example ink_values -- truth built-in|own <jobs> <list>...
 //! cargo run --release -p ifpdf --example ink_values -- price built-in|own <list>...
+//! cargo run --release -p ifpdf --example ink_values -- lists <list>...
 //! ```
 //!
 //! `own`: the plates are drawn in the file's own profile, that of the first output intent with
-//! one of 4 components; a file without it is left out.
+//! one of 4 components, a PDF/X intent before the others; a file without it is left out.
 //!
 //! `truth` draws every page by `Separate` at 72 ppi. It prints a line `BAD` for an ink that is told
-//! empty and has ink on its plate, `E` for a process ink that is painted and has none (with what is
-//! told of it), `MISSING` for a page that is not told, `SKIP` for a file or a page that is not
-//! drawn, and last the counts. The exit code is 1 with a line `BAD`.
+//! empty and has ink on its plate, `LOST` for one that has ink on its plate and is not in `painted`
+//! of the page, nor is `All`, `E` for a process ink that is painted and has none (with what is told
+//! of it), `MISSING` for a page that is not told, `SKIP` for a file or a page that is not drawn, and
+//! last the counts. `painted` compares with the profile of the first PDF/X output intent, else of the first
+//! one, so `LOST` is looked for only where that one is drawn in, or where no intent has a profile of 4 components. The
+//! exit code is 1 with a line `BAD` or `LOST`.
 //!
 //! `price` prints for each file the pages, the instructions retired and the CPU microseconds of
 //! the call of a viewer (`layer_inks`, `forms`, `forms_hidden`), without `ink_values` and with it,
 //! each on a document opened for it, after a call that is not counted.
+//!
+//! `lists` prints two lines for each file, to compare those of two builds: `LISTS`, the operators of
+//! `Interpreter::inks` over the pages, then the notes and the data of a call with `layer_inks`,
+//! `forms` (their number in place of the list) and `Screening::Pages`; `VALUES`, the `ink_values` of
+//! a call of a viewer in the built-in profile.
 
 mod check;
 
@@ -24,9 +33,9 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use ifpdf_info::{InkValues, Report, Request, info_request};
-use ifpdf_model::filter::Work;
-use ifpdf_model::{Bytes, Document, Limits, Object, Value};
+use ifpdf_content::{Interpreter, Options};
+use ifpdf_info::{InkValues, Report, Request, Screening, info_request};
+use ifpdf_model::{Bytes, Document, Limits};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -39,7 +48,11 @@ fn main() -> ExitCode {
         ["price", profile @ ("built-in" | "own"), lists @ ..] if !lists.is_empty() => {
             files(lists).and_then(|files| price(&files, *profile == "own"))
         }
-        _ => Err("truth built-in|own <jobs> <list>... or price built-in|own <list>...".into()),
+        ["lists", lists @ ..] if !lists.is_empty() => files(lists).and_then(|files| print(&files)),
+        _ => Err(
+            "truth built-in|own <jobs> <list>..., price built-in|own <list>... or lists <list>..."
+                .into(),
+        ),
     };
     match done {
         Ok(true) => ExitCode::SUCCESS,
@@ -72,42 +85,6 @@ fn open(path: &str) -> Result<Document, String> {
     Document::open(Bytes::from(bytes), &Limits::default()).map_err(|error| error.to_string())
 }
 
-/// The profile of 4 components of the first output intent that has one.
-fn own_profile(doc: &Document) -> Option<Vec<u8>> {
-    let resolved = |object: &Object| -> Option<Object> {
-        match object {
-            Object::Ref(id) => doc.value(*id).ok()??.object().cloned(),
-            object => Some(object.clone()),
-        }
-    };
-    let Object::Array(intents) = resolved(doc.catalog().get(b"OutputIntents")?)? else {
-        return None;
-    };
-    intents.iter().find_map(|intent| {
-        let Object::Dict(intent) = resolved(intent)? else {
-            return None;
-        };
-        let Object::Ref(id) = intent.get(b"DestOutputProfile")? else {
-            return None;
-        };
-        let profile: Value = doc.value(*id).ok()??;
-        if !matches!(profile.key(b"N")?.object(), Some(Object::Int(4))) {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        doc.decode(
-            profile.stream()?,
-            1 << 20,
-            &mut Work::new(64 << 20),
-            |part| {
-                bytes.extend_from_slice(part);
-            },
-        )
-        .ok()?;
-        Some(bytes)
-    })
-}
-
 /// The report of a viewer's call.
 fn report(doc: &Document, output: &[u8], values: bool) -> Result<Report, String> {
     let mut request = Request::default();
@@ -123,12 +100,13 @@ fn report(doc: &Document, output: &[u8], values: bool) -> Result<Report, String>
     info_request(doc, &request, &ifpdf_host::Cancel::new()).map_err(|error| error.to_string())
 }
 
-/// M2 and the files of M3; false: a line `BAD`.
+/// M2 and the files of M3; false: a line `BAD` or `LOST`.
 fn truth(files: &[(String, String)], own: bool, jobs: usize) -> bool {
     let built_in = check::profiles(None);
     let next = AtomicUsize::new(0);
-    // Files, pages told, inks told empty, `BAD`, above over an empty plate, `E`, pages missing.
-    let sum = Mutex::new([0usize; 7]);
+    // Files, pages told, inks told empty, `BAD`, above over an empty plate, `E`, pages missing,
+    // `LOST`, painted over an empty plate, files left out of `LOST`.
+    let sum = Mutex::new([0usize; 10]);
     std::thread::scope(|scope| {
         for _ in 0..jobs.max(1) {
             scope.spawn(|| {
@@ -145,10 +123,10 @@ fn truth(files: &[(String, String)], own: bool, jobs: usize) -> bool {
     });
     let sum = *sum.lock().expect("no panic in a thread");
     println!(
-        "SUM\tfiles {}\tpages told {}\tplates told empty {}\tBAD {}\tabove over an empty plate {}\tE inks {}\tpages missing {}",
-        sum[0], sum[1], sum[2], sum[3], sum[4], sum[5], sum[6]
+        "SUM\tfiles {}\tpages told {}\tplates told empty {}\tBAD {}\tabove over an empty plate {}\tE inks {}\tpages missing {}\tLOST {}\tpainted over an empty plate {}\tfiles without LOST {}",
+        sum[0], sum[1], sum[2], sum[3], sum[4], sum[5], sum[6], sum[7], sum[8], sum[9]
     );
-    sum[3] == 0
+    sum[3] + sum[7] == 0
 }
 
 fn file_truth(
@@ -156,19 +134,21 @@ fn file_truth(
     path: &str,
     own: bool,
     built_in: &ifpdf_render::Profiles,
-) -> (String, [usize; 7]) {
+) -> (String, [usize; 10]) {
     let mut lines = String::new();
-    let mut count = [0; 7];
-    let skip = |what: String| (format!("SKIP\t{name}\t{what}\n"), [0; 7]);
+    let mut count = [0; 10];
+    let skip = |what: String| (format!("SKIP\t{name}\t{what}\n"), [0; 10]);
     let doc = match open(path) {
         Ok(doc) => doc,
         Err(error) => return skip(error),
     };
-    let profile = match own.then(|| own_profile(&doc)) {
-        Some(None) => return (String::new(), count),
-        Some(Some(bytes)) => Some(bytes),
-        None => None,
+    let found = check::own_profile(&doc);
+    let compared = match (&found, own) {
+        (None, true) => return (String::new(), count),
+        (found, false) => found.is_none(),
+        (Some((place, _)), true) => *place == 0,
     };
+    let profile = found.filter(|_| own).map(|(_, bytes)| bytes);
     let drawn = check::profiles(profile.as_deref());
     let output = profile.as_deref().unwrap_or(built_in.bytes().output);
     let report = match report(&doc, output, true) {
@@ -176,6 +156,7 @@ fn file_truth(
         Err(error) => return skip(error),
     };
     count[0] = 1;
+    count[9] = usize::from(!compared);
     for page in 1..=u32::try_from(doc.page_count()).unwrap_or(u32::MAX) {
         let plates = match check::plates(&doc, page, 72, &drawn, 1) {
             Ok(plates) => plates,
@@ -199,6 +180,14 @@ fn file_truth(
                     told.ink, told.most
                 ));
             }
+            if compared && told.lost {
+                count[7] += 1;
+                lines.push_str(&format!(
+                    "LOST\t{name}\t{page}\t{}\t{}\n",
+                    told.ink, told.most
+                ));
+            }
+            count[8] += usize::from(told.painted && told.most == 0);
             count[4] += usize::from(told.above && told.most == 0);
             if told.process && told.painted && told.most == 0 {
                 count[5] += 1;
@@ -220,7 +209,11 @@ fn price(files: &[(String, String)], own: bool) -> Result<bool, String> {
     println!("file\tpages\tinstructions\twith\tcpu us\twith");
     for (name, path) in files {
         let Ok(doc) = open(path) else { continue };
-        let profile = if own { own_profile(&doc) } else { None };
+        let profile = if own {
+            check::own_profile(&doc).map(|(_, bytes)| bytes)
+        } else {
+            None
+        };
         if own && profile.is_none() {
             continue;
         }
@@ -248,6 +241,47 @@ fn price(files: &[(String, String)], own: bool) -> Result<bool, String> {
         }
     }
     Ok(true)
+}
+
+/// What a call tells, a file at a time.
+fn print(files: &[(String, String)]) -> Result<bool, String> {
+    let built_in = check::profiles(None);
+    for (name, path) in files {
+        match file_lists(path, built_in.bytes().output) {
+            Ok([lists, values]) => println!("LISTS\t{name}\t{lists}\nVALUES\t{name}\t{values}"),
+            Err(error) => println!("SKIP\t{name}\t{error}"),
+        }
+    }
+    Ok(true)
+}
+
+fn file_lists(path: &str, output: &[u8]) -> Result<[String; 2], String> {
+    let text = |error: serde_json::Error| error.to_string();
+    let doc = open(path)?;
+    let interpreter = Interpreter::new(&doc, Options::default())
+        .map_err(|error| error.to_string())?
+        .value;
+    let mut operators = 0;
+    for number in 1..=doc.page_count() {
+        if let Some(Ok(page)) = doc.page(number) {
+            operators += interpreter.inks_measured(&page).1.operators;
+        }
+    }
+    let mut request = Request::default();
+    request.layer_inks = true;
+    request.forms = true;
+    request.screening = Screening::Pages;
+    let told = info_request(&doc, &request, &ifpdf_host::Cancel::new())
+        .map_err(|error| error.to_string())?;
+    let mut data = serde_json::to_value(&told.data).map_err(text)?;
+    if let Some(forms) = data.get_mut("forms") {
+        *forms = forms.as_array().map(Vec::len).into();
+    }
+    let values = report(&open(path)?, output, true)?;
+    Ok([
+        format!("{operators}\t{:?}\t{data}", told.notes),
+        serde_json::to_string(&values.data.ink_values).map_err(text)?,
+    ])
 }
 
 /// The instructions retired and the CPU microseconds of the process.

@@ -1281,3 +1281,430 @@ fn soft_mask_image_is_gray_under_a_default() {
         );
     }
 }
+
+/// CalGray of gamma 2.2.
+const CAL22: &str = "[/CalGray << /WhitePoint [0.9505 1 1.089] /Gamma 2.2 >>]";
+
+/// A page wholly painted with Black 1 (through a Separation, so that no default space takes part)
+/// under a luminosity mask: the plate Black is 255 times the mask. `spaces` are the entries of the
+/// page `/ColorSpace`, `before` is content before the mask, `more` other page resources, `smask` more keys of the soft mask; the mask
+/// form (object 20, no `/Resources`: the names are the page's) is blended in `/Device{key}`, has the
+/// box `bbox` and the content `content`.
+fn luminosity_page(
+    key: &str,
+    spaces: &str,
+    (before, more, smask, bbox): (&str, &str, &str, &str),
+    content: &str,
+    extra: &[(u32, Vec<u8>)],
+) -> Vec<u8> {
+    let mut objects = vec![
+        (
+            20,
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [{bbox}] /Group << /S /Transparency /CS \
+                     /Device{key} >>"
+                ),
+                content.as_bytes(),
+            )
+            .into_bytes(),
+        ),
+        (
+            21,
+            b"<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0] /C1 [0 0 0 1] >>".to_vec(),
+        ),
+    ];
+    objects.extend(extra.iter().cloned());
+    page_bytes(
+        &format!(
+            "/ColorSpace << /KK [/Separation /Black /DeviceCMYK 21 0 R] {spaces} >> /ExtGState << \
+             /H << /ca 0.5 >> /M << /SMask << /S /Luminosity /G 20 0 R {smask} >> >> >> {more}"
+        ),
+        &format!("{before} /M gs /KK cs 1 scn 0 0 100 100 re f"),
+        &objects,
+    )
+}
+
+/// The profile `profile` as an ICCBased stream with `/N n`.
+fn icc_stream(n: usize, profile: &[u8]) -> Vec<u8> {
+    let mut body = format!("<< /N {n} /Length {} >>\nstream\n", profile.len()).into_bytes();
+    body.extend_from_slice(profile);
+    body.extend_from_slice(b"\nendstream");
+    body
+}
+
+/// The render with `options` and the plate Black scaled to 255.
+fn black_of(bytes: &[u8], options: &ifpdf_render::Options) -> (ifpdf_render::Rendered, Vec<f64>) {
+    let doc = common::open(bytes);
+    let page = doc.page(1).expect("page").expect("the page is readable");
+    let rendered = ifpdf_render::render(&doc, &page, options).expect("own render");
+    let gsref = common::to_gsref(&rendered.plates);
+    let plate = gsref.plates.iter().find(|p| p.name == b"Black");
+    let black = match &plate.expect("plate Black").ink {
+        gsref::Samples::U8(v) => v.iter().map(|v| f64::from(*v)).collect(),
+        gsref::Samples::U16(v) => v.iter().map(|v| f64::from(*v) / 257.0).collect(),
+    };
+    (rendered, black)
+}
+
+/// The content of a luminosity mask in a Device space replaced by a default space is taken by the
+/// profile of that space on each path to the converter: tone 0.4 in a CalGray of gamma 2.2 gives
+/// 255 · 0.4^2.2 = 34, by the number of components it would be 102. With the ICC default spaces the
+/// values are those of Ghostscript (measure `s458`, `page`); the CMYK ones without black point
+/// compensation, which Ghostscript does not have, those of the computation `s458_y`.
+#[test]
+fn mask_reads_a_default_by_its_profile() {
+    let options = ifpdf_render::Options::new(72);
+    let g22 = common::g22_icc();
+    let want = 255.0 * 0.4f64.powf(2.2);
+    let gray = |space: &str, data: &[u8]| image_of(space, "", data);
+    // Tone 0.4 in the middle; the line between the ends of the mask, 156 and 0, has 78 there.
+    let axial = |space: &str, ends: &str| {
+        format!(
+            "<< /ShadingType 2 /ColorSpace {space} /Coords [0 0 100 0] /Extend [true true] \
+             /Function << /FunctionType 2 /Domain [0 1] /N 1 {ends} >> >>"
+        )
+    };
+    let gray_axial = axial("/DeviceGray", "/C0 [0.8] /C1 [0]");
+    let ink_axial = axial(
+        "[/Separation /SpotQ /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1] /C1 [0] >>]",
+        "/C0 [0.2] /C1 [1]",
+    );
+    let nested = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true /CS \
+         /DeviceGray >>",
+        b"0.4 g 0 0 100 100 re f",
+    );
+    let draw = "q 100 0 0 100 0 0 cm /I Do Q";
+    let im = "/XObject << /I 10 0 R >>";
+    let sixteen = stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 16 /ColorSpace \
+         /DeviceGray",
+        b"ff",
+    );
+    let mut deep = options.clone();
+    deep.bits = ifpdf_render::Bits::Sixteen;
+    let rows = [
+        ("fill", "0.4 g 0 0 100 100 re f", "", String::new(), None),
+        (
+            "stroke",
+            "100 w 0.4 G 0 50 m 100 50 l S",
+            "",
+            String::new(),
+            None,
+        ),
+        (
+            "image",
+            draw,
+            "",
+            im.into(),
+            Some(gray("/DeviceGray", b"\x66")),
+        ),
+        (
+            "Indexed image",
+            draw,
+            "",
+            im.into(),
+            Some(gray("[/Indexed /DeviceGray 1 <0066>]", b"\x01")),
+        ),
+        (
+            "sh",
+            "/S sh",
+            "",
+            format!("/Shading << /S {gray_axial} >>"),
+            None,
+        ),
+        (
+            "sh over an alternate",
+            "/S sh",
+            "",
+            format!("/Shading << /S {ink_axial} >>"),
+            None,
+        ),
+        (
+            "shading pattern",
+            "/Pattern cs /P scn 0 0 100 100 re f",
+            "",
+            format!("/Pattern << /P << /PatternType 2 /Shading {gray_axial} >> >>"),
+            None,
+        ),
+        (
+            "alternate",
+            "/Q cs 1 scn 0 0 100 100 re f",
+            "/Q [/Separation /SpotQ /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1] /C1 \
+             [0.4] >>]",
+            String::new(),
+            None,
+        ),
+        (
+            "nested group",
+            "/I Do",
+            "",
+            im.into(),
+            Some((10, nested.into_bytes())),
+        ),
+        (
+            "16-bit image",
+            draw,
+            "",
+            im.into(),
+            // The sample 0x6666.
+            Some((10, sixteen.into_bytes())),
+        ),
+    ];
+    for (name, content, spaces, more, object) in rows {
+        // At 16 bits a value of its own is made for a gray ICCBased image, not for a CalGray one.
+        let (value, options) = match name {
+            "16-bit image" => ("[/ICCBased 14 0 R]", &deep),
+            _ => (CAL22, &options),
+        };
+        let mut objects = vec![(14, icc_stream(1, &g22))];
+        objects.extend(object);
+        let bytes = luminosity_page(
+            "Gray",
+            &format!("/DefaultGray {value} {spaces}"),
+            ("", &more, "", "0 0 100 100"),
+            content,
+            &objects,
+        );
+        let (rendered, black) = black_of(&bytes, options);
+        let at = black[50 * 100 + 50];
+        assert!((at - want).abs() <= 1.0, "{name}: {at} for {want}");
+        if name == "fill" {
+            // The profile of the standard and that of Ghostscript give the mask one value.
+            assert_eq!(rendered.spent.color.cal, 0, "{name}");
+        }
+    }
+
+    // A colour set on the page is one of the default space there, and the mask inherits it (measure
+    // `s458_inherit`); under a broken default space it is drawn as without it, 102.
+    let broken = CAL22.replace(" 1.089", "");
+    let pattern = format!("/Pattern << /P << /PatternType 2 /Shading {gray_axial} >> >>");
+    for (name, value, before, more, want) in [
+        ("inherited fill", CAL22, "0.4 g", "", want),
+        (
+            "inherited pattern",
+            CAL22,
+            "/Pattern cs /P scn",
+            &pattern,
+            want,
+        ),
+        ("inherited, broken", &broken, "0.4 g", "", 102.0),
+    ] {
+        let bytes = luminosity_page(
+            "Gray",
+            &format!("/DefaultGray {value}"),
+            (before, more, "", "0 0 100 100"),
+            "0 0 100 100 re f",
+            &[],
+        );
+        let (rendered, black) = black_of(&bytes, &options);
+        let at = black[50 * 100 + 50];
+        assert!((at - want).abs() <= 1.0, "{name}: {at} for {want}");
+        let left_out = &rendered.omitted.list;
+        assert!(left_out.is_empty(), "{name}: {left_out:?}");
+    }
+
+    let gray = ["0.5 g", "0.1 g", "0.9 g", "1 g"];
+    let rgb = ["0.5 0.5 0.5 rg", "1 0 0 rg", "0 0 1 rg", "0.2 0.6 0.4 rg"];
+    let cmyk = ["0 0 0 0.5 k", "0 0 0 1 k", "1 0 0 0 k", "0.2 0.4 0.6 0.1 k"];
+    for (key, n, profile, tones, bpc, want) in [
+        ("Gray", 1, &g22[..], gray, false, [56, 2, 202, 255]),
+        ("RGB", 3, common::SRGB, rgb, false, [55, 57, 15, 62]),
+        ("CMYK", 4, common::PSO, cmyk, false, [85, 19, 82, 90]),
+        ("CMYK", 4, common::PSO, cmyk, true, [74, 4, 71, 80]),
+    ] {
+        let content: String = (tones.iter().enumerate())
+            .map(|(i, tone)| format!("{tone} {} 0 25 100 re f ", 25 * i))
+            .collect();
+        // A group in the gray of the output before the mask: its link from the same profile is not
+        // that of the mask.
+        let group = stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 5 5] /Group << /S /Transparency /I \
+             true /CS /DeviceGray >>",
+            format!("{} 0 0 5 5 re f", tones[0]).as_bytes(),
+        );
+        let bytes = luminosity_page(
+            key,
+            &format!("/Default{key} [/ICCBased 14 0 R]"),
+            (
+                "q /H gs /Pre Do Q",
+                "/XObject << /Pre 15 0 R >>",
+                "",
+                "0 0 100 100",
+            ),
+            &content,
+            &[(14, icc_stream(n, profile)), (15, group.into_bytes())],
+        );
+        let mut options = options.clone();
+        options.bpc = bpc;
+        let (_, black) = black_of(&bytes, &options);
+        for (i, want) in want.into_iter().enumerate() {
+            let at = black[50 * 100 + 12 + 25 * i];
+            assert!(
+                (at - f64::from(want)).abs() <= 2.0,
+                "{key}, bpc {bpc}, {}: {at} for {want}",
+                tones[i]
+            );
+        }
+    }
+}
+
+/// A space set explicitly in the mask is taken by the number of components (the decision of
+/// 2026-12-01), beside a fill in the Device space that the same object replaces, whichever comes
+/// first; `/BC` too.
+#[test]
+fn explicit_space_in_a_mask_stays() {
+    let options = ifpdf_render::Options::new(72);
+    let device = "0.5 g 0 0 50 100 re f";
+    let explicit = "/X cs 0.5 sc 50 0 50 100 re f";
+    for (order, content) in [
+        ("default first", format!("{device} {explicit}")),
+        ("explicit first", format!("{explicit} {device}")),
+    ] {
+        for nested in [false, true] {
+            let group = stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 100 80] /Group << /S /Transparency /I \
+                 true /CS /DeviceGray >>",
+                content.as_bytes(),
+            );
+            let at = |spaces: &str| {
+                let bytes = luminosity_page(
+                    "Gray",
+                    spaces,
+                    ("", "/XObject << /N 11 0 R >>", "/BC [0.5]", "0 0 100 80"),
+                    if nested { "/N Do" } else { &content },
+                    &[(11, group.clone().into_bytes()), (12, CAL22.into())],
+                );
+                let (_, black) = black_of(&bytes, &options);
+                [(60, 25), (60, 75), (10, 50)].map(|(y, x)| black[y * 100 + x])
+            };
+            let [left, right, outside] = at("/DefaultGray 12 0 R /X 12 0 R");
+            let name = format!("{order}, nested {nested}");
+            assert!((left - 55.5).abs() <= 0.5, "{name}: the default {left}");
+            assert_eq!(right, 127.0, "{name}: explicit");
+            // `/BC` rounds to 128 of 255 with and without the default space.
+            let plain = at("/X 12 0 R");
+            assert_eq!([right, outside], [plain[1], plain[2]], "{name}: /BC");
+            assert!((outside - 127.5).abs() <= 0.5, "{name}: /BC {outside}");
+        }
+    }
+}
+
+/// A stroke in a large `d1` glyph has the nonstroking colour of the show in a mask too, where the
+/// stroking colour is the same object and number, but written explicitly: 34 of the profile, not
+/// 102 of the number of components. On the page the two are one colour, and the stroke has no note.
+///
+#[test]
+fn stroke_in_a_large_d1_glyph_keeps_the_default_of_the_show() {
+    let glyph = stream("", b"1000 0 0 0 1000 1000 d1 1000 w 0 500 m 1000 500 l S");
+    let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 \
+                0 0] /CharProcs << /S 13 0 R >> /Encoding << /Type /Encoding /Differences [83 /S] >> \
+                /FirstChar 83 /LastChar 83 /Widths [1000] /Resources << >> >>";
+    let spaces = "/DefaultGray 12 0 R /X 12 0 R";
+    let fonts = "/Font << /T 14 0 R >>";
+    let content = "0.4 g /X CS 0.4 SC BT /T 100 Tf (S) Tj ET";
+    let objects = [
+        (12, CAL22.into()),
+        (13, glyph.into_bytes()),
+        (14, font.into()),
+    ];
+    let options = ifpdf_render::Options::new(288);
+    let around = ("", fonts, "", "0 0 100 100");
+    let bytes = luminosity_page("Gray", spaces, around, content, &objects);
+    let (_, black) = black_of(&bytes, &options);
+    let (at, want) = (black[200 * 400 + 200], 255.0 * 0.4f64.powf(2.2));
+    assert!((at - want).abs() <= 1.0, "{at} for {want}");
+
+    let resources = format!("/ColorSpace << {spaces} >> {fonts}");
+    let page = page_bytes(&resources, content, &objects);
+    let doc = common::open(&page);
+    let page = doc.page(1).expect("page").expect("the page is readable");
+    let rendered = ifpdf_render::render(&doc, &page, &options).expect("own render");
+    let noted = (rendered.warnings.iter()).any(|w| w.text.contains("ISO 32000-2 Table 111"));
+    assert!(!noted, "{:?}", rendered.warnings);
+}
+
+/// The workers of a large image and of a mesh shading, and the page kept for another window, hold
+/// the mark of the default space: equal plates on one thread, on four and from the prepared page,
+/// where the same object was painted explicitly in the mask before.
+#[test]
+fn default_in_a_mask_through_forks_and_prepared_pages() {
+    // 400 x 400 pixels: an explicit strip, a strip in the Device space, an image of 400 x 160
+    // samples drawn one to one, a mesh of 400 x 160 pixels.
+    let (width, height) = (400usize, 160usize);
+    let samples: Vec<u8> = (0..width * height)
+        .map(|i| ((i % width) * 3 + (i / width) * 5) as u8)
+        .collect();
+    let mut image = format!(
+        "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /BitsPerComponent 8 \
+         /ColorSpace /DeviceGray /Length {} >>\nstream\n",
+        samples.len()
+    )
+    .into_bytes();
+    image.extend_from_slice(&samples);
+    image.extend_from_slice(b"\nendstream");
+    // The values are ASCII hex: the stream helper takes text.
+    let mesh = stream(
+        "/ShadingType 5 /ColorSpace /DeviceGray /BitsPerCoordinate 8 /BitsPerComponent 8 \
+         /VerticesPerRow 2 /Decode [0 100 0 40 0 1] /Filter /ASCIIHexDecode",
+        b"000000 FF00FF 00FF00 FFFFFF>",
+    );
+    let bytes = luminosity_page(
+        "Gray",
+        "/DefaultGray 12 0 R /X 12 0 R",
+        (
+            "",
+            "/XObject << /I 10 0 R >> /Shading << /S 11 0 R >>",
+            "",
+            "0 0 100 100",
+        ),
+        "/X cs 0.4 sc 0 90 100 10 re f 0.4 g 0 80 100 10 re f q 100 0 0 40 0 40 cm /I Do Q /S sh",
+        &[(10, image), (11, mesh.into_bytes()), (12, CAL22.into())],
+    );
+    let mut options = ifpdf_render::Options::new(288);
+    options.threads = 1;
+    let (_, one) = black_of(&bytes, &options);
+    let at = |row: usize, x: usize| one[row * width + x];
+    assert_eq!(at(20, 50), 102.0, "the explicit strip");
+    // The sample at (34, 0) of the image is 102, the mesh is 0.4 at its column 160.
+    for (name, row, x, slack) in [
+        ("fill", 60, 50, 1.0),
+        ("image", 80, 34, 1.0),
+        ("mesh", 300, 160, 2.0),
+    ] {
+        let value = at(row, x);
+        let want = 255.0 * 0.4f64.powf(2.2);
+        assert!((value - want).abs() <= slack, "{name}: {value} for {want}");
+    }
+    options.threads = 4;
+    assert!(black_of(&bytes, &options).1 == one, "four threads");
+
+    let window = |y: i32, height: u32| ifpdf_render::Window {
+        x: 0,
+        y,
+        width: width as u32,
+        height,
+    };
+    let doc = std::sync::Arc::new(common::open(&bytes));
+    let kept = ifpdf_render::KeptDocument::new(doc.clone(), u64::MAX);
+    let page = doc.page(1).expect("page").expect("the page is readable");
+    for (y, height) in [(0, 200u32), (40, 320)] {
+        for threads in [1, 4] {
+            options.threads = threads;
+            options.window = Some(window(y, height));
+            options.kept = Some(kept.clone());
+            let served = ifpdf_render::render(&doc, &page, &options).expect("own render");
+            options.kept = None;
+            let rows = y as usize * width..(y as usize + height as usize) * width;
+            let (fresh, black) = black_of(&bytes, &options);
+            assert!(black == one[rows], "window {y}, {threads} threads");
+            assert!(
+                common::plates_hash(&common::to_gsref(&served.plates))
+                    == common::plates_hash(&common::to_gsref(&fresh.plates)),
+                "kept, window {y}, {threads} threads"
+            );
+        }
+    }
+    assert!(kept.stats().prepared_hits > 0, "{:?}", kept.stats());
+}

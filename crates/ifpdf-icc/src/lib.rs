@@ -27,6 +27,7 @@ use std::ffi::c_int;
 use std::fmt;
 use std::sync::Arc;
 
+mod elements;
 #[allow(unsafe_code)]
 mod ffi;
 
@@ -261,7 +262,9 @@ impl fmt::Debug for Profile {
 
 impl Profile {
     /// A profile from bytes. The header and the tag table are read by lcms2 in a temporary context
-    /// with the budget `limits.max_memory`.
+    /// with the budget `limits.max_memory`. A profile with a tag of processing elements (ICC.1:2022,
+    /// 10.16) that would take more than 1024 steps for a colour, or 2^(channels + 3) if larger, is
+    /// [`ErrorKind::Unsupported`]: ICC.1 sets no bound, this one is the engine's.
     pub fn from_bytes(bytes: &[u8], limits: &Limits) -> Result<Profile, Error> {
         limits.check_memory()?;
         if bytes.len() > limits.max_profile_bytes || u32::try_from(bytes.len()).is_err() {
@@ -276,9 +279,11 @@ impl Profile {
         }
         let info = ffi::profile_info(ffi::Source::Bytes(bytes), limits.max_memory)
             .map_err(|f| Error::from_failure(f, limits.max_memory))?;
+        let header = Header::from_info(&info);
+        elements::check(bytes, header.channels)?;
         Ok(Profile {
             kind: Kind::Bytes(Arc::from(bytes)),
-            header: Header::from_info(&info),
+            header,
         })
     }
 
@@ -353,6 +358,75 @@ impl Profile {
             Kind::LabD50 => ffi::Source::LabD50,
         }
     }
+}
+
+/// What is wrong with the container of a profile that lcms2 reads all the same ([`damage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Damage {
+    /// The size field of the header says more than the bytes there are (ICC.1:2022, 7.2.2);
+    /// `u32::MAX` where even the field is missing.
+    Size { bytes: usize, says: u32 },
+    /// The data of the tag number `index` of the table, or its entry, ends outside the `size` bytes
+    /// the header says (7.3.4, 7.3.5).
+    Tag { index: u32, size: u32 },
+    /// The entry of the tag number `index` has the offset or the size 0: a tag holds at least its
+    /// type (7.3.4, 7.3.5, 10.1).
+    Empty { index: u32 },
+}
+
+impl fmt::Display for Damage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Damage::Size { bytes, says } => write!(f, "{bytes} bytes, its header says {says}"),
+            Damage::Tag { index, size } => {
+                write!(f, "tag {index} ends outside its {size} bytes")
+            }
+            Damage::Empty { index } => write!(f, "tag {index} is empty"),
+        }
+    }
+}
+
+/// The first damage of the container of `profile`: a profile cut off, or with a tag table that
+/// points outside it or nowhere. lcms2 drops such a tag without a message and takes the table of
+/// another rendering intent, so [`Profile::from_bytes`] takes the profile and its colours may be
+/// others than those of the whole one. Bytes after the profile are no damage. The tag table alone
+/// is read, not the tags.
+///
+/// # Examples
+///
+/// ```
+/// use ifpdf_icc::{Damage, damage};
+///
+/// let mut profile = vec![0; 132];
+/// profile[3] = 132;
+/// assert_eq!(damage(&profile), None);
+/// let cut = damage(&profile[..100]);
+/// assert_eq!(cut, Some(Damage::Size { bytes: 100, says: 132 }));
+/// ```
+pub fn damage(profile: &[u8]) -> Option<Damage> {
+    let number = |at: usize| {
+        let field = profile.get(at..)?.first_chunk::<4>()?;
+        Some(u32::from_be_bytes(*field))
+    };
+    let size = number(0).unwrap_or(u32::MAX);
+    if size as usize > profile.len() {
+        return Some(Damage::Size {
+            bytes: profile.len(),
+            says: size,
+        });
+    }
+    // An entry of the table: signature, offset, size, from byte 132 (ICC.1:2022, 7.3).
+    let mut at = 132;
+    for index in 0..number(128).unwrap_or(0) {
+        match number(at + 4).zip(number(at + 8)) {
+            Some((0, _) | (_, 0)) => return Some(Damage::Empty { index }),
+            Some((offset, length)) if u64::from(offset) + u64::from(length) <= u64::from(size) => {}
+            _ => return Some(Damage::Tag { index, size }),
+        }
+        at += 12;
+    }
+    None
 }
 
 /// The data model of a transform; always 16 bits per channel: `TYPE_GRAY_16`, `TYPE_RGB_16`,
@@ -438,8 +512,10 @@ impl BlackPreservation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BpcMode {
     /// No compensation, also none of what lcms2 forces on a version 4 destination at
-    /// Perceptual and Saturation; at Perceptual from a version 2 source to a version 4
-    /// destination on tables, the ICC.1:2022 §6.3.4.3 correction.
+    /// Perceptual and Saturation; at Perceptual between a profile before version 4 and one of
+    /// version 4 on tables, the ICC.1:2022 §6.3.4.3 correction of the black of the connection
+    /// space: to it from a source before version 4, back from it to a destination before
+    /// version 4. A Lab space of version 4 has none, nor has a source without tables.
     None,
     /// The lcms2 flag `cmsFLAGS_BLACKPOINTCOMPENSATION` (the gs rule).
     Lcms,

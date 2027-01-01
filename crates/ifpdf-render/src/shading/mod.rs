@@ -4,6 +4,7 @@
 
 mod axial;
 mod batch;
+mod cells;
 mod color;
 mod cover;
 mod fill;
@@ -19,11 +20,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ifpdf_color::function::Function;
-use ifpdf_color::{Painted, intent_of};
-use ifpdf_content::{Clip, ColorSpace, FillRule, GState, Paint, PatternRef, Segment, Src};
+use ifpdf_color::{Painted, ShadeSpace, intent_of};
+use ifpdf_content::{Clip, ColorSpace, FillRule, GState, Paint, PatternRef, Segment};
 use ifpdf_model::{Chain, Document, Object, Value};
-use ifpdf_raster::clip::{Chains, Shape, Start, clip, start};
-use ifpdf_raster::{Area, Coverage, Fill, Path, PixelRect, Rule};
+use ifpdf_raster::clip::{Chains, Shape, Start, clip_with, start};
+use ifpdf_raster::{Area, Fill, Path, PixelRect, Rule};
 
 pub use patch::SHADE_DEPTH;
 pub(crate) use quiet::quiet;
@@ -307,6 +308,10 @@ struct Target<'s> {
     /// The pattern paints a stroke: under the compositor alpha `CA` and the flag `OP`.
     ///
     stroke: bool,
+    /// The space is a default one applied in a soft mask ([`Paint::default_in_mask`],
+    /// [`PatternRef::default_for_mask`]): the converter works under
+    /// [`ifpdf_color::Converter::with_default_mark`].
+    default_in_mask: bool,
 }
 
 /// What the region is built from.
@@ -361,6 +366,7 @@ pub(crate) fn sh(
     shading: &Value,
     space: &ColorSpace,
 ) -> Result<(), Error> {
+    crate::image::charge(dev, crate::limits::SHADING)?;
     let state = paint.state;
     // A fact reader of the clip (its emptiness, the layout rectangle).
     let area = dev.clip_of(&state.clip)?;
@@ -405,6 +411,7 @@ pub(crate) fn sh(
         cell,
         layout: None,
         stroke: false,
+        default_in_mask: paint.default_in_mask,
     };
     let drawn = draw(dev, &target, shading, space);
     dev.shading.put = None;
@@ -432,6 +439,7 @@ pub(crate) fn pattern_fill(
             None => Ok(()),
         };
     }
+    crate::image::charge(dev, crate::limits::SHADING)?;
     let kept = record::begin(dev, state);
     let rows = dev.region_rows(None);
     let late = rows.is_some() && boxed(dev.doc, pattern);
@@ -607,7 +615,8 @@ pub(crate) fn pattern_fill_region(
         record::end(dev, Left::Nothing);
         return Ok(None);
     };
-    let frame = gs_frame(&path.segments, state.ctm.gs, dev.offset(), &area);
+    let touched = !dev.gs_mode();
+    let frame = gs_frame(&path.segments, state.ctm.gs, dev.offset(), &area, touched);
     if let Some(put) = &mut dev.shading.put {
         put.frame = frame;
     }
@@ -656,7 +665,7 @@ pub(crate) fn pattern_fill_area(
             FillRule::NonZero => Rule::NonZero,
             FillRule::EvenOdd => Rule::EvenOdd,
         },
-        coverage: Coverage::AnyPart,
+        coverage: dev.path_coverage(),
         variant: ifpdf_raster::Variant::Opaque,
         flatness: state.flatness,
         clip: &area,
@@ -679,7 +688,8 @@ pub(crate) fn pattern_fill_area(
     }
     // The frame of the gs shading group for a pattern fill — by the path and the clip.
     //
-    let frame = gs_frame(&path.segments, state.ctm.gs, dev.offset(), &area);
+    let touched = !dev.gs_mode();
+    let frame = gs_frame(&path.segments, state.ctm.gs, dev.offset(), &area, touched);
     if let Some(put) = &mut dev.shading.put {
         put.frame = frame;
     }
@@ -738,6 +748,7 @@ pub(crate) fn pattern_on(
     stroke: bool,
     (frame, layout): (Option<PixelRect>, Option<PixelRect>),
 ) -> Result<(), Error> {
+    crate::image::charge(dev, crate::limits::SHADING)?;
     if area.is_empty() {
         return Ok(());
     }
@@ -840,6 +851,7 @@ fn pattern_framed(
         cell: None,
         layout,
         stroke,
+        default_in_mask: pattern.default_for_mask(),
     };
     // The converter's black point is the fill's (`Device::paint`): the pattern's key replaces it
     // for the shading's draw only.
@@ -861,16 +873,35 @@ fn pattern_framed(
 /// The frame of the gs shading group for a fill with a pattern: (the clip frame `area`, whole) ∩
 /// (the frame of all path points, with the control ones, in 1/256 pixel after CTM), each side — to
 /// the nearest whole, a half down (`⌊(X + 127)/256⌋`); what the shading (and the `/Background`
-/// background) draws outside it, gs does not draw. The standard does not know the frame.
-///
+/// background) draws outside it, gs does not draw. The standard does not know the frame. `touched`:
+/// outside the gs mode it holds the pixels of a subpath without an area on a whole coordinate,
+/// which the fill paints ([`ifpdf_raster::Coverage::Touched`]).
 fn gs_frame(
     segments: &[Segment],
     ctm: [f32; 6],
     offset: (i32, i32),
     area: &Area,
+    touched: bool,
 ) -> Option<PixelRect> {
     let mut points: Vec<(f64, f64)> = Vec::new();
+    // Where a subpath begins.
+    let mut starts: Vec<usize> = Vec::new();
+    // The first point of the last subpath, and whether `h` or `re` has closed it: a line or a
+    // curve then begins a new one there, as in [`ifpdf_raster::Path`].
+    let (mut first, mut closed) = (None, false);
     for segment in segments {
+        match *segment {
+            Segment::Move(x, y) | Segment::Rect(x, y, ..) => {
+                starts.push(points.len());
+                first = Some((x, y));
+            }
+            Segment::Line(..) | Segment::Curve(..) if closed => {
+                starts.push(points.len());
+                points.extend(first);
+            }
+            _ => {}
+        }
+        closed = matches!(segment, Segment::Close | Segment::Rect(..));
         match *segment {
             Segment::Move(x, y) | Segment::Line(x, y) => points.push((x, y)),
             Segment::Curve(x1, y1, x2, y2, x3, y3) => {
@@ -879,25 +910,28 @@ fn gs_frame(
             Segment::Rect(x, y, w, h) => {
                 points.extend([(x, y), (x + w, y), (x + w, y + h), (x, y + h)]);
             }
-            Segment::Close => {}
+            // A point of its own, so that `m` alone has no box.
+            Segment::Close => points.extend(first),
         }
     }
-    let mut fixed = points.iter().map(|&(x, y)| {
+    let fixed = |&(x, y): &(f64, f64)| {
         let (dx, dy) = ifpdf_raster::device_point(&ctm, x, y);
         let (dx, dy) = (dx + f64::from(offset.0), dy + f64::from(offset.1));
         (
             i64::from(ifpdf_raster::to_fixed(dx)),
             i64::from(ifpdf_raster::to_fixed(dy)),
         )
-    });
-    let first = fixed.next()?;
-    let [mut x0, mut y0, mut x1, mut y1] = [first.0, first.1, first.0, first.1];
-    for (x, y) in fixed {
-        x0 = x0.min(x);
-        y0 = y0.min(y);
-        x1 = x1.max(x);
-        y1 = y1.max(y);
-    }
+    };
+    let frame = |points: &[(f64, f64)]| {
+        let mut fixed = points.iter().map(fixed);
+        let first = fixed.next()?;
+        Some(
+            fixed.fold([first.0, first.1, first.0, first.1], |b, (x, y)| {
+                [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
+            }),
+        )
+    };
+    let [x0, y0, x1, y1] = frame(&points)?;
     let clip = area.outer();
     let x0 = x0.max(i64::from(clip.x0) * 256);
     let y0 = y0.max(i64::from(clip.y0) * 256);
@@ -908,12 +942,26 @@ fn gs_frame(
             .div_euclid(256)
             .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
     };
-    Some(PixelRect {
-        x0: round(x0),
-        y0: round(y0),
-        x1: round(x1),
-        y1: round(y1),
-    })
+    let (mut across, mut down) = ((round(x0), round(x1)), (round(y0), round(y1)));
+    if touched {
+        let ends = starts.iter().skip(1).copied().chain([points.len()]);
+        for (&start, end) in starts.iter().zip(ends) {
+            let part = points.get(start..end).filter(|part| part.len() > 1);
+            let Some([x0, y0, x1, y1]) = part.and_then(frame) else {
+                continue;
+            };
+            let hold = |sides: &mut (i32, i32), from: i64, to: i64| {
+                if from == to && from & 255 == 0 {
+                    let pixel = i32::try_from(from >> 8).unwrap_or(i32::MAX - 1);
+                    *sides = (sides.0.min(pixel), sides.1.max(pixel + 1));
+                }
+            };
+            hold(&mut across, x0, x1);
+            hold(&mut down, y0, y1);
+        }
+    }
+    let ((x0, x1), (y0, y1)) = (across, down);
+    Some(PixelRect { x0, y0, x1, y1 })
 }
 
 /// The `pdf.content` text: `/TR /Default` in the `/ExtGState` of the pattern.
@@ -1016,12 +1064,11 @@ fn box_blocks(
     held: u64,
 ) -> Result<Area, Error> {
     let limits = dev.limits_beside(held);
-    let any = Coverage::AnyPart;
     let started = start(
         region,
         path,
         Rule::NonZero,
-        any,
+        dev.path_coverage(),
         flatness,
         dev.frame(),
         &limits,
@@ -1166,6 +1213,16 @@ struct Parsed {
     background: Result<Option<Vec<f32>>, ()>,
 }
 
+impl Parsed {
+    /// The elements of a mesh, whose pixels go by batches ([`batch`]); `None`: another shading.
+    fn elements(&self) -> Option<batch::Kind> {
+        match self.geometry {
+            Geometry::Mesh(_) => Some(batch::Kind::of(self.kind)),
+            _ => None,
+        }
+    }
+}
+
 fn draw(
     dev: &mut Device<'_>,
     t: &Target<'_>,
@@ -1215,7 +1272,6 @@ fn draw(
             table,
             width: base.components(),
             hival: *hival,
-            raw: false,
         });
         space = Arc::new((**base).clone());
     }
@@ -1305,7 +1361,9 @@ fn draw(
             };
             for slot in [slot, cell.as_mut()].into_iter().flatten() {
                 let limits = dev.limits_beside(held);
-                let result = clip(slot, &path, Rule::NonZero, t.flatness, dev.frame(), &limits)
+                let (rule, coverage) = (Rule::NonZero, dev.path_coverage());
+                let frame = dev.frame();
+                let result = clip_with(slot, &path, rule, coverage, t.flatness, frame, &limits)
                     .map_err(|e| dev.raster_error(e))?;
                 if let Some((area, mut work)) = result {
                     work.memory = work.memory.saturating_add(held);
@@ -1375,7 +1433,10 @@ fn draw(
     // The mask of drawn plates (OPM 0, §10.3; the flag `op`).
     let first = vec![0f32; n];
     let before = conv.last_note().map(|note| note.0);
-    let painted = conv.image(&space, &first, intent, t.overprint, 0, false, &mut dev.ink)?;
+    let marked = t.default_in_mask;
+    let painted = conv.with_default_mark(marked, |conv| {
+        conv.image(&space, &first, intent, t.overprint, 0, false, &mut dev.ink)
+    })?;
     match painted {
         Painted::Ink => {}
         Painted::Unready => {
@@ -1396,27 +1457,20 @@ fn draw(
         }
     }
     let drawn: Vec<bool> = (0..planes).map(|k| dev.ink.is_drawn(k)).collect();
-    let shade = conv.shade_space(&space)?;
-    let limits = limits(doc, &space, n, shade.lab_profile())?;
-    // An ICCBased not on Lab with a `/Range` beyond [0, 1] (the input is broken, ISO 32000-2
-    // 8.6.5.5) is read as gs reads it, in a soft mask as outside one: restricted into [0, 1] with
-    // `pdf.gs_limit`. An Indexed mesh over an ICCBased Lab base is drawn: a table byte goes into
-    // the Lab range of the profile ([`limits`]), whatever the base's `/Range` (R2).
-    //
-    let icc = matches!(*space, ColorSpace::IccBased { .. }) && !shade.lab_profile();
-    let icc_range = icc && limits.standard.iter().any(|&r| r != (0.0, 1.0));
+    let shade = conv.with_default_mark(marked, |conv| conv.shade_space(&space))?;
+    let limits = Limits::of(&shade, n);
+    let unit = shade.is_leaf() && !shade.is_lab();
     // Indexed for meshes: gs takes a table byte as the value of a base component, b/255, for any
     // base.
     //
     //
     //
     //
-    if let Some(p) = palette.as_mut() {
+    if palette.is_some() {
         if matches!(*space, ColorSpace::Lab(_)) {
             dev.shading
                 .warn(ifpdf_color::BY_STANDARD, INDEXED_LAB.into());
-        } else if icc_range {
-            p.raw = true;
+        } else if unit && limits.pair.iter().any(|&r| r != (0.0, 1.0)) {
             dev.shading.warn("pdf.content", INDEXED_ICC.into());
         }
     }
@@ -1425,25 +1479,22 @@ fn draw(
     let background = match (background, &palette) {
         (Some(b), Some(p)) => {
             let first = b.first().copied().unwrap_or(0.0);
-            let (color, adjusted) = mesh::palette_entry(p, first, &limits.standard);
+            let (color, adjusted) = mesh::palette_entry(p, first, &limits.entry);
             if adjusted && t.background {
                 dev.shading
                     .warn(ifpdf_color::BY_STANDARD, mesh::INDEX_BY_STANDARD.into());
             }
             Some(color)
         }
-        // The converter takes a shading value inside [0, 1] as it is, so an ICCBased
-        // `Background` is clamped into `/Range` here, as before.
-        (Some(b), None) if icc => Some(
-            b.iter()
-                .enumerate()
-                .map(|(k, &x)| match limits.standard.get(k) {
-                    Some(&(lo, _)) if x < lo => lo,
-                    Some(&(_, hi)) if x > hi => hi,
-                    _ => x,
-                })
-                .collect(),
-        ),
+        // The converter takes a shading value inside [0, 1] as it is and leaves a reversed pair to
+        // the shading, so the colour is clamped to the pair here; the converter bounds it. Tints
+        // and an index it clamps itself, as those of a fill.
+        (Some(mut b), None) if shade.is_leaf() => {
+            for (x, &pair) in b.iter_mut().zip(&limits.pair) {
+                *x = color::clamp(*x, pair);
+            }
+            Some(b)
+        }
         (b, _) => b,
     };
     // Compositor: a shading — an object of the top buffer; the group (if needed) — on `R`.
@@ -1457,34 +1508,27 @@ fn draw(
             return Ok(());
         }
     }
-    // The rows of a type 5 lattice (§11.4) and the batch of types 4 and 5 — into the memory peak
-    // before reading (with the compositor temporary group, if it is open), beyond the remainder —
+    // The rows of a type 5 lattice (§11.4) and the batch of a mesh — into the memory peak before
+    // reading (with the compositor temporary group, if it is open), beyond the remainder —
     // `Limit`. Of a served draw too.
     if let Geometry::Mesh(m) = &parsed.geometry {
-        let batch = if matches!(m.kind, 4 | 5) {
-            batch::BATCH
-        } else {
-            0
-        };
-        let held = mesh::lattice_memory(m).saturating_add(batch);
-        if held > 0 {
-            let need = dev.memory_now().saturating_add(held);
-            dev.spent.memory = dev.spent.memory.max(need);
-            if need > dev.limits.memory {
-                return close(
-                    dev,
-                    composed,
-                    Err(Error::Limit {
-                        what: "memory",
-                        need,
-                        limit: dev.limits.memory,
-                    }),
-                );
-            }
+        let held = mesh::lattice_memory(m).saturating_add(batch::BATCH);
+        let need = dev.memory_now().saturating_add(held);
+        dev.spent.memory = dev.spent.memory.max(need);
+        if need > dev.limits.memory {
+            return close(
+                dev,
+                composed,
+                Err(Error::Limit {
+                    what: "memory",
+                    need,
+                    limit: dev.limits.memory,
+                }),
+            );
         }
     }
     if let Some(run) = run {
-        return kept_run(dev, run, &parsed.funcs, (&space, intent), composed);
+        return kept_run(dev, run, &parsed.funcs, (&space, intent, marked), composed);
     }
     // A draw that paints page device pixels draws only inside the window's held area. A group that
     // notes spans leaving its frame does not keep the draw uncut: the cut draw's probe gives the
@@ -1508,10 +1552,10 @@ fn draw(
         _ => 255.0,
     };
     // The workers of a mesh, taken before its drawing holds the device.
-    let workers = match parsed.kind {
-        4 | 5 => crate::ahead::colors::hands(dev, batch::measure(planes)),
-        _ => 0,
-    };
+    let elements = parsed.elements();
+    let workers = elements.map_or(0, |kind| {
+        crate::ahead::colors::hands(dev, batch::measure(planes, kind))
+    });
     let Some(conv) = dev.converter.as_mut() else {
         return close(dev, composed, Ok(()));
     };
@@ -1532,6 +1576,7 @@ fn draw(
         mono_shift,
         full,
     );
+    colors.default_in_mask = marked;
     // A draw by a cubic table keeps no record: the function's first evaluation alone is charged
     // the scan of its nodes, so a draw's sum depends on which draw evaluates it first. Nor does one
     // of type 1, whose pieces and function calls depend on the window.
@@ -1609,7 +1654,7 @@ fn draw(
         by_standard: None,
         read: mesh::Read::default(),
         before: None,
-        hands: matches!(parsed.kind, 4 | 5).then_some(crate::ahead::colors::Hands {
+        hands: elements.map(|_| crate::ahead::colors::Hands {
             call: &mut dev.ahead,
             workers,
         }),
@@ -1776,7 +1821,7 @@ fn draw(
     // A put keeps what the draw did beside its pixels; a record has no place for the notes of a
     // mesh's reading.
     if broken.is_none() && fault.is_none() && refused.is_none() && !read.any() && !uncut_drew {
-        // Of types 4 and 5 what their elements left belongs to the pixels of this window.
+        // Of a mesh what its elements left belongs to the pixels of this window.
         let Told {
             pieces,
             gs_reading,
@@ -1834,14 +1879,14 @@ fn kept_run(
     dev: &mut Device<'_>,
     run: &Run,
     funcs: &Funcs,
-    (space, intent): (&Arc<ColorSpace>, ifpdf_color::Intent),
+    (space, intent, marked): (&Arc<ColorSpace>, ifpdf_color::Intent, bool),
     composed: bool,
 ) -> Result<(), Error> {
     let facts = &run.facts;
     let planes = dev.ink_planes();
     dev.image_cut.take(facts.page);
     if let Some(conv) = dev.converter.as_mut() {
-        run.ask(conv, funcs, space, intent, planes)?;
+        conv.with_default_mark(marked, |conv| run.ask(conv, funcs, space, intent, planes))?;
     }
     if composed && dev.shading.leaves {
         dev.compose_shading_cut();
@@ -1923,20 +1968,17 @@ impl Painting<'_, '_> {
                 None
             }
             Geometry::Mesh(m) => {
-                // A window without pixels of types 4 and 5 is left what stands here, the background
+                // A window without pixels of the mesh is left what stands here, the background
                 // and its conversion in the log.
-                let mut log = None;
-                if matches!(m.kind, 4 | 5) {
-                    log = filler.colors.log.take();
-                    filler.before = Some(Told {
-                        pieces: filler.pieces,
-                        gs_reading: filler.gs_reading,
-                        by_standard: filler.by_standard,
-                        limited: filler.colors.limited,
-                    });
-                }
+                let log = filler.colors.log.take();
+                filler.before = Some(Told {
+                    pieces: filler.pieces,
+                    gs_reading: filler.gs_reading,
+                    by_standard: filler.by_standard,
+                    limited: filler.colors.limited,
+                });
                 let broken = mesh::draw(filler, m, &t.matrix, self.to_raster, self.palette);
-                filler.colors.log = log.or(filler.colors.log.take());
+                filler.colors.log = log;
                 broken
             }
         }
@@ -1966,123 +2008,40 @@ const LAB_LIMIT: &str =
 /// The `pdf.gs_limit` text: ICCBased not on Lab with a `Range` wider than [0, 1].
 const ICC_LIMIT: &str = "shading: ICCBased: a value outside [0, 1] is clamped to [0, 1], as for a solid colour (a `Range` wider than [0, 1] contradicts the profile, ISO 32000-1 §8.6.5.5)";
 
-/// The shading component domains.
+/// The ranges of the components of a shading colour, those of a fill in the same space.
+///
 pub(crate) struct Limits {
-    /// The clamp (§4.1 item 1): the `Range` of the space; for Lab — in the intersection with [−128,
-    /// 127], for ICCBased not on Lab — with [0, 1].
-    pub(crate) clamp: Vec<(f32, f32)>,
-    /// Normalization (§6.2): the `Range` of the dictionary, as gs.
-    pub(crate) norm: Vec<(f32, f32)>,
-    /// The `Range` by the standard (ISO 32000-1 §8.6.5.4, §8.6.5.5).
-    pub(crate) standard: Vec<(f32, f32)>,
-    /// The `pdf.gs_limit` text, if the clamp of the standard has already acted.
+    /// The first stage of the clamp (§4.1 item 1), and the normalization (§6.2): the pair of the
+    /// space as the converter has prepared it. A reversed one turns each value into an end.
+    pub(crate) pair: Vec<(f32, f32)>,
+    /// The second stage: the encoding of the link input, [0, 1], or [−128, 127] for a and b of Lab;
+    /// for L, whose pair is inside its encoding, none. Nor for a or b of a reversed pair: a
+    /// fill adapts its end to D50 first, and the converter bounds it after that.
+    pub(crate) bound: Vec<(f32, f32)>,
+    /// What the bytes 0 and 255 of an Indexed table stand for.
+    pub(crate) entry: Vec<(f32, f32)>,
+    /// The `pdf.gs_limit` text for a value the second stage changed.
     pub(crate) text: &'static str,
 }
 
-/// The component domains: ICCBased with a profile on Lab — always [0, 100], [−128, 127], [−128,
-/// 127] (the `Range` of the dictionary does not apply).
-fn limits(
-    doc: &Document,
-    space: &ColorSpace,
-    n: usize,
-    lab_profile: bool,
-) -> Result<Limits, Error> {
-    let lab = [(0.0, 100.0), (-128.0, 127.0), (-128.0, 127.0)];
-    if lab_profile && n == 3 {
-        return Ok(Limits {
-            clamp: lab.to_vec(),
-            norm: lab.to_vec(),
-            standard: lab.to_vec(),
-            text: ICC_LIMIT,
-        });
+impl Limits {
+    /// Of the `n` components of the space `shade`.
+    fn of(shade: &ShadeSpace, n: usize) -> Limits {
+        let (lab, pair) = (shade.is_lab(), shade.clamp(n));
+        let bound = (pair.iter().enumerate())
+            .map(|(k, &(lo, hi))| match lab {
+                false => (0.0, 1.0),
+                true if k == 0 || lo > hi => (f32::NEG_INFINITY, f32::INFINITY),
+                true => (-128.0, 127.0),
+            })
+            .collect();
+        Limits {
+            pair,
+            bound,
+            entry: shade.entry(n),
+            text: if lab { LAB_LIMIT } else { ICC_LIMIT },
+        }
     }
-    let standard = ranges(doc, space, n)?;
-    let (bound, text) = match space {
-        ColorSpace::Lab(_) => ((-128.0, 127.0), LAB_LIMIT),
-        ColorSpace::IccBased { .. } => ((0.0, 1.0), ICC_LIMIT),
-        _ => {
-            return Ok(Limits {
-                clamp: standard.clone(),
-                norm: standard.clone(),
-                standard,
-                text: ICC_LIMIT,
-            });
-        }
-    };
-    let inside = |x: f32| x.clamp(bound.0, bound.1);
-    let clamp = standard
-        .iter()
-        .enumerate()
-        .map(|(k, &(lo, hi))| {
-            // L of Lab — always [0, 100].
-            if matches!(space, ColorSpace::Lab(_)) && k == 0 {
-                (lo, hi)
-            } else {
-                (inside(lo), inside(hi))
-            }
-        })
-        .collect();
-    Ok(Limits {
-        clamp,
-        norm: standard.clone(),
-        standard,
-        text,
-    })
-}
-
-/// The component domain by the `Range` of the space (§4.1 item 1).
-fn ranges(doc: &Document, space: &ColorSpace, n: usize) -> Result<Vec<(f32, f32)>, Error> {
-    let from = |src: &Src, key: &[u8]| -> Result<Option<Vec<f64>>, Error> {
-        let Src::Value(value) = src else {
-            return Ok(None);
-        };
-        let dict = match value.object() {
-            Some(Object::Array(_)) => resolve(doc, value.item(1))?,
-            _ => Some(value.clone()),
-        };
-        Ok(match dict {
-            Some(dict) => match numbers(doc, &dict, key)? {
-                Some(Ok(list)) => Some(list.iter().map(|x| x.1).collect()),
-                _ => None,
-            },
-            None => None,
-        })
-    };
-    let mut out = vec![(0f32, 1f32); n];
-    match space {
-        ColorSpace::Lab(src) => {
-            //
-            //
-            //
-            let r = match from(src, b"Range")? {
-                Some(r) if r.len() == 4 => r,
-                _ => vec![-100.0, 100.0, -100.0, 100.0],
-            };
-            if let ([a0, a1, b0, b1], 3) = (r.as_slice(), n) {
-                out = vec![
-                    (0.0, 100.0),
-                    (*a0 as f32, *a1 as f32),
-                    (*b0 as f32, *b1 as f32),
-                ];
-            }
-        }
-        ColorSpace::IccBased { profile, .. } => {
-            // The first 2·n numbers, as the converter reads them.
-            if let Some(r) = from(profile, b"Range")?
-                && r.len() >= 2 * n
-            {
-                out = r
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .take(n)
-                    .map(|[a, b]| (*a as f32, *b as f32))
-                    .collect();
-            }
-        }
-        _ => {}
-    }
-    Ok(out)
 }
 
 /// Dereferencing a value (a reference chain no longer than 32).

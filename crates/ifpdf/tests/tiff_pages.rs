@@ -144,3 +144,68 @@ fn a_device_file_is_refused() {
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("Error: output.template: "), "{err}");
 }
+
+/// A target that is no file takes the finished bytes: a named pipe is written through and stays,
+/// also after a run that fails; `/dev/null` is no full volume; two pages go to a descriptor that
+/// leads to a regular file.
+#[cfg(unix)]
+#[test]
+fn one_page_into_a_pipe() {
+    use std::os::unix::fs::FileTypeExt as _;
+    let d = dir("s1438_pipe");
+    synth(&d);
+    let bad = common::raw_pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] /Contents 4 0 R >>".to_owned(),
+        "7".to_owned(),
+    ]);
+    std::fs::write(d.join("bad.pdf"), bad).unwrap();
+    let fifo = d.join("fifo");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+    let is_pipe = || {
+        let found = std::fs::symlink_metadata(&fifo);
+        found.is_ok_and(|found| found.file_type().is_fifo())
+    };
+    let ok = |args: &[&str]| {
+        let (code, err) = run(&d, "tiff32nc", &[&["-r20"][..], args].concat());
+        assert_eq!(code, Some(0), "{args:?}: {err}");
+    };
+    // A failed run opens no pipe, so the reader waits on for the next one.
+    let reader = std::thread::spawn({
+        let fifo = fifo.clone();
+        move || std::fs::read(fifo)
+    });
+    let (code, err) = run(&d, "tiff32nc", &["-r20", "-o", "fifo", "bad.pdf"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(is_pipe(), "the pipe after a failed run");
+    ok(&["-o", "one.tif", "one.pdf"]);
+    let (code, err) = run(&d, "tiff32nc", &["-r20", "-o", "fifo", "one.pdf"]);
+    // A run that never opened the pipe leaves its reader waiting: only then is it not joined.
+    assert_eq!(code, Some(0), "{err}");
+    assert!(is_pipe(), "the pipe after a run");
+    let read = reader.join().unwrap().unwrap();
+    assert!(read == std::fs::read(d.join("one.tif")).unwrap(), "bytes");
+
+    ok(&["-o", "/dev/null", "one.pdf"]);
+
+    ok(&["-o", "two.tif", "one.pdf", "one.pdf"]);
+    let target = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(d.join("stdin.tif"))
+        .unwrap();
+    let status = std::process::Command::new(bin())
+        .args(["-q", "-sDEVICE=tiff32nc", "-r20", "-o", "/dev/fd/0"])
+        .args(["one.pdf", "one.pdf"])
+        .current_dir(&d)
+        .stdin(target)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    let read = |name: &str| std::fs::read(d.join(name)).unwrap();
+    assert!(read("stdin.tif") == read("two.tif"), "the descriptor");
+}

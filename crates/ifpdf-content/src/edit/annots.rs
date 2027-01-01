@@ -24,16 +24,15 @@ use std::sync::Arc;
 use ifpdf_cos::write::content::{Operand, Ops};
 use ifpdf_model::{
     Annotation, Appearance, Body, Bytes, Category, Dict, Document, EditOptions, Error, ErrorKind,
-    Layers, Name, ObjId, Object, Page, PageEdit, Pending, Place, Put, Real, StreamData, Value,
-    Warning,
+    Name, ObjId, Object, Page, PageEdit, Pending, Place, Put, Real, StreamData, Value, Warning,
 };
 
 use super::names::Taken;
 use super::place::plans;
 use super::{Held, LEAD, PREFIX, end_of, part};
-use crate::memo::Notes;
+use crate::memo::{Notes, limit};
 use crate::own_run::{Answer, Kept, KeptFont, Look, OwnColor, Ready, ReadyKind, by_reference};
-use crate::{Interpreter, NoSink, Options, Sink};
+use crate::{Interpreter, NoSink, Options, Sink, Unread, Visibility};
 
 pub use ifpdf_model::Purpose;
 pub use unlink::{Unlink, Unlinked, unlink};
@@ -1446,6 +1445,18 @@ fn acro_value(doc: &Document, acro: &Dict, key: &[u8]) -> Option<Object> {
     }
 }
 
+/// Whether `/AcroForm` has `/XFA`, "stream or array" (ISO 32000-2, Table 224).
+fn has_xfa(doc: &Document, acro: &Dict) -> bool {
+    if let Some(Object::Ref(id)) = acro.get(b"XFA")
+        && let Ok(end) = end_or(doc, *id)
+        && let Ok(Some(parsed)) = doc.get(end)
+        && matches!(parsed.body, Body::Stream(_))
+    {
+        return true;
+    }
+    acro_value(doc, acro, b"XFA").is_some_and(|xfa| !matches!(xfa, Object::Null))
+}
+
 //
 //
 fn removal_warnings(doc: &Document, acro: &Dict) -> Vec<Warning> {
@@ -1459,7 +1470,7 @@ fn removal_warnings(doc: &Document, acro: &Dict) -> Vec<Warning> {
             ),
         ));
     }
-    if acro_value(doc, acro, b"XFA").is_some_and(|xfa| !matches!(xfa, Object::Null)) {
+    if has_xfa(doc, acro) {
         out.push(warning(
             "annots.xfa",
             None,
@@ -1967,7 +1978,7 @@ fn entry(
 struct Context<'d, 'g> {
     doc: &'d Document,
     interpreter: Option<Interpreter<'d>>,
-    layers: Option<Layers<'d>>,
+    layers: Option<Visibility<'d>>,
     /// PDF 2.0 and above.
     v2: bool,
     opacity_1x: usize,
@@ -2181,11 +2192,19 @@ impl<'d, 'g> Context<'d, 'g> {
     fn off(&mut self, oc: &Object) -> Result<bool, Error> {
         let layers = match self.layers.take() {
             Some(layers) => layers,
-            None => self.doc.layers()?,
+            None => Visibility::new(self.doc, self.doc.layers()?, LAYER_WORK),
         };
-        let visible = layers.visible(oc).map(|read| read.value);
-        self.layers = Some(layers);
-        Ok(!visible?)
+        match self.layers.insert(layers).visible(oc) {
+            Ok(visible) => Ok(!visible),
+            Err(Unread::File(error)) => Err(error),
+            Err(Unread::Limit) => Err(limit(
+                format!(
+                    "optional content of the annotations: more than {LAYER_WORK} elements of \
+                     membership dictionaries"
+                ),
+                None,
+            )),
+        }
     }
 
     fn warnings(&self) -> Vec<Warning> {
@@ -2259,6 +2278,10 @@ fn intersects(a: &ifpdf_model::Rect, b: &ifpdf_model::Rect) -> bool {
 /// time is linear in the number of its annotations.
 const ORDER_WORK: usize = 1 << 20;
 const ORDER_WORK_PER_ANNOT: usize = 64;
+
+/// The elements of optional content arrays a [`Context`] reads for the `/OC` of the annotations
+/// ([`Visibility`]).
+const LAYER_WORK: usize = 1 << 24;
 
 /// The largest number of cells of [`Overlap`] per page.
 const ORDER_CELLS: usize = 1 << 18;
@@ -2529,7 +2552,7 @@ fn choose<'d>(
             Some(id) => format!("object {} {}", id.num, id.r#gen),
             None => format!("direct dictionary (element {} of /Annots)", index + 1),
         };
-        let subtype = String::from_utf8_lossy(annotation.subtype.as_bytes()).into_owned();
+        let subtype = crate::run::quoted(annotation.subtype.as_bytes());
         let number = page.number;
         let mut refuse = |code: &'static str, why: &str| {
             refusals.push(code, format!("page {number}, {place}, {subtype}: {why}"));

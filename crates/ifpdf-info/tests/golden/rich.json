@@ -1,5 +1,5 @@
 {
-  "schema": 20,
+  "schema": 22,
   "file": {
     "bytes": 6615,
     "sha256": "f4eb1810bac5d6dcc2d226bf65ff5ea7cb2df8658af851d3e3e4b4d64749ca00",
@@ -63,6 +63,7 @@
       "name": "Л",
       "default": "off",
       "print": "off",
+      "print_set": false,
       "locked": false,
       "counts": true,
       "processing_step": null
@@ -80,10 +81,15 @@
       "name": "Alt",
       "order": [],
       "rb_groups": [],
+      "intents": [
+        "View"
+      ],
       "layers": [
         {
           "default": "off",
           "print": "off",
+          "print_set": false,
+          "counts": true,
           "locked": false,
           "unchanged": false
         }
@@ -186,7 +192,8 @@
         "form_group",
         "constant_alpha",
         "annotation",
-        "optional_content"
+        "optional_content",
+        "content_composes"
       ],
       "error": null
     },

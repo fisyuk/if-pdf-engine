@@ -8,29 +8,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use ifpdf_conform::{Error, Limits};
 use ifpdf_cos::{Body, Dict, Name, ObjId, Object, Put};
 use ifpdf_model::{Chain, Document, Value};
-use sha2::{Digest, Sha256};
 
-use super::steps::{Hop, edit};
+use super::steps::{Hop as Seg, edit};
 use super::{Done, Left, steps};
-use crate::color::{spots, structure};
-use crate::facts::{Facts, Got, got, named};
+use crate::color::{Form, Forms, device_form, spots};
+use crate::facts::{Facts, Got, got, held, named};
 
 /// The deepest direct value the walk enters, as [`steps::transfer`].
 const DEPTH: usize = 64;
 
 /// A direct value: its object and the way in it.
 type At = (ObjId, Vec<Seg>);
-
-/// A structural form ([`structure`]) by its digest.
-type Form = [u8; 32];
-
-/// A key or an index on the way to a value. The key shares the bytes of the file's own: a long one
-/// above many spaces is not copied for each.
-#[derive(Clone)]
-enum Seg {
-    Key(Name),
-    Index(usize),
-}
 
 /// Takes an array of [`spaces`]: its items, its way, whether it is an alternate.
 type Visit<'f, 'v> = dyn FnMut(&'v [Object], &[Seg], bool) + 'f;
@@ -66,16 +54,6 @@ fn spaces<'v>(object: &'v Object, path: &mut Vec<Seg>, alternate: bool, visit: &
         }
         _ => {}
     }
-}
-
-/// The way for [`edit`], which wants the keys copied: made for one space at a time.
-fn hops(path: &[Seg]) -> Vec<Hop> {
-    path.iter()
-        .map(|seg| match seg {
-            Seg::Key(key) => Hop::Key(key.as_bytes().to_vec()),
-            Seg::Index(index) => Hop::Index(*index),
-        })
-        .collect()
 }
 
 /// [`spaces`] of every live object, in the order of the numbers.
@@ -191,22 +169,23 @@ fn lacking(
             None => return Some(Err("a /Colorants that is no dictionary".into())),
         },
     };
-    let size = count(items.get(1)) + dict.len() + entries.len();
+    let subtype = got(doc, dict.get(b"Subtype"));
+    let nchannel = subtype.object().and_then(Object::as_name) == Some(b"NChannel".as_slice());
+    let process = match nchannel {
+        true => got(doc, dict.get(b"Process")),
+        false => Got::Missing,
+    };
+    let components = process.dict().and_then(|dict| dict.get(b"Components"));
+    let size = count(items.get(1)) + count(components) + dict.len() + entries.len();
     let Some(rest) = room.checked_sub(size as u64) else {
         return Some(Err(PAST.into()));
     };
     *room = rest;
     let names = names(doc, items.get(1))?;
-    let subtype = got(doc, dict.get(b"Subtype"));
-    let nchannel = subtype.object().and_then(Object::as_name) == Some(b"NChannel".as_slice());
-    let process = nchannel.then(|| {
-        let process = got(doc, dict.get(b"Process"));
-        let components = process.dict().and_then(|dict| dict.get(b"Components"));
-        self::names(doc, components).unwrap_or_default()
-    });
+    let process = self::names(doc, components).unwrap_or_default();
     let mut inks: Vec<Vec<u8>> = Vec::new();
     let mut met = BTreeSet::new();
-    for ink in spots(&names, &process.unwrap_or_default()) {
+    for ink in spots(&names, &process) {
         if !entries.contains_key(ink) && met.insert(ink) {
             inks.push(ink.to_vec());
         }
@@ -236,35 +215,20 @@ fn lacking(
     }))
 }
 
-/// The forms of values, one computation per object, decoded bytes charged as the check does.
-struct Forms<'f, 'd> {
+/// The definitions of the inks, by the forms of the check.
+struct Inks<'f, 'd> {
     facts: &'f Facts<'d>,
-    known: BTreeMap<ObjId, Result<Form, String>>,
+    forms: Forms<'f, 'd>,
 }
 
-impl Forms<'_, '_> {
+impl Inks<'_, '_> {
     /// The value past a reference chain.
     fn past(&self, value: Value) -> Result<Value, String> {
-        match value.object() {
-            Some(object @ Object::Ref(_)) => match got(self.facts.doc, Some(object)) {
-                Got::Indirect(value) => Ok(value),
-                Got::Broken(reason) => Err(reason),
-                _ => Err("no value".into()),
-            },
-            _ => Ok(value),
+        match held(self.facts.doc, Some(value)) {
+            Got::Indirect(value) => Ok(value),
+            Got::Broken(reason) => Err(reason),
+            _ => Err("no value".into()),
         }
-    }
-
-    fn structure(&mut self, value: &Value) -> Result<Form, String> {
-        if let Some(known) = value.id().and_then(|id| self.known.get(&id)) {
-            return known.clone();
-        }
-        let mut out = Vec::new();
-        let form = structure(self.facts, value, 0, &mut out).map(|()| Sha256::digest(&out).into());
-        if let Some(id) = value.id() {
-            self.known.insert(id, form.clone());
-        }
-        form
     }
 
     /// The form of an alternate space: a device space by its name, an ICCBased one by its profile.
@@ -279,7 +243,7 @@ impl Forms<'_, '_> {
             _ => None,
         };
         if let Some(name) = name {
-            return Ok(Sha256::digest(name.as_bytes()).into());
+            return Ok(device_form(name.as_bytes()));
         }
         let icc = value.item(0);
         let icc = icc
@@ -289,10 +253,9 @@ impl Forms<'_, '_> {
         if icc == Some(b"ICCBased")
             && let Some(profile) = value.item(1)
         {
-            let profile = self.past(profile)?;
-            return self.structure(&profile);
+            return self.forms.value(&profile);
         }
-        self.structure(&value)
+        self.forms.value(&value)
     }
 
     /// The value at `at` of the document.
@@ -312,18 +275,24 @@ impl Forms<'_, '_> {
         item.ok_or_else(|| "no value".to_owned())
     }
 
-    /// The one alternate all the Separations of an ink have, or why they are no definition.
+    /// The one alternate all the Separations of an ink have, or why they are no definition. A tint
+    /// transform that all of them name is one: only its data has to be there.
     fn definition(&mut self, separations: &[At]) -> Result<Form, String> {
-        let mut one = None;
+        let mut one: Option<(Form, Value)> = None;
         for at in separations {
-            let form = (|| {
+            let equal = (|| {
                 let alternate = self.alternate(self.item(at, 2)?)?;
                 let tint = self.past(self.item(at, 3)?)?;
-                Ok((alternate, self.structure(&tint)?))
+                self.forms.decodes(&tint)?;
+                let Some((known, first)) = &one else {
+                    one = Some((alternate, tint));
+                    return Ok(true);
+                };
+                let same = (first.holder(), first.path()) == (tint.holder(), tint.path());
+                Ok(*known == alternate
+                    && (same || self.forms.value(first)? == self.forms.value(&tint)?))
             })();
-            let form =
-                form.map_err(|reason: String| format!("has a Separation not read: {reason}"))?;
-            if *one.get_or_insert(form) != form {
+            if !equal.map_err(|reason: String| format!("has a Separation not read: {reason}"))? {
                 return Err("has Separations that differ in the file".into());
             }
         }
@@ -374,18 +343,33 @@ fn plan(doc: &Document, limits: &Limits, left: &mut Left) -> (Vec<Lacking>, Entr
     if wanted.is_empty() {
         return (Vec::new(), Entries::new());
     }
+    let mut past = false;
     each(doc, &mut |id, items, path, _| {
-        if items.first().and_then(Object::as_name) == Some(b"Separation")
+        if !past
+            && items.first().and_then(Object::as_name) == Some(b"Separation")
             && let Some(Object::Name(name)) = got(doc, items.get(1)).object()
             && let Some(list) = separations.get_mut(name.as_bytes())
         {
-            list.push((id, path.to_vec()));
+            match room.checked_sub(path.len() as u64) {
+                Some(rest) => {
+                    room = rest;
+                    list.push((id, path.to_vec()));
+                }
+                None => past = true,
+            }
         }
     });
+    if past {
+        // An ink is judged by all its spaces.
+        for space in &wanted {
+            left.add(Some(space.at.0), PAST);
+        }
+        return (Vec::new(), Entries::new());
+    }
     let facts = Facts::read(doc, &crate::X4, limits);
-    let mut forms = Forms {
+    let mut forms = Inks {
         facts: &facts,
-        known: BTreeMap::new(),
+        forms: Forms::new(&facts),
     };
     let mut inks: BTreeMap<Vec<u8>, Result<(Form, Object), String>> = BTreeMap::new();
     for (ink, list) in &separations {
@@ -488,7 +472,7 @@ pub(super) fn run(doc: &mut Document, limits: &Limits) -> Result<Done, Error> {
         }
         for (id, mut object, spaces) in edits {
             for space in &spaces {
-                edit(&mut object, &hops(&space.at.1), |slot| {
+                edit(&mut object, &space.at.1, |slot| {
                     complete(slot, space, &entries);
                 });
             }
@@ -537,5 +521,35 @@ mod tests {
         });
         let first = names.clone().next().unwrap();
         assert!(names.clone().all(|name| name.shares(first)));
+    }
+
+    #[test]
+    fn a_long_key_is_held_once() {
+        use crate::tally::{counting, open, pages};
+        let key = "K".repeat(64 << 10);
+        let separations = "[/Separation /Ink /DeviceCMYK 4 0 R] ".repeat(500);
+        let spaces = "[/DeviceN [/Ink] /DeviceCMYK 4 0 R] ".repeat(100);
+        // One finding, so that one text of the key is made.
+        let state = "<< /Type /ExtGState /TR /Identity >>";
+        let mut bodies = pages("", 5, 1, "");
+        bodies[2] = format!(
+            "<< /{key} [{separations} {spaces} {state}] /Numbers [{}] >>",
+            "1 ".repeat(10_000)
+        );
+        bodies[3] = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 1 1 1] /N 1 >>".into();
+        let mut doc = open(&bodies);
+        let limits = Limits::default();
+        let (_, steps) = counting("steps", || {
+            let facts = Facts::read(&doc, &crate::X4, &limits);
+            assert!(facts.objects().unread.is_none());
+        });
+        assert!(steps <= 1000, "{steps}");
+        let (done, bytes) = counting("path", || {
+            let facts = Facts::read(&doc, &crate::X4, &limits);
+            facts.objects();
+            run(&mut doc, &limits).expect("the step")
+        });
+        assert_eq!(done.objects, 2);
+        assert!((64 << 10..256 << 10).contains(&bytes), "{bytes}");
     }
 }

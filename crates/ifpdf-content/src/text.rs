@@ -391,10 +391,7 @@ pub(crate) fn operator(
                         // hold; gs paints with Helvetica at the operand's size.
                         run.marking(&[Param::Font], "font", |run| {
                             run.drawn_repair(
-                                format!(
-                                    "{NO_FONT}{}{NO_FONT_END}",
-                                    crate::ops::search::nul_name(resource.as_bytes())
-                                ),
+                                format!("{NO_FONT}{}{NO_FONT_END}", quoted(resource.as_bytes())),
                                 at.from,
                             );
                         });
@@ -1686,7 +1683,11 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             return Ok(());
         }
         if next.partial {
-            run.content("incomplete code of a Type0 string: CID 0", show.at.from);
+            // The notes are one a code, the record one a show: equal repairs that wait are one
+            // (`Run::wait`), and a show tells its records with its first batch.
+            run.mending(&show.name, "operands", |run| {
+                run.content("incomplete code of a Type0 string: CID 0", show.at.from);
+            });
         }
         if next.by_standard {
             by_standard(run, CMAP_CODE);
@@ -1790,6 +1791,11 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             matrix: known.then_some(trm),
             gs,
         };
+        // Text under a matrix without an inverse draws nothing and clips everything (ISO 32000-2
+        // 8.3.4, NOTE 3 leaves it open, gs does so). Each matrix is asked: the product alone can
+        // keep a rest for one of rank 1. The product is a guard for numbers out of range: size 0 and
+        // `Tz 0` never come here (`show_zero`), such text clips nothing (Table 103).
+        let flat = text.matrix.singular() || state.ctm.singular() || trm.singular();
         // The position shift is also for a hidden show (ISO 32000-1 §8.11.3.1: 'the current text
         // position shall be updated even for text wrapped in optional content'; gs does not shift
         // for hidden: the standard is stronger than gs). A hidden glyph without a width does not
@@ -1852,6 +1858,18 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
         }
         if let Some(object) = &mut frame.text {
             if render >= 4 && !type3 {
+                // The matrices of the show are not known at `ET`: a flat glyph is marked here
+                // ([`Clip::Text`]).
+                let mut glyph = glyph;
+                if flat {
+                    if let Some(matrix) = &mut glyph.matrix {
+                        matrix.exact[..4].fill(0.0);
+                        matrix.gs[..4].fill(0.0);
+                    }
+                    if let Some(gs) = &mut glyph.gs {
+                        gs.matrix[..4].fill(0.0);
+                    }
+                }
                 object.clip.push((font.clone(), glyph));
             }
             // A shift that gs does not have: mode 3, a hidden show; a Type 3 width outside
@@ -1944,6 +1962,9 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             };
             let (context, inherited, void) = run.bound_resources(owner, &font.value)?;
             let bytes = run.memo.decode(&proc)?;
+            if !unseen && !degenerate {
+                run.ended_early(&proc, Some(&outer), at.from);
+            }
             let Some(frame) = run.frame() else {
                 return Ok(());
             };
@@ -1955,7 +1976,7 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             //
             (state.text.matrix, state.text.known) = show.before;
             let mut mode = frame.mode;
-            mode.paint_off |= degenerate;
+            mode.paint_off |= degenerate || flat;
             let key = run.key_for(Level::Glyph, id, code, inherited.map(|_| context));
             let font_value = font.value.clone();
             // A deferred show carries the operands away for the time of a glyph: their weight at

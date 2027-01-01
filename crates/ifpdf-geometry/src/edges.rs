@@ -451,6 +451,8 @@ pub(crate) struct Stroked {
     pub(crate) t: f64,
     /// The thin marks as lines, not cut.
     pub(crate) hairs: Vec<Vec<[f64; 2]>>,
+    /// How far a point of `hairs` may lie from its line: the rounding of the stroker, at most `t`.
+    pub(crate) off: f64,
     /// The outline cannot be made: a matrix to the stroker not finite in single precision.
     pub(crate) unmade: bool,
 }
@@ -460,6 +462,7 @@ impl Stroked {
         Stroked {
             t,
             hairs: Vec::new(),
+            off: 0.0,
             unmade: false,
         }
     }
@@ -503,7 +506,7 @@ pub(crate) fn pieces(
     geo.work.charge(cost::FED * store::point_count(user))?;
     let thin = line.width == 0.0 || reach <= t / 2.0;
     // An undashed stroke: runs of short lines merged, eps t / 16, so within t / 8 (`merge`).
-    let merged = if line.dash.is_empty() && !thin {
+    let merged = if line.dash.array.is_empty() && !thin {
         let hw = store::half_width(line, ctm);
         merge::lines(user, ctm, t / 16.0, hw, line.cap != 1)
     } else {
@@ -530,7 +533,9 @@ pub(crate) fn pieces(
             Seg::Close => path.close(),
         }
     }
-    let dash: Vec<f32> = line.dash.iter().map(|v| *v as f32).collect();
+    // A dash of under eight numbers is free.
+    geo.work.charge(cost::dash(line.dash.array.len() as u64))?;
+    let dash: Vec<f32> = line.dash.array.iter().map(|v| *v as f32).collect();
     let area = ifpdf_raster::Area::Rect(ifpdf_raster::PixelRect {
         x0: 0,
         y0: 0,
@@ -576,7 +581,7 @@ pub(crate) fn pieces(
         miter: line.miter as f32,
         dash: (!dash.is_empty()).then_some(ifpdf_raster::Dash {
             array: &dash,
-            phase: line.phase,
+            phase: line.dash.phase,
         }),
         adjust: false,
         gs_adjust: false,
@@ -647,6 +652,12 @@ pub(crate) fn pieces(
         _ => {}
     }
     geo.work.charge(done(spent))?;
+    // One step of the stroker's grid and eight roundings to `f32` of the largest number on the way
+    // there: the products, their coefficients, the shift, the sum.
+    let shift = [ctm[4], ctm[5]];
+    let far = bounds.iter().chain(&shift);
+    let far = far.fold(0.0, |far: f64, v| far.max(v.abs()));
+    let off = (ts / 1024.0 + far / f64::from(1u32 << 21)).min(ts);
     let back = |p: (i64, i64)| [p.0 as f64 / 256.0 / k + c[0], p.1 as f64 / 256.0 / k + c[1]];
     let mut hairs: Vec<Vec<[f64; 2]>> = Vec::new();
     for mark in marks {
@@ -687,6 +698,7 @@ pub(crate) fn pieces(
     Ok(Stroked {
         t: ts,
         hairs,
+        off,
         unmade: false,
     })
 }
@@ -800,10 +812,12 @@ impl Run<'_> {
         })
     }
 
-    /// The parts of a polyline within the clip region of `clip`.
+    /// The parts of a thin line within the clip region of `clip`, its points up to `off` from the
+    /// line painted.
     fn clip_line(
         &mut self,
         points: &[[f64; 2]],
+        off: f64,
         clip: Option<u32>,
     ) -> Result<Vec<Vec<[f64; 2]>>, Error> {
         Ok(match self.geo.region(clip)? {
@@ -811,7 +825,7 @@ impl Run<'_> {
             Clip::Rect(r) => cut::polyline(points, r).0,
             Clip::Area(a) if a.is_empty() => Vec::new(),
             Clip::Area(a) => {
-                let eps = self.geo.eps;
+                let eps = self.geo.eps.max(off);
                 let pieces = cut::polyline(points, self.qp).0;
                 let segments: u64 = pieces
                     .iter()
@@ -819,10 +833,12 @@ impl Run<'_> {
                     .sum();
                 let charge = cost::edge_test(segments, cost::vertices(&a));
                 self.geo.work.charge(charge)?;
-                pieces
-                    .iter()
-                    .flat_map(|piece| cut::in_area(piece, &a, eps).0)
-                    .collect()
+                let mut inside = Vec::new();
+                for piece in &pieces {
+                    let (work, meter) = (&mut self.geo.work, &mut self.geo.meter);
+                    inside.extend(cut::in_area(piece, &a, eps, work, meter)?.0);
+                }
+                inside
             }
         })
     }
@@ -856,6 +872,9 @@ impl Run<'_> {
             let Some(outline) = self.outlines.get(glyph.outline as usize) else {
                 continue;
             };
+            if !outline.may_meet(&glyph.matrix, 0.0, self.qp) {
+                continue;
+            }
             let segs = store::transform(&outline.segs, &glyph.matrix);
             if store::control_box(&segs).is_some_and(|b| meets(b, self.qp)) {
                 self.charge(cost::FED * store::point_count(&segs))?;
@@ -983,7 +1002,7 @@ impl Run<'_> {
         }
         let eps = self.geo.eps;
         for hair in made.hairs {
-            for piece in self.clip_line(&hair, clip)? {
+            for piece in self.clip_line(&hair, made.off, clip)? {
                 let (cut, _) = self.cutter.cut(&piece, false, eps);
                 edges.extend(
                     cut.into_iter()
@@ -1094,14 +1113,17 @@ impl Run<'_> {
                     let mut edges = Vec::new();
                     let mut t = self.t;
                     let inverse = invert(ctm);
+                    let reach = store::reach(&stroke.line, ctm);
                     for glyph in glyphs {
                         let Some(outline) = self.outlines.get(glyph.outline as usize) else {
                             continue;
                         };
+                        if !outline.may_meet(&glyph.matrix, reach, self.qp) {
+                            continue;
+                        }
                         let page = store::transform(&outline.segs, &glyph.matrix);
-                        let near = store::control_box(&page).is_some_and(|b| {
-                            meets(grow(b, store::reach(&stroke.line, ctm)), self.qp)
-                        });
+                        let near = store::control_box(&page)
+                            .is_some_and(|b| meets(grow(b, reach), self.qp));
                         if !near {
                             continue;
                         }
@@ -1156,7 +1178,8 @@ impl PageGeometry {
     /// is off included. Filled paths give the boundary of their fill area, text the boundary of
     /// its glyphs' union; a stroke gives its outline as the renderer paints it, or its path
     /// ([`Query::strokes`]); images, shadings and forms give their clipped bounds. An edge painted
-    /// over stays. [`Query::parts`] leaves fills, strokes or bounds out, their work included.
+    /// over stays. [`Query::parts`] leaves fills, strokes or bounds out, their work included;
+    /// [`Query::objects`] does the same for every object but those of its list.
     /// Every edge is cut to the region; a subpath of the object's own that the clip, the fill rule
     /// and the region leave unchanged comes as [`Edge::Curves`].
     ///
@@ -1166,7 +1189,8 @@ impl PageGeometry {
     /// 10 ns each on the reference machine; what is charged and the spread measured are stated
     /// there, the cancel latency at [`Query::cancel`]. A tolerance that is not finite or
     /// not above 0, or a region that is not finite (a radius below 0, a rectangle with `x0 > x1`
-    /// or `y0 > y1`), is [`Error::Options`]; a tolerance below the page's floor is raised, with a
+    /// or `y0 > y1`), or a number of [`Query::objects`] the page does not have, is
+    /// [`Error::Options`]; a tolerance below the page's floor is raised, with a
     /// `geometry.tolerance` warning in the [`Answer`]. The flattened points of one hit are bounded
     /// by [`crate::Limits::flattened`].
     pub fn edges(
@@ -1207,6 +1231,10 @@ impl PageGeometry {
             Region::Page => (Cutter::Rect(w), w),
         };
         let qp = region::bounded(grow(q, 4.0 * t));
+        let candidates = match &query.objects {
+            Some(asked) => self.asked(asked)?,
+            None => self.index.find(qp),
+        };
         let meter = Meter::new(
             self.limits.flattened,
             "points flattened by one edges hit",
@@ -1226,8 +1254,8 @@ impl PageGeometry {
             unmade: 0,
         };
         let mut ended = Ok(());
-        for id in self.index.find(qp) {
-            // Each candidate of the index is work.
+        for id in candidates {
+            // Each candidate, of the index or of the list, is work.
             if let Err(halt) = run.charge(cost::CANDIDATE) {
                 ended = Err(run.halt(halt));
                 break;
@@ -1260,6 +1288,25 @@ impl PageGeometry {
             Err(Halt::Stopped) => Ok(Answer::Stopped { work, warnings }),
             Err(Halt::Fail(error)) => Err(error),
         }
+    }
+
+    /// The numbers of [`Query::objects`] in paint order, each once.
+    fn asked(&self, objects: &[usize]) -> Result<Vec<u32>, Error> {
+        let count = self.objects.len();
+        let mut asked = Vec::with_capacity(objects.len());
+        for &number in objects {
+            match u32::try_from(number) {
+                Ok(id) if number < count => asked.push(id),
+                _ => {
+                    return Err(Error::Options(format!(
+                        "object {number} of the query: the page has {count} objects, numbered from 0"
+                    )));
+                }
+            }
+        }
+        asked.sort_unstable();
+        asked.dedup();
+        Ok(asked)
     }
 }
 

@@ -15,9 +15,14 @@ use crate::jpx::{self, Plan};
 use crate::key::ColorKey;
 use crate::numbers::{Decode, Rules};
 use crate::{
-    Branch, Codec, Error, JpxColor, Layout, Limits, Notes, drawn, limit as limit_error, not_ready,
-    repair,
+    Branch, Codec, Error, JpxColor, Layout, Limits, MAX_COMPONENTS, Notes, drawn,
+    limit as limit_error, not_ready, repair,
 };
+
+/// The names of `/Filter` an image is opened with, the first ones: the longest chain that is drawn
+/// has a leading `/Crypt`, [`filter::MAX_FILTERS`] filters and a codec, so one name more ends in
+/// the refusal of a long chain or of one of them.
+pub(crate) const FILTERS: usize = filter::MAX_FILTERS + 3;
 
 /// A filter in the chain of an inline image.
 #[derive(Clone, Debug)]
@@ -404,16 +409,17 @@ fn from_model(error: ifpdf_model::Error, what: &'static str, limit: u64) -> Erro
 /// `/DecodeParms` by filters: one entry per filter (`None` — absent or not a dictionary). With
 /// `external` the parameters are `/FDecodeParms`, which apply to the external file's data (ISO
 /// 32000-2, Table 5). With no filter the parameters are not read; extra items that are all null are
-/// ignored with the `pdf.gs_reading` image warning, as the chain of `ifpdf-cos` reads them.
-///
-fn parms_list(
+/// ignored with the `pdf.gs_reading` image warning, as the chain of `ifpdf-cos` reads them; the
+/// extra items are image work ([`dict::charge_items`]).
+fn parms_list<'d>(
     doc: &Document,
-    dict: &Dict,
+    dict: &'d Dict,
     inline: bool,
     count: usize,
     external: bool,
     notes: &mut Notes,
-) -> Result<Vec<Option<Dict>>, Error> {
+    work: &mut Work,
+) -> Result<Vec<Option<Item<'d>>>, Error> {
     let mut out = vec![None; count];
     if count == 0 {
         return Ok(out);
@@ -426,18 +432,16 @@ fn parms_list(
         return Ok(out);
     };
     match item.object() {
-        Some(Object::Dict(parms)) => {
+        Some(Object::Dict(_)) => {
             if let Some(slot) = out.first_mut() {
-                *slot = Some(parms.clone());
+                *slot = Some(item.clone());
             }
         }
         Some(Object::Array(items)) => {
-            for (slot, object) in out.iter_mut().zip(items) {
-                *slot = dict::resolve(doc, object)?
-                    .as_ref()
-                    .and_then(Item::dict)
-                    .cloned();
+            for (index, slot) in out.iter_mut().enumerate() {
+                *slot = (item.item(doc, index)?).filter(|parms| parms.dict().is_some());
             }
+            dict::charge_items(work, items.len().saturating_sub(count))?;
             let mut extra_null = items.len() > count;
             for object in items.iter().skip(count) {
                 let item = dict::resolve(doc, object)?;
@@ -473,7 +477,7 @@ const CRYPT_IDENTITY: &str = "/Crypt /Identity passes the data unchanged (ISO 32
 fn crypt_identity(
     doc: &Document,
     names: &mut Vec<&[u8]>,
-    parms: &mut Vec<Option<Dict>>,
+    parms: &mut Vec<Option<Item<'_>>>,
     notes: &mut Notes,
 ) -> Result<(), Error> {
     let not_first = || not_ready("filter /Crypt is not the first filter");
@@ -483,7 +487,8 @@ fn crypt_identity(
             false => Ok(()),
         };
     }
-    let name = match parms.first().and_then(|p| p.as_ref()?.get(b"Name")) {
+    let first = parms.first().and_then(|p| p.as_ref()?.dict());
+    let name = match first.and_then(|parms| parms.get(b"Name")) {
         None => None,
         Some(object) => match dict::resolve(doc, object)?.as_ref().and_then(Item::object) {
             None | Some(Object::Null) => None,
@@ -638,7 +643,7 @@ pub(crate) fn open<'a>(
         height: image.height,
         bits: image.bits,
         stencil: image.masks.stencil,
-        filters: image.filters.to_vec(),
+        filters: image.filters.iter().take(FILTERS).cloned().collect(),
         space: image.space.as_deref(),
         opacity: false,
     };
@@ -658,7 +663,7 @@ pub(crate) fn opacity<'a>(
         height: image.height,
         bits: None,
         stencil: false,
-        filters: image.filters.to_vec(),
+        filters: image.filters.iter().take(FILTERS).cloned().collect(),
         space: None,
         opacity: true,
     };
@@ -702,7 +707,7 @@ pub(crate) fn open_mask<'a>(
         match item.object() {
             Some(Object::Name(name)) => filters.push(name.clone()),
             Some(Object::Array(items)) => {
-                for object in items {
+                for object in items.iter().take(FILTERS) {
                     match dict::resolve(doc, object)?
                         .as_ref()
                         .and_then(dict::Item::object)
@@ -726,7 +731,8 @@ pub(crate) fn open_mask<'a>(
     if !filters.is_empty() {
         keys.push(("DecodeParms", "DP"));
     }
-    let abbreviated = dict::abbreviations(dict, "/Mask", &keys);
+    let abbreviated = dict::abbreviations(doc, dict, "/Mask", &keys)?;
+    let beside = dict::beside(doc, dict, "/Mask", &keys)?;
     let info = Info {
         src,
         width: width.max(0.0).trunc(),
@@ -740,6 +746,9 @@ pub(crate) fn open_mask<'a>(
     let mut opened = open_info(doc, &info, None, limits, work, true)?;
     for note in abbreviated {
         opened.notes.warn(note);
+    }
+    if let Some(note) = beside {
+        opened.notes.by_standard(note);
     }
     Ok(opened.marked_mask())
 }
@@ -774,6 +783,7 @@ fn open_info<'a>(
         names.len(),
         external.is_some(),
         &mut notes,
+        work,
     )?;
     crypt_identity(doc, &mut names, &mut parms, &mut notes)?;
     // The data decoded here, not by `Document::decode`: inline or external.
@@ -783,7 +793,7 @@ fn open_info<'a>(
     let mut predictor = None;
     for (index, name) in names.iter().enumerate() {
         let last = index + 1 == names.len();
-        let link_parms = parms.get(index).and_then(Option::as_ref);
+        let link_parms = parms.get(index).and_then(|p| p.as_ref()?.dict());
         if let Some(found) = is_codec(name) {
             if !last {
                 return Err(not_ready(
@@ -822,7 +832,7 @@ fn open_info<'a>(
     let codec_parms = if codec == Codec::None {
         None
     } else {
-        parms.last().cloned().flatten()
+        parms.last().and_then(|p| p.as_ref()?.dict())
     };
 
     // Components and bits.
@@ -845,13 +855,15 @@ fn open_info<'a>(
             &ifpdf_jpx::Limits {
                 max_output_bytes: limits.image_bytes,
                 max_memory: head,
-                max_components: 32,
+                max_components: MAX_COMPONENTS,
             },
         )
         .map_err(|error| match error.kind {
-            // Tables for every tile: how many is not known before they are read.
+            // The tables of every tile, by SIZ; else a header made large by other segments.
             ifpdf_jpx::ErrorKind::Limit if error.message.contains("codec_memory") => {
-                limit_error("codec_memory", head.saturating_add(1), limits.codec_memory)
+                let need = ifpdf_jpx::header_memory(&bytes).filter(|need| *need > head);
+                let need = need.unwrap_or(head.saturating_add(1));
+                limit_error("codec_memory", need, limits.codec_memory)
             }
             ifpdf_jpx::ErrorKind::Limit => limit_error(
                 "image_bytes",
@@ -867,6 +879,20 @@ fn open_info<'a>(
             )),
         })?;
         let value = crate::smask::flag(doc, dict)?;
+        // gs leaves out an image or a mask with another depth there. One that cannot be read is
+        // ignored too. The opacity channel has the dictionary of its image.
+        let depth = dict::get(doc, dict, inline.is_some(), b"BitsPerComponent", b"BPC");
+        if let Ok(Some(depth)) = depth
+            .as_ref()
+            .map(|item| item.as_ref().and_then(Item::object))
+            && !image.opacity
+            && !matches!(depth, Object::Null)
+            && !dict::number(depth).is_some_and(|n| [1.0, 2.0, 4.0, 8.0, 16.0].contains(&n))
+        {
+            notes.by_standard(
+                "JPX: /BitsPerComponent is not 1, 2, 4, 8 or 16: ignored, the data give the depth (ISO 32000-2 Table 87)",
+            );
+        }
         let plan = if image.opacity {
             jpx::opacity(&header, value)?
         } else {
@@ -899,7 +925,7 @@ fn open_info<'a>(
         };
         (space.components(), bits, None)
     };
-    if components == 0 || components > 32 {
+    if components == 0 || components > usize::from(MAX_COMPONENTS) {
         return Err(not_ready(format!("{components} image components")));
     }
 
@@ -920,7 +946,7 @@ fn open_info<'a>(
     let mut pairs = match space {
         Some(ColorSpace::Indexed { .. }) => vec![(0.0, (n - 1) as f32); components],
         Some(space) => {
-            let default = default_pairs(doc, space, components, None)?;
+            let default = default_pairs(doc, space, components, work, false)?;
             let pairs = default.pairs.clone();
             ranged = Some(default).filter(|default| defaults && default.asks());
             pairs
@@ -946,8 +972,8 @@ fn open_info<'a>(
     // Pairs as written (double) — for the `Indexed` index by the standard (§8.6.6.3).
     let mut exact: Vec<(f64, f64)> = Vec::new();
     if let Some(item) = written {
-        let list =
-            dict::numbers(doc, &item)?.ok_or_else(|| not_ready("/Decode is not an array"))?;
+        let list = dict::numbers(doc, &item, 2 * components, work)?
+            .ok_or_else(|| not_ready("/Decode is not an array"))?;
         if list.iter().any(Option::is_none) {
             return Err(repair("/Decode with a non-number: not drawn"));
         }
@@ -1005,7 +1031,7 @@ fn open_info<'a>(
             .map(|o| dict::resolve_end(doc, o))
             .transpose()?
             .flatten()
-        && let Some(list) = dict::numbers(doc, &item)?
+        && let Some(list) = dict::numbers(doc, &item, 2 * components, work)?
     {
         let numbers: Option<Vec<f64>> = list.into_iter().collect();
         let numbers = numbers.ok_or_else(|| not_ready("/Mask with a non-number"))?;
@@ -1046,7 +1072,7 @@ fn open_info<'a>(
     // The codec: parameters and headers before decompression.
     match codec {
         Codec::Ccitt => {
-            let params = ccitt_params(doc, codec_parms.as_ref())?;
+            let params = ccitt_params(doc, codec_parms)?;
             if params.memory() > limits.codec_memory {
                 return Err(limit_error(
                     "codec_memory",
@@ -1063,7 +1089,7 @@ fn open_info<'a>(
             )
             .map_err(|error| external_limit(error, external.is_some()))?;
             let mut outside = false;
-            let globals = match codec_parms.as_ref().and_then(|p| p.get(b"JBIG2Globals")) {
+            let globals = match codec_parms.and_then(|p| p.get(b"JBIG2Globals")) {
                 Some(object) => {
                     let item = dict::resolve(doc, object)?;
                     match item.as_ref().and_then(Item::stream) {
@@ -1120,7 +1146,7 @@ fn open_info<'a>(
         Codec::Dct => {
             // `/ColorTransform` acts without an Adobe marker (ISO 32000-1, Table 13; gs does not
             // read it — a known divergence, decision 2026-11-29).
-            let transform = match codec_parms.as_ref().and_then(|p| p.get(b"ColorTransform")) {
+            let transform = match codec_parms.and_then(|p| p.get(b"ColorTransform")) {
                 Some(object) => match dict::resolve(doc, object)?
                     .as_ref()
                     .and_then(dict::Item::object)
@@ -1400,7 +1426,7 @@ fn adler32(doc: &Document) -> bool {
 }
 
 /// Charge `bytes` from the page's common decompression counter.
-fn charge(work: &mut Work, bytes: usize) -> Result<(), Error> {
+pub(crate) fn charge(work: &mut Work, bytes: usize) -> Result<(), Error> {
     if bytes > work.left() {
         return Err(limit_error("image_work", bytes as u64, work.left() as u64));
     }
@@ -1478,6 +1504,15 @@ impl Opened<'_> {
     /// The colour key (§5.3), if it is in effect.
     pub fn color_key(&self) -> Option<&ColorKey> {
         self.key.as_ref()
+    }
+
+    /// The bits of a sample in JPEG 2000 data: of the first component the rows hold, the index of an
+    /// `Indexed` image. The rows can have more ([`Layout::bits`]). `None` for another codec.
+    pub fn jpx_precision(&self) -> Option<u8> {
+        match &self.codec {
+            CodecState::Jpx(plan) => plan.precisions.first().copied(),
+            _ => None,
+        }
     }
 
     /// The image rows of `layout().row_bytes` bytes each, as decompression goes. Too little data is
@@ -1828,6 +1863,10 @@ impl Opened<'_> {
                 .saturating_mul(self.layout.row_bytes as u64)
                 .saturating_sub(cut.row.len() as u64);
             let block = vec![fill; self.layout.row_bytes.clamp(1, 1 << 16)];
+            // They cost their bytes, as rows that are there do.
+            if missing > 0 && !cut.stopped {
+                charge_pixels(work, missing)?;
+            }
             let mut left = missing;
             while left > 0 && !cut.stopped {
                 let n = left.min(block.len() as u64) as usize;
@@ -1865,23 +1904,26 @@ fn lab_header(doc: &Document, value: &ifpdf_model::Value, work: &mut Work) -> bo
 }
 
 /// The default `/Decode` pairs of Lab and ICCBased (ISO 32000-2 Table 88): Lab — L [0 100] and a, b
-/// by `/Range` (none — [−100 100]), ICCBased — [0 1] per component. With `header`, the page's
-/// decompression counter ([`lab_profile`]), an ICCBased `/N 3` space whose profile header names the
-/// `Lab ` data colour space takes the Lab range of the profile ([`ifpdf_content::LAB_RANGE`]),
-/// whatever `/Range` (8.6.5.5, Table 65: the `/Range` "shall match" the profile). Else a `/Range`
-/// other than [0 1] per component is kept for the answer of the colour conversion
-/// ([`DefaultDecode::asks`]): the values are its own only where the `/Alternate` stands in for the
-/// profile. Fewer than 2·N numbers, or not numbers, read as absent. The notes of a `/Range` that
-/// does not match are the colour conversion's.
+/// by `/Range` (none — [−100 100]), ICCBased — [0 1] per component. With `header` the profile
+/// header is read, charged to the page's decompression counter `work` ([`lab_profile`]): an
+/// ICCBased `/N 3` space whose profile header names the `Lab ` data colour space takes the Lab
+/// range of the profile ([`ifpdf_content::LAB_RANGE`]), whatever `/Range` (8.6.5.5, Table 65: the
+/// `/Range` "shall match" the profile). Else a `/Range` other than [0 1] per component is kept for
+/// the answer of the colour conversion ([`DefaultDecode::asks`]): the values are its own only where
+/// the `/Alternate` stands in for the profile. Fewer than 2·N numbers, or not numbers, read as
+/// absent. The notes of a `/Range` that does not match are the colour conversion's. The items of a
+/// `/Range` beyond 2·N, for Lab beyond 4, are charged to `work` ([`dict::numbers`]).
+///
 pub(crate) fn default_pairs(
     doc: &Document,
     space: &ColorSpace,
     components: usize,
-    header: Option<&mut Work>,
+    work: &mut Work,
+    header: bool,
 ) -> Result<DefaultDecode, Error> {
     let mut pairs = vec![(0.0f32, 1.0f32); components];
     let mut kept = None;
-    let range = |src: &Src| -> Result<Option<Vec<f64>>, Error> {
+    let range = |src: &Src, allowed: usize, work: &mut Work| -> Result<Option<Vec<f64>>, Error> {
         // A Lab dictionary or an ICCBased profile stream's dictionary.
         let Some(dict) = dict::of(src) else {
             return Ok(None);
@@ -1889,11 +1931,11 @@ pub(crate) fn default_pairs(
         let Some(item) = dict::get(doc, dict, false, b"Range", b"Range")? else {
             return Ok(None);
         };
-        Ok(dict::numbers(doc, &item)?.and_then(|list| list.into_iter().collect()))
+        Ok(dict::numbers(doc, &item, allowed, work)?.and_then(|list| list.into_iter().collect()))
     };
     match space {
         ColorSpace::Lab(src) => {
-            let ab = match range(src)?.as_deref() {
+            let ab = match range(src, 4, work)?.as_deref() {
                 Some(&[a0, a1, b0, b1]) => [(a0, a1), (b0, b1)],
                 _ => [(-100.0, 100.0); 2],
             };
@@ -1902,12 +1944,12 @@ pub(crate) fn default_pairs(
             }
         }
         ColorSpace::IccBased { n, profile, .. }
-            if header.is_some_and(|work| lab_profile(doc, *n, profile, work)) =>
+            if header && lab_profile(doc, *n, profile, work) =>
         {
             lab_pairs(&mut pairs);
         }
         ColorSpace::IccBased { profile, .. } => {
-            kept = range(profile)?
+            kept = range(profile, 2 * components, work)?
                 .filter(|list| list.len() >= 2 * components)
                 .map(|list| {
                     let list = list.as_chunks::<2>().0.iter().take(components);

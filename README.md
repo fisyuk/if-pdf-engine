@@ -55,6 +55,7 @@ what it is asked to change.
 |---|---|
 | **Render** | Pages to separations, one plate per ink, and composite previews. |
 | **Inspect** | Document facts as JSON without rendering: pages and boxes, inks, colour spaces, fonts, PDF/X. |
+| **Text and boxes** | The text of the pages (`txtwrite`), the box of the marks for cropping (`bbox`), ink coverage of each page (`inkcov`). |
 | **Write and edit** | New PDF from selected pages, page and content editing, objects moved between documents; inks are first-class objects. |
 | **Read** | Parser, document model, content interpreter, colour, fonts and images by ISO 32000-2. |
 | **Command line** | One program, `ifpdf`, for every operation; own switches on top of the compatible ones ([compatibility](#ghostscript-compatibility)). |
@@ -67,7 +68,7 @@ Standards come first: ISO 32000-2, ICC.1 v4 / ISO 15076-1, PDF/X (ISO 15930).
 # document facts as JSON, without rendering
 ifpdf info input.pdf
 
-# separations of page 1 at 72 ppi: one TIFF per ink
+# separations of every page at 72 ppi: one TIFF per ink
 ifpdf -q -sDEVICE=tiffsep -r72 -o plates%d.tif input.pdf
 
 # a new PDF with the selected pages
@@ -173,8 +174,8 @@ cargo install --locked --path crates/ifpdf
 ## Ghostscript compatibility
 
 `ifpdf` accepts the Ghostscript command line for PDF work, within what the engine does. It is not
-a Ghostscript clone: what the engine does not do, such as PostScript input or devices other than
-PDF and raster, is refused with a clear message and exit code.
+a Ghostscript clone: what the engine does not do, such as PostScript input or a device it does
+not have, is refused with a clear message and exit code.
 
 Ghostscript is a trademark of Artifex Software, Inc.; ifPDF Engine is not affiliated with Artifex.
 

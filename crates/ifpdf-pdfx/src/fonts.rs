@@ -240,9 +240,9 @@ fn fs_type(facts: &Facts<'_>, font: &ifpdf_content::Font) -> Result<Option<u16>,
     let Some(dict) = font.value.dict() else {
         return Ok(None);
     };
-    let descendant;
+    let (first, descendant);
     let dict = if font.kind == FontKind::Type0 {
-        let first = match got(doc, dict.get(b"DescendantFonts")).object() {
+        first = match got(doc, dict.get(b"DescendantFonts")).object() {
             Some(Object::Array(items)) => items.first().cloned(),
             _ => None,
         };

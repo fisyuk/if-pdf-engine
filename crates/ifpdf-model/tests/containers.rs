@@ -716,8 +716,26 @@ fn annotation_arguments() {
         .unwrap();
 }
 
+/// `/Subtype` direct and by reference (§7.3.10).
 #[test]
 fn removing_annotations() {
+    for [text, popup, widget] in [
+        ["/Text", "/Popup", "/Widget"],
+        ["20 0 R", "21 0 R", "22 0 R"],
+    ] {
+        removed_annotations(text, popup, widget);
+    }
+}
+
+fn removed_annotations(text: &str, popup: &str, widget: &str) {
+    let annot = |kind: &str, keys: &str| format!("<< /Subtype {kind} {keys} >>");
+    let bodies = [
+        annot(text, "/Rect [0 0 1 1] /Popup 11 0 R"),
+        annot(popup, "/Rect [0 0 9 9] /Parent 10 0 R"),
+        annot(widget, "/Rect [0 0 1 1] /FT /Tx"),
+        annot(popup, "/Rect [0 0 9 9] /Parent 14 0 R"),
+        annot(text, "/Rect [0 0 1 1] /Popup 13 0 R"),
+    ];
     let list = objects(&[
         (1, "<< /Type /Catalog /Pages 2 0 R >>"),
         (
@@ -728,11 +746,14 @@ fn removing_annotations() {
             3,
             "<< /Type /Page /Parent 2 0 R /Annots [10 0 R 11 0 R 12 0 R 13 0 R 14 0 R] >>",
         ),
-        (10, "<< /Subtype /Text /Rect [0 0 1 1] /Popup 11 0 R >>"),
-        (11, "<< /Subtype /Popup /Rect [0 0 9 9] /Parent 10 0 R >>"),
-        (12, "<< /Subtype /Widget /Rect [0 0 1 1] /FT /Tx >>"),
-        (13, "<< /Subtype /Popup /Rect [0 0 9 9] /Parent 14 0 R >>"),
-        (14, "<< /Subtype /Text /Rect [0 0 1 1] /Popup 13 0 R >>"),
+        (10, bodies[0].as_str()),
+        (11, bodies[1].as_str()),
+        (12, bodies[2].as_str()),
+        (13, bodies[3].as_str()),
+        (14, bodies[4].as_str()),
+        (20, "/Text"),
+        (21, "/Popup"),
+        (22, "/Widget"),
     ]);
     let mut doc = open(&build("1.7", &list, "", &[]));
     let annots = |doc: &Document| -> Vec<u32> {

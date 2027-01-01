@@ -71,7 +71,7 @@ pub struct Limits {
     pub cache: usize,
     /// Glyph requests per page.
     pub loads: u64,
-    /// Changes of the (font, character matrix) pair per page.
+    /// Changes of the character matrix of a font per page.
     pub sizes: u64,
     /// The bytes of programs decompressed and prepared per page (a substitute once), with repeats
     /// after a face is evicted from the cache (a page where fonts in a cycle outnumber what the cache
@@ -98,7 +98,7 @@ impl Default for Limits {
             freetype: ifpdf_freetype::Limits::default(),
             cache: 64 << 20,
             loads: 1 << 22,
-            sizes: 1 << 16,
+            sizes: 1 << 20,
             programs: 1 << 30,
             held: 128 << 20,
             no_fit: false,
@@ -194,8 +194,8 @@ pub struct Program {
     pub fit: Option<f64>,
     /// The type by bytes did not match the descriptor key (a class 2 warning).
     pub mismatch: bool,
-    /// The width matrices `/W` of CIDFontType0 (CFF): `None` if it is not CFF or FDSelect is not
-    /// readable.
+    /// The matrices of the glyphs and of the `/W` widths of CIDFontType0 (CFF): `None` if it
+    /// is not CFF or FDSelect is not readable.
     pub cid_widths: Option<Arc<CidMatrices>>,
     /// The advance scales of a CID-keyed CFF with a FontMatrix in an FD.
     advances: Option<Arc<cff::FdAdvances>>,
@@ -218,6 +218,30 @@ pub struct Program {
     /// The `maxp.numGlyphs` a simple TrueType program says, where the face has it raised
     /// ([`GLYPHS_RAISED`], `Fonts::install`).
     said_glyphs: Option<u32>,
+}
+
+impl Program {
+    /// The matrix of the outline of glyph `gid`: the FontMatrix of the program, and for a CID-keyed
+    /// CFF with a FontMatrix in an FD that of the FD × the top one ([`CidMatrices`]; `gid` is a CID
+    /// there, [`Pick::gid`]). A translation is that of the program's FontMatrix. `None`: a glyph of
+    /// a CID-keyed program under a matrix without an inverse, which leaves no marks; the other
+    /// glyphs have theirs.
+    fn glyph_matrix(&self, gid: u32) -> Result<Option<[f64; 6]>, Refusal> {
+        let matrix = match &self.advances {
+            None => self.matrix,
+            Some(_) => {
+                let [xx, xy, yx, yy] = self
+                    .cid_widths
+                    .as_ref()
+                    .and_then(|m| m.of_cid(gid))
+                    .ok_or(Refusal::Broken("CFF: FDSelect not readable"))?
+                    .map(f64::from);
+                [xx, xy, yx, yy, self.matrix[4], self.matrix[5]]
+            }
+        };
+        let flat = self.cid && ifpdf_content::Matrix::new(matrix).singular();
+        Ok((!flat).then_some(matrix))
+    }
 }
 
 /// A TrueType program that holds bitmaps only: ISO 32000-2 Table 124 requires `glyf` and `loca` of a
@@ -368,6 +392,8 @@ struct State {
     picks: HashMap<u32, (Pick, Option<&'static str>)>,
     /// The name of a Type 1 or CFF program, read once ([`Fonts::program_name`]).
     name: Option<Vec<u8>>,
+    /// The last character matrix and the bits of the resolution axes ([`Fonts::count_size`]).
+    size: Option<([i32; 4], [u64; 2])>,
 }
 
 struct Slot<'l> {
@@ -409,7 +435,6 @@ pub struct Fonts<'d, 'l> {
     memo: info::Memo,
     /// The substitutes opened on the page, by file.
     substitutes: HashMap<&'static str, Shared>,
-    last: Option<(usize, [i32; 4], [u64; 2])>,
     /// The peak of the program decompression buffer: the old and new capacity on growth (a Flate
     /// bomb, step 6 A8): `Spent::decode`.
     transient: usize,
@@ -521,7 +546,6 @@ impl<'d, 'l> Fonts<'d, 'l> {
             },
             memo: info::Memo::default(),
             substitutes: HashMap::new(),
-            last: None,
             standard: BTreeSet::new(),
             raised: BTreeSet::new(),
             text: HashMap::new(),
@@ -608,8 +632,9 @@ impl<'d, 'l> Fonts<'d, 'l> {
 
     /// The matrix M = FD × CIDFont (the linear part xx, xy, yx, yy in `f32`) of the glyph of a code
     /// for a CIDFontType0 with a CFF program: FD is by the FDSelect of the glyph of CID `code`
-    /// (Identity). `None` if it is not a CIDFontType0 or FDSelect is not readable.
-    ///
+    /// (Identity). `None` if it is not a CIDFontType0 or FDSelect is not readable. The code itself is
+    /// asked: the glyph is not chosen yet, its choice by the string code ([`Fonts::cid_code`]) comes
+    /// later and holds to the end of the page.
     pub fn cid_matrix(&mut self, font: &Arc<Font>, code: u32) -> Result<Option<[f32; 4]>, Refusal> {
         let program = self.program(font)?;
         let cff = self
@@ -637,7 +662,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
         self.count_load()?;
         let program = self.program(font)?;
         let key = key_of(font);
-        self.count_pair(key, char_tm, res)?;
+        self.count_size(key, char_tm, res)?;
         let pick = self.pick(font, code)?;
         if !pick.draw {
             return Ok(GlyphImage::Empty);
@@ -673,11 +698,11 @@ impl<'d, 'l> Fonts<'d, 'l> {
         res: impl Into<Resolution>,
     ) -> Result<GlyphImage, Refusal> {
         let res = res.into();
-        let program = self.program(font)?;
-        match char_tm(program.matrix, show, res) {
+        let matrix = self.matrix_of(font, code)?;
+        match char_tm(matrix, show, res) {
             Some(char_tm) => self.glyph_at(font, code, char_tm, res),
             None => {
-                let segments = self.overflow(font, code, program.matrix, show, res)?;
+                let segments = self.overflow(font, code, matrix, show, res)?;
                 Ok(if segments.is_empty() {
                     GlyphImage::Empty
                 } else {
@@ -699,10 +724,10 @@ impl<'d, 'l> Fonts<'d, 'l> {
         origin: [i64; 2],
     ) -> Result<Vec<Seg>, Refusal> {
         let res = res.into();
-        let program = self.program(font)?;
-        let segments = match char_tm(program.matrix, show, res) {
+        let matrix = self.matrix_of(font, code)?;
+        let segments = match char_tm(matrix, show, res) {
             Some(char_tm) => self.outline_at(font, code, char_tm, res)?,
-            None => self.overflow(font, code, program.matrix, show, res)?,
+            None => self.overflow(font, code, matrix, show, res)?,
         };
         // Saturating addition: the start arrives saturated.
         let shift = |p: [i64; 2]| {
@@ -712,6 +737,19 @@ impl<'d, 'l> Fonts<'d, 'l> {
             ]
         };
         Ok(segments.into_iter().map(|s| map_seg(s, shift)).collect())
+    }
+
+    /// The matrix of the glyph of a code ([`Program::glyph_matrix`]). Only a program whose glyphs
+    /// have unlike matrices chooses the glyph for it. A glyph without one is refused alone.
+    fn matrix_of(&mut self, font: &Arc<Font>, code: u32) -> Result<[f64; 6], Refusal> {
+        let program = self.program(font)?;
+        let gid = match program.advances {
+            Some(_) => self.pick(font, code)?.gid,
+            None => 0,
+        };
+        program
+            .glyph_matrix(gid)?
+            .ok_or(Refusal::Broken("CFF: FontMatrix without an inverse"))
     }
 
     /// The 16.16 overflow of the glyph matrix: the outline through the engine's own transform,
@@ -758,7 +796,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
         self.count_load()?;
         let program = self.program(font)?;
         let key = key_of(font);
-        self.count_pair(key, char_tm, res)?;
+        self.count_size(key, char_tm, res)?;
         let pick = self.pick(font, code)?;
         if !pick.draw {
             return Ok(Vec::new());
@@ -826,18 +864,23 @@ impl<'d, 'l> Fonts<'d, 'l> {
         }
     }
 
-    /// The count `sizes` (R12): a change of the pair (font, character matrix, resolution axis bits)
-    /// in page order, for `glyph_at` and `charpath` by one counter. The count is logical: it does
-    /// not depend on the caches, and every real size change of a face (`size_face`) goes after such
-    /// a pair change or after a face open, which `loads` counts.
-    fn count_pair(
+    /// The count `sizes` (R12): a change of the character matrix or of the resolution axis bits of a
+    /// font, for `glyph_at` and `charpath` by one counter. A face keeps its size, so fonts in turn
+    /// at fixed sizes cost nothing. The count is logical: it does not depend on the caches, and every
+    /// real size change of a face (`size_face`) goes after such a change or after a face open, which
+    /// `loads` counts.
+    fn count_size(
         &mut self,
         key: usize,
         char_tm: [i32; 4],
         res: Resolution,
     ) -> Result<(), Refusal> {
-        let pair = (key, char_tm, res.bits());
-        if self.last != Some(pair) {
+        let state = self
+            .states
+            .get_mut(&key)
+            .ok_or(Refusal::Broken("no font state"))?;
+        let size = Some((char_tm, res.bits()));
+        if state.size != size {
             self.sizes += 1;
             if self.sizes > self.limits.sizes {
                 return Err(Refusal::Limit {
@@ -845,7 +888,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
                     limit: self.limits.sizes,
                 });
             }
-            self.last = Some(pair);
+            state.size = size;
         }
         Ok(())
     }
@@ -882,6 +925,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
                 untricked: false,
                 picks: HashMap::new(),
                 name,
+                size: None,
             },
         );
         if let Some(opened) = opened
@@ -1401,9 +1445,14 @@ impl<'d, 'l> Fonts<'d, 'l> {
                         program.cff2,
                         cmaps.as_deref(),
                         true,
+                        None,
                     );
                     (gs, clause)
                 });
+                let cids = (info.cid.is_some() && program.cid)
+                    .then(|| cff::sorted_cids(&bytes))
+                    .transpose()
+                    .map_err(Refusal::from_fault)?;
                 let mut selector = Selector::new(
                     &info,
                     &mut face,
@@ -1411,6 +1460,7 @@ impl<'d, 'l> Fonts<'d, 'l> {
                     program.cff2,
                     cmaps.as_deref(),
                     false,
+                    cids,
                 );
                 if self.limits.no_cid_table {
                     selector.drop_cid_table();
@@ -1794,6 +1844,37 @@ pub mod probe {
             return cff::font_matrices(&sfnt::extract_cff(data).ok()?).ok();
         }
         cff::font_matrices(data).ok()
+    }
+}
+
+/// What the code went through since the last question, for the tests of its steps.
+#[cfg(test)]
+pub(crate) mod steps {
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy)]
+    pub(crate) enum Step {
+        /// Items of `/Differences`, the code numbers too.
+        Walked,
+        /// Streams of a `CIDToGIDMap` or a `/ToUnicode` that were decoded.
+        Decoded,
+        /// Owners of an object the embedding looked at, and CIDs its rounds went through.
+        Owners,
+        /// Bytes of the dictionaries a plan copied.
+        Copied,
+    }
+
+    thread_local! {
+        static STEPS: [Cell<usize>; 4] = const { [const { Cell::new(0) }; 4] };
+    }
+
+    pub(crate) fn add(step: Step, count: usize) {
+        STEPS.with(|steps| steps[step as usize].set(steps[step as usize].get() + count));
+    }
+
+    /// The count of `step` on this thread, which starts anew.
+    pub(crate) fn take(step: Step) -> usize {
+        STEPS.with(|steps| steps[step as usize].take())
     }
 }
 

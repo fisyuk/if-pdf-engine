@@ -2984,18 +2984,22 @@ pub fn path_rows() -> Vec<Case> {
             Some(b"10 10 l"),
         ),
         Case::new(
+            // The form constructs no path: gs would take that of the page with it.
             "do_in_path",
             t,
             Page::new(
                 b"10 10 m /Fm1 Do 50 50 l f",
                 b"<</XObject <</Fm1 10 0 R>>>>",
             )
-            .obj(10, &form(b"0 g 0 0 5 5 re f", Some(b"<<>>"), b"")),
-            G,
+            .obj(
+                10,
+                &form(b"BI /W 1 /H 1 /CS /G /BPC 8 ID x EI", Some(b"<<>>"), b""),
+            ),
+            Two,
         )
         .note(
-            "pdf.gs_repair",
-            "Do inside path construction",
+            "pdf.content",
+            "Do inside path construction (Figure 9, class 2): executed, the path stays",
             4,
             Some(b"/Fm1 Do"),
         ),
@@ -4998,7 +5002,7 @@ pub fn r8() -> Vec<Case> {
             Two,
         )
         .note("pdf.content", "CID font /W is not by Table 115", 4, Some(TF))
-        .widths(&[None, None]),
+        .widths(&[Some(1.0), Some(1.0)]),
         Case::new(
             "cid_partial_code",
             t,

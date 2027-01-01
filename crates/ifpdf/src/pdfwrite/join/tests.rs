@@ -1,5 +1,6 @@
 //! Shared parts of a hostile input: the work is bounded by the file, not by the count of
 //! references.
+use super::super::again;
 use super::names::deref;
 use super::*;
 
@@ -72,7 +73,8 @@ fn digests_stop_at_their_bound() {
     objs.extend((0..300).map(|n| format!("<< /Next {} 0 R >>", n + 6)));
     objs.push("null".into());
     let doc = pdf(&objs);
-    let source = fields::Source::read(&doc, &Pages::new(&doc, &[1])).expect("reads");
+    let source =
+        fields::Source::read(&doc, &Pages::new(&doc, &[1]), &BTreeSet::new()).expect("reads");
     let new = |bound| {
         let mut output = fields::Output::bounded(&doc, bound).expect("reads");
         let entries = output.names(&doc, &source).expect("reads").entries;
@@ -128,13 +130,14 @@ fn settled_with(
     files: &BTreeMap<Vec<u8>, Option<Vec<u8>>>,
 ) -> Settled {
     let pages = Pages::new(doc, numbers);
-    let source = fields::Source::read(doc, &pages).expect("reads");
+    let source = fields::Source::read(doc, &pages, &BTreeSet::new()).expect("reads");
     let mut form = fields::Output::new(doc).expect("reads");
     let mut given = form.names(doc, &source).expect("reads");
     let given = Given {
         fields: &mut given,
         form: &mut form,
         files,
+        gone: &annots::Gone::default(),
         nodes: &source.carried,
     };
     settle(doc, &pages, &[], given).expect("settles")
@@ -149,6 +152,73 @@ fn a_repeated_page_is_settled_once() {
     ));
     let settled = settled(&mut pdf(&objs), &[1, 2]);
     assert_eq!((settled.nulls, settled.missing), (1, 1));
+}
+
+/// The keys that all go but the first and the last, of a dictionary and of a page, are not taken
+/// out one by one.
+#[test]
+fn many_keys_go_at_once() {
+    let moved = |count: usize, in_page: bool| {
+        let keys: String = (0..count).map(|n| format!("/K{n:04} 5 0 R ")).collect();
+        let keys = format!("/First 1 {keys} /Last 2");
+        let mut objs = tree("", "3 0 R 4 0 R", 2);
+        let own = if in_page { &keys } else { "/X 6 0 R" };
+        objs.push(format!("<< {own} {PAGE} >>"));
+        objs.push(format!("<< {PAGE} >>"));
+        // The page of the number is not taken.
+        objs.push("<< /S /GoTo /D [1 /Fit] >>".into());
+        objs.push(format!("<< {keys} >>"));
+        let mut doc = pdf(&objs);
+        ifpdf_cos::testing::steps::take();
+        settled(&mut doc, &[1]);
+        let moved = ifpdf_cos::testing::steps::take();
+        let at = Object::Ref(ObjId::new(if in_page { 3 } else { 6 }, 0));
+        let left = names::dict(&doc, Some(&at)).expect("reads");
+        let left = left.expect("a dictionary");
+        assert!(!left.iter().any(|(key, _)| key.as_bytes().starts_with(b"K")));
+        for (key, value) in [("First", 1), ("Last", 2)] {
+            assert_eq!(left.get(key.as_bytes()), Some(&Object::Int(value)));
+        }
+        moved
+    };
+    for in_page in [false, true] {
+        let (few, many) = (moved(100, in_page), moved(400, in_page));
+        assert!(few > 0 && many < 8 * few, "{in_page}: {few} {many}");
+    }
+}
+
+/// A long string that `/P` of a hundred targets leads to is looked up once, and each target has
+/// the page it names.
+#[test]
+fn a_long_attachment_page_is_looked_up_once() {
+    const LONG: usize = 10_000;
+    let long = "x".repeat(LONG);
+    let mut objs = tree(
+        &format!("/Names << /Dests << /Names [({long}) [4 0 R /Fit]] >> >>"),
+        "3 0 R 4 0 R",
+        2,
+    );
+    let actions = "<< /S /GoToE /T << /R /C /P 5 0 R >> >> ".repeat(100);
+    objs.push(format!("<< {PAGE} /X [{actions}] >>"));
+    objs.push(format!("<< {PAGE} >>"));
+    objs.push(format!("({long})"));
+    let mut doc = pdf(&objs);
+    names::steps::take();
+    settled(&mut doc, &[1, 2]);
+    let steps = names::steps::take();
+    let page = names::dict(&doc, Some(&Object::Ref(ObjId::new(3, 0)))).expect("reads");
+    let page = page.expect("a page");
+    let Some(Object::Array(actions)) = page.get(b"X") else {
+        panic!("{page:?}");
+    };
+    let named = |action: &Object| {
+        let target = action.as_dict().and_then(|action| action.get(b"T"));
+        let page = target.and_then(Object::as_dict)?.get(b"P")?;
+        page.as_int()
+    };
+    assert_eq!(actions.len(), 100);
+    assert!(actions.iter().all(|action| named(action) == Some(1)));
+    assert!(steps < 10 * LONG, "{steps}");
 }
 
 /// A field with 1,000 kids by reference, one of them on a page that stands many times: ten more
@@ -346,7 +416,7 @@ fn shared_parts_are_read_once() {
     type Read = fn(&mut Document);
     let read: Read = |doc| {
         let pages = Pages::new(doc, &(1..=doc.page_count()).collect::<Vec<_>>());
-        let source = fields::Source::read(doc, &pages).expect("reads");
+        let source = fields::Source::read(doc, &pages, &BTreeSet::new()).expect("reads");
         assert!(!source.carried.is_empty());
     };
     let objects: Read = |doc| {
@@ -567,7 +637,8 @@ fn renamed_strings_stay_one_object() {
     let mut first = objs.clone();
     first[0] = first[0].replace(&form(&long), &form("0 g"));
     let mut output = fields::Output::new(&pdf(&first)).expect("reads");
-    let source = fields::Source::read(&doc, &Pages::new(&doc, &[1])).expect("reads");
+    let source =
+        fields::Source::read(&doc, &Pages::new(&doc, &[1]), &BTreeSet::new()).expect("reads");
     let given = output.names(&doc, &source).expect("reads");
     let mut added = Added::default();
     output
@@ -623,7 +694,8 @@ fn copies_are_weighed() {
     let weigh = |objs: Vec<String>| {
         let doc = pdf(&objs);
         let numbers: Vec<usize> = (1..=doc.page_count()).collect();
-        let source = fields::Source::read(&doc, &Pages::new(&doc, &numbers)).expect("reads");
+        let source = fields::Source::read(&doc, &Pages::new(&doc, &numbers), &BTreeSet::new())
+            .expect("reads");
         copies::weigh(&doc, &numbers, &source, 1_000_000)
     };
     let many = |n: usize, item: &str| vec![item; n].join(" ");
@@ -670,4 +742,45 @@ fn copies_are_weighed() {
     let mut once = tree("", "3 0 R", 1);
     once.push(format!("<< {PAGE} /Annots [{small}] >>"));
     weigh(once).expect("nothing stands twice");
+}
+
+/// A page that the first input takes again has the bound of a later input, asked before the first
+/// copy: the store has a bound of its own.
+#[test]
+fn copies_in_the_first_input_are_weighed() {
+    let kids: String = (0..40).map(|n| format!("{} 0 R ", n + 5)).collect();
+    let mut objs = tree(&format!("/AcroForm << /Fields [{kids}] >>"), "3 0 R", 1);
+    objs.push(format!("<< {PAGE} /Annots [{kids}] >>"));
+    objs.push(format!("({})", "x".repeat(65_536)));
+    objs.extend((0..40).map(|_| "<< /Subtype /Widget /Rect [0 0 9 9] /FT /Tx /T 4 0 R >>".into()));
+    let limits = ifpdf_model::Limits {
+        file_bytes: 1_000_000,
+        ..ifpdf_model::Limits::default()
+    };
+    let mut doc = limited(&objs, &limits);
+    let rest = again::Rest::read(&doc, &[1], &[1]).expect("reads");
+    let error = rest.copies(&mut doc, 1).err().expect("a bound");
+    assert_eq!(error.kind, ifpdf_model::ErrorKind::Limit);
+    let text = "the repeated annotations, pages and fields";
+    assert!(error.message.starts_with(text), "{}", error.message);
+}
+
+/// The steps for the fields of a page taken again grow with the fields of the page, not with their
+/// square.
+#[test]
+fn fields_taken_again_are_walked_once() {
+    let steps = |fields: usize| {
+        let refs: String = (0..fields).map(|n| format!("{} 0 R ", n + 4)).collect();
+        let mut objs = tree(&format!("/AcroForm << /Fields [{refs}] >>"), "3 0 R", 1);
+        objs.push(format!("<< {PAGE} /Annots [{refs}] >>"));
+        let field = |n| format!("<< /Subtype /Widget /Rect [0 0 9 9] /FT /Tx /T (f{n}) >>");
+        objs.extend((0..fields).map(field));
+        let mut doc = pdf(&objs);
+        let rest = again::Rest::read(&doc, &[1], &[1]).expect("reads");
+        names::steps::take();
+        rest.copies(&mut doc, 1).expect("copies");
+        names::steps::take()
+    };
+    let (few, many) = (steps(500), steps(1_000));
+    assert!(many < 3 * few, "{few} {many}");
 }

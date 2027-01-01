@@ -70,6 +70,7 @@ pub mod output_intents;
 mod registry;
 mod rules;
 mod streams;
+mod tally;
 mod transparency;
 mod unknown;
 mod walk;

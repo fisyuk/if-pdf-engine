@@ -11,6 +11,7 @@ use serde::ser::{SerializeMap, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::pages::LIMIT;
+use crate::pages::NOTE_NAME;
 use crate::read::Raw;
 use crate::text;
 
@@ -326,9 +327,14 @@ impl<'a> Walk<'a> {
 
     /// Charges one node and `bytes`: `Some(bound)` when a bound is hit.
     fn charge(&mut self, bytes: usize) -> Option<&'static str> {
-        let bound = if self.nodes >= TREE_NODES {
+        self.take(1, bytes)
+    }
+
+    /// Charges `nodes` and `bytes`, as [`Self::charge`].
+    fn take(&mut self, nodes: usize, bytes: usize) -> Option<&'static str> {
+        let bound = if self.nodes + nodes > TREE_NODES {
             Some("tree node")
-        } else if self.budget.nodes >= self.budget.max_nodes {
+        } else if self.budget.nodes + nodes > self.budget.max_nodes {
             Some("call node")
         } else if self.bytes.saturating_add(bytes) > TREE_BYTES {
             Some("tree byte")
@@ -340,8 +346,8 @@ impl<'a> Walk<'a> {
         if bound.is_some() {
             self.spent = true;
         } else {
-            self.nodes += 1;
-            self.budget.nodes += 1;
+            self.nodes += nodes;
+            self.budget.nodes += nodes;
             self.bytes += bytes;
             self.budget.bytes += bytes;
         }
@@ -370,7 +376,9 @@ impl<'a> Walk<'a> {
 
     fn object(&mut self, object: &Object, depth: usize, follow: bool) -> Tree {
         if depth > TREE_DEPTH {
-            return self.cut(Some("depth"));
+            // A leaf of the result, so a node of it.
+            let bound = self.charge(0).unwrap_or("depth");
+            return self.cut(Some(bound));
         }
         let bytes = match object {
             Object::Str(bytes) => bytes.len(),
@@ -473,7 +481,8 @@ impl<'a> Walk<'a> {
     }
 
     /// The entries of a dictionary sorted by key bytes; `catalog`: the [`STRUCTURE`] keys are not
-    /// followed.
+    /// followed. A key past the length of a name in the standard is charged with its bytes; shorter
+    /// ones the nodes bound.
     fn entries(
         &mut self,
         dict: &Dict,
@@ -486,6 +495,13 @@ impl<'a> Walk<'a> {
         let mut out = Vec::with_capacity(keys.len().min(64));
         for (key, value) in keys {
             if self.spent {
+                break;
+            }
+            let long = key.as_bytes().len();
+            if long > NOTE_NAME
+                && let Some(bound) = self.take(0, long)
+            {
+                self.cut(Some(bound));
                 break;
             }
             let follow = follow && !(catalog && STRUCTURE.contains(&key.as_bytes()));
@@ -538,5 +554,66 @@ mod tests {
         assert_eq!(second.tree, Tree::Cut);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert_eq!(notes.first().map(|note| note.0), Some(LIMIT));
+    }
+
+    fn leaves(tree: &Tree) -> usize {
+        match tree {
+            Tree::Array(items) => items.iter().map(leaves).sum(),
+            Tree::Dict(entries) | Tree::Stream(entries) => {
+                entries.iter().map(|(_, tree)| leaves(tree)).sum()
+            }
+            _ => 1,
+        }
+    }
+
+    /// The leaves past the depth are nodes as the others.
+    #[test]
+    fn leaves_past_the_depth_are_charged() {
+        let doc =
+            crate::pages::tests::file(&[(10, format!("[{}]", "7 ".repeat(1_000)).into_bytes())]);
+        let ten = Object::Ref(ObjId::new(10, 0));
+        // The items of object 10 are at `TREE_DEPTH` + 1.
+        let mut nest = Object::Array(vec![ten; 50]);
+        for _ in 0..TREE_DEPTH - 2 {
+            nest = Object::Array(vec![nest]);
+        }
+        let mut budget = Budget::default();
+        let built = object(&doc, &mut budget, &nest, "nest", &mut Vec::new());
+        assert!(built.cut);
+        let leaves = leaves(&built.tree);
+        assert!(leaves <= budget.nodes, "{leaves} of {}", budget.nodes);
+    }
+
+    /// The bytes of the keys of 100 references to a dictionary with one key of `length` bytes, and
+    /// the bytes charged.
+    fn keys(length: usize, max: usize) -> (usize, usize) {
+        let doc = crate::pages::tests::file(&[(
+            10,
+            format!("<</{} 1>>", "k".repeat(length)).into_bytes(),
+        )]);
+        let all = Object::Array(vec![Object::Ref(ObjId::new(10, 0)); 100]);
+        let mut budget = Budget::with(CALL_NODES, max);
+        let built = object(&doc, &mut budget, &all, "keys", &mut Vec::new());
+        let Tree::Array(items) = built.tree else {
+            panic!("an array");
+        };
+        let keys = items.iter().filter_map(|item| match item {
+            Tree::Dict(entries) => Some(entries.iter().map(|(key, _)| key.len()).sum::<usize>()),
+            _ => None,
+        });
+        (keys.sum(), budget.bytes)
+    }
+
+    /// T5: the keys of a dictionary count in the bytes of the call.
+    #[test]
+    fn long_keys_are_charged() {
+        let (keys, _) = keys(10_000, 200_000);
+        assert!(keys <= 200_000, "{keys}");
+    }
+
+    /// T5, guard: a key of 127 bytes takes none.
+    #[test]
+    fn short_keys_are_free() {
+        assert_eq!(keys(127, 200_000), (12_700, 0));
     }
 }

@@ -169,9 +169,6 @@ impl Side {
     }
 }
 
-/// The `pdf.by_standard` text: the colours of the wedges at the ends of the lists (§20.4 item 4).
-const STANDARD_LIST_COLORS: &str = "shading: wedges at the joints of pieces use the colour of the shading at the point per ISO 32000-1 §8.7.4.5";
-
 /// The piece flags (§6.6 items 2–3, §6.8): 'monotonic' and 'linear' — set on the piece, apply to
 /// its parts and to the wedges it draws when closing the lists (§20.3 item 2, §20.4 item 3); for a
 /// patch band both are cleared (types 2 and 3 always have a function).
@@ -199,7 +196,7 @@ pub(crate) struct Filler<'c, 'a, 'd> {
     /// `R` in `fixed`: x0, y0, x1, y1.
     pub(crate) r: [i64; 4],
     /// The culling rectangle in `fixed`, read by [`Self::touches`] alone: `R`, in the coverage pass
-    /// of types 1, 4 and 5 the drawing rectangle ([`super::func::near`]).
+    /// of types 1 and 4 to 7 the drawing rectangle ([`super::func::near`]).
     pub(crate) cull: [i64; 4],
     pub(crate) fl: i64,
     pub(crate) pieces: u64,
@@ -217,10 +214,9 @@ pub(crate) struct Filler<'c, 'a, 'd> {
     /// What the reading of a mesh met where the standard and gs differ, beside the one text of
     /// [`Self::by_standard`].
     pub(crate) read: super::mesh::Read,
-    /// What the draw of a mesh of types 4 and 5 left before its first element: the facts of its
-    /// record.
+    /// What the draw of a mesh left before its first element: the facts of its record.
     pub(crate) before: Option<super::Told>,
-    /// The workers of the call for the batches of types 4 and 5; none in a probe.
+    /// The workers of the call for the batches of a mesh; none in a probe.
     pub(crate) hands: Option<crate::ahead::colors::Hands<'c>>,
     /// The lists of side division points of the pieces (§19.4 item 2).
     pub(crate) lists: Lists,
@@ -234,7 +230,7 @@ pub(crate) struct Filler<'c, 'a, 'd> {
     /// The divisor `k_len` (§6.4): 256, for type 1 — [`len_div_function`].
     pub(crate) len_div: i64,
     /// A mesh patch 6, 7 'may overlap itself' (§12.2, §6.6 item 6, §21.12 item 3): a quadrilateral
-    /// leaf — four triangles around the centre with the corner colours ([`Self::leaf`]).
+    /// leaf — four triangles around the centre ([`Self::leaf`]).
     pub(crate) overlap: bool,
 }
 
@@ -256,10 +252,15 @@ impl Filler<'_, '_, '_> {
 
     /// A piece into the count `shade_pieces`.
     pub(crate) fn piece(&mut self) -> bool {
+        self.pieces_more(1)
+    }
+
+    /// `n` more into the count `shade_pieces`.
+    pub(crate) fn pieces_more(&mut self, n: u64) -> bool {
         if self.stopped() {
             return false;
         }
-        self.pieces += 1;
+        self.pieces = self.pieces.saturating_add(n);
         if self.pieces > self.piece_limit {
             self.error = Some(Error::Limit {
                 what: "shade_pieces",
@@ -527,13 +528,8 @@ impl Filler<'_, '_, '_> {
             self.close(sides.v0, c00, c01, stripe);
             self.close(sides.u1, c01, c11, stripe);
             self.close(sides.v1.rev(), c11, c10, stripe);
-            // §20.4 item 4: gs closes this side with the colours (C10, C01). An uncut
-            // operation: its `pixels` growth is the uncut draw's.
-            let drawing = self.canvas.uncut();
-            let before = self.canvas.pixels;
+            // By the standard; gs closes this side with the colours (C10, C01) (§20.4 item 4).
             self.close(sides.u0.rev(), c10, c00, stripe);
-            self.list_colors_by_standard(before, c01, c00);
-            self.canvas.recut(drawing);
             return;
         }
         let (l0, h0) = split(r0);
@@ -645,15 +641,6 @@ impl Filler<'_, '_, '_> {
         self.lists.free.push(hi);
     }
 
-    /// The wedges of a list closed with the colours by the standard drew something, and in gs the
-    /// colour there is `gs` instead of `own` (§20.4 item 4; we do not repeat) —
-    /// `pdf.by_standard`.
-    fn list_colors_by_standard(&mut self, before: u64, gs: &Col, own: &Col) {
-        if self.canvas.pixels > before && gs.c != own.c && self.by_standard.is_none() {
-            self.by_standard = Some(STANDARD_LIST_COLORS);
-        }
-    }
-
     // ---- §6.6 ----
 
     /// A quadrilateral `Q[v][u]` with the colours `C[v][u]`.
@@ -745,53 +732,24 @@ impl Filler<'_, '_, '_> {
             self.leaf(&q, &c, sides, fl);
             return;
         }
-        if du <= limit || dv <= limit {
-            // The diagonal Q11 → Q00 is a shared list of two triangles; the second triangle is its
-            // second visitor (§21.10 item 4).
-            let d = self.list(q[1][1], q[0][0]);
-            self.triangle(
-                [q[0][0], q[0][1], q[1][1]],
-                [&c[0][0], &c[0][1], &c[1][1]],
-                [sides.v0, sides.u1, d],
-                fl,
-            );
-            self.triangle(
-                [q[1][1], q[1][0], q[0][0]],
-                [&c[1][1], &c[1][0], &c[0][0]],
-                [sides.v1.rev(), sides.u0.rev(), d.rev().second()],
-                fl,
-            );
-            self.close(d.rev(), &c[0][0], &c[1][1], fl);
-            return;
-        }
-        let twist = c[0][1]
-            .c
-            .iter()
-            .zip(&c[0][0].c)
-            .zip(c[1][1].c.iter().zip(&c[1][0].c))
-            .zip(&self.colors.domain)
-            .map(|(((a01, a00), (a11, a10)), d)| f64::from(((a01 - a00) - (a11 - a10)).abs()) / d)
-            .fold(0.0, f64::max);
-        if twist <= self.colors.s {
-            self.four(&q, &c, sides, fl);
-            return;
-        }
-        let by_u = if du != dv {
-            du > dv
-        } else if span_u != span_v {
-            span_u > span_v
-        } else {
-            big_u
-        };
-        if by_u && big_u {
-            self.halve_u(q, c, sides, fl);
-        } else if big_v {
-            self.halve_v(q, c, sides, fl);
-        } else if big_u {
-            self.halve_u(q, c, sides, fl);
-        } else {
-            self.leaf(&q, &c, sides, fl);
-        }
+        // The colours of types 2 and 3 change along one of the two axes, a mesh patch has one
+        // colour: two triangles. The diagonal Q11 → Q00 is their shared list; the second triangle is
+        // its second visitor (§21.10 item 4).
+        debug_assert!(du <= limit || dv <= limit, "colours vary along both axes");
+        let d = self.list(q[1][1], q[0][0]);
+        self.triangle(
+            [q[0][0], q[0][1], q[1][1]],
+            [&c[0][0], &c[0][1], &c[1][1]],
+            [sides.v0, sides.u1, d],
+            fl,
+        );
+        self.triangle(
+            [q[1][1], q[1][0], q[0][0]],
+            [&c[1][1], &c[1][0], &c[0][0]],
+            [sides.v1.rev(), sides.u0.rev(), d.rev().second()],
+            fl,
+        );
+        self.close(d.rev(), &c[0][0], &c[1][1], fl);
     }
 
     /// The midpoint `(a + b)/2` with truncation (§6.6 item 5).
@@ -898,24 +856,15 @@ impl Filler<'_, '_, '_> {
         if sides.u0.second {
             self.close_side(sides.u0, c00, c10, fl);
         }
-        // §20.4 item 4: gs closes the cut by v with the colours permuted by its direction. An uncut
-        // operation: its `pixels` growth is the uncut draw's.
-        let drawing = self.canvas.uncut();
-        let before = self.canvas.pixels;
         self.close(cut, &c0, &c1, fl);
-        self.list_colors_by_standard(before, &c0, &c1);
-        self.canvas.recut(drawing);
         self.inside = saved;
     }
 
-    /// Four triangles around the centre (§6.6 item 4).
-    fn four(&mut self, q: &[[P; 2]; 2], c: &[[Col; 2]; 2], sides: Sides, fl: Flags) {
+    /// Four triangles around the centre (§6.6 item 4), of one colour.
+    fn four(&mut self, q: &[[P; 2]; 2], c: &Col, sides: Sides, fl: Flags) {
         let mu0 = Self::half(q[0][0], q[0][1]);
         let mu1 = Self::half(q[1][0], q[1][1]);
         let center = Self::half(mu0, mu1);
-        let a = self.colors.mid(&c[0][0], &c[0][1]);
-        let b = self.colors.mid(&c[1][0], &c[1][1]);
-        let cc = self.colors.mid(&a, &b);
         // The spokes to the centre are shared lists of adjacent triangles (§19.4 item 2). The
         // second visitor of a spoke (§21.11 item 2): Q01 → c and c → Q00 — after the first
         // triangle, Q11 → c — after the second, Q10 → c — after the third; a divided second one
@@ -924,43 +873,30 @@ impl Filler<'_, '_, '_> {
         let s01 = self.list(q[0][1], center);
         let s11 = self.list(q[1][1], center);
         let s10 = self.list(q[1][0], center);
-        self.triangle(
-            [q[0][0], q[0][1], center],
-            [&c[0][0], &c[0][1], &cc],
-            [sides.v0, s01, s00.rev()],
-            fl,
-        );
-        self.triangle(
-            [q[0][1], q[1][1], center],
-            [&c[0][1], &c[1][1], &cc],
-            [sides.u1, s11, s01.rev().second()],
-            fl,
-        );
-        self.triangle(
-            [q[1][1], q[1][0], center],
-            [&c[1][1], &c[1][0], &cc],
-            [sides.v1.rev(), s10, s11.rev().second()],
-            fl,
-        );
-        self.triangle(
-            [q[1][0], q[0][0], center],
-            [&c[1][0], &c[0][0], &cc],
-            [sides.u0.rev(), s00.second(), s10.rev().second()],
-            fl,
-        );
-        self.close(s01.rev(), &cc, &c[0][1], fl);
-        self.close(s11.rev(), &cc, &c[1][1], fl);
-        self.close(s10.rev(), &cc, &c[1][0], fl);
-        self.close(s00, &c[0][0], &cc, fl);
+        for (a, b, sides) in [
+            (q[0][0], q[0][1], [sides.v0, s01, s00.rev()]),
+            (q[0][1], q[1][1], [sides.u1, s11, s01.rev().second()]),
+            (q[1][1], q[1][0], [sides.v1.rev(), s10, s11.rev().second()]),
+            (
+                q[1][0],
+                q[0][0],
+                [sides.u0.rev(), s00.second(), s10.rev().second()],
+            ),
+        ] {
+            self.triangle([a, b, center], [c; 3], sides, fl);
+        }
+        for spoke in [s01.rev(), s11.rev(), s10.rev(), s00] {
+            self.close(spoke, c, c, fl);
+        }
     }
 
     /// A quadrilateral leaf — the 'solid' outcome of §6.6 items 1, 4–6 (§18.3, rows 2 and 8). For a
-    /// mesh patch that may overlap itself (§12.2) — four triangles around the centre with the
-    /// corner colours (§21.12 item 3, §21.11): each — §6.6 item 7, with the sides of the piece and
-    /// its flags `fl`. Otherwise — a solid quadrilateral ([`Self::solid_quad`]).
+    /// mesh patch that may overlap itself (§12.2) — four triangles around the centre in its one
+    /// colour (§21.12 item 3, §21.11): each — §6.6 item 7, with the sides of the piece and its flags
+    /// `fl`. Otherwise — a solid quadrilateral ([`Self::solid_quad`]).
     fn leaf(&mut self, q: &[[P; 2]; 2], c: &[[Col; 2]; 2], sides: Sides, fl: Flags) {
         if self.overlap {
-            self.four(q, c, sides, fl);
+            self.four(q, &c[0][0], sides, fl);
         } else {
             self.solid_quad(q, c);
         }

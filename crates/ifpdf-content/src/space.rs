@@ -7,7 +7,7 @@ use ifpdf_model::{Category, Dict, Error, Name, Object, Value};
 
 use crate::census::Feature;
 use crate::cie::{CalFault, IccHeader};
-use crate::color::{ColorSpace, Derived, Src, ink_name};
+use crate::color::{ColorSpace, Derived, Src};
 use crate::colorants::{cmyk_space, colorant, components, nchannel};
 use crate::font::Refusal;
 use crate::image::{DictNote, NoteKind};
@@ -795,6 +795,7 @@ fn parse_in(
             let Some(names) = item(reads, 1)? else {
                 return Ok(Err("DeviceN has no names".into()));
             };
+            charge_list(reads, &names, FREE_NAMES)?;
             let items = match names.object() {
                 Some(Object::Array(items)) if !items.is_empty() => items,
                 _ => return Ok(Err("DeviceN names are not a non-empty array".into())),
@@ -1333,6 +1334,18 @@ pub(crate) fn cal_fault(
     cal_dict_fault(reads, &dict, rgb)
 }
 
+/// The fault ([`cal_fault`]) of the space the colours of the default space `space` go to: its own,
+/// or that of the space under a Separation or a DeviceN.
+fn default_cal_fault(reads: &mut dyn Reads, space: &ColorSpace) -> Result<Option<CalFault>, Error> {
+    let mut space = space;
+    while let ColorSpace::Separation { alternate, .. } | ColorSpace::DeviceN { alternate, .. } =
+        space
+    {
+        space = alternate;
+    }
+    cal_fault(reads, space)
+}
+
 /// The converter's note of a CalGray without `/WhitePoint` (Table 62: required), the same bytes: the
 /// interpreter's record of an object in it carries it.
 pub(crate) const CALGRAY_NO_WHITE: &str =
@@ -1429,6 +1442,33 @@ fn only_colorant(reads: &mut dyn Reads, node: &Node) -> Result<Option<ColorSpace
     })
 }
 
+/// The elements of `/Components` of a DeviceN `/Process` that a parse goes through uncharged: the
+/// names of the components of a device or CIE-based space (ISO 32000-2 Table 71), at most four.
+const FREE_COMPONENTS: usize = 4;
+
+/// The names of a DeviceN, and the keys of its `/Colorants`, that a parse goes through uncharged.
+/// ISO 32000-2 §8.6.6.5 leaves their number to the processor; Table C.1 recalls the earlier
+/// advice of 32.
+const FREE_NAMES: usize = 64;
+
+/// Charge the elements of `list` past the first `free` before the parse goes through it: many
+/// spaces can name one list, and each parse goes through it whole. Only a value of the file: a
+/// list in an inline image is read with the bytes of its content.
+fn charge_list(reads: &mut dyn Reads, list: &Node, free: usize) -> Result<(), Error> {
+    let Node::File(value) = list else {
+        return Ok(());
+    };
+    let elements = match value.object() {
+        Some(Object::Array(items)) => items.len(),
+        Some(Object::Dict(dict)) => dict.len(),
+        _ => 0,
+    };
+    match elements.saturating_sub(free) {
+        0 => Ok(()),
+        past => reads.walked(past),
+    }
+}
+
 /// The value of `key` in the dictionary node `node`, dereferenced.
 fn dict_get(reads: &mut dyn Reads, node: &Node, key: &[u8]) -> Result<Option<Node>, Error> {
     match node {
@@ -1466,6 +1506,7 @@ fn attributes(
     let colorants = match get(reads, node, b"Colorants")? {
         Some(found) => match found.object() {
             Some(Object::Dict(dict)) => {
+                charge_list(reads, &found, FREE_NAMES)?;
                 let keys: Vec<Name> = dict.iter().map(|(name, _)| name.clone()).collect();
                 // An entry name no resource holds refuses the space; a held one is not parsed here
                 // (D1), its value is kept for the composite.
@@ -1481,7 +1522,8 @@ fn attributes(
                         }
                     }
                 }
-                keys.iter().map(ink_name).collect()
+                let inks: Result<_, Error> = keys.iter().map(|key| reads.ink(key)).collect();
+                inks?
             }
             _ => Vec::new(),
         },
@@ -1516,6 +1558,9 @@ fn attributes(
                 }
                 Node::Inline(space) => cmyk_space(space, &mut Bridge(reads))?.is_some(),
             };
+        }
+        if let Some(list) = get(reads, &found, b"Components")? {
+            charge_list(reads, &list, FREE_COMPONENTS)?;
         }
         if let Some(found) = found.dict() {
             process = components(found, &mut Bridge(reads))?
@@ -1730,13 +1775,6 @@ impl DefaultKey {
             DefaultKey::Gray | DefaultKey::Cmyk => Feature::DefaultSpace,
         }
     }
-
-    /// Whether the key replaces in a soft mask group: `/DefaultRGB` does, `/DefaultGray` and
-    /// `/DefaultCMYK` do not (as the `/CS` of the mask group and by the decision of 2026-12-01 'a
-    /// luminosity mask is without colour management').
-    fn in_mask(self) -> bool {
-        self == DefaultKey::Rgb
-    }
 }
 
 /// The `/Default*` of the resources of one stream (ISO 32000-2 §8.6.5.6).
@@ -1766,16 +1804,32 @@ pub(crate) enum DefaultValue {
 
 /// What was said about the `/Default*` of a context: a complaint (or `pdf.content` for a Device
 /// space) on entry into a stream and `pdf.content` for a Type 3 glyph or a pattern cell,
-/// separately, once per context and key each: one does not silence the other.
+/// separately, once per context and key each: one does not silence the other. In a soft mask group
+/// `inside` is the note of a valid default space with a Cal fault.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Said {
     pub(crate) entered: bool,
     pub(crate) inside: bool,
+    /// The Cal fault of the default space ([`default_cal_fault`]), looked for once, in a soft mask
+    /// group only; `None`: not looked for yet.
+    pub(crate) fault: Option<Option<CalFault>>,
 }
 
-/// The `/Default*` along the gs chain of a frame: the space and its context; `None`: there is
-/// no valid one (or, in a mask group, no replacement).
-pub(crate) type GsDefault = Option<(Arc<ColorSpace>, usize)>;
+/// The `/Default*` along the gs chain of a frame: the space, its context and whether that is the
+/// frame's own in a soft mask group; `None`: there is no valid one (or, in a mask group, no
+/// replacement).
+pub(crate) type GsDefault = Option<(Arc<ColorSpace>, usize, bool)>;
+
+/// What takes the space of [`Run::select_in`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Taker {
+    /// The colour of a fill, a stroke or a text, a shading, a shading pattern.
+    Colour,
+    /// An image.
+    Image,
+    /// The `/CS` of a group.
+    Group,
+}
 
 impl DefaultValue {
     pub(crate) fn space(&self) -> Option<&Arc<ColorSpace>> {
@@ -1820,6 +1874,11 @@ pub(crate) struct Selected {
     /// What the Device space is replaced by (the key and the default space); `None`: no
     /// replacement.
     pub(crate) applied: Option<(DefaultKey, Arc<ColorSpace>)>,
+    /// A default space is applied in the content of a soft mask group: the converter takes it by
+    /// its own profile there. In gs mode it is always no.
+    pub(crate) default_in_mask: bool,
+    /// The same outside a soft mask group, for a mask that inherits the colour.
+    pub(crate) default_outside: bool,
 }
 
 /// The place of a Device space in the tree that `/Default*` replaces (§8.6.5.6): itself, the
@@ -1847,6 +1906,24 @@ fn special_slot(space: &ColorSpace) -> bool {
         }
         _ => false,
     }
+}
+
+/// The place of a Device space is the base of an Indexed space.
+fn indexed_slot(space: &ColorSpace) -> bool {
+    match space {
+        ColorSpace::Indexed { .. } => true,
+        ColorSpace::Pattern { base: Some(base) } => indexed_slot(base),
+        _ => false,
+    }
+}
+
+/// A Separation or DeviceN over an ICCBased space.
+fn over_icc(space: &ColorSpace) -> bool {
+    matches!(
+        space,
+        ColorSpace::Separation { alternate, .. } | ColorSpace::DeviceN { alternate, .. }
+            if matches!(**alternate, ColorSpace::IccBased { .. })
+    )
 }
 
 /// The tree with the Device space place of the key `key` replaced by `default`. Inside `default`
@@ -2048,14 +2125,15 @@ impl Run<'_, '_> {
 
     /// The `/Default*` by the gs model (§8.3): the chain of streams from the frame `top` to the
     /// page, like the names among the callers; a Type 3 glyph adds no resources of its own to the
-    /// chain; a Device space and an invalid value are skipped. In a soft mask group the
-    /// `/DefaultGray` and `/DefaultCMYK` of its own frame are without replacement, except
-    /// Separation and DeviceN (step 0: gs does not apply the own ICCBased of a mask, and applies
-    /// the own Separation). The frame outcome is held in it until exit (`Frame::gs_default`): for a
-    /// frame with a valid own one it is its own, otherwise the outcome of the frame below, at the
+    /// chain; a Device space and an invalid value are skipped. In a soft mask group an ICCBased one
+    /// of its own frame is without replacement; its CalGray, CalRGB, Separation and DeviceN act (a
+    /// form in the group without `/Resources` is asked as the frame below, whose resources it has:
+    /// the same measure, 4). The frame outcome is held in it until exit (`Frame::gs_default`): for
+    /// a frame with a valid own one it is its own, otherwise the outcome of the frame below, at the
     /// bottom the page one. The frames are counted from the top down to the first ready or valid
     /// own one (the same parse order as without remembering), each once per life: the selection
     /// costs O(1) on average.
+    ///
     fn gs_default(&mut self, top: Option<usize>, key: DefaultKey) -> Result<GsDefault, Error> {
         let page = self.page_context;
         let page_default = |run: &mut Self| -> Result<GsDefault, Error> {
@@ -2063,7 +2141,7 @@ impl Run<'_, '_> {
                 .default_known(page, 0, key)?
                 .space()
                 .cloned()
-                .map(|s| (s, page)))
+                .map(|s| (s, page, false)))
         };
         let Some(top) = top.filter(|&top| top < self.frames.len()) else {
             return page_default(self);
@@ -2093,10 +2171,13 @@ impl Run<'_, '_> {
                     Some(under) => self.frames.get(under).map(|f| f.gs_context) != Some(context),
                     None => context != page,
                 };
-                if mask && own && !key.in_mask() && !not_blending(&space) {
+                if mask && !own && below > 0 {
+                    continue;
+                }
+                if mask && own && matches!(*space, ColorSpace::IccBased { .. }) {
                     break None;
                 }
-                break Some((space, context));
+                break Some((space, context, mask && own));
             }
         };
         for frame in self.frames.iter_mut().take(top + 1).skip(low) {
@@ -2127,8 +2208,28 @@ impl Run<'_, '_> {
         shared: bool,
         at: usize,
     ) -> Result<Selected, Error> {
+        self.selected(space, shared, at, Taker::Colour)
+    }
+
+    /// [`Run::select`] for the space of an image.
+    pub(crate) fn select_image(
+        &mut self,
+        space: &Arc<ColorSpace>,
+        shared: bool,
+        at: usize,
+    ) -> Result<Selected, Error> {
+        self.selected(space, shared, at, Taker::Image)
+    }
+
+    fn selected(
+        &mut self,
+        space: &Arc<ColorSpace>,
+        shared: bool,
+        at: usize,
+        taker: Taker,
+    ) -> Result<Selected, Error> {
         let (context, top) = self.top_context();
-        let selected = self.select_in(space, shared, at, context, top)?;
+        let selected = self.select_in(space, shared, at, context, top, taker)?;
         // The Separation and DeviceN alternate is not selected at selection: the colourant exists
         // (§8.6.5.6: the replacement 'only if the alternate colour space is actually selected');
         // there is no note.
@@ -2140,13 +2241,17 @@ impl Run<'_, '_> {
         Ok(selected)
     }
 
-    /// Remember the replaced `/DefaultGray` or `/DefaultCMYK` with the profile (once per space).
+    /// Remember the replaced `/DefaultGray` or `/DefaultCMYK` with the profile (once per space). Not
+    /// in the content of a soft mask group: a mask has no plates.
     pub(crate) fn note_applied(
         &mut self,
         key: DefaultKey,
         default: &Arc<ColorSpace>,
     ) -> Result<(), Error> {
-        if key == DefaultKey::Rgb || !profiled(default) {
+        if key == DefaultKey::Rgb
+            || !profiled(default)
+            || self.frame().is_some_and(|frame| frame.mode.mask)
+        {
             return Ok(());
         }
         let known = self
@@ -2163,8 +2268,10 @@ impl Run<'_, '_> {
     /// The selection in the stream `context` with the gs chain from the frame `top`. An invalid
     /// `/Default*` is as without it (`pdf.content` and the colourants on entry into the stream,
     /// `entered_defaults`; for a Type 3 glyph and a pattern cell, where there is no entry,
-    /// `pdf.content`). In a soft mask group `/DefaultGray` and `/DefaultCMYK` do not replace;
-    /// where gs replaces, the count is `differs`.
+    /// `pdf.content`). In the content of a soft mask group all three keys replace too, by the
+    /// resources of the current stream (ISO 32000-2 §8.6.5.6), but a default space with a Cal
+    /// fault: that is no default space there (D5). Where gs replaces otherwise, the count is
+    /// `differs`.
     pub(crate) fn select_in(
         &mut self,
         space: &Arc<ColorSpace>,
@@ -2172,11 +2279,14 @@ impl Run<'_, '_> {
         at: usize,
         context: usize,
         top: Option<usize>,
+        taker: Taker,
     ) -> Result<Selected, Error> {
         let unchanged = |differs| Selected {
             space: space.clone(),
             differs,
             applied: None,
+            default_in_mask: false,
+            default_outside: false,
         };
         let Some(key) = slot(space) else {
             return Ok(unchanged(false));
@@ -2213,36 +2323,71 @@ impl Run<'_, '_> {
                 at,
             );
         }
-        let gs = self.gs_default(top, key)?;
+        let mut gs = self.gs_default(top, key)?;
         let gs_mode = self.it.gs_mode;
-        // In a soft mask group by the standard `/DefaultGray` and `/DefaultCMYK` do not
-        // replace.
-        let standard = if masked && !key.in_mask() {
-            None
-        } else {
-            own.space().cloned()
-        };
+        let mut standard = own.space().cloned();
+        if masked {
+            // gs takes a default space with a Cal fault as absent, silently.
+            if let Some((space, from, _)) = &gs
+                && let Some(fault) = self.default_fault(*from, key, space)?
+            {
+                if gs_mode {
+                    self.default_faulty(*from, key, fault, at);
+                }
+                gs = None;
+            }
+            if let Some(space) = &standard
+                && let Some(fault) = self.default_fault(context, key, space)?
+            {
+                if !gs_mode {
+                    self.default_faulty(context, key, fault, at);
+                }
+                standard = None;
+            }
+            // The `/CS` of a group nested in a soft mask group: `/DefaultRGB` replaces, the other
+            // two do not (the decision of 2026-12-01 'a luminosity mask is without colour
+            // management').
+            if taker == Taker::Group && key != DefaultKey::Rgb {
+                standard = None;
+            }
+        }
         // The Separation and DeviceN alternate is not selected (the colourant exists, §8.6.5.6):
         // its replacement is visible neither by the standard nor in gs: no count. One thing is
         // visible: the `/Default*` of the gs chain is Separation or DeviceN, and gs refuses the
         // operator with the complaint 'error executing PDF token' (step 0, the DeviceN twin;
         // measurement `s149p2f_spotdn_form_dn`: the spot colourant of the form is not drawn by gs),
-        // while by the standard the spot colourant is drawn.
+        // while by the standard the spot colourant is drawn. In a soft mask group the alternate is
+        // selected (§11.6.5.1), and gs applies a CIE-based default space neither there nor to an
+        // Indexed base nor to an image nor to the underlying space of a Pattern (`s458_inherit`);
+        // of a Separation or DeviceN of the group's own frame over an ICCBased space it does not
+        // use the profile (`s458_alt`).
+        //
         let inks = |space: Option<&Arc<ColorSpace>>| space.is_some_and(|s| not_blending(s));
+        let unread = masked
+            && taker != Taker::Group
+            && (taker == Taker::Image
+                || special_slot(space)
+                || indexed_slot(space)
+                || matches!(**space, ColorSpace::Pattern { base: Some(_) }));
         let differs = !gs_mode
-            && if special_slot(space) {
-                inks(gs.as_ref().map(|(space, _)| space)) && !inks(standard.as_ref())
+            && if unread && standard.is_some() && !inks(standard.as_ref()) {
+                true
+            } else if special_slot(space) {
+                inks(gs.as_ref().map(|(space, ..)| space)) && !inks(standard.as_ref())
             } else {
                 match (standard.as_ref(), &gs) {
-                    (Some(a), Some((b, _))) => !(Arc::ptr_eq(a, b) || a.same(b)),
+                    (Some(a), Some((b, _, own))) => {
+                        !(Arc::ptr_eq(a, b) || a.same(b)) || *own && over_icc(a)
+                    }
                     (None, None) => false,
-                    _ => true,
+                    (None, Some((b, ..))) => !unread || not_blending(b),
+                    (Some(_), None) => true,
                 }
             };
         // In gs mode the chain substitutes: the event is also by the dictionary that gave the value
         // (S2).
         if gs_mode
-            && let Some((_, from)) = &gs
+            && let Some((_, from, _)) = &gs
             && *from != context
         {
             let from = *from;
@@ -2254,7 +2399,7 @@ impl Run<'_, '_> {
             self.default_of(from, frame, key)?;
         }
         let chosen = if gs_mode {
-            gs
+            gs.map(|(space, from, _)| (space, from))
         } else {
             standard.map(|space| (space, context))
         };
@@ -2296,17 +2441,55 @@ impl Run<'_, '_> {
             space: self.substituted(space, key, &default, shared)?,
             differs,
             applied: Some((key, default)),
+            default_in_mask: masked && !gs_mode,
+            default_outside: !masked && !gs_mode,
         })
+    }
+
+    /// The Cal fault of the default space `space` of the key `key` of the context `context`, looked
+    /// for once.
+    fn default_fault(
+        &mut self,
+        context: usize,
+        key: DefaultKey,
+        space: &ColorSpace,
+    ) -> Result<Option<CalFault>, Error> {
+        let known = self.cache.defaults.get(&(context, key));
+        if let Some(fault) = known.and_then(|(_, said, _)| said.fault) {
+            return Ok(fault);
+        }
+        let fault = default_cal_fault(&mut self.memo, space)?;
+        if let Some((_, said, _)) = self.cache.defaults.get_mut(&(context, key)) {
+            said.fault = Some(fault);
+        }
+        Ok(fault)
+    }
+
+    /// The note of a default space with a Cal fault in a soft mask group, once per context and key.
+    /// It only informs, with the stop variant too: gs draws so, without a message.
+    ///
+    fn default_faulty(&mut self, context: usize, key: DefaultKey, fault: CalFault, at: usize) {
+        if !self.said(context, key, |said| &mut said.inside) {
+            self.drawn_repair(
+                format!(
+                    "default_space (/{}) in a soft mask group: {}: drawn as without it",
+                    key.name(),
+                    fault.text()
+                ),
+                at,
+            );
+        }
     }
 
     /// The `/CS` and `/ColorSpace` of a group in a Device space (Table 147; measurement Sh0.6): for
     /// a page group (`page`, no frames yet) the `/Default*` of the page, for a form and appearance
     /// group that of the calling stream (the top frame), as gs does; in gs mode the chain from it.
-    /// A soft mask group does not come here: the gs outcome does not depend on its `/CS`.
-    /// Separation and DeviceN are not a blending space (§11.3.4): for a page, the blending is in a
-    /// Device space, the colourants are registered (as gs does, Sh0.6) and the call returns them,
-    /// the frame for registration is not yet open; for a form, a replacement that is not ready is
-    /// marked by `group_space`.
+    /// A soft mask group does not come here: the gs outcome does not depend on its `/CS`; for a
+    /// group nested in one only `/DefaultRGB` replaces ([`Run::select_in`]). Separation and DeviceN
+    /// are not a blending space (§11.3.4): for a page, the blending is in a Device space, the
+    /// colourants are registered (as gs does, Sh0.6) and the call returns them, the frame for
+    /// registration is not yet open; for a form, a replacement that is not ready is marked by
+    /// `group_space`.
     pub(crate) fn group_select(
         &mut self,
         group: &mut Group,
@@ -2326,7 +2509,7 @@ impl Run<'_, '_> {
             } else {
                 self.top_context()
             };
-            let selected = self.select_in(space, true, at, context, top)?;
+            let selected = self.select_in(space, true, at, context, top, Taker::Group)?;
             if selected.differs {
                 self.default_gs_differs += 1;
             }

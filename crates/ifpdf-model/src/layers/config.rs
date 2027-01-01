@@ -128,14 +128,10 @@ pub(super) struct Walk<'r, 'd> {
     of: Of,
     /// The dictionary's object: the place of the notes and refusals.
     place: Option<ObjId>,
-    /// The elements of `/D` visited, against `Limits::items`.
+    /// The elements of `/D` visited and the cost of its labels, against `Limits::items`.
     visited: usize,
     items: usize,
     depth: usize,
-    /// The bytes of the labels taken, against `Limits::file_bytes`; in an alternate those of the
-    /// names too, over the whole call.
-    pub(super) bytes: usize,
-    file_bytes: usize,
     skips: BTreeMap<(Key, Reason), Wrong<At>>,
 }
 
@@ -165,6 +161,12 @@ struct Frame {
     after_group: bool,
 }
 
+/// What `bytes` of a label or a name cost in items of `Limits::items`, besides its element: a copy
+/// of 16 bytes for one.
+pub(super) fn text_items(bytes: usize) -> usize {
+    bytes.div_ceil(16)
+}
+
 pub(super) fn length(value: &Value) -> usize {
     match value.object() {
         Some(Object::Array(items)) => items.len(),
@@ -173,13 +175,12 @@ pub(super) fn length(value: &Value) -> usize {
 }
 
 impl<'r, 'd> Walk<'r, 'd> {
-    /// `index` gives the OCGs of `/OCGs` by number, `bytes` the bytes counted before this walk.
+    /// `index` gives the OCGs of `/OCGs` by number.
     pub(super) fn new(
         reader: &'r mut Reader<'d>,
         index: &'r BTreeMap<ObjId, usize>,
         of: Of,
         limits: &Limits,
-        bytes: usize,
     ) -> Self {
         Walk {
             reader,
@@ -189,8 +190,6 @@ impl<'r, 'd> Walk<'r, 'd> {
             visited: 0,
             items: limits.items,
             depth: limits.depth,
-            bytes,
-            file_bytes: limits.file_bytes,
             skips: BTreeMap::new(),
         }
     }
@@ -221,15 +220,23 @@ impl<'r, 'd> Walk<'r, 'd> {
 
     /// One more element visited; beyond `Limits::items` a refusal (D4).
     fn visit(&mut self) -> Result<(), Error> {
+        self.spend(1)
+    }
+
+    /// `items` more: of `/D` against its own count, of an alternate in the budget of the reader.
+    fn spend(&mut self, items: usize) -> Result<(), Error> {
         if self.of != Of::Default {
-            return self.reader.charge(1, self.place);
+            return self.reader.charge(items, self.place);
         }
-        self.visited += 1;
+        self.visited = self.visited.saturating_add(items);
         if self.visited > self.items {
             return Err(limit(
                 self.reader.file(),
                 self.place,
-                "too many elements of /Order, /RBGroups and /Locked in /D",
+                format!(
+                    "/Order, /RBGroups and /Locked in /D: more than {} elements and sixteenths of label bytes (Limits::items): no part of them is given",
+                    self.items
+                ),
             ));
         }
         Ok(())
@@ -293,30 +300,14 @@ impl<'r, 'd> Walk<'r, 'd> {
         }))
     }
 
-    /// Count `bytes` of a label or a name; beyond `Limits::file_bytes` a refusal.
-    fn copied(&mut self, bytes: usize) -> Result<(), Error> {
-        self.bytes = self.bytes.saturating_add(bytes);
-        if self.bytes > self.file_bytes {
-            return Err(limit(
-                self.reader.file(),
-                self.place,
-                format!(
-                    "the labels of /Order in {} are longer than the file limit",
-                    self.of
-                ),
-            ));
-        }
-        Ok(())
-    }
-
     /// The OCG index of `found`, if it is listed in `/OCGs`.
     fn group(&self, found: &Value) -> Option<usize> {
         found.id().and_then(|id| self.index.get(&id).copied())
     }
 
     /// The label of a nested array: its first element past its reference chain, if it is a text
-    /// string. Its bytes count against `Limits::file_bytes`: a shared string cannot be copied per
-    /// entry without bound.
+    /// string. Its bytes count ([`text_items`]): a shared string cannot be copied per entry without
+    /// bound.
     fn label(&mut self, array: &Value) -> Result<Option<Vec<u8>>, Error> {
         if length(array) == 0 {
             return Ok(None);
@@ -327,7 +318,7 @@ impl<'r, 'd> Walk<'r, 'd> {
         let Some(Object::Str(bytes)) = first.object() else {
             return Ok(None);
         };
-        self.copied(bytes.len())?;
+        self.spend(text_items(bytes.len()))?;
         Ok(Some(bytes.clone()))
     }
 
@@ -485,7 +476,7 @@ impl<'r, 'd> Walk<'r, 'd> {
             Got::Found(found) => match found.object() {
                 Some(Object::Str(bytes)) => {
                     if self.of != Of::Default {
-                        self.copied(bytes.len())?;
+                        self.spend(text_items(bytes.len()))?;
                     }
                     Ok(Some(bytes.clone()))
                 }
@@ -532,9 +523,9 @@ impl Layers<'_> {
     /// wrong part is skipped, not refused, in every reading.
     ///
     /// `Err` (`pdf.limit`) where the arrays of `/Order` nest deeper than `Limits::depth`, where
-    /// the elements of `/Order`, `/RBGroups` and `/Locked` visited, repeats included, are more
-    /// than `Limits::items`, or where the labels' bytes are more than `Limits::file_bytes`; and a
-    /// refusal of a reference chain that loops.
+    /// the elements of `/Order`, `/RBGroups` and `/Locked` visited, repeats included, and the bytes
+    /// of the labels, 16 for one, are more than `Limits::items`; and a refusal of a reference chain
+    /// that loops.
     pub fn config(&self) -> Result<Read<LayerConfiguration>, Error> {
         let mut reader = self.doc.reader();
         let mut out = LayerConfiguration::default();
@@ -542,8 +533,7 @@ impl Layers<'_> {
             return Ok(reader.finish(out));
         };
         let index = self.indices();
-        let walked =
-            Walk::new(&mut reader, &index, Of::Default, &self.doc.limits, 0).read(config)?;
+        let walked = Walk::new(&mut reader, &index, Of::Default, &self.doc.limits).read(config)?;
         out.name = walked.name;
         out.order = walked.order.unwrap_or_default();
         out.rb_groups = walked.rb_groups.unwrap_or_default();

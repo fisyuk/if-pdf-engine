@@ -22,7 +22,7 @@ use crate::calls::{FontNames, weight};
 use crate::code;
 use crate::pass::{
     Collected, Colors, Drawn, Kind, Place, SetKey, Unit, at_end, bpc_key, decode_cost, end_of,
-    last, place_of, rule, zero_tone,
+    fill_operator, last, place_of, rule, zero_tone,
 };
 use crate::plan::{Model, Overprint};
 
@@ -33,9 +33,14 @@ pub(crate) enum Space {
     Rgb,
     /// DeviceCMYK at a gray and RGB target: `sc`/`scn` are converted.
     Cmyk,
-    /// Not convertible (or refused at its own `cs`).
+    /// The target's own space: its Device space, P (or refused at its own `cs`).
     #[default]
     Other,
+    /// Any other space that stays, with its number of components.
+    Stays(usize),
+    /// An ICC-based CMYK that is P only by `override_embedded`: the numbers stay, but its zeros
+    /// cover, as those of a converted colour.
+    Held,
     /// The caller's convertible space, except DeviceRGB: `sc`/`scn` before its own `cs` —
     /// `transform.not_ready` (§8.6.8: the operand count is by the current space).
     Translated,
@@ -52,6 +57,39 @@ pub(crate) struct Caller {
     pub opm: bool,
     /// `/UseBlackPtComp` ([`crate::pass::bpc_key`]).
     pub bpc: Option<bool>,
+}
+
+impl Caller {
+    /// The state at the start of a stream that nothing calls: DeviceGray (8.6.8).
+    pub(crate) fn initial(model: Model) -> Caller {
+        let gray = device_gray(model);
+        Caller {
+            fill: gray,
+            stroke: gray,
+            ..Caller::default()
+        }
+    }
+
+    /// Whether overprint of the channel and mode 1 are both on.
+    fn rule(&self, fill: bool) -> bool {
+        self.opm && if fill { self.op_fill } else { self.op_stroke }
+    }
+
+    fn space(&mut self, fill: bool) -> &mut Space {
+        if fill {
+            &mut self.fill
+        } else {
+            &mut self.stroke
+        }
+    }
+}
+
+fn device_gray(model: Model) -> Space {
+    if model == Model::Gray {
+        Space::Other
+    } else {
+        Space::Stays(1)
+    }
 }
 
 /// What a try of a stream that no page shows walks with ([`crate::calls`]).
@@ -86,6 +124,9 @@ impl Images {
 pub(crate) struct Got {
     pub region: BTreeSet<ObjId>,
     pub masks: BTreeSet<ObjId>,
+    /// Streams of the region with a wrapper for a colour that another stream sets, or with a
+    /// DeviceN name that their own `/Resources` do not give.
+    pub devicen: BTreeSet<ObjId>,
 }
 
 /// The refusal of a try that draws what keeps its source colours.
@@ -95,18 +136,86 @@ pub(crate) const KEPT_BELOW: &str = "uncalled stream: an object of a soft mask o
 struct State {
     intent: Name,
     g: Caller,
+    /// The colour in force: fill, stroke.
+    set: [InForce; 2],
+}
+
+impl State {
+    fn set(&self, fill: bool) -> InForce {
+        let [fill_set, stroke_set] = self.set;
+        if fill { fill_set } else { stroke_set }
+    }
+
+    fn put(&mut self, fill: bool, set: InForce) {
+        let [fill_set, stroke_set] = &mut self.set;
+        *(if fill { fill_set } else { stroke_set }) = set;
+    }
+}
+
+/// The setting of a channel in force in a walk.
+#[derive(Clone, Copy)]
+enum InForce {
+    /// That of the caller.
+    Caller,
+    /// One of this stream, with the zero tone of its written colour.
+    Set(SetKey, Zero),
+}
+
+/// Whether a colour has a zero tone, and what the tone does under the rule in the source.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Zero {
+    /// No such tone, or one of an operator that sets its space itself.
+    None,
+    /// It covers: the colour needs DeviceN.
+    Covers,
+    /// It leaves what lies beneath, in the target's own space: DeviceN would be wrong.
+    Leaves,
+}
+
+impl Zero {
+    fn covers(zero: bool) -> Zero {
+        if zero { Zero::Covers } else { Zero::None }
+    }
+}
+
+/// What a walked stream does with the colour of its caller.
+#[derive(Default)]
+pub(crate) struct Answer {
+    /// Overprint and mode 1 were both on while it was in force: fill, stroke.
+    rule: [bool; 2],
+    /// `sc`, `scn`, `SC`, `SCN` that had it as the setting before.
+    after: Vec<SetKey>,
 }
 
 /// Traversals of streams without calls, shared by all roots: a stream with the same intent, the
 /// same `/Default*` and the same caller state is not traversed a second time.
-pub(crate) type Seen = BTreeSet<(ObjId, Name, bool, Caller, Option<bool>)>;
+#[derive(Default)]
+pub(crate) struct Seen {
+    walked: BTreeMap<Entered, Rc<Answer>>,
+    /// Forms of the page that a try calls, with the overprint of the call and whether its spaces
+    /// are still those of the try ([`skim`]).
+    skimmed: BTreeSet<(ObjId, Skim)>,
+}
+
+/// A stream with what it is entered in: intent, `/Default*` of the page, the caller's state, the
+/// chain of a mask.
+type Entered = (ObjId, Name, bool, Caller, Option<bool>);
+
+/// The state of [`skim`]: `op`, `OP`, mode 1; the fill and stroke spaces are the caller's.
+type Skim = ([bool; 3], [bool; 2]);
+
+/// The refusal of a zero tone under overprint mode 1 that cannot be written.
+pub(crate) const DEVICEN: &str = "overprint mode 1 with zero tone (DeviceN)";
+const CALLERS_SPACE: &str = "uncalled stream: caller's color space";
+const TYPE3: &str = "uncalled stream: Type 3 font";
 
 /// The traversal of the stream `id` with the intent `intent` and the caller state `caller`;
 /// `page_defaults` — the `/Default*` of the pages from which the stream is reachable. The work, the
 /// operators and the decoded bytes, is counted in `out.work`: beyond `limits.work` the traversal ends with the refusal `pdf.limit` with
 /// a place — the stream where the limit was exceeded. The forms and images that the stream only
 /// names are the matter of [`crate::calls`]. `chain` — the nearest effective CIE group of
-/// the traversal's model: `Some(profile P)`.
+/// the traversal's model: `Some(profile P)`. Returns what the stream does with the caller's colour.
+///
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn walk(
     doc: &Document,
@@ -120,26 +229,33 @@ pub(crate) fn walk(
     depth: usize,
     limits: &Limits,
     seen: &mut Seen,
-) {
+) -> Rc<Answer> {
+    let nothing = Rc::new(Answer::default());
     if out.work > limits.work {
-        return;
+        return nothing;
     }
+    let visible =
+        colors.target.model == Model::Cmyk && colors.target.overprint == Overprint::Visible;
     // A try: what the page has is not read again, whatever the state here; what only a mask or a
     // kept unit has keeps its source colours.
     if let Some(strict) = out.strict.as_ref().filter(|_| depth > 0) {
         if strict.got.region.contains(&id) {
-            return;
+            if visible {
+                let state = ([caller.op_fill, caller.op_stroke, caller.opm], [true; 2]);
+                skim(doc, out, id, state, depth, limits, seen);
+            }
+            return nothing;
         }
         if strict.got.masks.contains(&id) || out.unconverted.stream(id) {
             let place = format!("obj {} {}", id.num, id.r#gen);
             out.refuse(code::NOT_READY, KEPT_BELOW, place, Unit::Stream(id));
-            return;
+            return nothing;
         }
     }
     // A kept stream is left as written, as a stream of a mask.
     if out.unconverted.stream(id) {
         out.mask_streams.insert(id);
-        return;
+        return nothing;
     }
     if depth > limits.depth {
         out.refuse(
@@ -148,11 +264,14 @@ pub(crate) fn walk(
             format!("obj {} {}", id.num, id.r#gen),
             Unit::None,
         );
-        return;
+        return nothing;
     }
-    if !seen.insert((id, intent.clone(), page_defaults, caller, chain)) {
-        return;
+    let key = (id, intent.clone(), page_defaults, caller, chain);
+    if let Some(answer) = seen.walked.get(&key) {
+        return answer.clone();
     }
+    // In a cycle the form inside is not drawn: it answers nothing.
+    seen.walked.insert(key.clone(), nothing.clone());
     let left = limits.work.saturating_sub(out.work);
     out.work = out.work.saturating_add(decode_cost(doc, id, left));
     if out.work > limits.work {
@@ -162,10 +281,11 @@ pub(crate) fn walk(
             format!("obj {} {}", id.num, id.r#gen),
             Unit::None,
         );
-        return;
+        return nothing;
     }
     out.walked.push((id, out.signature));
     out.foreign_streams.insert(id);
+    out.walk_streams.insert(id);
     // The names of a glyph are those of its font (ISO 32000-2, 9.6.4).
     let glyph = out.strict.as_ref().filter(|_| depth == 0);
     let glyph = glyph.and_then(|strict| strict.font.clone());
@@ -200,8 +320,16 @@ pub(crate) fn walk(
     let rgb_translated = model != Model::Rgb;
     let cmyk_translated = model != Model::Cmyk;
     let mut stack: Vec<State> = Vec::new();
-    let mut state = State { intent, g: caller };
-    let mut nested: Vec<(ObjId, Name, Caller)> = Vec::new();
+    let mut state = State {
+        intent,
+        g: caller,
+        set: [InForce::Caller; 2],
+    };
+    let mut answer = Answer {
+        rule: [visible && caller.rule(true), visible && caller.rule(false)],
+        after: Vec::new(),
+    };
+    let mut nested: Vec<(ObjId, State)> = Vec::new();
     let result = each_operator(doc, OpTarget::Stream(id), &mut |record| {
         out.work += 1;
         if out.work > limits.work {
@@ -214,7 +342,8 @@ pub(crate) fn walk(
             return false;
         }
         let name = record.name.as_slice();
-        let fill = matches!(name, b"rg" | b"g" | b"k" | b"cs" | b"sc" | b"scn");
+        let fill = fill_operator(name);
+        let key = SetKey(record.span);
         let numbers: Vec<f64> = record.operands.iter().filter_map(number).collect();
         let place = place_of(&record.span);
         let refuse = |out: &mut Collected, kind: &str| {
@@ -224,10 +353,12 @@ pub(crate) fn walk(
                           colors: &mut Colors<'_>,
                           st: &State,
                           space: &Arc<ColorSpace>,
-                          comps: &[f64]| {
+                          comps: &[f64],
+                          kind: Kind|
+         -> bool {
             if defaults {
                 refuse(out, "uncalled stream under /Default*");
-                return;
+                return false;
             }
             if keep_blend && chain == Some(false) {
                 out.refuse(
@@ -236,45 +367,29 @@ pub(crate) fn walk(
                     place.clone(),
                     Unit::None,
                 );
-                return;
+                return false;
             }
             let way = colors.way(&st.intent, st.g.bpc);
-            match rule(
-                colors,
-                name,
-                &record.operands,
-                space,
-                comps,
-                Kind::Translate,
-                way,
-            ) {
+            match rule(colors, name, &record.operands, space, comps, kind, way) {
                 Ok(edit) => {
-                    let flag = if fill { st.g.op_fill } else { st.g.op_stroke };
-                    if model == Model::Cmyk
-                        && flag
-                        && st.g.opm
-                        && zero_tone(&edit, comps, Kind::Translate)
-                    {
-                        match colors.target.overprint {
-                            Overprint::Visible => {
-                                refuse(out, "overprint mode 1 with zero tone (DeviceN)")
-                            }
-                            Overprint::Gs => out.opm_zero += 1,
-                        }
+                    let zero = model == Model::Cmyk && zero_tone(&edit, comps, kind);
+                    if zero && !visible && st.g.rule(fill) {
+                        out.opm_zero += 1;
                     }
                     let entry = out
                         .places
                         .entry(SetKey(record.span))
-                        .or_insert_with(|| Place {
-                            name: name.to_vec(),
-                            operands: record.operands.clone(),
-                            painted: BTreeSet::new(),
-                            unpainted: BTreeSet::new(),
-                            also: BTreeSet::new(),
-                        });
+                        .or_insert_with(|| Place::new(name, &record.operands));
                     entry.painted.insert(edit);
+                    if visible {
+                        entry.under(dict);
+                    }
+                    zero
                 }
-                Err(message) => refuse(out, &message),
+                Err(message) => {
+                    refuse(out, &message);
+                    false
+                }
             }
         };
         let operand = record.operands.first().and_then(Object::as_name);
@@ -312,70 +427,57 @@ pub(crate) fn walk(
                             }
                         }
                     }
-                    let value =
-                        |key: &[u8]| d.get(key).and_then(|v| resolve(doc, v).ok().flatten());
-                    let flag = |key: &[u8]| match value(key) {
-                        Some(Object::Bool(b)) => Some(b),
-                        _ => None,
-                    };
-                    // Table 57: `OP` — stroke and, without `op`, fill.
-                    if let Some(op) = flag(b"OP") {
-                        state.g.op_stroke = op;
-                        if d.get(b"op").is_none() {
-                            state.g.op_fill = op;
-                        }
-                    }
-                    if let Some(op) = flag(b"op") {
-                        state.g.op_fill = op;
-                    }
-                    if let Some(mode) = value(b"OPM").as_ref().and_then(Object::as_int) {
-                        state.g.opm = mode == 1;
-                    }
+                    let g = &mut state.g;
+                    let mut op = [g.op_fill, g.op_stroke, g.opm];
+                    overprint(doc, &d, &mut op);
+                    [g.op_fill, g.op_stroke, g.opm] = op;
                 }
             }
             b"rg" | b"RG" if rgb_translated => {
-                edit_place(out, colors, &state, &rgb, &numbers);
-                if fill {
-                    state.g.fill = Space::Rgb;
-                } else {
-                    state.g.stroke = Space::Rgb;
-                }
+                let zero = edit_place(out, colors, &state, &rgb, &numbers, Kind::Translate);
+                *state.g.space(fill) = Space::Rgb;
+                state.put(fill, InForce::Set(key, Zero::covers(zero)));
             }
             b"k" | b"K" if cmyk_translated => {
-                edit_place(out, colors, &state, &cmyk, &numbers);
-                if fill {
-                    state.g.fill = Space::Cmyk;
-                } else {
-                    state.g.stroke = Space::Cmyk;
-                }
+                edit_place(out, colors, &state, &cmyk, &numbers, Kind::Translate);
+                *state.g.space(fill) = Space::Cmyk;
+                state.put(fill, InForce::Set(key, Zero::None));
             }
             b"g" | b"G" | b"k" | b"K" | b"rg" | b"RG" => {
                 if defaults {
                     refuse(out, "uncalled stream under /Default*");
                 }
-                if fill {
-                    state.g.fill = Space::Other;
-                } else {
-                    state.g.stroke = Space::Other;
-                }
+                *state.g.space(fill) = match name {
+                    b"g" | b"G" => device_gray(model),
+                    _ => Space::Other,
+                };
+                state.put(fill, InForce::Set(key, Zero::None));
             }
             b"cs" | b"CS" => {
+                let mut zero = false;
                 let space = match operand {
                     Some(b"DeviceRGB") if rgb_translated => {
-                        edit_place(out, colors, &state, &rgb, &[0.0, 0.0, 0.0]);
+                        let black = [0.0, 0.0, 0.0];
+                        zero = edit_place(out, colors, &state, &rgb, &black, Kind::Translate);
                         Space::Rgb
                     }
                     Some(b"DeviceCMYK") if cmyk_translated => {
-                        edit_place(out, colors, &state, &cmyk, &[0.0, 0.0, 0.0, 1.0]);
+                        let black = [0.0, 0.0, 0.0, 1.0];
+                        edit_place(out, colors, &state, &cmyk, &black, Kind::Translate);
                         Space::Cmyk
                     }
-                    Some(b"DeviceGray") | Some(b"DeviceCMYK") | Some(b"DeviceRGB") => {
+                    Some(device @ (b"DeviceGray" | b"DeviceCMYK" | b"DeviceRGB")) => {
                         if defaults {
                             refuse(out, "uncalled stream under /Default*");
                         }
-                        Space::Other
+                        if device == b"DeviceGray" {
+                            device_gray(model)
+                        } else {
+                            Space::Other
+                        }
                     }
-                    Some(b"Pattern") | None => Space::Other,
+                    Some(b"Pattern") => Space::Stays(0),
+                    None => Space::Other,
                     Some(other) => {
                         // Spot colourants: an entry that the spot colourants step replaces —
                         // without colour rules; any `/Default*` of the scope is a refusal (to be
@@ -387,36 +489,86 @@ pub(crate) fn walk(
                                     .as_mut()
                                     .and_then(|inks| inks.output(doc, &entry))
                             });
+                        let value = entry(doc, resources, b"ColorSpace", other);
                         if replaced.is_some() {
                             if defaults {
                                 refuse(out, "inks under /Default*");
                             }
-                        } else if let Some(value) = entry(doc, resources, b"ColorSpace", other)
-                            && translatable(doc, colors, &value, 0)
+                            Space::Stays(components(doc, value.as_ref(), 0))
+                        } else if let Some(value) = &value
+                            && let Some(initial) = held_cmyk(doc, colors, value)
+                        {
+                            // The entry is written `/DeviceCMYK`, which a `/DefaultCMYK` would map.
+                            if let Some(dict) = dict.filter(|_| !defaults) {
+                                out.resources
+                                    .entry((dict, Name::new(other)))
+                                    .or_insert_with(|| Arc::new(value.clone()));
+                            }
+                            zero = edit_place(out, colors, &state, &cmyk, &initial, Kind::Identity);
+                            Space::Held
+                        } else if let Some(value) = &value
+                            && translatable(doc, colors, value, 0)
                         {
                             refuse(out, "uncalled stream: named color space");
+                            Space::Other
+                        } else if defaults
+                            && (value.as_ref()).is_some_and(|value| default_maps(doc, value, 0))
+                        {
+                            refuse(out, "uncalled stream under /Default*");
+                            Space::Other
+                        } else {
+                            named_space(doc, colors, value.as_ref())
                         }
-                        Space::Other
                     }
                 };
-                if fill {
-                    state.g.fill = space;
-                } else {
-                    state.g.stroke = space;
-                }
+                *state.g.space(fill) = space;
+                state.put(fill, InForce::Set(key, Zero::covers(zero)));
             }
             b"sc" | b"scn" | b"SC" | b"SCN" => {
-                let current = if fill { state.g.fill } else { state.g.stroke };
+                let current = *state.g.space(fill);
                 if record.operands.last().and_then(Object::as_name).is_some() {
                     // A pattern: the cells and shadings of patterns are other steps.
                     refuse(out, "uncalled stream: pattern");
                 } else {
-                    match current {
-                        Space::Rgb => edit_place(out, colors, &state, &rgb, &numbers),
-                        Space::Cmyk => edit_place(out, colors, &state, &cmyk, &numbers),
-                        Space::Translated => refuse(out, "uncalled stream: caller's color space"),
-                        Space::Other => {}
+                    let mut written =
+                        |space, kind| Some(edit_place(out, colors, &state, space, &numbers, kind));
+                    let zero = match current {
+                        Space::Rgb => written(&rgb, Kind::Translate),
+                        Space::Cmyk => written(&cmyk, Kind::Translate),
+                        Space::Held => written(&cmyk, Kind::Identity),
+                        Space::Translated => {
+                            refuse(out, CALLERS_SPACE);
+                            None
+                        }
+                        // The numbers stay for this call: another one may not change them.
+                        Space::Other => {
+                            out.taken.entry(key).or_default().0 = true;
+                            None
+                        }
+                        Space::Stays(n) => {
+                            if n == numbers.len() {
+                                out.taken.entry(key).or_default().1 = true;
+                            }
+                            None
+                        }
+                    };
+                    // It may not follow the setting before it into DeviceN.
+                    if visible && zero.is_some() {
+                        match state.set(fill) {
+                            InForce::Set(before, Zero::Covers) => {
+                                out.work += 1;
+                                out.dn_pairs.insert((key, before));
+                            }
+                            InForce::Set(..) => {}
+                            InForce::Caller => answer.after.push(key),
+                        }
                     }
+                    let zero = match zero {
+                        Some(zero) => Zero::covers(zero),
+                        None if current == Space::Other && numbers.contains(&0.0) => Zero::Leaves,
+                        None => Zero::None,
+                    };
+                    state.put(fill, InForce::Set(key, zero));
                 }
             }
             b"sh" => {
@@ -451,7 +603,7 @@ pub(crate) fn walk(
                     && let Some(xid) = xobjects.get(n).and_then(|value| end_of(doc, value))
                 {
                     if is_form(doc, xid) {
-                        nested.push((xid, state.intent.clone(), state.g));
+                        nested.push((xid, state.clone()));
                     } else if let Some(d) = stream_dict(doc, xid)
                         && d.get(b"Subtype")
                             .and_then(Object::as_name)
@@ -469,7 +621,9 @@ pub(crate) fn walk(
                             .get(b"ImageMask")
                             .and_then(|v| resolve(doc, v).ok().flatten())
                             == Some(Object::Bool(true));
-                        let space = d.get(b"ColorSpace").cloned();
+                        // A null space is an absent one (ISO 32000-2 7.3.7).
+                        let space = (d.get(b"ColorSpace").cloned())
+                            .filter(|space| last(doc, space).is_some_and(|v| v != Object::Null));
                         if !mask
                             && (defaults || space.is_none_or(|s| translatable(doc, colors, &s, 0)))
                         {
@@ -478,20 +632,21 @@ pub(crate) fn walk(
                     }
                 }
             }
-            b"Tf" => {
-                let type3 = operand
-                    .and_then(|n| res_dict(doc, resources, b"Font", n))
-                    .and_then(|d| {
-                        d.get(b"Subtype")
-                            .and_then(Object::as_name)
-                            .map(|s| s == b"Type3")
-                    })
-                    .unwrap_or(false);
-                if type3 {
-                    refuse(out, "uncalled stream: Type 3 font");
+            b"Tf" if type3(doc, resources, operand) => refuse(out, TYPE3),
+            _ => {}
+        }
+        // The rule holds whether or not something paints: a mark costs one name.
+        if visible
+            && matches!(
+                name,
+                b"gs" | b"rg" | b"RG" | b"cs" | b"CS" | b"sc" | b"scn" | b"SC" | b"SCN"
+            )
+        {
+            for fill in [true, false] {
+                if state.g.rule(fill) {
+                    under_rule(out, &state, fill, &mut answer);
                 }
             }
-            _ => {}
         }
         true
     });
@@ -503,21 +658,191 @@ pub(crate) fn walk(
             Unit::Stream(id),
         );
     }
-    for (form, intent, caller) in nested {
-        walk(
+    for (form, state) in nested {
+        let below = walk(
             doc,
             colors,
             out,
             form,
-            intent,
-            caller,
+            state.intent.clone(),
+            state.g,
             chain,
             defaults,
             depth + 1,
             limits,
             seen,
         );
+        for (fill, on) in [true, false].into_iter().zip(below.rule) {
+            if on {
+                under_rule(out, &state, fill, &mut answer);
+            }
+        }
+        out.work = out.work.saturating_add(below.after.len() as u64);
+        if out.work > limits.work {
+            out.refuse(
+                code::LIMIT,
+                "work limit exceeded",
+                format!("obj {} {}", id.num, id.r#gen),
+                Unit::None,
+            );
+            break;
+        }
+        for after in &below.after {
+            let fill = out.places.get(after).is_some_and(Place::fill);
+            match state.set(fill) {
+                InForce::Set(before, Zero::Covers) => {
+                    out.dn_pairs.insert((*after, before));
+                }
+                InForce::Set(..) => {}
+                InForce::Caller => answer.after.push(*after),
+            }
+        }
     }
+    let answer = Rc::new(answer);
+    seen.walked.insert(key, answer.clone());
+    answer
+}
+
+/// The colour in force of a channel is under the rule: its setting is marked, that of the caller
+/// is the matter of the caller.
+fn under_rule(out: &mut Collected, state: &State, fill: bool, answer: &mut Answer) {
+    match state.set(fill) {
+        InForce::Set(key, Zero::Covers) => {
+            out.dn_marks.insert(key);
+        }
+        InForce::Set(key, Zero::Leaves) => {
+            out.dn_own.insert(key);
+        }
+        InForce::Set(_, Zero::None) => {}
+        InForce::Caller => {
+            let [fill_rule, stroke_rule] = &mut answer.rule;
+            *(if fill { fill_rule } else { stroke_rule }) = true;
+        }
+    }
+}
+
+/// A form of the page that a try calls, with the forms below it: nothing is edited, since the page
+/// has its colours, but the try is refused where they would be wrong for it.
+fn skim(
+    doc: &Document,
+    out: &mut Collected,
+    id: ObjId,
+    (mut op, mut callers): Skim,
+    depth: usize,
+    limits: &Limits,
+    seen: &mut Seen,
+) {
+    if out.work > limits.work || !seen.skimmed.insert((id, (op, callers))) {
+        return;
+    }
+    let place = format!("obj {} {}", id.num, id.r#gen);
+    let refuse = |out: &mut Collected, kind: &str| {
+        out.refuse(code::NOT_READY, kind, place.clone(), Unit::Stream(id));
+    };
+    let strict = out.strict.as_ref();
+    let left = limits.work.saturating_sub(out.work);
+    let wrapped = strict.is_some_and(|strict| strict.got.devicen.contains(&id));
+    let on = |[fill, stroke, mode]: [bool; 3]| mode && (fill || stroke);
+    if wrapped || on(op) {
+        refuse(out, DEVICEN);
+        return;
+    }
+    out.work = out.work.saturating_add(decode_cost(doc, id, left));
+    if out.work > limits.work || depth > limits.depth {
+        out.refuse(
+            code::LIMIT,
+            "work limit exceeded",
+            place.clone(),
+            Unit::None,
+        );
+        return;
+    }
+    let resources = stream_resources(doc, id).unwrap_or_default();
+    let mut stack: Vec<Skim> = Vec::new();
+    let mut nested: Vec<(ObjId, Skim)> = Vec::new();
+    let mut found: Option<&str> = None;
+    let read = each_operator(doc, OpTarget::Stream(id), &mut |record| {
+        out.work += 1;
+        let name = record.name.as_slice();
+        let operand = record.operands.first().and_then(Object::as_name);
+        let [fill_space, stroke_space] = &mut callers;
+        match name {
+            b"q" => stack.push((op, callers)),
+            b"Q" => {
+                if let Some(saved) = stack.pop() {
+                    (op, callers) = saved;
+                }
+            }
+            b"gs" => {
+                if let Some(d) = operand.and_then(|n| res_dict(doc, &resources, b"ExtGState", n)) {
+                    overprint(doc, &d, &mut op);
+                    if on(op) {
+                        found = Some(DEVICEN);
+                    }
+                }
+            }
+            b"rg" | b"g" | b"k" | b"cs" => *fill_space = false,
+            b"RG" | b"G" | b"K" | b"CS" => *stroke_space = false,
+            b"sc" | b"scn" if *fill_space => found = Some(CALLERS_SPACE),
+            b"SC" | b"SCN" if *stroke_space => found = Some(CALLERS_SPACE),
+            b"Tf" if type3(doc, &resources, operand) => found = Some(TYPE3),
+            b"Do" => {
+                if let Some(n) = operand
+                    && let Some(xid) = resources
+                        .get(b"XObject")
+                        .and_then(|v| resolve_dict(doc, v).ok().flatten())
+                        .and_then(|xobjects| end_of(doc, xobjects.get(n)?))
+                    && is_form(doc, xid)
+                {
+                    nested.push((xid, (op, callers)));
+                }
+            }
+            _ => {}
+        }
+        found.is_none() && out.work <= limits.work
+    });
+    if read.is_err() {
+        found = Some("unreadable uncalled stream");
+    }
+    if let Some(kind) = found {
+        refuse(out, kind);
+        return;
+    }
+    for (form, state) in nested {
+        skim(doc, out, form, state, depth + 1, limits, seen);
+    }
+}
+
+/// `OP`, `op` and `OPM` of a graphics state dictionary: into `op`, `OP`, mode 1.
+fn overprint(doc: &Document, state: &Dict, [fill, stroke, mode]: &mut [bool; 3]) {
+    let value = |key: &[u8]| state.get(key).and_then(|v| resolve(doc, v).ok().flatten());
+    let flag = |key: &[u8]| match value(key) {
+        Some(Object::Bool(b)) => Some(b),
+        _ => None,
+    };
+    // Table 57: `OP` — stroke and, without `op`, fill.
+    if let Some(op) = flag(b"OP") {
+        *stroke = op;
+        if state.get(b"op").is_none() {
+            *fill = op;
+        }
+    }
+    if let Some(op) = flag(b"op") {
+        *fill = op;
+    }
+    if let Some(value) = value(b"OPM").as_ref().and_then(Object::as_int) {
+        *mode = value == 1;
+    }
+}
+
+/// The font `name` of the resources is a Type 3 font.
+fn type3(doc: &Document, resources: &Dict, name: Option<&[u8]>) -> bool {
+    name.and_then(|n| res_dict(doc, resources, b"Font", n))
+        .is_some_and(|d| {
+            d.get(b"Subtype")
+                .and_then(Object::as_name)
+                .is_some_and(|s| s == b"Type3")
+        })
 }
 
 /// The `/Group` of the stream `id` without calls — by the value of `blend` and isolation, as in the
@@ -758,6 +1083,111 @@ pub(crate) fn is_form(doc: &Document, id: ObjId) -> bool {
         .get(b"Subtype")
         .and_then(Object::as_name)
         .is_some_and(|n| n == b"Form")
+}
+
+/// The initial colour of an ICC-based CMYK that is P only by `override_embedded`: zeros within
+/// its `/Range` (ISO 32000-2, Table 73, `CS`).
+fn held_cmyk(doc: &Document, colors: &mut Colors<'_>, value: &Object) -> Option<[f64; 4]> {
+    if colors.target.model != Model::Cmyk || !colors.target.override_embedded {
+        return None;
+    }
+    let value = resolve(doc, value).ok().flatten()?;
+    let Object::Array(items) = &value else {
+        return None;
+    };
+    let family = items.first().and_then(Object::as_name);
+    let profile = items.get(1).and_then(Object::as_ref_id)?;
+    if family != Some(b"ICCBased") || colors.is_p_id(profile) || !colors.override_is_p() {
+        return None;
+    }
+    let dict = stream_dict(doc, profile)?;
+    if dict.get(b"N").and_then(Object::as_int) != Some(4) {
+        return None;
+    }
+    let mut initial = [0.0; 4];
+    let range = dict
+        .get(b"Range")
+        .and_then(|range| resolve(doc, range).ok().flatten());
+    if let Some(Object::Array(range)) = range {
+        let range: Vec<f64> = range.iter().filter_map(number).collect();
+        for (value, bounds) in initial.iter_mut().zip(range.as_chunks::<2>().0) {
+            let [low, high] = bounds;
+            *value = 0f64.min(*high).max(*low);
+        }
+    }
+    Some(initial)
+}
+
+/// The space of a named entry that the walk does not convert.
+fn named_space(doc: &Document, colors: &mut Colors<'_>, value: Option<&Object>) -> Space {
+    let own = match value {
+        Some(Object::Name(name)) => name.as_bytes() == colors.target.model.device(),
+        Some(Object::Array(items)) => match items.first().and_then(Object::as_name) {
+            // One that is not P refused at its `cs`.
+            Some(b"ICCBased") => true,
+            Some(b"CalCMYK") => colors.target.model == Model::Cmyk,
+            _ => false,
+        },
+        _ => false,
+    };
+    if own {
+        Space::Other
+    } else {
+        Space::Stays(components(doc, value, 0))
+    }
+}
+
+/// A `/Default*` maps the named space `value`: CalCMYK, which is DeviceCMYK (ISO 32000-2,
+/// 8.6.5.1), and Indexed or Pattern over it or over a Device space (8.6.5.6).
+fn default_maps(doc: &Document, value: &Object, depth: usize) -> bool {
+    let value = resolve(doc, value).ok().flatten();
+    let (family, base) = match &value {
+        Some(Object::Name(name)) => (Some(name.as_bytes()), None),
+        Some(Object::Array(items)) => (items.first().and_then(Object::as_name), items.get(1)),
+        _ => (None, None),
+    };
+    match family {
+        Some(b"CalCMYK") => true,
+        Some(b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK") => depth > 0,
+        Some(b"Indexed" | b"Pattern") => {
+            depth > 8 || base.is_some_and(|base| default_maps(doc, base, depth + 1))
+        }
+        _ => false,
+    }
+}
+
+/// The number of components of a colour space; for Pattern, those of the base. 0: not known.
+fn components(doc: &Document, value: Option<&Object>, depth: usize) -> usize {
+    let value = value.and_then(|value| resolve(doc, value).ok().flatten());
+    let (family, items) = match &value {
+        Some(Object::Name(name)) => (Some(name.as_bytes()), &[][..]),
+        Some(Object::Array(items)) => (items.first().and_then(Object::as_name), items.as_slice()),
+        _ => (None, &[][..]),
+    };
+    match family {
+        Some(b"DeviceGray" | b"G" | b"CalGray" | b"Indexed" | b"I" | b"Separation") => 1,
+        Some(b"DeviceRGB" | b"RGB" | b"CalRGB" | b"Lab") => 3,
+        Some(b"DeviceCMYK" | b"CMYK" | b"CalCMYK") => 4,
+        Some(b"ICCBased") => items
+            .get(1)
+            .and_then(Object::as_ref_id)
+            .and_then(|profile| {
+                stream_dict(doc, profile)?
+                    .get(b"N")
+                    .and_then(Object::as_int)
+            })
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or_default(),
+        Some(b"DeviceN") => (items.get(1))
+            .and_then(|names| resolve(doc, names).ok().flatten())
+            .and_then(|names| match names {
+                Object::Array(names) => Some(names.len()),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        Some(b"Pattern") if depth < 8 => components(doc, items.get(1), depth + 1),
+        _ => 0,
+    }
 }
 
 /// The space by a resource value is convertible (or contains a convertible one).

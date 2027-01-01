@@ -1,7 +1,7 @@
 //! Reading of the values that `info` reads itself: a reference to a missing object, a wrong type
 //! or a `get` error give a skip and a note — `info.value` or the core code of the `get` error.
 //!
-use ifpdf_model::{Document, Object, Value};
+use ifpdf_model::{Document, Name, Object, Value};
 
 /// Code of a value of the wrong type where `info` reads a dictionary itself.
 pub const VALUE: &str = "info.value";
@@ -84,11 +84,11 @@ impl<'d> Reader<'d> {
         }
     }
 
-    /// Name of a key; another type — `None` and `info.value`.
-    pub fn name(&mut self, holder: &Value, key: &[u8], what: &str) -> Option<Vec<u8>> {
+    /// Name of a key, a shared copy; another type — `None` and `info.value`.
+    pub fn name(&mut self, holder: &Value, key: &[u8], what: &str) -> Option<Name> {
         let found = self.get(holder, key, what)?;
         match found.object() {
-            Some(Object::Name(name)) => Some(name.as_bytes().to_vec()),
+            Some(Object::Name(name)) => Some(name.clone()),
             Some(Object::Null) => None,
             _ => {
                 self.note(VALUE, format!("{what}: not a name"));

@@ -4140,25 +4140,66 @@ fn clipped_paints(pdf: &[u8]) -> (Outcome, Vec<String>, Vec<String>) {
     (outcome, paths, texts)
 }
 
-/// An inline image inside path construction is drawn in place with one class-2 note and no refusal
-/// under the switch; it ends neither the path nor the pending `W`, whose clip the fill after `n`
-/// has.
+/// An inline image, `sh` and `Do` of an image or a form inside path construction are drawn in place
+/// with one class-2 note and no refusal under the switch; they end neither the path nor the pending
+/// `W`, whose clip the fill after `n` has. A form with a path of its own paints it, and the outer
+/// path stays for the operator of the page.
+///
 #[test]
-fn inline_image_inside_a_path_is_drawn_in_place() {
-    const PAGE: &[u8] = b"10 10 30 30 re W BI /W 1 /H 1 /CS /G /BPC 8 ID x EI n 0 0 99 99 re f";
-    let (outcome, paths, others) = clipped_paints(&Page::new(PAGE, b"<< >>").bytes());
-    assert_eq!(others, ["other clip []"]);
-    // The paint of `n`, then the fill.
-    assert_eq!(
-        paths,
-        ["None false clip []", "Some(NonZero) false clip [path]"]
-    );
-    assert!(outcome.repairs.is_empty(), "{:?}", outcome.repairs);
-    let notes: Vec<_> = outcome.warnings.iter().map(|w| (w.code, &w.text)).collect();
-    assert_eq!(notes.len(), 1, "{notes:?}");
+fn painted_in_place_inside_a_path() {
+    let page = |content: &[u8]| {
+        let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 \
+                     /ColorSpace /DeviceGray";
+        let form = "/Type /XObject /Subtype /Form /BBox [0 0 99 99]";
+        let shading = "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 9 0] \
+                       /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >>";
+        let resources = "<< /XObject << /Im 10 0 R /Fi 11 0 R /Fp 12 0 R >> \
+                         /Shading << /Sh 13 0 R >> >>";
+        let with_image = format!("{form} /Resources << /XObject << /Im 10 0 R >> >>");
+        Page::new(content, resources.as_bytes())
+            .obj(10, &stream(image.as_bytes(), b"x"))
+            .obj(11, &stream(with_image.as_bytes(), b"/Im Do"))
+            .obj(12, &stream(form.as_bytes(), b"0 0 5 5 re f"))
+            .obj(13, shading.as_bytes())
+            .bytes()
+    };
+    let read = |content: &[u8], name: &str| {
+        let (outcome, paths, others) = clipped_paints(&page(content));
+        assert!(outcome.repairs.is_empty(), "{name}: {:?}", outcome.repairs);
+        let notes: Vec<_> = outcome.warnings.iter().map(|w| (w.code, &w.text)).collect();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].0 == "pdf.content"
+                && notes[0]
+                    .1
+                    .starts_with(&format!("{name} inside path construction")),
+            "{notes:?}"
+        );
+        (paths, others)
+    };
+    for (operator, name, clip) in [
+        ("BI /W 1 /H 1 /CS /G /BPC 8 ID x EI", "BI", ""),
+        ("/Sh sh", "sh", ""),
+        ("/Im Do", "Do", ""),
+        // The clip is the `/BBox` of the form.
+        ("/Fi Do", "Do", "path"),
+    ] {
+        let content = format!("10 10 30 30 re W {operator} n 0 0 99 99 re f");
+        let (paths, others) = read(content.as_bytes(), name);
+        assert_eq!(others, [format!("other clip [{clip}]")], "{operator}");
+        // The paint of `n`, then the fill.
+        assert_eq!(
+            paths,
+            ["None false clip []", "Some(NonZero) false clip [path]"],
+            "{operator}"
+        );
+    }
+    let (paths, others) = read(b"10 10 30 30 re /Fp Do f*", "Do");
+    assert!(others.is_empty(), "{others:?}");
+    assert_eq!(paths.len(), 2, "{paths:?}");
     assert!(
-        notes[0].0 == "pdf.content" && notes[0].1.starts_with("BI inside path construction"),
-        "{notes:?}"
+        paths[0].starts_with("Some(NonZero)") && paths[1].starts_with("Some(EvenOdd)"),
+        "{paths:?}"
     );
 }
 

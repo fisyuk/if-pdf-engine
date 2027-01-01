@@ -327,14 +327,40 @@ impl Decode {
             let s = x as usize * comps + c;
             let v = sample(row, s, self.bits);
             *slot = if self.bits == 16 {
-                if self.rules.frac16 {
-                    ((FRAC_ONE * (v + 1)) >> 16) as u16
-                } else {
-                    ((v * FRAC_ONE + 32767) / 65535) as u16
-                }
+                self.frac(v)
             } else {
                 u16::from(self.byte(self.table_of(s, c), v))
             };
+        }
+    }
+
+    /// The `frac` of a 16-bit sample (§3.5).
+    fn frac(&self, v: u32) -> u16 {
+        if self.rules.frac16 {
+            ((FRAC_ONE * (v + 1)) >> 16) as u16
+        } else {
+            ((v * FRAC_ONE + 32767) / 65535) as u16
+        }
+    }
+
+    /// [`Decode::filter_input`] of component `c` alone, of the pixels from number `x` on, as many
+    /// as `out` holds; the bytes a short `row` misses are 0.
+    pub fn filter_plane(&self, row: &[u8], x: u32, c: usize, out: &mut [u16]) {
+        let comps = self.pairs.len();
+        let first = x as usize * comps + c;
+        if self.bits == 16 {
+            for (k, slot) in out.iter_mut().enumerate() {
+                *slot = self.frac(sample(row, first + k * comps, 16));
+            }
+            return;
+        }
+        // The table of a sample ([`Decode::table_of`]) repeats after four pixels at the latest.
+        let tables = [0, 1, 2, 3].map(|k| self.tables.get(self.table_of(first + k * comps, c)));
+        match tables {
+            [Some(a), Some(b), Some(c), Some(d)] => {
+                unpack(row, self.bits, (first, comps), [a, b, c, d], out);
+            }
+            _ => out.fill(0),
         }
     }
 
@@ -432,6 +458,73 @@ pub(crate) fn sample(row: &[u8], s: usize, bits: u8) -> u32 {
             let shift = 8 - bits - (bit % 8) as u32;
             (byte >> shift) & ((1 << bits) - 1)
         }
+    }
+}
+
+/// The samples of `row`, of one component and `bits` 1 to 8 a sample, from number `x` on, as many as
+/// `out` holds, each by its entry of `table`; the bytes a short `row` misses are 0.
+pub fn table_plane(row: &[u8], bits: u8, x: u32, table: &[u8; 256], out: &mut [u16]) {
+    unpack(row, bits, (x as usize, 1), [table; 4], out);
+}
+
+/// The samples `first`, `first + step` and so on of `row`, at 1 to 8 bits, by `tables` in turn.
+fn unpack(
+    row: &[u8],
+    bits: u8,
+    (first, step): (usize, usize),
+    tables: [&[u8; 256]; 4],
+    out: &mut [u16],
+) {
+    let entry = |table: &[u8; 256], v: u8| table.get(usize::from(v)).copied().map_or(0, u16::from);
+    let [table, ..] = tables;
+    match bits {
+        1 if step == 1 => unpack_bits(row, first, [0, 1].map(|v| entry(table, v)), out),
+        1..8 => {
+            let bits = usize::from(bits.min(4));
+            let mask = (1u8 << bits) - 1;
+            let mut at = first * bits;
+            for cells in out.chunks_mut(tables.len()) {
+                for (cell, table) in cells.iter_mut().zip(tables) {
+                    let byte = row.get(at / 8).copied().unwrap_or(0);
+                    let v = byte >> (8 - bits - at % 8) & mask;
+                    *cell = entry(table, v);
+                    at += step * bits;
+                }
+            }
+        }
+        _ => {
+            let bytes = row.get(first..).unwrap_or_default();
+            let there = bytes.len().div_ceil(step.max(1)).min(out.len());
+            let (cells, missing) = out.split_at_mut(there);
+            for (cell, &v) in cells.iter_mut().zip(bytes.iter().step_by(step.max(1))) {
+                *cell = entry(table, v);
+            }
+            missing.fill(entry(table, 0));
+        }
+    }
+}
+
+/// The one-bit samples of `row` from number `first` on, as the two values, eight of a byte at once.
+fn unpack_bits(row: &[u8], first: usize, [off, on]: [u16; 2], out: &mut [u16]) {
+    let differ = off ^ on;
+    // Bit `k` of `byte`, from the most significant one: `differ` or nothing.
+    let value =
+        |byte: u8, k: usize| off ^ (differ & 0u16.wrapping_sub(u16::from(byte) >> (7 - k) & 1));
+    let byte = |n: usize| row.get(n).copied().unwrap_or(0);
+    let head = (first.next_multiple_of(8) - first).min(out.len());
+    let (head, rest) = out.split_at_mut(head);
+    for (k, cell) in (first..).zip(head.iter_mut()) {
+        *cell = value(byte(k / 8), k % 8);
+    }
+    let from = (first + head.len()) / 8;
+    let (eights, tail) = rest.as_chunks_mut::<8>();
+    let last = byte(from + eights.len());
+    for (n, cells) in (from..).zip(eights) {
+        let byte = byte(n);
+        *cells = std::array::from_fn(|k| value(byte, k));
+    }
+    for (k, cell) in tail.iter_mut().enumerate() {
+        *cell = value(last, k);
     }
 }
 

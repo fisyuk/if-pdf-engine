@@ -2,6 +2,7 @@
 //! pages are by the keys of each input; `nullpage` rewrites the selected pages with the
 //! interpreter (`ifpdf_content::Interpreter::census`).
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::Path;
 
@@ -50,7 +51,9 @@ pub struct Opened {
     /// empty on a device or under a switch that does not ask for them.
     pub(crate) conditions: Conditions,
     /// On an RGB or gray device: the pages are drawn as in print, plates to a composite to the
-    /// device, and not in the colour space of the device. Decided once ([`simulated::decide`]).
+    /// device, and not in the colour space of the device. On a CMYK composite: the spot inks are
+    /// planes of the render, added into the four channels, and not drawn through their alternate.
+    /// Decided once ([`simulated::decide`]).
     pub(crate) simulated: bool,
 }
 
@@ -61,7 +64,7 @@ pub struct Report {
     /// render options; set by SIGINT or SIGTERM when `signals` is on.
     pub cancel: ifpdf_host::Cancel,
     /// The raster run installs the signal handler ([`crate::run_with_signals`]), and `pdfwrite`
-    /// with its first new file.
+    /// and `txtwrite` with their first new file.
     pub signals: bool,
     /// The signal that cancelled the run, if any.
     pub received: Option<i32>,
@@ -86,6 +89,45 @@ pub struct Report {
     /// The file of `-s<PREFIX>Omitted`, created empty at the start of the run ([`run`]); a
     /// raster device appends the line of each drawn page.
     pub omitted: Option<super::omitted::File>,
+    /// The lines of `warnings`, for [`Report::once`].
+    pub(crate) known: Lines,
+}
+
+impl Report {
+    /// A line of `warnings`, unless it is there.
+    pub(crate) fn once(&mut self, line: String) {
+        self.known.once(&mut self.warnings, line);
+    }
+}
+
+/// What a list of lines has, by a look-up. The list only grows, and lines go into it past this
+/// set as well: each enters the set once, with the next question.
+#[derive(Debug, Default)]
+pub(crate) struct Lines {
+    known: BTreeSet<String>,
+    /// How many lines of the list are in the set.
+    taken: usize,
+}
+
+impl Lines {
+    /// Add `line` to `list` unless it is there.
+    pub(crate) fn once(&mut self, list: &mut Vec<String>, line: String) {
+        debug_assert!(self.taken <= list.len(), "the list only grows");
+        for line in list.iter().skip(self.taken) {
+            self.take(line);
+        }
+        if !self.known.contains(&line) {
+            self.take(&line);
+            list.push(line);
+        }
+        self.taken = list.len();
+    }
+
+    fn take(&mut self, line: &str) {
+        #[cfg(test)]
+        crate::pdfwrite::join::names::steps::add(1);
+        self.known.insert(line.to_owned());
+    }
 }
 
 /// The repair set of an input: the base set is all kinds with `--repair`, otherwise the default
@@ -174,31 +216,83 @@ fn pdf_head(bytes: &[u8]) -> bool {
         .any(|w| w == b"%PDF-")
 }
 
+/// The largest input the command line reads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct InputLimit {
+    bytes: usize,
+    /// The memory of the machine sets the bound, not `Limits::file_bytes`.
+    machine: bool,
+}
+
+/// An input of this length is read on every machine.
+const SMALL_INPUT: u64 = 256 << 20;
+
+impl InputLimit {
+    /// The bound of this machine, for a file and for standard input. `--memory` does not enter: it is
+    /// the bound of the render.
+    pub(crate) fn here() -> InputLimit {
+        let (machine, _) = ifpdf_host::Resources::for_machine(1, ifpdf_host::physical_memory());
+        InputLimit::of(Limits::default().file_bytes, machine.memory)
+    }
+
+    /// The lesser of `file_bytes` and what `memory` allows: `memory` is three quarters of that of the
+    /// machine (`Resources::for_machine`), and [`SMALL_INPUT`] is always allowed.
+    fn of(file_bytes: usize, memory: u64) -> InputLimit {
+        let allowed = usize::try_from(memory.max(SMALL_INPUT)).unwrap_or(usize::MAX);
+        InputLimit {
+            bytes: file_bytes.min(allowed),
+            machine: allowed < file_bytes,
+        }
+    }
+
+    /// The bytes to read at most: one over the bound tells a longer input.
+    fn cap(self) -> u64 {
+        u64::try_from(self.bytes)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1)
+    }
+
+    /// The refusal of a longer input that begins with `head`; a non-PDF is `input.not_pdf` here too.
+    fn refusal(self, label: &str, head: &[u8]) -> CliError {
+        if !pdf_head(head) {
+            return CliError::new(
+                "input.not_pdf",
+                format!("{label}: only PDF input is supported"),
+            );
+        }
+        let bytes = self.bytes;
+        let why = match self.machine {
+            true => ", the bound that the memory of this machine sets",
+            false => "",
+        };
+        CliError::new(
+            "pdf.limit",
+            format!("{label}: input is larger than {bytes} bytes{why}"),
+        )
+    }
+}
+
 /// Read the input file. The size by metadata before reading: a file larger than the limit is not
 /// read in full; a non-PDF is then `input.not_pdf` too.
-fn read_file(path: &str, limit: usize) -> Result<Vec<u8>, CliError> {
+pub(crate) fn read_file(path: &str, limit: InputLimit) -> Result<Vec<u8>, CliError> {
     let not_found = |e: std::io::Error| CliError::new("input.not_found", format!("{path}: {e}"));
     let file = std::fs::File::open(path).map_err(not_found)?;
     let len = file.metadata().map_err(not_found)?.len();
-    let cap = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
-    if len >= cap {
+    if len >= limit.cap() {
         let mut head = Vec::new();
         file.take(head_len() as u64)
             .read_to_end(&mut head)
             .map_err(not_found)?;
-        if !pdf_head(&head) {
-            return Err(CliError::new(
-                "input.not_pdf",
-                format!("{path}: only PDF input is supported"),
-            ));
-        }
-        return Err(CliError::new(
-            "pdf.limit",
-            format!("{path}: input is larger than {limit} bytes"),
-        ));
+        return Err(limit.refusal(path, &head));
     }
     let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
-    file.take(cap).read_to_end(&mut bytes).map_err(not_found)?;
+    file.take(limit.cap())
+        .read_to_end(&mut bytes)
+        .map_err(not_found)?;
+    // The file has grown since, or its metadata gave no length.
+    if bytes.len() > limit.bytes {
+        return Err(limit.refusal(path, &bytes));
+    }
     Ok(bytes)
 }
 
@@ -313,15 +407,18 @@ fn open_input(
     nullpage: bool,
     stdin: &mut dyn Read,
 ) -> Result<(Opened, Option<CliError>), CliError> {
-    let limit = ifpdf_model::Limits::default().file_bytes;
+    let limit = InputLimit::here();
     let (label, bytes) = match &source.input {
         Input::File(path) => (path.clone(), read_file(path, limit)?),
         Input::Stdin => {
             let mut bytes = Vec::new();
             stdin
-                .take(limit as u64 + 1)
+                .take(limit.cap())
                 .read_to_end(&mut bytes)
                 .map_err(|e| CliError::new("input.read", format!("stdin: {e}")))?;
+            if bytes.len() > limit.bytes {
+                return Err(limit.refusal("-", &bytes));
+            }
             ("-".to_owned(), bytes)
         }
     };
@@ -370,12 +467,6 @@ fn open_input(
         return Err(CliError::new(
             "input.not_pdf",
             format!("{label}: only PDF input is supported"),
-        ));
-    }
-    if bytes.len() > limit {
-        return Err(CliError::new(
-            "pdf.limit",
-            format!("{label}: input is larger than {limit} bytes"),
         ));
     }
     let bytes = Bytes::from(bytes);
@@ -446,14 +537,16 @@ pub(super) fn reopened(plan: &Plan, keys: &InputKeys, o: &Opened) -> Result<Docu
     Ok(doc)
 }
 
-/// The start size of a page with no `/MediaBox` and whether the canvas is fixed, for a document
-/// of the gs reading: every device but `pdfwrite` draws by it, and the `pdfwrite` check of
-/// `-dPDFSTOPONERROR` reads by it.
+/// The start size of a page with no `/MediaBox` and whether the canvas is fixed, for a document of
+/// the gs reading: every device but `pdfwrite` draws by it, and the `pdfwrite` check of
+/// `-dPDFSTOPONERROR` reads by it. On `nullpage` no canvas is fixed: gs is not measured there.
+///
 pub(crate) fn canvas(plan: &Plan) -> ([f64; 2], bool) {
-    let fixed = matches!(
-        plan.media,
-        ifpdf_separate::Media::Fixed { .. } | ifpdf_separate::Media::Fit { .. }
-    );
+    let fixed = plan.device.family != Family::Null
+        && matches!(
+            plan.media,
+            ifpdf_separate::Media::Fixed { .. } | ifpdf_separate::Media::Fit { .. }
+        );
     (plan.start, fixed)
 }
 
@@ -735,6 +828,18 @@ fn run_programs(
     Ok(())
 }
 
+/// The file information of an input ([`cond::facts`]), once it is read.
+type Facts = Option<Result<ifpdf_info::Data, CliError>>;
+
+/// Whether the keys are asked for `o`: on the raster devices only with a page to draw.
+///
+fn asks(plan: &Plan, o: &Opened) -> bool {
+    match plan.device.family {
+        Family::Cmyk | Family::Rgb | Family::Gray => !o.pages.is_empty(),
+        Family::Null | Family::Pdfwrite | Family::Text | Family::Bbox => true,
+    }
+}
+
 /// Inputs opened: checks and the device.
 fn device(
     plan: &Plan,
@@ -775,7 +880,28 @@ fn device(
         }
     }
     simulated::decide(plan, opened, report)?;
-    checks(plan, opened, report)?;
+    let mut facts: Vec<Facts> = opened.iter().map(|_| None).collect();
+    // A page left out leaves the run before the keys are checked. The file information comes
+    // before the edit of `-dNoUserUnit`: `ifpdf-info` reads no edited document.
+    let factor = match plan.device.family {
+        Family::Cmyk => Some(super::raster::factor(plan)?),
+        Family::Rgb | Family::Gray => Some(super::proof::factor(plan)?),
+        Family::Null | Family::Pdfwrite | Family::Text | Family::Bbox => None,
+    };
+    if let Some(factor) = factor {
+        for (index, slot) in facts.iter_mut().enumerate() {
+            let (source, o) = (&plan.inputs[index], &opened[index]);
+            let asked = plan.checks.iter().any(|check| match check.cond {
+                Cond::Fonts | Cond::MaxSpots | Cond::CidType0 => check.from <= index,
+                Cond::OutputIntent => false,
+            });
+            if let Some(doc) = o.doc.as_ref().filter(|_| asked && !o.pages.is_empty()) {
+                *slot = Some(cond::facts(doc, &source.keys, plan.device.family));
+            }
+        }
+        super::raster::leave_out_tiny(plan, opened, factor, report)?;
+    }
+    checks(plan, opened, facts, report)?;
     conditions(plan, opened, report);
     match plan.device.family {
         Family::Null => {
@@ -839,22 +965,29 @@ fn opening_notes(opened: &[Opened], report: &mut Report) {
 /// (the CMYK, RGB and grey raster devices): a null item read as gs reads it is printed.
 /// `nullpage` and `txtwrite` do not read `/OutputIntents` under the key; `pdfwrite` reads the
 /// array itself.
-fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), CliError> {
-    /// The file information of an input: computed at its first font or spot condition, reused
-    /// by the later ones; an error is returned by the check that computes it.
+///
+/// On the raster devices an input with no page to draw asks for nothing. `facts` has a slot per
+/// input, by its index in `opened`.
+fn checks(
+    plan: &Plan,
+    opened: &[Opened],
+    mut facts: Vec<Facts>,
+    report: &mut Report,
+) -> Result<(), CliError> {
+    /// The file information of an input: computed at its first font or spot condition, if not
+    /// before, and reused by the later ones; an error is returned by the check that asks.
     fn known<'a>(
-        slot: &'a mut Option<ifpdf_info::Data>,
+        slot: &'a mut Facts,
         doc: &Document,
         keys: &super::plan::InputKeys,
+        family: Family,
     ) -> Result<&'a ifpdf_info::Data, CliError> {
         let data = match slot.take() {
-            Some(data) => data,
-            None => cond::facts(doc, keys)?,
+            Some(read) => read?,
+            None => cond::facts(doc, keys, family)?,
         };
-        Ok(slot.insert(data))
+        slot.insert(Ok(data)).as_ref().map_err(Clone::clone)
     }
-    // One slot per input, by its index in `opened`.
-    let mut facts: Vec<Option<ifpdf_info::Data>> = opened.iter().map(|_| None).collect();
     for check in &plan.checks {
         let sources = plan
             .inputs
@@ -863,12 +996,17 @@ fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
             .zip(facts.iter_mut())
             .skip(check.from);
         for ((source, o), slot) in sources {
-            let Some(doc) = &o.doc else { continue };
+            let Some(doc) = o.doc.as_ref().filter(|_| asks(plan, o)) else {
+                continue;
+            };
             let mut notes = Vec::new();
             let reason = match check.cond {
-                Cond::Fonts => cond::fonts(known(slot, doc, &source.keys)?, &o.pages),
+                Cond::Fonts => cond::fonts(
+                    known(slot, doc, &source.keys, plan.device.family)?,
+                    &o.pages,
+                ),
                 Cond::MaxSpots => cond::spots(
-                    known(slot, doc, &source.keys)?,
+                    known(slot, doc, &source.keys, plan.device.family)?,
                     &o.pages,
                     check.switch.value.int().unwrap_or(0),
                 ),
@@ -879,14 +1017,15 @@ fn checks(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
                     let additive = simulated::additive(plan.kind);
                     cond::intent(doc, &plan.switches, additive, &mut notes)?
                 }
-                Cond::CidType0 => cond::cid_type0(known(slot, doc, &source.keys)?, &o.pages),
+                Cond::CidType0 => cond::cid_type0(
+                    known(slot, doc, &source.keys, plan.device.family)?,
+                    &o.pages,
+                ),
             };
             if plan.device.family != Family::Pdfwrite {
                 for w in notes.iter().filter(|w| !repair_code(w.code)) {
                     let line = format!("Warning: {}: {}: {}", w.code, o.label, w.text);
-                    if !report.warnings.contains(&line) {
-                        report.warnings.push(line);
-                    }
+                    report.once(line);
                 }
             }
             if let Some(reason) = reason {
@@ -918,8 +1057,8 @@ fn conditions(plan: &Plan, opened: &mut [Opened], report: &mut Report) {
         for (page, w) in &o.conditions.notes {
             let page = page.map(|n| format!("page {n}: ")).unwrap_or_default();
             let line = format!("Warning: {}: {}: {page}{}", w.code, o.label, w.text);
-            if !repair_code(w.code) && !report.warnings.contains(&line) {
-                report.warnings.push(line);
+            if !repair_code(w.code) {
+                report.once(line);
             }
         }
         let lines = condition::lines(plan, &o.label, &o.conditions, &o.pages);
@@ -964,17 +1103,18 @@ fn census(plan: &Plan, opened: &[Opened], report: &mut Report) -> Result<(), Cli
             .progress
             .push(format!("Processing pages {first} through {last}."));
         for &number in &o.pages {
+            let label = format!("{}: page {number}", o.label);
+            // The same question as on the other devices.
+            super::raster::page_box(&source.keys, doc, number, plan, &label)?;
             report.progress.push(format!("Page {number}"));
             let page = doc
                 .page(number as usize)
-                .ok_or_else(|| {
-                    CliError::new("pages.not_found", format!("{}: page {number}", o.label))
-                })?
-                .map_err(|e| model(&format!("{}: page {number}", o.label), e))?;
+                .ok_or_else(|| CliError::new("pages.not_found", label.clone()))?
+                .map_err(|e| model(&label, e))?;
             let outcome = read
                 .value
                 .census(&page, &mut Discard)
-                .map_err(|e| model(&format!("{}: page {number}", o.label), e))?;
+                .map_err(|e| model(&label, e))?;
             let all = outcome.warnings.iter().chain(&outcome.repairs);
             for w in all.filter(|w| !repair_code(w.code)) {
                 report.warnings.push(format!(
@@ -1007,11 +1147,37 @@ mod tests {
             let path = dir.join(format!("{junk}.pdf"));
             std::fs::write(&path, data).expect("file");
             let path = path.to_str().expect("UTF-8").to_owned();
-            read_file(&path, 16).err().map(|e| e.code.to_string())
+            let limit = InputLimit::of(16, u64::MAX);
+            read_file(&path, limit).err().map(|e| e.code.to_string())
         };
         assert_eq!(code(1023).as_deref(), Some("pdf.limit"));
         assert_eq!(code(1024).as_deref(), Some("input.not_pdf"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The reading limit is the file limit, or what the memory of the machine allows where that
+    /// is less, and never under 256 MiB, which every machine read before; the refusal names the
+    /// memory only where it sets the bound.
+    #[test]
+    fn input_limit_of_a_machine() {
+        let (mib, gib) = (1usize << 20, 1usize << 30);
+        for (memory, bytes, machine) in [
+            (96 * gib, 2 * gib, false),
+            (2 * gib, 2 * gib, false),
+            (gib, gib, true),
+            (100 * mib, 256 * mib, true),
+        ] {
+            let limit = InputLimit::of(2 * gib, memory as u64);
+            assert_eq!(limit, InputLimit { bytes, machine });
+            let text = limit.refusal("a.pdf", b"%PDF-1.7").text;
+            assert!(
+                text.contains(&format!("larger than {bytes} bytes")),
+                "{text}"
+            );
+            assert_eq!(text.contains("memory"), machine, "{text}");
+        }
+        let small = InputLimit::of(100, 0);
+        assert_eq!((small.bytes, small.machine), (100, false));
     }
 
     /// `-dPDFSTOPONERROR` alone narrows the default kinds, so `objstm` (a 'STOP' kind outside the
@@ -1112,5 +1278,27 @@ mod tests {
             let ignored = ignored.map(|key| format!("Warning: switch.ignored: {key}"));
             assert_eq!(warnings, Vec::from_iter(ignored), "{line}");
         }
+    }
+
+    /// Each line enters the set once, whichever way it came into the list; the order is that of
+    /// the first time.
+    #[test]
+    fn a_line_is_looked_up() {
+        use crate::pdfwrite::join::names::steps;
+
+        const MANY: usize = 1_000;
+        let line = |n: usize| format!("line {n}");
+        let mut report = Report::default();
+        steps::take();
+        for n in 0..MANY {
+            report.warnings.push(line(2 * n));
+            for _ in 0..2 {
+                report.once(line(2 * n + 1));
+                report.once(line(2 * n));
+            }
+        }
+        let steps = steps::take();
+        assert!(report.warnings.iter().cloned().eq((0..2 * MANY).map(line)));
+        assert!(steps <= 2 * MANY, "{steps}");
     }
 }

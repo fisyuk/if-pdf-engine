@@ -24,6 +24,7 @@ use ifpdf_model::{Batch, Document};
 use ifpdf_pdfx::output_intents;
 
 use crate::chain;
+use crate::checks::Got;
 
 /// A field value cannot serve the target part.
 pub const FIELD: &str = "pdfa.field";
@@ -266,8 +267,8 @@ fn intents(doc: &Document) -> Result<Vec<(bool, Option<Object>)>, String> {
         };
         let pdfa = intent
             .get(b"S")
-            .and_then(|kind| chain::object(doc, kind))
-            .is_some_and(|kind| kind.as_name() == Some(b"GTS_PDFA1".as_slice()));
+            .and_then(|kind| chain::read(doc, kind))
+            .is_some_and(|kind| kind.name() == Some(b"GTS_PDFA1".as_slice()));
         found.push((pdfa, intent.get(b"DestOutputProfile").cloned()));
     }
     Ok(found)
@@ -347,8 +348,8 @@ fn spot_of(doc: &Document, holder: ObjId) -> Option<Spot> {
             Some(_) => return None,
             // Only a page tree node inherits; a stream without its own is left alone.
             None => {
-                let kind = dict.get(b"Type").and_then(|kind| chain::object(doc, kind));
-                let kind = kind.as_ref().and_then(Object::as_name);
+                let kind = dict.get(b"Type").and_then(|kind| chain::read(doc, kind));
+                let kind = kind.as_ref().and_then(Got::name);
                 let node = matches!(kind, Some(b"Page" | b"Pages"));
                 match dict.get(b"Parent") {
                     Some(Object::Ref(parent)) if node => next = *parent,
@@ -367,13 +368,15 @@ pub(crate) fn spot(doc: &Document, place: &Place) -> Option<Spot> {
     if let Some(number) = place.page.filter(|number| *number > 0)
         && let Some(Ok(page)) = doc.page(number as usize)
     {
+        let list;
         let contents = match page.dict().get(b"Contents") {
-            Some(value @ Object::Ref(_)) => match chain::object(doc, value) {
-                Some(Object::Array(items)) => items,
-                _ => vec![value.clone()],
-            },
-            Some(Object::Array(items)) => items.clone(),
-            _ => Vec::new(),
+            Some(value @ Object::Ref(_)) => {
+                list = chain::read(doc, value);
+                let items = list.as_ref().and_then(Got::array);
+                items.unwrap_or(std::slice::from_ref(value))
+            }
+            Some(Object::Array(items)) => items,
+            _ => &[],
         };
         if page.id() == Some(object)
             || contents

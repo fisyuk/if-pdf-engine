@@ -41,9 +41,13 @@ const NESTING: usize = 64;
 /// top-level token is executed.
 const STEPS: u64 = 1 << 20;
 
-/// Bytes of a name in one unit of work: a run handles at most 256 MiB, the size of
-/// `Limits::file_bytes`, and a shorter name is free.
+/// Bytes of a name in one unit of work: a run handles at most 256 MiB, as [`RUN_BYTES`], and a
+/// shorter name is free.
 const UNIT: usize = 256;
+
+/// The bytes that `file` may read in one run, and those a run may copy into the output. It has
+/// nothing to do with the length of an input file.
+const RUN_BYTES: usize = 256 << 20;
 
 /// The bytes of a name in the text of `undefined`: the longest PostScript name (PLRM, Appendix B).
 const SHOWN: usize = 127;
@@ -582,11 +586,11 @@ struct Machine<'a> {
     steps: Cell<u64>,
     /// Index of each `/OBJ` name in `definition.objects`.
     names: BTreeMap<Vec<u8>, usize>,
-    /// Bytes read by `file` so far; at most `Limits::file_bytes` per run.
+    /// Bytes read by `file` so far; at most [`RUN_BYTES`] per run.
     read: usize,
     /// Bytes copied into the output so far: stream data, the text of `print` and `=`,
     /// strings and names of `/DOCINFO`, `/PUT` and `/OutputIntents` values; at most
-    /// `Limits::file_bytes` per run, as a loop may copy one value again and again.
+    /// [`RUN_BYTES`] per run, as a loop may copy one value again and again.
     written: Cell<usize>,
     line: u32,
 }
@@ -624,10 +628,10 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// Count `bytes` about to be copied into the output; past `Limits::file_bytes` per
+    /// Count `bytes` about to be copied into the output; past [`RUN_BYTES`] per
     /// run the run is refused (`stopped` does not catch it) before the copy.
     fn charge(&self, bytes: usize) -> Result<(), Fail> {
-        let limit = ifpdf_model::Limits::default().file_bytes;
+        let limit = RUN_BYTES;
         match self.written.get().checked_add(bytes) {
             Some(total) if total <= limit => {
                 self.written.set(total);
@@ -989,7 +993,7 @@ impl<'a> Machine<'a> {
             _ => self.ps("invalidfileaccess", "file"),
         })?;
         let unreadable = |_| self.ps("invalidfileaccess", "file");
-        let limit = ifpdf_model::Limits::default().file_bytes;
+        let limit = RUN_BYTES;
         let left = limit.saturating_sub(self.read) as u64;
         if file.metadata().map_err(unreadable)?.len() > left {
             return Err(self.ps("limitcheck", "file"));
@@ -1328,10 +1332,19 @@ fn show(value: &V) -> Vec<u8> {
 pub enum Condition {
     /// No definition sets `/OutputIntents`: those of the document count.
     Document,
-    /// The last definition that sets them has no CMYK profile among them.
-    NotCmyk,
-    /// The first CMYK profile of the last definition that sets them.
-    Cmyk(Arc<[u8]>),
+    /// The last definition that sets them has no CMYK profile among them: the profile of its first
+    /// PDF/X intent with one, else of its first intent with one, if there is any.
+    NotCmyk(Option<Arc<[u8]>>),
+    /// The CMYK profiles of the last definition that sets them.
+    Cmyk {
+        /// Of its first PDF/X intent with one (ISO 15930-7, 6.4.2.1: the others are ignored), else
+        /// of its first intent with one.
+        profile: Arc<[u8]>,
+        /// Of its first `GTS_PDFX` intent with one.
+        pdfx: Option<Arc<[u8]>>,
+        /// Of its first `GTS_PDFA1` intent with one.
+        pdfa: Option<Arc<[u8]>>,
+    },
 }
 
 /// The [`Condition`] of `definitions`, sorted as [`marks::apply`] takes them.
@@ -1344,23 +1357,43 @@ pub fn condition(definitions: &[(marks::Place, &Definition)]) -> Condition {
         Node::Named(index) => definition.objects.get(*index),
         _ => None,
     };
-    let profile = |intent: &Node| {
+    let value = |intent: &'_ Node, name: &[u8]| {
         let pairs = match intent {
             Node::Dict(pairs) => pairs,
             node => &object(node)?.dict,
         };
-        let (_, profile) = pairs
-            .iter()
-            .rfind(|(key, _)| key.as_bytes() == b"DestOutputProfile")?;
-        let stream = object(profile).filter(|named| named.stream)?;
-        // The data space of the header: ICC.1:2010, 7.2.6, bytes 16-19.
-        let cmyk = stream.data.get(16..20) == Some(b"CMYK".as_slice());
-        cmyk.then(|| Arc::from(stream.data.as_slice()))
+        let (_, value) = pairs.iter().rfind(|(key, _)| key.as_bytes() == name)?;
+        Some(value.clone())
     };
-    let mut intents = definition.intents.iter().flatten();
-    intents
-        .find_map(profile)
-        .map_or(Condition::NotCmyk, Condition::Cmyk)
+    // A stable sort: the PDF/X intents first.
+    let mut intents: Vec<&Node> = definition.intents.iter().flatten().collect();
+    let is = |intent: &Node, subtype: &[u8]| match value(intent, b"S") {
+        Some(Node::Leaf(Object::Name(name))) => name.as_bytes() == subtype,
+        _ => false,
+    };
+    intents.sort_by_key(|intent| !is(intent, b"GTS_PDFX"));
+    let profile = |intent: &Node| {
+        let stream = value(intent, b"DestOutputProfile")?;
+        let stream = object(&stream).filter(|named| named.stream)?;
+        Some(stream.data.as_slice())
+    };
+    let mut profiles = intents.iter().filter_map(|intent| profile(intent));
+    // The data space of the header: ICC.1:2010, 7.2.6, bytes 16-19.
+    let cmyk = |data: &&[u8]| data.get(16..20) == Some(b"CMYK".as_slice());
+    let of = |subtype: &[u8]| {
+        let own = intents.iter().filter(|intent| is(intent, subtype));
+        own.filter_map(|intent| profile(intent))
+            .find(cmyk)
+            .map(Arc::from)
+    };
+    match profiles.clone().find(cmyk) {
+        Some(data) => Condition::Cmyk {
+            profile: Arc::from(data),
+            pdfx: of(b"GTS_PDFX"),
+            pdfa: of(b"GTS_PDFA1"),
+        },
+        None => Condition::NotCmyk(profiles.next().map(Arc::from)),
+    }
 }
 
 /// Apply a definition to an output document (C5, "Applying") in one batch: the
@@ -1716,8 +1749,8 @@ mod tests {
 
     /// A loop (doubling procedures, the subset has no `repeat`) putting one file value
     /// into a stream 2^17 times, within the step limit, ends in `limitcheck` once the
-    /// stream data would pass `Limits::file_bytes`. Catches stream data without a total
-    /// cap.
+    /// stream data would pass [`RUN_BYTES`]. Catches stream data without a total cap.
+    ///
     #[test]
     fn put_loop_is_capped() {
         let dir = folder("put-loop");
@@ -1728,7 +1761,7 @@ mod tests {
             src.extend_from_slice(format!("/p{k} {{ p{0} p{0} }} def\n", k - 1).as_bytes());
         }
         src.extend_from_slice(b"p17\n");
-        let limit = ifpdf_model::Limits::default().file_bytes;
+        let limit = RUN_BYTES;
         // 917 569 steps for all 2^17 puts (5 per put, 2 per call of p1…p17, 67 outside the
         // loop); the cap comes at put 65 537, about half of them.
         assert!((1usize << 17) * chunk.len() > limit);

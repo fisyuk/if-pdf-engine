@@ -794,6 +794,46 @@ struct Symbols {
     time: std::time::Duration,
 }
 
+/// 4,096 tiles of one sample in less than 1 KiB, for each of which OpenJPEG makes tables with the
+/// header. The refusal names the least `codec_memory` that opens the image, not the limit in force
+/// and one byte.
+#[test]
+fn jpx_tiles_of_the_header_are_the_need() {
+    let path = fixtures().join("../../../ifpdf-jpx/tests/fixtures/gray8_raw.j2k");
+    let mut data = std::fs::read(path).unwrap();
+    // Xsiz and Ysiz, XTsiz and YTsiz of the SIZ segment (T.800, A.5.1).
+    for (at, value) in [(8, 64u32), (12, 64), (24, 1), (28, 1)] {
+        data[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    let dict = b"/Type /XObject /Subtype /Image /Width 64 /Height 64 /ColorSpace /DeviceGray \
+        /Filter /JPXDecode";
+    let doc = open(&pdf(
+        b"q 10 0 0 10 0 0 cm /Im1 Do Q",
+        b"<</XObject <</Im1 11 0 R>>>>",
+        &[(11, stream(dict, &data))],
+    ));
+    let image = images(&doc).remove(0);
+    let refused = |codec_memory: u64| {
+        let limits = Limits {
+            image_bytes: 256 * MIB,
+            codec_memory,
+        };
+        let mut work = ifpdf_model::filter::Work::new(usize::MAX);
+        ifpdf_image::open(&doc, &image, None, &limits, &mut work).err()
+    };
+    let need_at = |codec_memory: u64| match refused(codec_memory) {
+        Some(Error::Limit {
+            what: "codec_memory",
+            need,
+            ..
+        }) => need,
+        other => panic!("{other:?}"),
+    };
+    let need = need_at(MIB);
+    assert_eq!(need_at(need - 1), need);
+    assert!(refused(need).is_none(), "{:?}", refused(need));
+}
+
 /// Opens and decodes `data` (`w` × `h`) with `/JBIG2Globals` `globals`, `codec_memory` and
 /// `image_work`; one line of numbers goes to stderr: the calibration of k₁, k₂ and w reads
 /// it from a release build.
@@ -1263,4 +1303,99 @@ fn jbig2_unit_time() {
         "{:.2} times the plain region",
         unit(&got) / plain
     );
+}
+
+/// `count` numbers.
+fn numbers(count: usize) -> String {
+    "1 ".repeat(count)
+}
+
+/// 100,000 filters, the first 1,000 with references to one dictionary of 1,000 numbers as
+/// parameters. The chain is refused as ever, no copy of the parameters is made for a filter, and
+/// the list of filters itself is not copied.
+#[test]
+fn parameters_are_not_copied_for_each_filter() {
+    let dict = format!(
+        "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [{}] \
+         /DecodeParms [{}]",
+        "/Fl ".repeat(100_000),
+        "20 0 R ".repeat(1000)
+    );
+    let shared = format!("<</X [{}]>>", numbers(1000)).into_bytes();
+    let dict = format!("/Type /XObject /Subtype /Image {dict}");
+    let doc = open(&pdf(
+        b"/Im1 Do",
+        b"<</XObject <</Im1 11 0 R>>>>",
+        &[(11, stream(dict.as_bytes(), b"x")), (20, shared)],
+    ));
+    let image = images(&doc).remove(0);
+    let mut work = ifpdf_model::filter::Work::new(usize::MAX);
+    let (error, peak) = peak_of(|| {
+        ifpdf_image::open(&doc, &image, None, &Limits::default(), &mut work)
+            .err()
+            .map(|error| error.to_string())
+    });
+    let error = error.expect("a chain of 100,000 filters is refused");
+    assert!(error.contains("filter chain longer than 4"), "{error}");
+    assert!(peak < 1 << 20, "peak {peak}");
+}
+
+/// An opening copies no value of the dictionary, whatever its length: the parameters written
+/// directly or in an array, a value beside its abbreviation in a `/Mask` and in an `/SMask`.
+///
+#[test]
+fn long_values_are_not_copied() {
+    let long = numbers(100_000);
+    let base = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1";
+    let gray = "/ColorSpace /DeviceGray /Filter /FlateDecode";
+    let rows = [
+        (
+            "direct",
+            format!("{gray} /DecodeParms <</X [{long}]>>"),
+            String::new(),
+        ),
+        (
+            "array",
+            format!("{gray} /DecodeParms [<</X [{long}]>>]"),
+            String::new(),
+        ),
+        (
+            "mask",
+            "/ColorSpace /DeviceGray /Mask 12 0 R".into(),
+            format!("/ImageMask true /Decode [0 1] /D [{long}]"),
+        ),
+        (
+            "smask",
+            "/ColorSpace /DeviceGray /SMask 12 0 R".into(),
+            format!("{gray} /DecodeParms <</X [{long}]>> /DP <</X 1>>"),
+        ),
+    ];
+    for (name, image, mask) in rows {
+        let doc = open(&pdf(
+            b"/Im1 Do",
+            b"<</XObject <</Im1 11 0 R>>>>",
+            &[
+                (
+                    11,
+                    stream(format!("{base} {image}").as_bytes(), &zlib(&[0])),
+                ),
+                (12, stream(format!("{base} {mask}").as_bytes(), &zlib(&[0]))),
+            ],
+        ));
+        let image = images(&doc).remove(0);
+        let limits = Limits::default();
+        let id = ifpdf_model::ObjId { num: 12, r#gen: 0 };
+        let src = ifpdf_content::Src::Value(doc.value(id).unwrap().unwrap());
+        let mut work = ifpdf_model::filter::Work::new(usize::MAX);
+        let mut opened = || match name {
+            "mask" => ifpdf_image::open_mask(&doc, &src, &limits, &mut work).map(|_| ()),
+            "smask" => ifpdf_image::smask::read(&doc, &image).map(|_| ()),
+            _ => ifpdf_image::open(&doc, &image, None, &limits, &mut work).map(|_| ()),
+        };
+        // The objects are parsed and held by now.
+        opened().unwrap();
+        let (result, peak) = peak_of(&mut opened);
+        result.unwrap();
+        assert!(peak < 256 << 10, "{name}: peak {peak}");
+    }
 }

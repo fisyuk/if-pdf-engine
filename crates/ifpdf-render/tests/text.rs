@@ -89,7 +89,22 @@ impl Job<'_> {
         (self.case.name.clone(), self.device.name(), self.ppi)
     }
 
+    /// Whether the row is in [`WIDTH_ROWS`].
+    fn by_gs_mode(&self) -> bool {
+        let mut rows = WIDTH_ROWS.iter();
+        rows.any(|(name, ppis)| self.case.name == *name && ppis.contains(&self.ppi))
+    }
+
+    /// The options of the job; the rules of gs for a row of [`WIDTH_ROWS`].
     fn options(&self, draft: bool) -> Options {
+        let mut o = self.standard_options(draft);
+        if self.by_gs_mode() {
+            common::gs_rules(&mut o, true);
+        }
+        o
+    }
+
+    fn standard_options(&self, draft: bool) -> Options {
         let mut o = common::gs_options(self.ppi);
         o.bits = self.device.bits();
         o.draft = draft;
@@ -289,11 +304,29 @@ fn font_records(pdf: &[u8], options: &Options) -> Result<usize, Error> {
     })
 }
 
+/// The rows with a stem along an axis stroked under `/SA true`, a pixel thick and more. By the
+/// standard such a line is as thick as its width asks (ISO 32000-2 10.7.5), in gs up to a pixel
+/// thicker: the row is 'matched' in the gs mode, and by default gives another picture with its
+/// record.
+const WIDTH_ROWS: [(&str, &[u32]); 2] = [("О-tr1-sa", &[72, 150, 300]), ("О-tr1-thin-sa", &[300])];
+
 /// The result of the own side: a hash or an expectation. A
 /// 'matched' row has `pdf.by_standard` exactly for a known difference from the standard: a
 /// behaviour by the standard where gs differs always comes with a warning, and without a
 /// difference there is none.
 fn own_result(job: &Job<'_>) -> Result<(String, String), String> {
+    if job.by_gs_mode() {
+        let render = |options: &Options| {
+            own(&job.case.pdf, options).map_err(|e| format!("render by width: {e}"))
+        };
+        let mine = render(&job.standard_options(false))?;
+        if mine.hash == render(&job.options(false))?.hash {
+            return Err("by the standard = the gs mode, but the row is in WIDTH_ROWS".into());
+        }
+        if !mine.noted.iter().any(|text| text.contains("10.7.5")) {
+            return Err("no pdf.by_standard with 10.7.5".into());
+        }
+    }
     let draft = |r: common::shared::Seen| (r.hash.clone(), r.size());
     match &job.case.expect {
         Expect::Match => {

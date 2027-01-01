@@ -16,27 +16,30 @@
 
 use std::cell::Cell;
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
-use ifpdf_color::{Converter, ImageFork, Ink, Intent, Painted, indexed_index, intent_of};
-use ifpdf_content::{ColorSpace, Flow, GState, IccNumbers, Image, Paint, Src};
+use ifpdf_color::{Converter, ImageFork, Ink, Intent, Painted, indexed_index, intent_of, quant};
+use ifpdf_content::{ColorSpace, Flow, GState, IccNumbers, Image, Paint, Scope, Src};
 use ifpdf_image::Opacity;
 use ifpdf_image::smask::{self, Soft};
-use ifpdf_image::{Decode, Layout, Opened};
+use ifpdf_image::{Decode, Layout, Opened, table_plane};
 use ifpdf_model::filter::Work as Data;
 use ifpdf_model::{Document, Object};
 use ifpdf_raster::image::{
-    Axis, Branch, Context, Depth, Filter, FilterRules, FilterSpec, Interpolation, Kind,
+    Along, Axis, Branch, Context, Depth, Filter, FilterRules, FilterSpec, Interpolation, Kind,
     Orientation, Placement, Rules, Target,
 };
 use ifpdf_raster::{Area, PixelRect};
 
+use crate::ahead;
+use crate::ahead::colors::{Batches, Make, Measure};
 use crate::band::Band;
 use crate::device::compose::{
     EntryBuilder, EntryForm, EntryInks, Joined, JoinedInk, MakeEntry, ObjectWindow, RowFrame,
     RowInks, ScreenValue, Source,
 };
 use crate::device::{Device, Gather, plate_screen, space_feature};
+use crate::limits;
 use crate::list::{Cmd, RowDraw, SourceRow};
 use crate::{Error, Features, ImageFilter, Process, Smooth};
 
@@ -1162,6 +1165,11 @@ pub(crate) struct Page<'d> {
     /// A draw by the greatest tint had several samples in a pixel since this was last
     /// cleared.
     folded: bool,
+    /// The image being drawn lies under a mask of its own or of the state ([`composite`]).
+    masked: bool,
+    /// The open soft masks and form groups: whether a group is the innermost of what they opened
+    /// ([`composite`]).
+    grouped: Vec<bool>,
     /// The texts of [`ifpdf_image::Error::Drawn`] added to `notes.drawn` (gs does not draw the
     /// image): the `/SMask` route counts them, not the kinds drawn as gs.
     not_drawn: usize,
@@ -1190,12 +1198,36 @@ impl<'d> Page<'d> {
             held_spaces: HeldSpaces::default(),
             own: false,
             folded: false,
+            masked: false,
+            grouped: Vec::new(),
             not_drawn: 0,
             at: None,
             born: None,
             mended: Vec::new(),
             draft,
         }
+    }
+
+    /// The entry of `scope`; `opened`: it opened a level of the compositor. A group left out of the
+    /// compositor changes nothing.
+    pub(crate) fn enter(&mut self, scope: &Scope<'_>, opened: bool) {
+        match scope {
+            Scope::SoftMask { .. } => self.grouped.push(false),
+            Scope::Form { group: Some(_), .. } => self.grouped.push(opened || self.in_group()),
+            _ => {}
+        }
+    }
+
+    /// The exit of `scope`, also of a skipped one.
+    pub(crate) fn leave(&mut self, scope: &Scope<'_>) {
+        if let Scope::SoftMask { .. } | Scope::Form { group: Some(_), .. } = scope {
+            self.grouped.pop();
+        }
+    }
+
+    /// Whether the image being drawn lies in a form group, and in no mask inside that group.
+    fn in_group(&self) -> bool {
+        self.grouped.last() == Some(&true)
     }
 
     /// Whether the image in hand has a record that leaves it out whole.
@@ -1431,6 +1463,13 @@ pub(crate) fn draw(
     image: &Image,
     records: bool,
 ) -> Result<(), Error> {
+    if !records {
+        let object = match image.masks.stencil {
+            true => limits::STENCIL,
+            false => limits::IMAGE,
+        };
+        charge(dev, object)?;
+    }
     dev.images.at = Some(paint.omitted(dev.media, "", "", String::new()));
     dev.images.born = None;
     let result = if records {
@@ -2015,7 +2054,11 @@ fn composed(
                 return Ok(());
             }
             Soft::Image(smask, matte, notes) => {
-                for text in notes {
+                for (code, text) in notes {
+                    if code == ifpdf_content::BY_STANDARD {
+                        push(&mut dev.images.notes.standard, text);
+                        continue;
+                    }
                     // An entry read as absent is skipped; an absent one read by a rule is not.
                     if text != ifpdf_image::smask::SMASK_NO_BPC {
                         dev.images.mend("image_dict", "pdf.content", text.clone());
@@ -2035,6 +2078,7 @@ fn composed(
                     + dev.images.notes.not_ready.len()
                     + dev.images.not_drawn;
                 let greatest = dev.image_filter == ImageFilter::Greatest;
+                charge(dev, limits::MASK)?;
                 let target = dev.compose_smask_begin(frame)?;
                 let own = std::mem::replace(&mut dev.images.own, false);
                 if greatest {
@@ -2140,7 +2184,9 @@ fn composed(
     if !dev.compose_image_begin(state, &space, false, frame, own, image_mask)? {
         return consume(dev, image, work);
     }
+    let outer = std::mem::replace(&mut dev.images.masked, masked || !masks);
     let result = draw_in(dev, state, image, area, visible, work, masks, false);
+    dev.images.masked = outer;
     let end = (dev.image_beside(state)).and_then(|beside| dev.compose_image_end(beside));
     result.and(end)
 }
@@ -2186,10 +2232,17 @@ const SMASK_OVER_MASK: &str = "image: by the standard (ISO 32000-1, Table 89, SM
 
 const OPACITY_OVER_MASK: &str = "image: by the standard (ISO 32000-2, 11.6.4.3): the opacity channel of the JPX data (/SMaskInData) cancels the /Mask of the image";
 
-/// What the samples of an image in `space` stand for ([`Converter::image_numbers`]).
-fn icc_numbers(dev: &mut Device<'_>, space: &ColorSpace) -> Result<IccNumbers, Error> {
+/// What the samples of an image in `space` stand for ([`Converter::image_numbers`]). `marked`:
+/// [`Colors::default_in_mask`].
+fn icc_numbers(
+    dev: &mut Device<'_>,
+    space: &ColorSpace,
+    marked: bool,
+) -> Result<IccNumbers, Error> {
     Ok(match (space, dev.converter.as_mut()) {
-        (ColorSpace::IccBased { .. }, Some(converter)) => converter.image_numbers(space)?,
+        (ColorSpace::IccBased { .. }, Some(converter)) => {
+            converter.with_default_mark(marked, |converter| converter.image_numbers(space))?
+        }
         _ => IccNumbers::Unit,
     })
 }
@@ -2212,7 +2265,7 @@ fn table_matte(
     match ifpdf_image::default_decode(dev.doc, base, work) {
         Ok(mut default) => {
             if default.asks() {
-                default.answer(icc_numbers(dev, base)?);
+                default.answer(icc_numbers(dev, base, image.default_in_mask())?);
             }
             let lows = default.pairs().iter().map(|&(low, _)| f64::from(low));
             Ok(Some(lows.collect()))
@@ -2326,7 +2379,7 @@ fn dematted(
         Err(error) => return refused(dev, error).map(|()| None),
     };
     if default.asks() {
-        default.answer(icc_numbers(dev, &target)?);
+        default.answer(icc_numbers(dev, &target, image.default_in_mask())?);
     }
     let pairs = default.pairs();
     let n = pairs.len();
@@ -2358,7 +2411,7 @@ fn dematted(
         Ok(Some(mut opened)) => {
             let decode = opened.decode().clone();
             let mut one = [0f32; 1];
-            let codec = hold_jpx(dev, &mut opened)?;
+            let codec = hold_decode(dev, &mut opened)?;
             let read = opened.rows(work, |y, row| {
                 let at = y as usize * w;
                 for (x, a) in alpha.iter_mut().skip(at).take(w).enumerate() {
@@ -2384,9 +2437,9 @@ fn dematted(
         Ok(mut opened) => {
             // The default pairs are those of `pairs`.
             if opened.asks_numbers() {
-                opened.answer_numbers(icc_numbers(dev, &target)?);
+                opened.answer_numbers(icc_numbers(dev, &target, image.default_in_mask())?);
             }
-            let codec = hold_jpx(dev, &mut opened)?;
+            let codec = hold_decode(dev, &mut opened)?;
             let decode = opened.decode().clone();
             let mut numbers = vec![0f32; usize::from(opened.layout().components).max(1)];
             let mut value = vec![0f64; n];
@@ -2435,7 +2488,7 @@ fn dematted(
     Ok(Some(image.with_samples(Arc::new(target), samples.into())))
 }
 
-/// Gives back `held` of [`hold_jpx`] after the rows of `opened`, whose working memory W was beside it
+/// Gives back `held` of [`hold_decode`] after the rows of `opened`, whose working memory W was beside it
 /// ([`Reader::spent`] of an image without a reader).
 fn release_decode(dev: &mut Device<'_>, held: u64, opened: &Opened<'_>) {
     let working = opened.working();
@@ -2446,17 +2499,15 @@ fn release_decode(dev: &mut Device<'_>, held: u64, opened: &Opened<'_>) {
     release(dev, held);
 }
 
-/// Holds what the decode of a JPX image, or of a JBIG2 one with symbols, keeps and gives it the room
-/// left; the bytes to release after its rows, 0 for another image.
-fn hold_jpx(dev: &mut Device<'_>, opened: &mut Opened<'_>) -> Result<u64, Error> {
-    let layout = opened.layout();
-    if layout.codec == ifpdf_image::Codec::Dct || !opened.reads_room() {
-        return Ok(0);
-    }
-    let need = codec_output(&layout);
+/// Holds the rows that the codec of an image without a reader decodes in full ([`codec_output`]), and
+/// gives a decode that reads it the room left; the bytes to release after its rows.
+fn hold_decode(dev: &mut Device<'_>, opened: &mut Opened<'_>) -> Result<u64, Error> {
+    let need = codec_output(&opened.layout());
     hold(dev, 0, need)?;
-    let used = dev.memory_now().saturating_add(dev.images.held);
-    opened.set_room(used, dev.limits.memory);
+    if opened.reads_room() {
+        let used = dev.memory_now().saturating_add(dev.images.held);
+        opened.set_room(used, dev.limits.memory);
+    }
     Ok(need)
 }
 
@@ -2696,10 +2747,15 @@ fn unreduced(ctm: &[f32; 6], width: u32, height: u32) -> bool {
 fn stencil_filter(dev: &Device<'_>) -> ImageFilter {
     let unfiltered = dev.tiling_collecting() || dev.in_tile() || dev.draws_to_glyph_cache();
     match dev.image_filter {
-        ImageFilter::Document if unfiltered => ImageFilter::OffMasksSmoothed,
+        // On a 1-bit device everywhere.
+        ImageFilter::Document if unfiltered || dev.samples.one_bit => ImageFilter::OffMasksSmoothed,
         filter => filter,
     }
 }
+
+/// Pixels a sample along an axis from which gs filters an image on a 1-bit device.
+///
+const ONE_BIT_ENLARGEMENT: u64 = 4;
 
 /// The filter of a placement; `off` cancels `/Interpolate`: a colour key in effect, or a
 /// combination the engine has no interpolation for ([`uninterpolated`]). Without
@@ -2871,6 +2927,11 @@ fn draw_in_as(
     let doc: &Document = dev.doc;
     let limits = image_limits(dev);
     let declared = as_declared(image);
+    let part = match &open {
+        Open::Own => Part::Colour,
+        Open::Smask => Part::Smask,
+        Open::Opacity(_) => Part::Opacity,
+    };
     let mut opened = match open {
         Open::Opacity(opened) => Reader::new(dev, &image.dict, false, true, *opened),
         open => {
@@ -2895,9 +2956,18 @@ fn draw_in_as(
         masks,
         used_before,
         &mut opened,
+        part,
     );
     opened.keep(dev);
     result
+}
+
+/// What an opened image is of the one the page paints: [`Open`] without the data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Part {
+    Colour,
+    Smask,
+    Opacity,
 }
 
 /// [`draw_in`] of an opened image.
@@ -2912,6 +2982,7 @@ fn draw_opened(
     masks: bool,
     used_before: bool,
     opened: &mut Reader<'_>,
+    part: Part,
 ) -> Result<(), Error> {
     let doc: &Document = dev.doc;
     let layout = opened.layout();
@@ -2937,6 +3008,17 @@ fn draw_opened(
     let Some(space) = image_space(dev, image, &layout) else {
         return Ok(());
     };
+    // The mark is of the dictionary's space, or of a default space taken for the data's.
+    let marked = image.default_in_mask()
+        && (image.space.is_some()
+            || [
+                &image.default_rgb,
+                &image.default_cmyk,
+                &image.gray_default_space,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|default| Arc::ptr_eq(default, &space)));
     // After the lookup of the image's record, whose key keeps the file's space.
     let space = dev.read_space(space)?;
     // The `/Mask` stream mask (§5.2).
@@ -2960,12 +3042,13 @@ fn draw_opened(
     let placed = context(dev, kind, whole, false, false)?;
     let offset = dev.offset();
     let [joint_x, joint_y] = dev.tile_joints();
+    let branch = branch(dev, &layout, &space, image, part);
     let lay = |place: Context| {
         Placement::new(
             &ctm,
             layout.width,
             layout.height,
-            branch(&layout),
+            branch,
             Kind::Image,
             place,
             &Rules::default(),
@@ -2980,7 +3063,19 @@ fn draw_opened(
     let centres = by_centres(dev);
     // By the centres no reduction is averaged without the key.
     let asked = !centres || image.interpolate && !off;
-    let interp = placement_filter(filter, image, &placement, off).filter(|_| asked);
+    // On a 1-bit device, outside a tiling cell, gs filters only an enlargement to 4 pixels a sample
+    // along an axis.
+    let bound = match dev.samples.one_bit && !dev.in_tile() {
+        true => ONE_BIT_ENLARGEMENT,
+        false => 0,
+    };
+    let filters = |placement: &Placement| {
+        placement_filter(filter, image, placement, off).filter(|i| {
+            u64::from(i.wout) >= bound * u64::from(i.width)
+                || u64::from(i.hout) >= bound * u64::from(i.height)
+        })
+    };
+    let interp = filters(&placement).filter(|_| asked);
     // `/Interpolate` is a hint (ISO 32000-2 8.9.5.3, Table 87: a "should"): the kinds the filter
     // has no model for are drawn without it, by the standard: a 16-bit `Indexed` image and an
     // `Indexed` image over a Lab or ICCBased base (a record byte is scaled to the range of the
@@ -3001,6 +3096,8 @@ fn draw_opened(
         push(&mut dev.images.notes.standard, INTERPOLATE_OFF.into());
     }
     let interp = interp.filter(|_| !switched);
+    let first = (interp.as_ref())
+        .is_some_and(|i| converts_first(dev, &layout, &space, opened.decode(), i, part));
     // An image that the filter draws keeps its placement. By the greatest tint the image lies where
     // its matrix puts it, in a glyph too.
     let greatest = filter == ImageFilter::Greatest;
@@ -3009,7 +3106,7 @@ fn draw_opened(
     } else {
         (placed.kept(), placement)
     };
-    dev.tile_sampled(&placement);
+    dev.tile_sampled(&placement, interp.as_ref());
     let gs_place = Place {
         // The caller chose the departure: no record.
         gs: place.gs.filter(|_| !greatest),
@@ -3020,7 +3117,7 @@ fn draw_opened(
         if at == Context::Centres || centres && switched {
             return None;
         }
-        placement_filter(filter, image, placement, off)
+        filters(placement)
     });
     // The area the loops sample, cut to the window's held area for an eligible draw (a colour key
     // is not cut; an output of it does not depend on the range it is asked in). A draw is cut
@@ -3030,7 +3127,16 @@ fn draw_opened(
     // too; draws whose visible bounds miss `held` paint nothing and cut eagerly.
     //
     let bounds = match interp.as_ref() {
-        Some(interp) => interp.rect,
+        // With the pixels of the joints of tiles, painted from the filter's last column or
+        // row.
+        Some(interp) => {
+            let [over_x, over_y] = placement.filter_joints(interp, joint_x, joint_y);
+            PixelRect {
+                x1: interp.rect.x1.saturating_add(i32::from(over_x)),
+                y1: interp.rect.y1.saturating_add(i32::from(over_y)),
+                ..interp.rect
+            }
+        }
         None if greatest => placement.met_bounds(),
         None => placement.bounds(),
     };
@@ -3048,7 +3154,9 @@ fn draw_opened(
         false
     } else {
         match dev.converter.as_mut() {
-            Some(converter) => converter.tint_safe(&space)?,
+            Some(converter) => {
+                converter.with_default_mark(marked, |converter| converter.tint_safe(&space))?
+            }
             None => true,
         }
     };
@@ -3072,7 +3180,7 @@ fn draw_opened(
     // A `/Range` other than [0 1] is the pairs only where the colour conversion takes the
     // space's `/Alternate`, not a Device space, for the profile.
     if opened.asks_numbers() {
-        opened.answer_numbers(icc_numbers(dev, &space)?);
+        opened.answer_numbers(icc_numbers(dev, &space, marked)?);
     }
     // The sampled image reads each decoded number as the plain 8-bit sample ⌊f·255⌋ (the
     // `/Interpolate` filter keeps its input). Rule B is measured on Gray, RGB and CMYK samples.
@@ -3080,15 +3188,18 @@ fn draw_opened(
     // or with an `/Alternate`, not a Device space, for the profile. The profile is loaded only
     // where rule B would act.
     //
-    let floors = interp.is_none()
+    let floors = (interp.is_none() || first)
         && floors(dev, &space, &layout, opened.decode())
-        && icc_numbers(dev, &space)? == IccNumbers::Unit;
+        && icc_numbers(dev, &space, marked)? == IccNumbers::Unit;
     // The image gives the screen input the value of its depth and space.
     //
     let screen = screen_value(dev, &layout, &space, floors);
     // An 8-bit image on gs's 8-bit screen path gives the `tiffsep1` plates the code of its plate
     // byte.
-    let screen = if screen == ScreenValue::Eight
+    let screen = if first {
+        // The filter gives 8-bit levels.
+        ScreenValue::Eight
+    } else if screen == ScreenValue::Eight
         && codes(dev, state, image, &layout, &space, opened, &ctm)
     {
         ScreenValue::Code
@@ -3099,6 +3210,7 @@ fn draw_opened(
         dev.compose_screen(screen);
     }
     let held = if cut { dev.image_cut.take(vis) } else { vis };
+    charge(dev, limits::clip_pieces(area, &held))?;
     let open = match &mask_src {
         Some(src) => match mask_raster(dev, src, &ctm, &layout, place, visible, held, work)? {
             Some(raster) => Some(raster),
@@ -3128,6 +3240,7 @@ fn draw_opened(
                 &layout,
                 base.components(),
                 false,
+                marked,
             )?;
             colors.screen = screen;
             return interpolated(
@@ -3136,7 +3249,7 @@ fn draw_opened(
                 &layout,
                 &interp,
                 &mut colors,
-                Some(&palette),
+                (Some(&palette), first, false),
                 area,
                 held,
                 work,
@@ -3150,6 +3263,7 @@ fn draw_opened(
             &layout,
             usize::from(layout.components),
             false,
+            marked,
         )?;
         colors.padded = image.short_table();
         colors.screen = screen;
@@ -3159,7 +3273,7 @@ fn draw_opened(
             &layout,
             &interp,
             &mut colors,
-            None,
+            (None, first, floors),
             area,
             held,
             work,
@@ -3174,6 +3288,7 @@ fn draw_opened(
         &layout,
         usize::from(layout.components),
         cut && held.is_empty(),
+        marked,
     )?;
     colors.padded = image.short_table();
     colors.screen = screen;
@@ -5095,25 +5210,90 @@ fn codec_output(layout: &Layout) -> u64 {
     }
 }
 
-/// A filter input row — only the samples of [`Filter::columns`]: memory before the allocation,
-/// beyond `extra` (the colour cache, the filter).
+/// An input row of a filter — only the samples of [`Filter::columns`], by components one after
+/// another: memory before the allocation, beyond `extra` (the colour cache, the filter).
 fn filter_row(
     dev: &mut Device<'_>,
     filter: &Filter,
     comps: usize,
     extra: u64,
-) -> Result<(std::ops::Range<u32>, Vec<u16>), Error> {
-    let columns = filter.columns();
-    let len = columns.len().saturating_mul(comps);
+) -> Result<Vec<u16>, Error> {
+    let len = filter.columns().len().saturating_mul(comps);
     hold(dev, extra, (len as u64).saturating_mul(2))?;
-    Ok((columns, vec![0u16; len]))
+    Ok(vec![0u16; len])
 }
 
-fn branch(layout: &Layout) -> Branch {
+/// Which of two samples of an image row takes a pixel whose centre lies on the edge between them
+/// (the table is at [`Branch`]). A colour key in the dictionary keeps the rule of the plates on
+/// every device, also beside an own `/SMask` that puts it out of effect; the own `/SMask` has no
+/// key of its own. The greatest tint paints by the pixels an image meets, not by centres (D2).
+///
+fn branch(
+    dev: &Device<'_>,
+    layout: &Layout,
+    space: &ColorSpace,
+    image: &Image,
+    part: Part,
+) -> Branch {
+    let composite = composite(dev, part)
+        && (part == Part::Smask || !image.masks.color_key)
+        && dev.image_filter != ImageFilter::Greatest;
     match layout.branch {
         ifpdf_image::Branch::Mono => Branch::Mono,
+        ifpdf_image::Branch::Color if composite && !matches!(space, ColorSpace::DeviceN { .. }) => {
+            Branch::Composite
+        }
         ifpdf_image::Branch::Color => Branch::Color,
+        ifpdf_image::Branch::Frac if composite => Branch::Color,
         ifpdf_image::Branch::Frac => Branch::Frac,
+    }
+}
+
+/// Whether an image with `/Interpolate` is converted to the 8-bit levels of the space it is painted
+/// into before the filter, and not after it: ISO 32000-2 8.9.5.3 names no order, and gs does so in
+/// the class of [`composite`] where the filter gives more rows than the image has, up to 8 bits,
+/// but for Separation and DeviceN. Not measured: a mask under a 16-bit compositor. A space that is
+/// the one painted into takes the way of the filter alone, which gives it the same, but for a
+/// `/Decode` that may cut.
+fn converts_first(
+    dev: &Device<'_>,
+    layout: &Layout,
+    space: &ColorSpace,
+    decode: &Decode,
+    interp: &Interpolation,
+    part: Part,
+) -> bool {
+    let base = match space {
+        ColorSpace::Indexed { base, .. } => base,
+        _ => space,
+    };
+    let mask = (dev.converter.as_ref())
+        .is_some_and(|c| matches!(c.target(), ifpdf_color::Target::MaskGray));
+    let same = match mask {
+        true => matches!(space, ColorSpace::DeviceGray),
+        false => dev.samples.own && own_space(dev, space),
+    };
+    composite(dev, part)
+        && layout.bits <= 8
+        && interp.hout > layout.height
+        && family(base) != Family::Spot
+        && !(mask && compose_sixteen(dev))
+        && !(same && decode.kind() != ifpdf_image::DecodeKind::Arbitrary)
+}
+
+/// Whether gs draws the image by the rules of its composite devices: on such a device; on the
+/// plates too as an own `/SMask` and painted directly in the content of a luminosity mask: not in a
+/// group inside it, nor with an `/SMask` of its own, nor under a soft mask of the state; a `/Mask`
+/// stream changes nothing. The opacity in the data of a JPX image is not measured and keeps the
+/// rules of the plates.
+fn composite(dev: &Device<'_>, part: Part) -> bool {
+    match part {
+        Part::Colour => {
+            let images = &dev.images;
+            dev.samples.composite || (dev.compose_in_mask() && !images.masked && !images.in_group())
+        }
+        Part::Smask => true,
+        Part::Opacity => false,
     }
 }
 
@@ -5133,8 +5313,10 @@ fn image_space(dev: &mut Device<'_>, image: &Image, layout: &Layout) -> Option<A
         //
         (None, Some(JpxColor::Cmyk)) => match &image.default_cmyk {
             Some(space) => {
+                // A mask has no plates.
+                let in_mask = dev.compose_in_mask();
                 let images = &mut dev.images;
-                if !images.default_cmyk.iter().any(|s| Arc::ptr_eq(s, space)) {
+                if !in_mask && !images.default_cmyk.iter().any(|s| Arc::ptr_eq(s, space)) {
                     images.default_cmyk.push(space.clone());
                 }
                 return Some(space.clone());
@@ -5151,11 +5333,13 @@ fn image_space(dev: &mut Device<'_>, image: &Image, layout: &Layout) -> Option<A
         // as for DeviceCMYK; not for `colr` 17 below.
         (None, Some(JpxColor::Gray)) => match &image.gray_default_space {
             Some(space) => {
+                let in_mask = dev.compose_in_mask();
                 let images = &mut dev.images;
-                if !images
-                    .gray_default_spaces
-                    .iter()
-                    .any(|s| Arc::ptr_eq(s, space))
+                if !in_mask
+                    && !images
+                        .gray_default_spaces
+                        .iter()
+                        .any(|s| Arc::ptr_eq(s, space))
                 {
                     images.gray_default_spaces.push(space.clone());
                 }
@@ -5378,6 +5562,9 @@ struct Colors {
     mask16: Option<u8>,
     /// The image's mark of a short Indexed table ([`Converter::image`]).
     padded: bool,
+    /// The space is a default one applied in a soft mask ([`Image::default_in_mask`]): the
+    /// converter works under [`Converter::with_default_mark`].
+    default_in_mask: bool,
     /// The value the image gives the screen input ([`screen_value`], [`plate_screen`]).
     screen: ScreenValue,
     /// The 16-bit plates are that input ([`Device::plate_input`]).
@@ -5487,10 +5674,18 @@ pub(crate) struct SampleRules {
     contone: bool,
     /// [`crate::Options::process`].
     process: Process,
+    /// A composite device ([`composite`]): not CMYK, or
+    /// [`crate::Options::glyph_bitmap_in_compositor`].
+    composite: bool,
     /// Under `contone`: the Device space of the process (DeviceGray, DeviceRGB, DeviceCMYK) has
     /// the output profile and reaches the device without an ICC transform (no proof profile, no
     /// output profile of the image kind).
     identity: bool,
+    /// [`SampleRules::identity`] without `contone`.
+    own: bool,
+    /// The output is a 1-bit device ([`crate::Options::screen`] as the caller gave it): also on a
+    /// composed page, rendered with 8 bits for the screen after it.
+    pub(crate) one_bit: bool,
 }
 
 impl SampleRules {
@@ -5510,10 +5705,14 @@ impl SampleRules {
         let changed = keys.is_some_and(|c| {
             c.proof.is_some() || c.kind(ifpdf_color::Kind::Image).output.is_some()
         });
+        let own = own == set.output && !changed;
         SampleRules {
             contone: options.contone_samples,
             process: options.process,
-            identity: options.contone_samples && own == set.output && !changed,
+            composite: options.process != Process::Cmyk || options.glyph_bitmap_in_compositor,
+            identity: options.contone_samples && own,
+            own,
+            one_bit: options.screen,
         }
     }
 }
@@ -5525,9 +5724,13 @@ impl SampleRules {
 /// keeps `frac`.
 ///
 fn rounds16(dev: &Device<'_>, space: &ColorSpace, decode: &Decode) -> bool {
-    let rules = dev.samples;
+    dev.samples.identity && own_space(dev, space) && decode.unit() && !dev.compose_in_mask()
+}
+
+/// The space is the Device space of the process, and the target is the device.
+fn own_space(dev: &Device<'_>, space: &ColorSpace) -> bool {
     let own = matches!(
-        (space, rules.process),
+        (space, dev.samples.process),
         (ColorSpace::DeviceGray, Process::Gray)
             | (ColorSpace::DeviceRGB, Process::Rgb)
             | (ColorSpace::DeviceCMYK, Process::Cmyk)
@@ -5537,7 +5740,7 @@ fn rounds16(dev: &Device<'_>, space: &ColorSpace, decode: &Decode) -> bool {
         ifpdf_color::Target::Process(group) => group.is_output(),
         ifpdf_color::Target::MaskGray => false,
     });
-    rules.identity && own && device && decode.unit() && !dev.compose_in_mask()
+    own && device
 }
 
 /// Under `contone_samples` on a gray or RGB device a 16-bit DeviceGray, DeviceRGB or DeviceCMYK
@@ -5701,6 +5904,7 @@ impl Colors {
         layout: &Layout,
         comps: usize,
         one: bool,
+        marked: bool,
     ) -> Result<Colors, Error> {
         let (slots, bytes) = colors_size(dev, layout, comps);
         hold(dev, 0, bytes)?;
@@ -5710,13 +5914,15 @@ impl Colors {
         let ink = dev.ink.clone();
         // Only the mask's gray (in a mask group with `/CS` — the channels of its space, the rule of
         // the colour conversion).
+        // It takes the space by the number of components, so not of a default space.
         let mask16 = compose_sixteen(dev)
+            && !marked
             && dev
                 .converter
                 .as_ref()
                 .is_some_and(|c| matches!(c.target(), ifpdf_color::Target::MaskGray))
             // Lab numbers and those of an `/Alternate` have no such value.
-            && icc_numbers(dev, &space)? == IccNumbers::Unit;
+            && icc_numbers(dev, &space, false)? == IccNumbers::Unit;
         Ok(Colors {
             space,
             intent,
@@ -5731,6 +5937,7 @@ impl Colors {
             scratch: vec![0.0; comps],
             mask16: mask16.then_some(layout.bits),
             padded: false,
+            default_in_mask: marked,
             // Set by the caller: [`screen_value`] of the image.
             screen: ScreenValue::Solid,
             plates: dev.plate_input(),
@@ -5759,6 +5966,7 @@ impl Colors {
             scratch: vec![0.0; comps],
             mask16: self.mask16,
             padded: self.padded,
+            default_in_mask: self.default_in_mask,
             screen: self.screen,
             plates: self.plates,
             palette: None,
@@ -5882,6 +6090,7 @@ impl InkSource for Device<'_> {
         if let Some(converter) = self.converter.as_mut() {
             converter.take_tint_fault();
         }
+        let marked = colors.default_in_mask;
         let painted = match self.converter.as_mut() {
             Some(converter) if colors.palette.is_some() => {
                 let (bytes, base) = colors
@@ -5897,38 +6106,46 @@ impl InkSource for Device<'_> {
                 let base = base
                     .cloned()
                     .unwrap_or_else(|| Arc::new(ColorSpace::DeviceRGB));
-                let painted = converter.image_exact(
-                    &base,
-                    &rgb,
-                    colors.intent,
-                    colors.flag,
-                    0,
-                    false,
-                    &mut colors.ink,
-                )?;
+                let painted = converter.with_default_mark(marked, |converter| {
+                    converter.image_exact(
+                        &base,
+                        &rgb,
+                        colors.intent,
+                        colors.flag,
+                        0,
+                        false,
+                        &mut colors.ink,
+                    )
+                })?;
                 for v in colors.ink.values.iter_mut().take(4) {
                     *v = 257 * u16::from(ifpdf_color::quant::device_eight(*v));
                 }
                 painted
             }
-            Some(converter) if colors.exact => converter.image_exact(
-                &colors.space,
-                &colors.scratch,
-                colors.intent,
-                colors.flag,
-                0,
-                colors.padded,
-                &mut colors.ink,
-            )?,
-            Some(converter) => image_color(
-                converter,
-                &colors.space,
-                &colors.scratch,
-                colors.intent,
-                colors.flag,
-                colors.padded,
-                &mut colors.ink,
-            )?,
+            Some(converter) if colors.exact => {
+                converter.with_default_mark(marked, |converter| {
+                    converter.image_exact(
+                        &colors.space,
+                        &colors.scratch,
+                        colors.intent,
+                        colors.flag,
+                        0,
+                        colors.padded,
+                        &mut colors.ink,
+                    )
+                })?
+            }
+            Some(converter) => converter.with_default_mark(marked, |converter| {
+                image_color(
+                    converter,
+                    &colors.space,
+                    &colors.scratch,
+                    colors.intent,
+                    colors.flag,
+                    colors.padded,
+                    &mut colors.ink,
+                )
+            })?,
             None => Painted::Nothing,
         };
         if painted == Painted::Unready {
@@ -6060,16 +6277,19 @@ impl RowColors {
         let rows = (rows.0..rows.1.min(kept.count()))
             .filter(|&j| painting.is_none_or(|(placement, vis)| placement.row_paints(j, vis)));
         crate::ahead::colors::start(dev, measure, rows, |dev| {
-            let fork = dev.converter.as_mut()?.image_fork(
-                &colors.space,
-                &colors.scratch,
-                colors.intent,
-                colors.flag,
-                0,
-                colors.padded,
-                colors.exact,
-                true,
-            )?;
+            let converter = dev.converter.as_mut()?;
+            let fork = converter.with_default_mark(colors.default_in_mask, |converter| {
+                converter.image_fork(
+                    &colors.space,
+                    &colors.scratch,
+                    colors.intent,
+                    colors.flag,
+                    0,
+                    colors.padded,
+                    colors.exact,
+                    true,
+                )
+            })?;
             Some(RowColors {
                 kept,
                 decode: sampler.decode.clone(),
@@ -6462,6 +6682,7 @@ fn mask_raster_in(
     rect: PixelRect,
     work: &mut Data,
 ) -> Result<Option<MaskRaster>, Error> {
+    charge(dev, limits::MASK)?;
     let doc: &Document = dev.doc;
     let limits = image_limits(dev);
     let opened = match ifpdf_image::open_mask(doc, src, &limits, work) {
@@ -6597,7 +6818,8 @@ fn mask_rows(
 
 /// An image with `/Interpolate` (§4.4, variant (A) R9): the filter of the part `vis` of the output
 /// (what is visible) by the components of the source space, then the number by `/Decode` (item 6)
-/// and the colour.
+/// and the colour; with `first` ([`converts_first`]) the filter of the levels its samples have in
+/// the space painted into.
 #[allow(clippy::too_many_arguments)]
 fn interpolated(
     dev: &mut Device<'_>,
@@ -6605,7 +6827,7 @@ fn interpolated(
     layout: &Layout,
     interp: &Interpolation,
     colors: &mut Colors,
-    palette: Option<&[u8]>,
+    (palette, first, floors): (Option<&[u8]>, bool, bool),
     area: &Area,
     vis: PixelRect,
     work: &mut Data,
@@ -6617,6 +6839,10 @@ fn interpolated(
         Some(_) => colors.comps,
         None => usize::from(layout.components),
     };
+    // The levels are those of the planes, before the value of the screen input.
+    colors.plates &= !first;
+    let levels = first.then(|| Levels::new(dev, opened.decode(), colors, layout, floors));
+    let inputs = levels.as_ref().map_or(comps, |levels| levels.channels);
     let entries = palette.map_or(0, |p| p.len() / comps.max(1));
     // The 'smooth colour' mask — only for DeviceGray (R9, R14: the 16-bit threshold — the K-curve
     // path of DeviceGray on `psdcmyk16`).
@@ -6631,7 +6857,7 @@ fn interpolated(
             n: layout.height,
             m: interp.hout,
         },
-        components: comps,
+        components: inputs,
         depth: if layout.bits == 16 {
             Depth::Frac
         } else {
@@ -6640,44 +6866,85 @@ fn interpolated(
         target: Target::Image,
         reverse_row: interp.reverse_row,
     };
-    let (cols, rows) = interp.ranges(&vis);
-    let mut filter = new_filter(dev, &spec, cols.clone(), rows, 0)?;
+    // A part of the joints alone reads the column or the row it repeats. A part with no pixel reads
+    // none, so that no colour leaves a note.
+    let end = interp.rect;
+    let (cols, rows) = interp.ranges(&match vis.is_empty() {
+        true => vis,
+        false => PixelRect {
+            x0: vis.x0.min(end.x1.saturating_sub(1)),
+            y0: vis.y0.min(end.y1.saturating_sub(1)),
+            ..vis
+        },
+    });
+    let paint = |dev: &mut Device<'_>, (x, y): (i32, i32), values: &[u16], mask: &[bool]| {
+        let (xs, ys) = (
+            repeated(x, end.x1, (vis.x0, vis.x1)),
+            repeated(y, end.y1, (vis.y0, vis.y1)),
+        );
+        for y in ys {
+            span(dev, area, y, xs.start, xs.end, values, mask, source, None)?;
+        }
+        Ok(())
+    };
+    let filter = new_filter(dev, &spec, cols.clone(), rows, 0)?;
     let decode = opened.decode().clone();
-    let (columns, mut input) = filter_row(dev, &filter, comps, filter.memory())?;
-    let mut numbers = vec![0f32; comps];
-    let mut failure: Option<Error> = None;
-    opened.room(dev);
-    let needs = filter.needs();
-    let notes = opened.rows_wanted(work, filter_wanted(&needs), |j, row| {
-        // The cancel flag, once per source row, one the filter does not read too, and in
-        // [`filter_row_out`].
-        if dev.cancel.is_cancelled() {
-            failure = Some(Error::Cancelled);
-            return Flow::Stop;
+    let held = filter.memory();
+    let ink = Arc::new(OnceLock::new());
+    let by = match (palette, levels) {
+        (Some(palette), None) => By::Tables(palette_tables(dev, palette, comps, entries, held)?),
+        (Some(palette), Some(levels)) => {
+            hold(dev, held, (inputs as u64).saturating_mul(256))?;
+            By::Tables(levels.palette(dev, colors, (palette, comps, entries), &ink)?)
         }
-        if !needs.contains(&j) {
-            return Flow::Continue;
-        }
-        for x in columns.clone() {
-            let at = (x - columns.start) as usize * comps;
-            let Some(slot) = input.get_mut(at..at + comps) else {
-                continue;
-            };
-            match palette {
-                Some(palette) => {
-                    let index =
-                        (sample(row, x, layout.bits) as usize).min(entries.saturating_sub(1));
-                    for (c, v) in slot.iter_mut().enumerate() {
-                        *v = u16::from(palette.get(index * comps + c).copied().unwrap_or(0));
+        (None, None) => By::Decode(decode.clone()),
+        (None, Some(levels)) => By::Levels(Box::new(levels)),
+    };
+    let planes = Planes {
+        by,
+        bits: layout.bits,
+        pixel: usize::from(layout.components) * usize::from(layout.bits),
+        columns: filter.columns(),
+        ink: Arc::clone(&ink),
+    };
+    if first {
+        return filtered_rows(
+            dev,
+            opened,
+            filter,
+            planes,
+            Some(colors),
+            work,
+            |dev, out_row, out| {
+                // No sample has an ink: the space gives none, by the note of its first one.
+                let Some((values, mask)) = ink.get() else {
+                    return Ok(());
+                };
+                let mut values = values.clone();
+                filter_row_out(dev, &cols, |dev, n, col| {
+                    let made = out.get(n * inputs..).unwrap_or_default();
+                    for (slot, &v) in values.iter_mut().zip(made.iter().take(inputs)) {
+                        *slot = quant::cmyk(f32::from(v) / 32760.0);
                     }
-                }
-                None => decode.filter_input(row, x, slot),
-            }
-        }
-        let mut inner: Option<Error> = None;
-        let pushed = filter.push_window(j, columns.start, &input, |out_row, out| {
-            inner = filter_row_out(dev, &cols, |dev, n, col| {
-                let (x, y) = interp.device(col, out_row);
+                    dev.plate_screen(
+                        values.get_mut(..inputs).unwrap_or_default(),
+                        ScreenValue::Eight,
+                    );
+                    paint(dev, interp.device(col, out_row), &values, mask)
+                })
+            },
+        );
+    }
+    let mut numbers = vec![0f32; comps];
+    filtered_rows(
+        dev,
+        opened,
+        filter,
+        planes,
+        None,
+        work,
+        |dev, out_row, out| {
+            filter_row_out(dev, &cols, |dev, n, col| {
                 for (c, slot) in numbers.iter_mut().enumerate() {
                     let v = out.get(n * comps + c).copied().unwrap_or(0);
                     *slot = match palette {
@@ -6688,34 +6955,563 @@ fn interpolated(
                 match colors.get(dev, &numbers)? {
                     Some(k) => {
                         let (values, mask) = colors.slot(k);
-                        span(dev, area, y, x, x + 1, values, mask, source, None)
+                        paint(dev, interp.device(col, out_row), values, mask)
                     }
                     None => Ok(()),
                 }
             })
-            .err();
-            go_on(&inner)
-        });
-        let result = match (pushed, inner) {
-            (_, Some(error)) => Err(error),
-            (Ok(()), None) => Ok(()),
-            (Err(error), None) => Err(dev.raster_error(error)),
+        },
+    )
+}
+
+/// The pixels along an axis that pixel `v` of a filter's output paints in the part `[from, to)`: the
+/// last one, before `end`, also the joint of a tile past it.
+fn repeated(v: i32, end: i32, (from, to): (i32, i32)) -> std::ops::Range<i32> {
+    let next = v.saturating_add(1);
+    let past = if next == end { to } else { next };
+    v.max(from)..past.min(to)
+}
+
+/// How a row of an image's data becomes the samples of its filter by component
+/// ([`Filter::push_planes`]).
+struct Planes {
+    by: By,
+    /// The bits of a sample and of a pixel of the data. The components of the data are not those
+    /// of the filter: an Indexed image has one.
+    bits: u8,
+    pixel: usize,
+    /// [`Filter::columns`].
+    columns: std::ops::Range<u32>,
+    /// Of an image converted first: the values and the mask of the planes of its first ink. The
+    /// planes beyond the levels, those of spot colourants, keep them.
+    ink: Arc<OnceLock<(Vec<u16>, Vec<bool>)>>,
+}
+
+enum By {
+    /// The `/Decode` of each component.
+    Decode(Decode),
+    /// Data of one component: the table of each component of the filter.
+    Tables(Vec<[u8; 256]>),
+    /// The colour of each sample ([`converts_first`]).
+    Levels(Box<Levels>),
+}
+
+/// The samples of an image as the 8-bit levels of the process planes of the space it is painted
+/// into, by the colours of the image drawn without `/Interpolate`.
+struct Levels {
+    decode: Decode,
+    steps: Steps,
+    /// The process planes, and the rounding to a level.
+    channels: usize,
+    eight: fn(u16) -> u8,
+    /// The settings of the draw's map, and its places.
+    colors: Colors,
+    slots: usize,
+    /// The fork each worker clones, once a row is converted.
+    fork: OnceLock<Mutex<ImageFork>>,
+}
+
+impl Levels {
+    fn new(
+        dev: &Device<'_>,
+        decode: &Decode,
+        colors: &Colors,
+        layout: &Layout,
+        floors: bool,
+    ) -> Levels {
+        let (channels, eight): (usize, fn(u16) -> u8) =
+            match dev.converter.as_ref().map(|c| (c.target(), c)) {
+                Some((ifpdf_color::Target::MaskGray, _)) => (1, quant::eight),
+                Some((ifpdf_color::Target::Process(group), _)) => {
+                    (group.channels(), quant::device_eight)
+                }
+                Some((ifpdf_color::Target::Planes, c)) => {
+                    (c.output_space().channels(), quant::device_eight)
+                }
+                None => (0, quant::eight),
+            };
+        Levels {
+            decode: decode.clone(),
+            steps: Steps {
+                hival: None,
+                exact16: false,
+                eight: false,
+                round16: false,
+                raw16: false,
+                floors,
+                sample: match layout.bits {
+                    8 => usize::from(layout.components),
+                    _ => 0,
+                },
+            },
+            channels: channels.min(colors.planes),
+            eight,
+            colors: colors.fresh(1),
+            slots: colors.state.len(),
+            fork: OnceLock::new(),
+        }
+    }
+
+    /// The levels of the samples of `row` from number `first` on, by component into `out`; 0 at a
+    /// sample without an ink.
+    fn fill<S: InkSource>(
+        &self,
+        source: &mut S,
+        colors: &mut Colors,
+        (row, first): (&[u8], u32),
+        ink: &OnceLock<(Vec<u16>, Vec<bool>)>,
+        out: &mut [u16],
+    ) -> Result<(), S::Error> {
+        let mut sampler = Sampler {
+            decode: &self.decode,
+            key: None,
+            steps: self.steps,
+            numbers: vec![0f32; colors.comps],
+            memo: None,
+            differs: false,
+            log: None,
         };
-        if let Err(error) = result {
+        let width = out.len() / self.channels.max(1);
+        for n in 0..width {
+            let i = first.saturating_add(n as u32);
+            let (outcome, _) = sampler.outcome(source, colors, row, i, 0)?;
+            let values = match outcome {
+                Outcome::Slot(k) => {
+                    let (values, mask) = colors.slot(k);
+                    if ink.get().is_none() {
+                        let _ = ink.set((values.to_vec(), mask.to_vec()));
+                    }
+                    values
+                }
+                _ => &[],
+            };
+            for c in 0..self.channels {
+                if let Some(slot) = out.get_mut(c * width + n) {
+                    *slot = values.get(c).map_or(0, |&v| u16::from((self.eight)(v)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// [`palette_tables`] of the levels of the entries.
+    fn palette(
+        &self,
+        dev: &mut Device<'_>,
+        colors: &mut Colors,
+        (palette, comps, entries): (&[u8], usize, usize),
+        ink: &OnceLock<(Vec<u16>, Vec<bool>)>,
+    ) -> Result<Vec<[u8; 256]>, Error> {
+        let mut tables = vec![[0u8; 256]; self.channels];
+        let mut numbers = vec![0f32; comps];
+        for v in 0..256usize {
+            let entry = v.min(entries.saturating_sub(1));
+            if entry == v {
+                for (c, n) in numbers.iter_mut().enumerate() {
+                    *n = Decode::byte_number(palette.get(v * comps + c).copied().unwrap_or(0));
+                }
+                let Some(k) = colors.get(dev, &numbers)? else {
+                    continue;
+                };
+                let (values, mask) = colors.slot(k);
+                if ink.get().is_none() {
+                    let _ = ink.set((values.to_vec(), mask.to_vec()));
+                }
+                for (table, &value) in tables.iter_mut().zip(values) {
+                    if let Some(level) = table.get_mut(v) {
+                        *level = (self.eight)(value);
+                    }
+                }
+            } else {
+                for table in &mut tables {
+                    table.copy_within(entry..=entry, v);
+                }
+            }
+        }
+        Ok(tables)
+    }
+
+    /// The bytes of a map of a worker.
+    fn bytes(&self) -> u64 {
+        let c = &self.colors;
+        (self.slots as u64).saturating_mul((c.comps * 4 + c.planes * 3 + 1) as u64)
+    }
+
+    /// The fork of the workers, where the colours so far are plain ([`RowColors::start`]).
+    fn send(&self, dev: &mut Device<'_>, colors: &Colors) -> bool {
+        if colors.plain != Some(true) || dev.ahead_workers() == 0 {
+            return false;
+        }
+        let fork = dev.converter.as_mut().and_then(|converter| {
+            converter.with_default_mark(colors.default_in_mask, |converter| {
+                converter.image_fork(
+                    &colors.space,
+                    &colors.scratch,
+                    colors.intent,
+                    colors.flag,
+                    0,
+                    colors.padded,
+                    colors.exact,
+                    true,
+                )
+            })
+        });
+        fork.is_some_and(|fork| self.fork.set(Mutex::new(fork)).is_ok())
+    }
+}
+
+impl Planes {
+    /// [`Planes::fill`] on the calling thread, which converts with the map `colors` of the draw.
+    fn draw(
+        &self,
+        dev: &mut Device<'_>,
+        colors: &mut Option<&mut Colors>,
+        (row, first): (&[u8], u32),
+        out: &mut [u16],
+    ) -> Result<(), Error> {
+        let (By::Levels(levels), Some(colors)) = (&self.by, colors) else {
+            self.fill(row, first, out);
+            return Ok(());
+        };
+        if let Some(converter) = dev.converter.as_mut() {
+            converter.image_row_begin();
+        }
+        let done = levels.fill(dev, colors, (row, first), &self.ink, out);
+        if let Some(converter) = dev.converter.as_mut() {
+            converter.image_row_end();
+        }
+        done
+    }
+
+    /// The planes of [`Planes::columns`] of a row into `out`; the first of these samples is number
+    /// `first` of `row`.
+    fn fill(&self, row: &[u8], first: u32, out: &mut [u16]) {
+        for (c, plane) in out.chunks_exact_mut(self.columns.len().max(1)).enumerate() {
+            match &self.by {
+                By::Decode(decode) => decode.filter_plane(row, first, c, plane),
+                By::Tables(tables) => {
+                    if let Some(table) = tables.get(c) {
+                        table_plane(row, self.bits, first, table, plane);
+                    }
+                }
+                // By a fork or the converter: [`Levels::fill`].
+                By::Levels(_) => {}
+            }
+        }
+    }
+
+    /// The bytes of a row that hold the columns, from a whole pixel at a whole byte on.
+    fn bytes(&self) -> std::ops::Range<usize> {
+        let start = (self.columns.start / 8 * 8) as usize * self.pixel / 8;
+        start..(self.columns.end as usize * self.pixel).div_ceil(8)
+    }
+}
+
+/// The rows of an image or a stencil mask through its filter: `paint` gets each output row and its
+/// number, in order. Where they go ahead ([`Batch`]), the pass along the rows is the workers'; all
+/// that is counted is then counted at the same row as here. With `colors`, the map of an image
+/// converted first, the first row is this thread's: it tells whether the colours may go ahead.
+#[allow(clippy::too_many_arguments)]
+fn filtered_rows(
+    dev: &mut Device<'_>,
+    opened: &mut Reader<'_>,
+    mut filter: Filter,
+    planes: Planes,
+    mut colors: Option<&mut Colors>,
+    work: &mut Data,
+    mut paint: impl FnMut(&mut Device<'_>, u32, &[u16]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let comps = filter.along().components();
+    let mut input = filter_row(dev, &filter, comps, filter.memory())?;
+    opened.room(dev);
+    let needs = filter.needs();
+    let planes = Arc::new(planes);
+    let mut later = matches!(planes.by, By::Levels(_));
+    let mut batch = match later {
+        true => None,
+        false => Batch::new(dev, &filter, &planes),
+    };
+    let mut failure: Option<Error> = None;
+    let notes = opened.rows_wanted(work, filter_wanted(&needs), |j, row| {
+        // The cancel flag, once per source row, one the filter does not read too, and in
+        // [`filter_row_out`].
+        if dev.cancel.is_cancelled() {
+            failure = Some(Error::Cancelled);
+            return Flow::Stop;
+        }
+        if !needs.contains(&j) {
+            return Flow::Continue;
+        }
+        let done = match &mut batch {
+            Some(batch) => {
+                batch.add(j, row);
+                match batch.count == batch.go.rows || j + 1 == needs.end {
+                    true => batch.draw(dev, &mut filter, &mut colors, &mut input, &mut paint),
+                    false => Ok(()),
+                }
+            }
+            None => {
+                let from = (row, planes.columns.start);
+                let done = planes
+                    .draw(dev, &mut colors, from, &mut input)
+                    .and_then(|()| push_row(dev, &mut filter, j, Row::Planes(&input), &mut paint));
+                if std::mem::take(&mut later)
+                    && done.is_ok()
+                    && let (By::Levels(levels), Some(colors)) = (&planes.by, colors.as_deref())
+                    && levels.send(dev, colors)
+                {
+                    batch = Batch::new(dev, &filter, &planes);
+                }
+                done
+            }
+        };
+        if let Err(error) = done {
             failure = Some(error);
             return Flow::Stop;
         }
         Flow::Continue
     });
+    // The rows of data that ended inside a batch.
+    if failure.is_none()
+        && let Some(batch) = &mut batch
+    {
+        failure = (batch.draw(dev, &mut filter, &mut colors, &mut input, &mut paint)).err();
+    }
     opened.spent(dev);
     let done = filter.work();
-    let memory = filter.memory();
+    let memory = filter.memory() + batch.as_ref().map_or(0, Batch::memory);
     if failure.is_none()
         && let Err(error) = charge(dev, done)
     {
         failure = Some(error);
     }
     finish(dev, notes, failure, memory)
+}
+
+/// An input row of a filter.
+enum Row<'a> {
+    /// Its samples by component.
+    Planes(&'a [u16]),
+    /// What [`Along::row`] made of them.
+    Made(&'a [u8]),
+}
+
+/// The input row `j` into the filter and each output row it completes to `paint`, up to an error.
+fn push_row(
+    dev: &mut Device<'_>,
+    filter: &mut Filter,
+    j: u32,
+    row: Row<'_>,
+    paint: &mut impl FnMut(&mut Device<'_>, u32, &[u16]) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut inner: Option<Error> = None;
+    let emit = |out_row: u32, out: &[u16]| {
+        inner = paint(dev, out_row, out).err();
+        go_on(&inner)
+    };
+    let pushed = match row {
+        Row::Planes(planes) => filter.push_planes(j, planes, emit),
+        Row::Made(made) => filter.push_made(j, made, emit),
+    };
+    match inner {
+        Some(error) => Err(error),
+        None => pushed.map_err(|error| dev.raster_error(error)),
+    }
+}
+
+/// Consecutive rows of a filtered image that go to the workers together: the bytes of the columns
+/// the filter reads.
+struct Batch {
+    go: Batches,
+    rows: Arc<BatchRows>,
+    /// The row in the image of the first one held, and the rows held.
+    first: u32,
+    count: u32,
+}
+
+/// The rows of a [`Batch`], which the threads share.
+struct BatchRows {
+    planes: Arc<Planes>,
+    along: Arc<Along>,
+    /// The bytes of a row held, and the place of the first column in them.
+    bytes: std::ops::Range<usize>,
+    at: u32,
+    data: RwLock<Vec<u8>>,
+}
+
+impl Batch {
+    /// `None`: the rows go one by one ([`Batches::new`]).
+    fn new(dev: &mut Device<'_>, filter: &Filter, planes: &Arc<Planes>) -> Option<Batch> {
+        let along = filter.along();
+        let bytes = planes.bytes();
+        let columns = planes.columns.len() as u64;
+        // A sample costs far less than one of a colour or a mesh: chunks of 65,536 of them. One
+        // that is converted is a colour.
+        let (samples, map) = match &planes.by {
+            By::Levels(levels) => (columns * 8, levels.bytes()),
+            _ => (columns, 0),
+        };
+        let measure = Measure {
+            samples: Some((samples / 8).max(1)),
+            row: along.len() as u64,
+            worker: columns * along.components() as u64 * size_of::<u16>() as u64 + map,
+        };
+        let row = (bytes.len() as u64, samples);
+        let go = Batches::new(
+            dev,
+            filter.needs().len() as u32,
+            row,
+            measure,
+            filter.memory(),
+        )?;
+        let data = Vec::with_capacity(bytes.len() * go.rows as usize);
+        let rows = BatchRows {
+            planes: Arc::clone(planes),
+            along,
+            bytes,
+            at: planes.columns.start % 8,
+            data: RwLock::new(data),
+        };
+        Some(Batch {
+            go,
+            rows: Arc::new(rows),
+            first: 0,
+            count: 0,
+        })
+    }
+
+    fn memory(&self) -> u64 {
+        self.rows.bytes.len() as u64 * u64::from(self.go.rows)
+    }
+
+    /// Row `j` after those held; the bytes it misses are 0.
+    fn add(&mut self, j: u32, row: &[u8]) {
+        if self.count == 0 {
+            self.first = j;
+        }
+        self.count += 1;
+        let bytes = &self.rows.bytes;
+        let there = row
+            .get(bytes.start..bytes.end.min(row.len()))
+            .unwrap_or_default();
+        let mut data = (self.rows.data.write()).unwrap_or_else(PoisonError::into_inner);
+        data.extend_from_slice(there);
+        data.resize(self.count as usize * bytes.len(), 0);
+    }
+
+    /// The rows held through the filter, in order: from the workers, or made here.
+    fn draw(
+        &mut self,
+        dev: &mut Device<'_>,
+        filter: &mut Filter,
+        colors: &mut Option<&mut Colors>,
+        input: &mut [u16],
+        paint: &mut impl FnMut(&mut Device<'_>, u32, &[u16]) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let count = std::mem::take(&mut self.count);
+        let mut ahead = self.go.start(dev, count, Arc::clone(&self.rows));
+        let done = (0..count).try_for_each(|k| {
+            if dev.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let made = ahead.as_mut().and_then(|ahead| ahead.take(k));
+            let row = match &made {
+                Some((made, marks)) => {
+                    if let Some(converter) = dev.converter.as_mut()
+                        && *marks != 0
+                    {
+                        converter.add_image_marks(*marks);
+                    }
+                    Row::Made(made)
+                }
+                None => {
+                    let rows = Arc::clone(&self.rows);
+                    rows.with(k, |row| {
+                        rows.planes.draw(dev, colors, (row, rows.at), input)
+                    })?;
+                    // What a worker calls an event ([`RowColors::met`]).
+                    if colors.as_ref().is_some_and(|c| c.plain == Some(false))
+                        && let Some(ahead) = ahead.as_mut()
+                    {
+                        ahead.give_up();
+                    }
+                    Row::Planes(input)
+                }
+            };
+            push_row(dev, filter, self.first + k, row, paint)
+        });
+        ahead::colors::end(dev, ahead);
+        (self.rows.data.write())
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        done
+    }
+}
+
+impl BatchRows {
+    /// `make` of the bytes of row `k` of the batch.
+    fn with<T>(&self, k: u32, make: impl FnOnce(&[u8]) -> T) -> T {
+        let data = (self.data.read()).unwrap_or_else(PoisonError::into_inner);
+        let start = k as usize * self.bytes.len();
+        let row = data.get(start..start + self.bytes.len());
+        make(row.unwrap_or_default())
+    }
+}
+
+impl Make for Arc<BatchRows> {
+    /// The samples of a row by component, and what converts them.
+    type Worker = (Vec<u16>, Option<(ImageFork, Colors)>);
+    /// What [`Along::row`] made, and [`ImageFork::take_marks`].
+    type Row = (Vec<u8>, u16);
+
+    fn worker(&self) -> Self::Worker {
+        let input = vec![0; self.planes.columns.len() * self.along.components()];
+        let fork = match &self.planes.by {
+            By::Levels(levels) => levels.fork.get().map(|fork| {
+                let fork = fork.lock().unwrap_or_else(PoisonError::into_inner);
+                (fork.clone(), levels.colors.fresh(levels.slots))
+            }),
+            _ => None,
+        };
+        (input, fork)
+    }
+
+    fn row(&self, (input, fork): &mut Self::Worker, k: u32) -> Option<(Vec<u8>, u16)> {
+        let marks = self.with(k, |row| match (&self.planes.by, fork) {
+            (By::Levels(levels), Some((fork, colors))) => {
+                (levels.fill(fork, colors, (row, self.at), &self.planes.ink, input)).ok()?;
+                Some(fork.take_marks())
+            }
+            (By::Levels(_), None) => None,
+            _ => {
+                self.planes.fill(row, self.at, input);
+                Some(0)
+            }
+        })?;
+        let mut out = vec![0; self.along.len()];
+        self.along.row(input, &mut out);
+        Some((out, marks))
+    }
+}
+
+/// The entries of the palette of an Indexed image as the inputs of the filter (§4.4 item 1): for
+/// each component of the base, that of each number a sample may hold, the last one past the end.
+/// Memory before the allocation, beyond `extra`.
+fn palette_tables(
+    dev: &mut Device<'_>,
+    palette: &[u8],
+    comps: usize,
+    entries: usize,
+    extra: u64,
+) -> Result<Vec<[u8; 256]>, Error> {
+    hold(dev, extra, (comps as u64).saturating_mul(256))?;
+    let entry = |c: usize, v: usize| {
+        let at = v.min(entries.saturating_sub(1)) * comps + c;
+        palette.get(at).copied().unwrap_or(0)
+    };
+    Ok((0..comps)
+        .map(|c| std::array::from_fn(|v| entry(c, v)))
+        .collect())
 }
 
 /// The output columns of the filter painted between two looks at the cancel flag.
@@ -6869,7 +7665,7 @@ fn stencil(
     } else {
         (placed.kept(), placement)
     };
-    dev.tile_sampled(&placement);
+    dev.tile_sampled(&placement, interp.as_ref());
     let gs_place = Place {
         gs: place.gs.filter(|_| !greatest),
         ..place
@@ -6882,7 +7678,7 @@ fn stencil(
         placement_filter(filter, image, placement, false)
     });
     if let Some(interp) = interp {
-        let vis = window_part(dev, visible.intersect(&interp.rect));
+        let vis = window_part(dev, area, visible.intersect(&interp.rect))?;
         return mask_coverage(
             dev,
             opened,
@@ -6894,15 +7690,15 @@ fn stencil(
             area,
             vis,
             work,
-            |input: &mut [u16], row: &[u8], start: u32| {
-                for (i, slot) in (start..).zip(input.iter_mut()) {
-                    *slot = if paints(row, i) { 255 } else { 0 };
-                }
-            },
+            // 255 at a sample that paints.
+            &std::array::from_fn(|v| match v {
+                0 | 1 if paints(&[(v as u8) << 7], 0) => 255,
+                _ => 0,
+            }),
         );
     }
     if greatest {
-        let vis = window_part(dev, visible.intersect(&placement.met_bounds()));
+        let vis = window_part(dev, area, visible.intersect(&placement.met_bounds()))?;
         // A region takes no ink: the colour in hand is that of an earlier object.
         let ink = match collecting {
             true => (&[0][..], &[true][..]),
@@ -6928,7 +7724,7 @@ fn stencil(
         opened.spent(dev);
         return finish(dev, notes, failure, 0);
     }
-    let vis = window_part(dev, visible.intersect(&placement.bounds()));
+    let vis = window_part(dev, area, visible.intersect(&placement.bounds()))?;
     // The runs of an upright mask; not while a tiling region is collected.
     let runs = (!collecting && !by_span(dev) && !vis.is_empty())
         .then(|| raw::MaskRuns::new(&placement, &vis, layout.bits, &decode))
@@ -6965,14 +7761,16 @@ fn stencil(
 }
 
 /// The part of a stencil's visible box `vis` that its loop samples: cut to the window. The fill
-/// colour is evaluated once, before the rows.
-///
-fn window_part(dev: &mut Device<'_>, vis: PixelRect) -> PixelRect {
-    if dev.cuttable() {
+/// colour is evaluated once, before the rows. The pieces of the clip `area` in it are charged here,
+/// for every way of drawing a stencil.
+fn window_part(dev: &mut Device<'_>, area: &Area, vis: PixelRect) -> Result<PixelRect, Error> {
+    let held = if dev.cuttable() {
         dev.image_cut.take(vis)
     } else {
         vis
-    }
+    };
+    charge(dev, limits::clip_pieces(area, &held))?;
+    Ok(held)
 }
 
 /// A stencil row by the nearest neighbour.
@@ -7018,12 +7816,7 @@ fn cover_row(
 ) -> Result<(), Error> {
     let mut inner: Option<Error> = None;
     let pushed = filter.push_window(j, start, input, |out_row, out| {
-        inner = filter_row_out(dev, cols, |dev, n, col| {
-            let (x, y) = interp.device(col, out_row);
-            let a = out.get(n).copied().unwrap_or(0).min(255) as u8;
-            coverage(dev, area, y, x, a, values, mask)
-        })
-        .err();
+        inner = cover_out(dev, (interp, cols), (out_row, out), (values, mask), area).err();
         go_on(&inner)
     });
     match inner {
@@ -7032,9 +7825,24 @@ fn cover_row(
     }
 }
 
+/// An output row of the coverage filter, painted.
+fn cover_out(
+    dev: &mut Device<'_>,
+    (interp, cols): (&Interpolation, &std::ops::Range<u32>),
+    (out_row, out): (u32, &[u16]),
+    (values, mask): (&[u16], &[bool]),
+    area: &Area,
+) -> Result<(), Error> {
+    filter_row_out(dev, cols, |dev, n, col| {
+        let (x, y) = interp.device(col, out_row);
+        let a = out.get(n).copied().unwrap_or(0).min(255) as u8;
+        coverage(dev, area, y, x, a, values, mask)
+    })
+}
+
 /// The `ImageMask` coverage by the filter (§4.4 item 7): the input — 255 at a painting sample, the
 /// output — the coverage a, blended with the fill colour, in the part `vis` of the output.
-/// `fill(input, row, start)` — the row input from the sample `start`.
+/// `table` — the input of a sample 0 and of a sample 1.
 #[allow(clippy::too_many_arguments)]
 fn mask_coverage(
     dev: &mut Device<'_>,
@@ -7047,47 +7855,27 @@ fn mask_coverage(
     area: &Area,
     vis: PixelRect,
     work: &mut Data,
-    fill: impl Fn(&mut [u16], &[u8], u32),
+    table: &[u8; 256],
 ) -> Result<(), Error> {
     let spec = cover_spec(width, height, interp);
     let (cols, rows) = interp.ranges(&vis);
-    let mut filter = new_filter(dev, &spec, cols.clone(), rows, 0)?;
-    let (columns, mut input) = filter_row(dev, &filter, 1, filter.memory())?;
-    let mut failure: Option<Error> = None;
-    let needs = filter.needs();
-    opened.room(dev);
-    let notes = opened.rows_wanted(work, filter_wanted(&needs), |j, row| {
-        // The cancel flag: as in [`interpolated`].
-        if dev.cancel.is_cancelled() {
-            failure = Some(Error::Cancelled);
-            return Flow::Stop;
-        }
-        if !needs.contains(&j) {
-            return Flow::Continue;
-        }
-        fill(&mut input, row, columns.start);
-        if let Err(error) = cover_row(
-            dev,
-            &mut filter,
-            (interp, &cols),
-            (j, columns.start, &input),
-            (values, mask),
-            area,
-        ) {
-            failure = Some(error);
-            return Flow::Stop;
-        }
-        Flow::Continue
-    });
-    opened.spent(dev);
-    let done = filter.work();
-    let memory = filter.memory();
-    if failure.is_none()
-        && let Err(error) = charge(dev, done)
-    {
-        failure = Some(error);
-    }
-    finish(dev, notes, failure, memory)
+    let filter = new_filter(dev, &spec, cols.clone(), rows, 0)?;
+    let planes = Planes {
+        by: By::Tables(vec![*table]),
+        bits: 1,
+        pixel: 1,
+        columns: filter.columns(),
+        ink: Arc::default(),
+    };
+    filtered_rows(
+        dev,
+        opened,
+        filter,
+        planes,
+        None,
+        work,
+        |dev, out_row, out| cover_out(dev, (interp, &cols), (out_row, out), (values, mask), area),
+    )
 }
 
 /// An `ImageMask` with `/Interpolate` at s > 2 (§4.3): the whole mask, a smoothing enlargement into
@@ -7150,7 +7938,7 @@ fn draw_upscaled_mask(
     } else {
         (placed.kept(), big)
     };
-    dev.tile_sampled(&big);
+    dev.tile_sampled(&big, interp.as_ref());
     note_mask_fit(dev, place, &visible, lay, |at, big| {
         filtered(big).filter(|_| at != Context::Centres)
     });
@@ -7163,7 +7951,7 @@ fn draw_upscaled_mask(
     // The enlarged rows and columns that the paint reads, of the part of the page visible in the
     // window.
     let bounds = (interp.as_ref()).map_or_else(|| big.bounds(), |interp| interp.rect);
-    let vis = window_part(dev, visible.intersect(&bounds));
+    let vis = window_part(dev, area, visible.intersect(&bounds))?;
     let cover = (interp.as_ref()).map(|interp| {
         let spec = cover_spec(big_w as u32, big_h as u32, interp);
         (spec, interp.ranges(&vis))
@@ -7214,7 +8002,8 @@ fn draw_upscaled_mask(
     let mut cover = match cover {
         Some((spec, (cols, rows))) => {
             let filter = new_filter(dev, &spec, cols.clone(), rows, 0)?;
-            let (columns, line) = filter_row(dev, &filter, 1, filter.memory())?;
+            let line = filter_row(dev, &filter, 1, filter.memory())?;
+            let columns = filter.columns();
             Some((filter, cols, columns, line))
         }
         None => None,

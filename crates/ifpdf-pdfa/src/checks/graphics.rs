@@ -161,11 +161,11 @@ pub(crate) fn blend_ok(number: u8, name: &[u8]) -> bool {
 /// (ISO 32000-1, 11.6.3); `read` gives the end of the references of an item.
 pub(crate) fn blend_taken(
     items: &[Object],
-    read: impl Fn(&Object) -> Option<Object>,
+    read: impl Fn(&Object) -> Option<Got<'_>>,
 ) -> &'static [u8] {
     let known = |item: &Object| {
         let item = read(item)?;
-        let name = item.as_name()?;
+        let name = item.name()?;
         BLEND.iter().find(|mode| **mode == name).copied()
     };
     items.iter().find_map(known).unwrap_or(b"Normal")
@@ -458,8 +458,9 @@ fn state(
     }
 }
 
-/// `/BM` (T51): a name or an array of names; an empty array is not a violation; the traversal goes
-/// up to the first violation, a step per name.
+/// `/BM` (T51): a name, in parts 2 and 3 also an array of names. ISO 19005-1, 6.4, binds the value of
+/// the key, which an array is not, whatever it names; parts 2 and 3 bind the modes named, so there an
+/// array of none is no violation. The traversal goes up to the first violation, a step per name.
 fn blend(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, dict: &Dict, site: &Site<'_>, rule: &str) {
     let number = cx.number;
     let Some(got) = cx.value(dict, b"BM", &[rule]) else {
@@ -467,7 +468,7 @@ fn blend(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, dict: &Dict, site: &Site<'_>, 
     };
     let bad = match got.object() {
         Some(Object::Name(_)) => !got.name().is_some_and(|name| blend_ok(number, name)),
-        Some(Object::Array(items)) => {
+        Some(Object::Array(items)) if number != 1 => {
             let mut bad = false;
             for item in items {
                 if !judge.spend(cx, 1) {
@@ -490,7 +491,7 @@ fn blend(cx: &mut Ctx<'_>, judge: &mut Judge<'_>, dict: &Dict, site: &Site<'_>, 
         cx.fail(
             rule,
             site.place(),
-            "/BM mode outside the allowed ones of the part",
+            "/BM value outside the allowed ones of the part",
         );
     }
 }

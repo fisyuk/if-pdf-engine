@@ -16,6 +16,7 @@ const OPTIONS: SaveOptions = SaveOptions {
     strip_unreachable: true,
     verify: true,
     linearized: false,
+    dense: false,
 };
 
 /// Write the converted document. Under `X4` with `converted.claimable` the claim
@@ -49,9 +50,11 @@ const OPTIONS: SaveOptions = SaveOptions {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn write(doc: &mut Document, converted: &Converted, limits: &Limits) -> Result<Written, Error> {
-    // The caller asks for a linearized file through the document.
+    // The caller asks for a linearized file and for numbers without gaps through the document.
+    //
     let options = SaveOptions {
         linearized: doc.save_options().linearized,
+        dense: doc.save_options().dense,
         ..OPTIONS
     };
     let sets: [&dyn RuleSet; 1] = [&crate::SET];

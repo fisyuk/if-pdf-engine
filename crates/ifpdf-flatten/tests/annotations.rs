@@ -429,3 +429,324 @@ fn blend_mode_of_an_annotation_goes_to_the_raster() {
         common::same_plates(&before, &plates(&output));
     }
 }
+
+/// An appearance that stays on a flattened page draws the names it takes from the page (ISO
+/// 32000-2, 7.8.3, 9.6.4): each is in the resources of the output page and names the same object.
+/// Catches a category read by one reference, an own `/Resources` that is null, undefined or a loop
+/// taken for one, and the names of the appearance stream alone; in the last two cases names that
+/// nothing looks up there, and transparency that comes with a name.
+#[test]
+fn kept_appearance_finds_the_names_of_the_page() {
+    const X: &str = "/XObject << /X 8 0 R >>";
+    let render = Flatten {
+        annotations: Annotations::Render,
+        ..params()
+    };
+    let bare = |own: &str, content: &str| {
+        let keys = format!("/Type /XObject /Subtype /Form /BBox [0 0 40 40] {own}");
+        ifpdf_cos::testing::stream_object(content.as_bytes(), &keys)
+    };
+    let font = || {
+        vec![
+            obj(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+                 /FirstChar 97 /LastChar 97 /Widths [1] /Encoding << /Differences [97 /a] >> \
+                 /CharProcs << /a 10 0 R >> >>",
+            ),
+            ifpdf_cos::testing::stream_object(b"1 0 d0 /X Do", ""),
+        ]
+    };
+    let nested = "/Resources << /XObject << /F 9 0 R >> >>";
+    type Case<'c> = (
+        &'c str,
+        &'c str,
+        &'c str,
+        &'c str,
+        Vec<Vec<u8>>,
+        &'c [(&'c str, u32)],
+    );
+    let cases: [Case<'_>; 11] = [
+        ("direct", X, "", "/X Do", vec![], &[("X", 8)]),
+        (
+            "two references",
+            "/XObject 9 0 R",
+            "",
+            "/X Do",
+            vec![obj("10 0 R"), obj("<< /X 8 0 R >>")],
+            &[("X", 8)],
+        ),
+        ("null", X, "/Resources null", "/X Do", vec![], &[("X", 8)]),
+        (
+            "undefined",
+            X,
+            "/Resources 99 0 R",
+            "/X Do",
+            vec![],
+            &[("X", 8)],
+        ),
+        (
+            "a loop",
+            X,
+            "/Resources 9 0 R",
+            "/X Do",
+            vec![obj("10 0 R"), obj("9 0 R")],
+            &[("X", 8)],
+        ),
+        (
+            "a form",
+            X,
+            nested,
+            "/F Do",
+            vec![bare("", "/X Do")],
+            &[("X", 8)],
+        ),
+        (
+            "a form that calls itself",
+            "/XObject << /X 8 0 R /S 9 0 R >>",
+            nested,
+            "/F Do",
+            vec![bare("", "/X Do /S Do")],
+            &[("X", 8), ("S", 9)],
+        ),
+        (
+            "a glyph",
+            X,
+            "/Resources << /Font << /T 9 0 R >> >>",
+            "BT /T 10 Tf (a) Tj ET",
+            font(),
+            &[("X", 8)],
+        ),
+        (
+            "a glyph, the font set by gs",
+            X,
+            "/Resources << /ExtGState << /E << /Font [9 0 R 10] >> >> >>",
+            "/E gs BT (a) Tj ET",
+            font(),
+            &[("X", 8)],
+        ),
+        (
+            "own resources at every depth",
+            X,
+            nested,
+            "/F Do",
+            vec![bare("/Resources << /XObject << /X 8 0 R >> >>", "/X Do")],
+            &[],
+        ),
+        (
+            "a transparent form of the page",
+            "/XObject << /X 10 0 R >>",
+            nested,
+            "/F Do",
+            vec![
+                bare("", "/X Do"),
+                form("<< /ExtGState << /G 11 0 R >> >>", "/G gs 0 0 9 9 re f"),
+                alpha(),
+            ],
+            &[("X", 10)],
+        ),
+    ];
+    for (case, page, own, content, more, expected) in cases {
+        let mut rest = vec![
+            alpha(),
+            obj("<< /Type /Annot /Subtype /Square /Rect [40 40 80 80] /F 0 /AP << /N 7 0 R >> >>"),
+            bare(own, content),
+            opaque_form(),
+        ];
+        rest.extend(more);
+        let objects = single(
+            "",
+            &format!("/Resources << /ExtGState << /G 5 0 R >> {page} >> /Annots [6 0 R]"),
+            "/G gs 0.4 0 0 0 k 10 10 20 20 re f",
+            rest,
+        );
+        let mut document = open(&objects);
+        let report = flatten(&mut document, &render, &limits()).expect("the page is flattened");
+        let output = common::saved(&document);
+        assert_eq!(annots(&output), refs(&[6]), "{case}: the annotation stays");
+        let page = output.page(1).expect("page").expect("the page is readable");
+        let resources = page.resources().dict().clone();
+        let Some(Object::Dict(forms)) = resources.get(b"XObject") else {
+            panic!("{case}: {resources:?}");
+        };
+        let mut found: Vec<(&[u8], &Object)> =
+            forms.iter().map(|(n, o)| (n.as_bytes(), o)).collect();
+        found.retain(|(_, object)| **object != Object::Ref(report.images[0]));
+        let named = |(name, num): &(&'static str, u32)| (name.as_bytes(), Object::Ref(id(*num)));
+        let expected: Vec<(&[u8], Object)> = expected.iter().map(named).collect();
+        let found: Vec<(&[u8], Object)> = found.into_iter().map(|(n, o)| (n, o.clone())).collect();
+        assert_eq!(found, expected, "{case}");
+        assert_eq!(resources.len(), 1, "{case}: {resources:?}");
+        assert_eq!(common::residual(&output), Vec::<String>::new(), "{case}");
+    }
+}
+
+/// A document of transparent pages with the resources `pages`, each with the same kept annotations,
+/// one for each of `streams`, the bodies of their appearances.
+fn kept_on_pages(pages: &[&str], streams: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let first = 6 + u32::try_from(pages.len()).expect("few pages");
+    let many = u32::try_from(streams.len()).expect("few streams");
+    let list = |from: u32, to: u32| {
+        let refs: Vec<String> = (from..to).map(|n| format!("{n} 0 R")).collect();
+        refs.join(" ")
+    };
+    let mut objects = vec![
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj(&format!(
+            "<< /Type /Pages /Count {} /Kids [{}] >>",
+            pages.len(),
+            list(6, first)
+        )),
+        ifpdf_cos::testing::stream_object(b"/G gs 0.4 0 0 0 k 10 10 20 20 re f", ""),
+        alpha(),
+        opaque_form(),
+    ];
+    for resources in pages {
+        objects.push(obj(&format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 3 0 R \
+             /Resources << /ExtGState << /G 4 0 R >> {resources} >> /Annots [{}] >>",
+            list(first, first + many)
+        )));
+    }
+    for stream in first + many..first + 2 * many {
+        objects.push(obj(&format!(
+            "<< /Type /Annot /Subtype /Square /Rect [40 40 80 80] /F 0 /AP << /N {stream} 0 R >> >>"
+        )));
+    }
+    objects.extend(streams);
+    objects
+}
+
+/// The names of `/XObject` of each output page, without that of the raster.
+fn carried(output: &Document, report: &Report) -> Vec<Vec<String>> {
+    (1..=output.page_count())
+        .map(|number| {
+            let page = output.page(number).expect("page").expect("readable");
+            let resources = page.resources().dict().clone();
+            let Some(Object::Dict(forms)) = resources.get(b"XObject") else {
+                panic!("page {number}: {resources:?}");
+            };
+            forms
+                .iter()
+                .filter(|(_, object)| !report.images.iter().any(|id| **object == Object::Ref(*id)))
+                .map(|(name, _)| String::from_utf8_lossy(name.as_bytes()).into_owned())
+                .collect()
+        })
+        .collect()
+}
+
+/// The names of kept appearances are read within one count of decoded bytes per document, four
+/// times `content.decoded`. Eight appearances of 64 KiB, a few hundred bytes in the file each, take
+/// 512 KiB, on one page and on each of eight: at that limit the document is flattened, a step below
+/// it is refused. Catches a count that begins anew for a stream or for a page, and a common
+/// appearance that is read again for each page.
+#[test]
+fn appearances_are_decoded_within_one_limit_per_document() {
+    const SIZE: usize = 64 << 10;
+    const COUNT: usize = 8;
+    let mut content = b"/X Do".to_vec();
+    content.resize(SIZE, b' ');
+    let packed = ifpdf_cos::testing::zlib(&content);
+    assert!(packed.len() < 1 << 10, "{}", packed.len());
+    let stream = ifpdf_cos::testing::stream_object(
+        &packed,
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Filter /FlateDecode",
+    );
+    let render = Flatten {
+        annotations: Annotations::Render,
+        ..params()
+    };
+    for pages in [1, 8] {
+        let objects = kept_on_pages(
+            &vec!["/XObject << /X 5 0 R >>"; pages],
+            vec![stream.clone(); COUNT],
+        );
+        let run = |decoded: usize| {
+            let mut document = open(&objects);
+            let mut limits = limits();
+            limits.content.decoded = decoded;
+            flatten(&mut document, &render, &limits).map(|report| (document, report))
+        };
+        let (document, report) = run(COUNT * SIZE / 4).expect("at the limit");
+        assert_eq!(
+            carried(&common::saved(&document), &report),
+            vec![vec!["X"]; pages]
+        );
+        let Err(error) = run(COUNT * SIZE / 4 - 1) else {
+            panic!("{pages}: flattened below the limit");
+        };
+        assert_eq!(
+            error.code,
+            ifpdf_flatten::error::LIMIT,
+            "{pages}: {error:?}"
+        );
+    }
+}
+
+/// An appearance common to two pages has an inline image in a colour space of the page. With three
+/// components `EI /Y Do` is image data, with one it is not: each page has the names of its own
+/// reading. Catches names kept from the page before.
+#[test]
+fn common_appearance_is_read_by_the_colour_space_of_the_page() {
+    let render = Flatten {
+        annotations: Annotations::Render,
+        ..params()
+    };
+    let stream = ifpdf_cos::testing::stream_object(
+        b"BI /W 4 /H 1 /BPC 8 /CS /C ID abcd EI /Y Do EI /X Do",
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 40]",
+    );
+    let page = |space: &str| {
+        format!(
+            "/XObject << /X 5 0 R /Y 5 0 R >> /ColorSpace << /C [{space} << /WhitePoint [0.9 1 0.8] >>] >>"
+        )
+    };
+    let mut document = open(&kept_on_pages(
+        &[&page("/CalRGB"), &page("/CalGray")],
+        vec![stream],
+    ));
+    let report = flatten(&mut document, &render, &limits()).expect("the pages are flattened");
+    assert_eq!(
+        carried(&common::saved(&document), &report),
+        [vec!["X"], vec!["X", "Y"]]
+    );
+}
+
+/// The same appearance on two pages whose resources come from two `/Pages` nodes, both written
+/// directly in one `/Kids`: one object holds both colour spaces, at two places. Catches a space
+/// known by its object alone, with which the second page loses `/Y`.
+#[test]
+fn common_appearance_is_read_by_the_place_of_the_colour_space() {
+    let render = Flatten {
+        annotations: Annotations::Render,
+        ..params()
+    };
+    let stream = ifpdf_cos::testing::stream_object(
+        b"BI /W 4 /H 1 /BPC 8 /CS /C ID abcd EI /Y Do EI /X Do",
+        "/Type /XObject /Subtype /Form /BBox [0 0 40 40]",
+    );
+    let node = |space: &str, page: u32| {
+        format!(
+            "<< /Type /Pages /Parent 2 0 R /Count 1 /Kids [{page} 0 R] /Resources << /ExtGState \
+             << /G 4 0 R >> /XObject << /X 5 0 R /Y 5 0 R >> /ColorSpace << /C [{space} \
+             << /WhitePoint [0.9 1 0.8] >>] >> >> >>"
+        )
+    };
+    let mut objects = kept_on_pages(&["", ""], vec![stream]);
+    objects[1] = obj(&format!(
+        "<< /Type /Pages /Count 2 /Kids [{} {}] >>",
+        node("/CalRGB", 6),
+        node("/CalGray", 7)
+    ));
+    for page in &mut objects[5..7] {
+        *page = obj(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 3 0 R \
+             /Annots [8 0 R] >>",
+        );
+    }
+    let mut document = open(&objects);
+    let report = flatten(&mut document, &render, &limits()).expect("the pages are flattened");
+    assert_eq!(
+        carried(&common::saved(&document), &report),
+        [vec!["X"], vec!["X", "Y"]]
+    );
+}

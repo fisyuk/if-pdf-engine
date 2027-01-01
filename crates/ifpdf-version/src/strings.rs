@@ -1,10 +1,12 @@
 //! UTF-8 text strings of a PDF 2.0 document (ISO 32000-2, 7.9.2.2): an older file has no such
-//! encoding, so each is written in UTF-16BE. A string is a text string by its key: the list
-//! follows the type "text string" of the tables of ISO 32000-2. A key another table types as a
-//! byte string counts only in its own dictionary; strings elsewhere stay.
+//! encoding, so each is written in UTF-16BE. A string is a text string by its key: the list follows
+//! the type "text string" of the tables of ISO 32000-2. A key another table types as a byte string
+//! counts only in its own dictionary; strings elsewhere stay. So are the streams a table types as
+//! "text string or text stream" (7.9.3).
 use std::collections::{BTreeMap, BTreeSet};
 
-use ifpdf_model::{Body, Dict, Document, ObjId, Object, PageEdit, Put};
+use ifpdf_model::filter::Work;
+use ifpdf_model::{Body, Bytes, Dict, Document, ObjId, Object, PageEdit, Put, Stream, StreamData};
 
 use crate::census::live;
 use crate::error::Error;
@@ -16,6 +18,8 @@ enum Role {
     Plain,
     /// A text string, or an array of them.
     Text,
+    /// A text string or a text stream.
+    Stream,
     /// Every entry is a text string, whatever its key.
     All,
 }
@@ -26,11 +30,14 @@ pub(crate) struct Plan {
     objects: BTreeMap<ObjId, BTreeSet<Role>>,
     /// The converted `/Info` that stands in the trailer itself: it goes to a new object.
     info: Option<Dict>,
+    /// The text streams with their new data.
+    streams: BTreeMap<ObjId, Vec<u8>>,
     count: usize,
 }
 
-/// Finds the UTF-8 text strings. The document does not change.
-pub(crate) fn plan(doc: &Document) -> Result<Plan, Error> {
+/// Finds the UTF-8 text strings and streams; `budget`: the decoded bytes of the streams. The document
+/// does not change.
+pub(crate) fn plan(doc: &Document, budget: usize) -> Result<Plan, Error> {
     let mut seen: BTreeSet<(ObjId, Role)> = live(doc).map(|id| (id, Role::Plain)).collect();
     let mut queue: Vec<(ObjId, Role)> = seen.iter().copied().collect();
     let mut direct = None;
@@ -46,6 +53,8 @@ pub(crate) fn plan(doc: &Document) -> Result<Plan, Error> {
         (None, None) => {}
     }
     let mut objects: BTreeMap<ObjId, BTreeSet<Role>> = BTreeMap::new();
+    let mut streams = BTreeMap::new();
+    let mut work = Work::new(budget);
     while let Some((id, role)) = queue.pop() {
         let Some(parsed) = doc.get(id)? else {
             continue;
@@ -53,7 +62,14 @@ pub(crate) fn plan(doc: &Document) -> Result<Plan, Error> {
         let mut found = Found::default();
         let changed = match &parsed.body {
             Body::Object(object) => found.object(object, role).is_some(),
-            Body::Stream(stream) => found.dict(&stream.dict, Role::Plain).is_some(),
+            Body::Stream(stream) => {
+                if role == Role::Stream
+                    && let Some(new) = text_stream(doc, stream, budget, &mut work)
+                {
+                    streams.insert(id, new);
+                }
+                found.dict(&stream.dict, Role::Plain).is_some()
+            }
         };
         if changed {
             objects.entry(id).or_default().insert(role);
@@ -63,7 +79,8 @@ pub(crate) fn plan(doc: &Document) -> Result<Plan, Error> {
     let mut plan = Plan {
         objects,
         info: direct,
-        count,
+        count: count + streams.len(),
+        streams,
     };
     for (id, roles) in &plan.objects {
         if let Some(parsed) = doc.get(*id)? {
@@ -79,17 +96,19 @@ pub(crate) fn plan(doc: &Document) -> Result<Plan, Error> {
 
 impl Plan {
     pub(crate) fn is_empty(&self) -> bool {
-        self.objects.is_empty() && self.info.is_none()
+        self.objects.is_empty() && self.info.is_none() && self.streams.is_empty()
     }
 
-    /// The number of strings.
+    /// The number of strings and streams.
     pub(crate) fn len(&self) -> usize {
         self.count
     }
 
     /// The objects that hold them.
     pub(crate) fn ids(&self) -> impl Iterator<Item = ObjId> {
-        self.objects.keys().copied()
+        let streams = self.streams.keys();
+        let streams = streams.filter(|id| !self.objects.contains_key(id));
+        self.objects.keys().chain(streams).copied()
     }
 
     /// Writes the strings into the objects as they stand in the transaction.
@@ -102,11 +121,46 @@ impl Plan {
                 })?;
             }
         }
+        for (id, new) in self.streams {
+            if edit.batch().get(id)?.is_some() {
+                edit.batch().edit(id, |put| {
+                    if let Put::Stream { dict, data } = put {
+                        for key in [&b"Filter"[..], b"DecodeParms", b"DL"] {
+                            dict.remove(key);
+                        }
+                        *data = StreamData::Plain(Bytes::from(new));
+                    }
+                    Ok(())
+                })?;
+            }
+        }
         if let Some(info) = self.info {
             edit.batch().put_info(None, info)?;
         }
         Ok(())
     }
+}
+
+/// The data of a text stream in UTF-16BE; `None`: it is none (such a stream has no `/Type` and no
+/// `/Subtype`), it has another encoding, or it cannot be read.
+fn text_stream(doc: &Document, stream: &Stream, budget: usize, work: &mut Work) -> Option<Vec<u8>> {
+    if [&b"Type"[..], b"Subtype", b"F"]
+        .iter()
+        .any(|key| stream.dict.contains_key(key))
+    {
+        return None;
+    }
+    let mut data = Vec::new();
+    doc.decode(stream, budget, work, |chunk| data.extend_from_slice(chunk))
+        .ok()?;
+    utf16(&data)
+}
+
+/// A property list with its strings converted, and how many; `None`: nothing to convert.
+pub(crate) fn list(list: &Dict) -> Option<(Dict, usize)> {
+    let mut found = Found::default();
+    let new = found.dict(list, Role::Plain)?;
+    Some((new, found.count))
 }
 
 /// Converts the strings of an object under each of its roles; how many.
@@ -157,6 +211,8 @@ impl Found {
                 // resource name that is spelled as a text key.
                 let role = match items.first() {
                     Some(Object::Name(_)) => Role::Plain,
+                    // Only the value itself may be a stream.
+                    _ if role == Role::Stream => Role::Text,
                     _ => role,
                 };
                 let mut new: Option<Vec<Object>> = None;
@@ -201,6 +257,19 @@ impl Found {
 /// What a key of `dict` holds.
 fn by_key(dict: &Dict, key: &[u8]) -> Role {
     let has = |key: &[u8]| dict.contains_key(key);
+    let stream = match key {
+        // The value of a field (Tables 226, 228).
+        b"V" | b"DV" | b"RV" => has(b"FT") || has(b"T") || has(b"Parent"),
+        // A JavaScript and a rendition action (Tables 221, 218).
+        b"JS" => matches!(
+            dict.get(b"S").and_then(Object::as_name),
+            Some(b"JavaScript" | b"Rendition")
+        ),
+        _ => false,
+    };
+    if stream {
+        return Role::Stream;
+    }
     let text = match key {
         // Outline item (Table 151), document information (Table 349).
         b"Title" | b"Author" | b"Subject" | b"Keywords" | b"Creator" | b"Producer" => true,

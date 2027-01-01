@@ -16,6 +16,19 @@ const SMALL: usize = MAX_DIMENSION;
 /// ([`Sampled::cell`]): 2^4 corners on the stack.
 const CELL: usize = 4;
 
+/// Interpolate(x, Domain, Encode) of ISO 32000-2 7.10.2 in `f32`; in `f64` where the width of the
+/// domain or the result is no finite `f32`: the standard bounds no `/Domain`. Not a number for a
+/// domain of one point.
+#[inline]
+fn interpolate(x: f32, (d0, d1): (f32, f32), (e0, e1): (f32, f32)) -> f32 {
+    let e = (x - d0) * (e1 - e0) / (d1 - d0) + e0;
+    if e.is_finite() && (d1 - d0).is_finite() {
+        return e;
+    }
+    let [x, d0, d1, e0, e1] = [x, d0, d1, e0, e1].map(f64::from);
+    ((x - d0) * (e1 - e0) / (d1 - d0) + e0) as f32
+}
+
 #[derive(Debug)]
 pub(super) struct Sampled {
     size: Vec<u32>,
@@ -362,9 +375,9 @@ impl Sampled {
                 *slot = e;
             }
         }
-        // A position that is not a number (a `/Domain` of one point, an overflow in `/Encode`) makes
-        // every output one: each later step multiplies by its phase or by weights of it. The walk
-        // would take both branches of that input, and a `/Size` of 1 is not in the price.
+        // A position that is not a number (a `/Domain` of one point) makes every output one: each
+        // later step multiplies by its phase or by weights of it. The walk would take both branches
+        // of that input, and a `/Size` of 1 is not in the price.
         if position.iter().any(|e| e.is_nan()) {
             output
                 .iter_mut()
@@ -420,7 +433,7 @@ impl Sampled {
         if self.encode_given || !self.cubic {
             let a0 = self.encode.get(2 * d).copied().unwrap_or(0.0);
             let a1 = self.encode.get(2 * d + 1).copied().unwrap_or(0.0);
-            let e = (x - d0) * (a1 - a0) / (d1 - d0) + a0;
+            let e = interpolate(x, (d0, d1), (a0, a1));
             if e < 0.0 {
                 0.0
             } else if e >= top {
@@ -429,7 +442,7 @@ impl Sampled {
                 e
             }
         } else {
-            (x - d0) * top / (d1 - d0)
+            interpolate(x, (d0, d1), (0.0, top))
         }
     }
 
@@ -836,7 +849,7 @@ impl Sampled {
             let e0 = self.encode.get(2 * j).copied().unwrap_or(0.0);
             let e1 = self.encode.get(2 * j + 1).copied().unwrap_or(0.0);
             let top = (size - 1) as f32;
-            let w = |x: f32| -> f32 { ((x - d0) * (e1 - e0) / (d1 - d0) + e0).clamp(0.0, top) };
+            let w = |x: f32| -> f32 { interpolate(x, (d0, d1), (e0, e1)).clamp(0.0, top) };
             let (mut w0, mut w1) = (w(x0), w(x1));
             if w0 > w1 {
                 std::mem::swap(&mut w0, &mut w1);

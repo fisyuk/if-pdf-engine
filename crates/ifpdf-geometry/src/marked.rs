@@ -275,12 +275,14 @@ impl<'d> Marks<'d> {
             Pending::Named(name, entry) => {
                 let entry = match entry {
                     Some(value) => {
-                        // As stored: a reference is `Node::Object`.
+                        // As stored: a reference is `Node::Object`. A direct value is lent, not
+                        // copied: the levels of a page may share one.
+                        let own = value.id().map_or(Object::Null, Object::Ref);
                         let root = match value.id() {
-                            Some(id) => Object::Ref(id),
-                            None => value.object().cloned().unwrap_or(Object::Null),
+                            Some(_) => &own,
+                            None => value.object().unwrap_or(&own),
                         };
-                        Some(self.tree(entry_of(value), &root)?)
+                        Some(self.tree(entry_of(value), root)?)
                     }
                     None => None,
                 };

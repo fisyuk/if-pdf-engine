@@ -18,13 +18,19 @@ fn clipped(p: &Page, clips: &[&str]) -> Runs {
             area = next;
         }
     }
+    held(p, &area)
+}
+
+/// The pixels of a clip: a fill of the whole page inside it.
+fn held(p: &Page, area: &Area) -> Runs {
+    let (frame, limits) = (p.frame(), Limits::default());
     let (path, rule) = parse(p, "0 0 100 100 re f");
     let f = Fill {
         rule,
         coverage: Coverage::AnyPart,
         variant: crate::Variant::Opaque,
         flatness: 1.0,
-        clip: &area,
+        clip: area,
         frame: &frame,
         limits: &limits,
     };
@@ -91,6 +97,40 @@ fn exact_cases() {
     ];
     for (name, clips, expected) in cases {
         assert_eq!(&clipped(&p, clips), expected, "{name}");
+    }
+}
+
+/// ISO 32000-2 10.7.4: a clip without a width on a whole coordinate holds the pixels that hold
+/// it (G12 is the same clip inside them), also where the edge of an older clip runs through its
+/// column; `m` alone is no path (G09).
+#[test]
+fn clip_without_width_holds_its_pixels() {
+    let p = page(72, 100.0);
+    let (frame, limits) = (p.frame(), Limits::default());
+    let column = rows(&[(40, 89, &[(10, 10)])]);
+    let cases: [(&str, &str, &str, &Runs); 3] = [
+        ("G11", "0 0 100 100 re W n", "10 10 m 10 60 l W n", &column),
+        (
+            "under a clip through the column",
+            "10.5 0 50 100 re W n",
+            "10 10 m 10 60 l W n",
+            &column,
+        ),
+        ("G09", "0 0 100 100 re W n", "10 50 m W n", &Runs::default()),
+    ];
+    for (name, outer, content, touched) in cases {
+        let (path, rule) = parse(&p, outer);
+        let (outer, _) = (clip(&p.clip(), &path, rule, 1.0, &frame, &limits).unwrap()).unwrap();
+        let (path, rule) = parse(&p, content);
+        for (coverage, want) in [
+            (Coverage::Touched, touched),
+            (Coverage::AnyPart, &Runs::default()),
+        ] {
+            let area = clip_with(&outer, &path, rule, coverage, 1.0, &frame, &limits)
+                .unwrap()
+                .map_or(outer.clone(), |(area, _)| area);
+            assert_eq!(&held(&p, &area), want, "{name} {coverage:?}");
+        }
     }
 }
 
@@ -315,7 +355,8 @@ fn cache_drops_unowned_and_old() {
 }
 
 /// A path that [`Shape::covers`] the box of an old clip leaves the clip as it is; one with a side
-/// less than a pixel outside, or that is no rectangle, is not taken for such a path.
+/// less than a pixel outside, or that is no rectangle, is not taken for such a path. So under both
+/// coverages of a path, and a rectangle over a rectangular clip gives one.
 #[test]
 fn covering_rectangle_changes_nothing() {
     let p = page(72, 100.0);
@@ -337,12 +378,25 @@ fn covering_rectangle_changes_nothing() {
         ("10 10 m 90 10 l 90 90 l 11 90 l h W n", false),
     ] {
         let (path, rule) = parse(&p, content);
-        let any = Coverage::AnyPart;
-        let start = start(&old, &path, rule, any, 1.0, &frame, &limits).unwrap();
-        let Start::Shape(shape) = start else {
+        let started =
+            |old: &Area, coverage| start(old, &path, rule, coverage, 1.0, &frame, &limits).unwrap();
+        for coverage in [Coverage::AnyPart, Coverage::Touched] {
+            let Start::Shape(shape) = started(&old, coverage) else {
+                panic!("{content}: no shape");
+            };
+            let covered = shape.covers(&outer).is_some();
+            assert_eq!(covered, covers, "{content} {coverage:?}");
+            let over_page = started(&p.clip(), coverage);
+            let rect = matches!(over_page, Start::Area(Area::Rect(_), _));
+            assert_eq!(
+                rect,
+                content.matches("re").count() == 1,
+                "{content} {coverage:?}"
+            );
+        }
+        let Start::Shape(shape) = started(&old, Coverage::Touched) else {
             panic!("{content}: no shape");
         };
-        assert_eq!(shape.covers(&outer).is_some(), covers, "{content}");
         if covers {
             assert_eq!(
                 shape.whole(&old, &frame, &limits).unwrap().0,

@@ -1099,3 +1099,53 @@ fn jbig2_pattern_and_halftone_bombs() {
         check_peak(name, &r);
     }
 }
+
+/// T6. The rows a codec decodes in full are memory of the page also where the image is read whole
+/// to take its `/Matte` back: with room for the planes of the de-matte (4 bytes of opacity and 2 of
+/// a sample a pixel) and half of those rows, the refusal is that of the rows, by its need, not a
+/// later one of the painting. The two codecs are the one that reads no room of its own (CCITT) and
+/// the one left out by name (DCT).
+#[test]
+fn the_rows_of_a_matted_image_count_in_memory() {
+    let side = 1024usize;
+    let page = |filter: &str, bits: usize, data: &[u8]| {
+        let mut pdf = Pdf::new(PAGE, "q 10 0 0 10 4 4 cm /Im0 Do Q");
+        pdf.resources = "/XObject << /Im0 5 0 R >>".into();
+        pdf.objects.push(stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {side} /Height {side} /BitsPerComponent \
+                 {bits} /SMask 6 0 R /ColorSpace [/Separation /SpotA /DeviceCMYK << /FunctionType \
+                 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] {filter}"
+            ),
+            data,
+        ));
+        pdf.objects.push(stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {side} /Height {side} /BitsPerComponent 1 \
+                 /ColorSpace /DeviceGray /Matte [0]"
+            ),
+            &vec![0xAA; side * side / 8],
+        ));
+        pdf.bytes()
+    };
+    let empty = run(&Pdf::new(PAGE, "").bytes(), &options(72)).spent.memory;
+    let ccitt = "/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 1024 /Rows 1024 >>";
+    let jpeg = bare_jpeg(0xC0, 1024, 1024);
+    for (name, bits, filter, data) in [
+        ("DCT", 8, "/Filter /DCTDecode", jpeg.as_slice()),
+        ("CCITT", 1, ccitt, &[0xFF; 128]),
+    ] {
+        let rows = (side * side * bits / 8) as u64;
+        let planes = empty + (6 * side * side) as u64;
+        let mut o = options(72);
+        o.limits.memory = planes + rows / 2;
+        let (what, need, _) = limit(name, &run(&page(filter, bits, data), &o));
+        assert_eq!(what, "memory", "{name}");
+        // The codec's own tables beside its rows are under 64 KiB.
+        let over = need.saturating_sub(planes);
+        assert!(
+            (rows..rows + (64 << 10)).contains(&over),
+            "{name}: {over}, rows {rows}"
+        );
+    }
+}

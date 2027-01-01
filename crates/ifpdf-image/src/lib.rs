@@ -50,7 +50,10 @@ pub use ifpdf_cos::filter::FlateIndex;
 pub use image_mask_upscale::{kernel, table_text, upscale_mask};
 pub use jbig2::{Scan, scan};
 pub use key::ColorKey;
-pub use numbers::{Decode, DecodeKind, Rules, index};
+pub use numbers::{Decode, DecodeKind, Rules, index, table_plane};
+
+/// The components an image has at most.
+pub(crate) const MAX_COMPONENTS: u16 = 32;
 
 /// Limits of one image (R13); inclusive.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -431,7 +434,7 @@ pub fn default_decode(
     space: &ifpdf_content::ColorSpace,
     work: &mut Work,
 ) -> Result<DefaultDecode, Error> {
-    data::default_pairs(doc, space, space.components(), Some(work))
+    data::default_pairs(doc, space, space.components(), work, true)
 }
 
 /// Opens a `/Mask` stream mask: a one-bit image with its own `/Width`, `/Height`, `/Decode` and

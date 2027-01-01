@@ -31,15 +31,16 @@
 //! the catalog (`/Names`, `/Perms`, `/AcroForm`) is reached through it. A key that is not where the
 //! finding says, or a direct dictionary elsewhere, is class `Cannot`.
 use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use ifpdf_conform::{Error, Place};
 use ifpdf_cos::{Body, Dict, Name, ObjId, Object, Parsed, Put, Store};
-use ifpdf_model::{Batch, Chain, Document, Step};
+use ifpdf_model::{Batch, Document, Step};
 
 use super::direct::Directs;
 use crate::chain::{self, Ends};
+use crate::checks::Got;
+use crate::checks::objects::no_value;
 
 /// The direct keys walked down from an object. A [`Name`] is shared, not copied: one long name above
 /// many dictionaries is in the paths of them all.
@@ -102,9 +103,59 @@ pub(crate) fn is_halftone(number: u8, rule: &str) -> bool {
     number != 1 && HALFTONE.contains(&rule)
 }
 
-/// An `ExtGState` with `/HT`: the object, the path to the state, the halftone and its components (the
-/// objects at the end of the references), one set for all the states of a halftone.
-pub(crate) type Halftone = (ObjId, Path, Rc<BTreeSet<ObjId>>);
+/// The states with `/HT` of the document by what they reach.
+#[derive(Default)]
+pub(crate) struct Halftones {
+    /// Per halftone, the object and the path of each `ExtGState` that names it.
+    states: Vec<Vec<(ObjId, Path)>>,
+    /// The halftones by their object and by the objects of their components (at the end of the
+    /// references).
+    reached: BTreeMap<ObjId, Vec<usize>>,
+}
+
+/// Where the cuts of a finding come from, if another finding can have them too: the states of a
+/// halftone, by their place in [`Halftones`], and an `/AP`, which many annotations can share.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub(crate) enum Source {
+    Halftone(usize),
+    Looks(Spot),
+}
+
+/// What the findings of one plan share.
+#[derive(Default)]
+pub(crate) struct Known {
+    /// Scanned once, for the first finding that asks.
+    halftones: Option<Halftones>,
+    /// The sources the plan has the cuts of, by rule, and whether any of them is a loss.
+    stays: BTreeMap<(&'static str, Source), bool>,
+}
+
+impl Known {
+    /// The plan has the cuts of `source`; `stays` — one of them is a loss.
+    pub(crate) fn taken(&mut self, rule: &'static str, source: Source, stays: bool) {
+        self.stays.insert((rule, source), stays);
+    }
+}
+
+/// Cuts by the object, with their source if they can have one.
+type Sourced = (Option<Source>, Vec<(ObjId, Cut)>);
+
+/// The cuts for a finding.
+pub(crate) struct Cuts {
+    /// Those the plan does not have yet, by their source.
+    pub new: Vec<Sourced>,
+    /// Whether one the plan has from an earlier finding is a loss.
+    pub stays: bool,
+}
+
+impl Cuts {
+    fn new(source: Option<Source>, cuts: Vec<(ObjId, Cut)>) -> Self {
+        Self {
+            new: vec![(source, cuts)],
+            stays: false,
+        }
+    }
+}
 
 /// Calls `found` with the path and `/HT` of each dictionary of `dict` that may be an `ExtGState` and
 /// has the key: itself, the direct entries of any direct `/ExtGState` category below it (of the
@@ -185,17 +236,23 @@ pub(crate) fn keys_of(text: &str) -> Option<Path> {
     .collect()
 }
 
-/// Every `ExtGState` `/HT` of the live objects.
-fn halftone_holders(doc: &Document) -> Vec<Halftone> {
+/// Every `ExtGState` `/HT` of the live objects; each halftone is read once, however many states name it.
+fn halftone_holders(doc: &Document) -> Halftones {
     let store = doc.store();
     let ends = Ends::default();
-    let components = |halftone: Option<ObjId>, dict: Option<&Dict>| -> Rc<BTreeSet<ObjId>> {
+    let mut all = Halftones::default();
+    let add = |all: &mut Halftones, halftone: Option<ObjId>, dict: Option<&Dict>| -> usize {
         let values = dict.into_iter().flat_map(Dict::iter);
         let named = values.filter_map(|(_, component)| ends.id(store, component));
-        Rc::new(halftone.into_iter().chain(named).collect())
+        let reached: BTreeSet<ObjId> = halftone.into_iter().chain(named).collect();
+        let group = all.states.len();
+        all.states.push(Vec::new());
+        for id in reached {
+            all.reached.entry(id).or_default().push(group);
+        }
+        group
     };
-    let mut known: BTreeMap<ObjId, Rc<BTreeSet<ObjId>>> = BTreeMap::new();
-    let mut found = Vec::new();
+    let mut known: BTreeMap<ObjId, usize> = BTreeMap::new();
     for number in 1..store.next_id().num {
         let Some(r#gen) = store.live_gen(number) else {
             continue;
@@ -206,28 +263,35 @@ fn halftone_holders(doc: &Document) -> Vec<Halftone> {
             continue;
         };
         halftones_in(dict, store.limits().depth, &mut |path, value| {
-            let reached = match ends.id(store, value) {
-                Some(id) => {
-                    let read = || {
-                        let halftone = self::held(store, id);
-                        components(Some(id), halftone.as_deref().and_then(dict_of))
-                    };
-                    Rc::clone(known.entry(id).or_insert_with(read))
-                }
-                None => components(None, value.as_dict()),
+            step();
+            let group = match ends.id(store, value) {
+                Some(id) => *known.entry(id).or_insert_with(|| {
+                    let halftone = self::held(store, id);
+                    add(&mut all, Some(id), halftone.as_deref().and_then(dict_of))
+                }),
+                None => add(&mut all, None, value.as_dict()),
             };
-            found.push((id, path, reached));
+            if let Some(states) = all.states.get_mut(group) {
+                states.push((id, path));
+            }
         });
     }
-    found
+    all
+}
+
+/// Counts a state looked at, for the test of the growth.
+fn step() {
+    #[cfg(test)]
+    STEPS.with(|steps| steps.set(steps.get() + 1));
 }
 
 /// The `/HT` keys to remove for a halftone finding at `place`.
 fn halftone_cuts(
     doc: &Document,
+    rule: &'static str,
     place: &Place,
-    holders: &mut Option<Vec<Halftone>>,
-) -> Result<Vec<(ObjId, Cut)>, String> {
+    known: &mut Known,
+) -> Result<Cuts, String> {
     let store = doc.store();
     let id = match (place.object, &place.span) {
         (Some(id), None) => id,
@@ -247,19 +311,30 @@ fn halftone_cuts(
             dict_of(&held).and_then(|dict| state_on(dict, &way, store.limits().depth))
     {
         way.truncate(state);
-        return Ok(vec![(id, (way, ht))]);
+        return Ok(Cuts::new(None, vec![(id, (way, ht))]));
     }
-    let cuts: Vec<_> = holders
-        .get_or_insert_with(|| halftone_holders(doc))
-        .iter()
-        .filter(|(_, _, reached)| reached.contains(&id))
-        .map(|(holder, path, _)| (*holder, (path.clone(), ht.clone())))
-        .collect();
-    if cuts.is_empty() {
-        return Err(format!(
+    let Known { halftones, stays } = known;
+    let holders = halftones.get_or_insert_with(|| halftone_holders(doc));
+    let groups = holders.reached.get(&id).ok_or_else(|| {
+        format!(
             "no ExtGState /HT reaches the halftone {} {}",
             id.num, id.r#gen
-        ));
+        )
+    })?;
+    let mut cuts = Cuts {
+        new: Vec::new(),
+        stays: false,
+    };
+    for &group in groups {
+        let source = Source::Halftone(group);
+        if let Some(stays) = stays.get(&(rule, source.clone())) {
+            cuts.stays |= stays;
+            continue;
+        }
+        let states = holders.states.get(group).into_iter().flatten();
+        let states = states.inspect(|_| step());
+        let states = states.map(|(holder, path)| (*holder, (path.clone(), ht.clone())));
+        cuts.new.push((Some(source), states.collect()));
     }
     Ok(cuts)
 }
@@ -311,26 +386,27 @@ fn under_catalog(doc: &Document, key: &[u8]) -> Holder {
     }
 }
 
-/// The keys other than `/N` of the `/AP` of annotation `id`, in the object that holds them.
-fn looks(doc: &Document, directs: &Directs, id: ObjId) -> Option<(Holder, Vec<Name>)> {
-    let ap = Name::new(*b"AP");
-    let keys = |ap: &Dict| {
-        let others = ap.iter().map(|(key, _)| key);
-        let others = others.filter(|key| key.as_bytes() != b"N").cloned();
-        ap.contains_key(b"N").then(|| others.collect::<Vec<_>>())
-    };
+/// Where the `/AP` of annotation `id` lies.
+fn looks(doc: &Document, directs: &Directs, id: ObjId) -> Option<Spot> {
     let (shared, own) = directs.with(doc, id, |annotation| match annotation.get(b"AP") {
-        Some(Object::Dict(ap)) => (None, keys(ap)),
-        Some(value) => (chain::id(doc, value), None),
-        None => (None, None),
+        Some(Object::Dict(_)) => (None, true),
+        Some(value) => (chain::id(doc, value), false),
+        None => (None, false),
     })?;
     match shared {
-        Some(shared) => {
-            let keys = directs.with(doc, shared, keys)??;
-            Some((Some((shared, Vec::new())), keys))
-        }
-        None => Some((Some((id, vec![ap])), own?)),
+        Some(shared) => Some((shared, Vec::new())),
+        None => own.then(|| (id, vec![Name::new(*b"AP")])),
     }
+}
+
+/// The keys other than `/N` of the `/AP` at `spot`; no `/N` — `None`.
+fn other_looks(doc: &Document, directs: &Directs, (id, path): &Spot) -> Option<Vec<Name>> {
+    directs.with(doc, *id, |dict| {
+        let ap = walk(dict, path)?;
+        let others = ap.iter().map(|(key, _)| key);
+        let others = others.filter(|key| key.as_bytes() != b"N").cloned();
+        ap.contains_key(b"N").then(|| others.collect())
+    })?
 }
 
 /// The keys to remove for the finding of `rule` (local id) at `place`.
@@ -338,19 +414,34 @@ pub(crate) fn cuts_for(
     doc: &Document,
     directs: &Directs,
     number: u8,
-    rule: &str,
+    rule: &'static str,
     place: &Place,
-    halftones: &mut Option<Vec<Halftone>>,
-) -> Result<Vec<(ObjId, Cut)>, String> {
+    known: &mut Known,
+) -> Result<Cuts, String> {
     let store = doc.store();
     if is_halftone(number, rule) {
-        return halftone_cuts(doc, place, halftones);
+        return halftone_cuts(doc, rule, place, known);
+    }
+    if matches!(rule, "6.3.3-2" | "6.5.3-4") {
+        let refused = || "/AP of the annotation is no dictionary with /N".to_owned();
+        let spot = place.object.and_then(|id| looks(doc, directs, id));
+        let spot = spot.ok_or_else(refused)?;
+        let source = Source::Looks(spot.clone());
+        if let Some(stays) = known.stays.get(&(rule, source.clone())) {
+            return Ok(Cuts {
+                new: Vec::new(),
+                stays: *stays,
+            });
+        }
+        let keys = other_looks(doc, directs, &spot).ok_or_else(refused)?;
+        let cuts = found(doc, directs, Some(spot), keys)?;
+        return Ok(Cuts::new(Some(source), cuts));
     }
     let named = Name::new(place.key.clone().unwrap_or_default());
     if let Some((_, keys)) = graphics(number).iter().find(|(id, _)| *id == rule) {
         let holder = graphics_holder(store, place);
         let keys = keys.iter().map(|key| Name::new(*key)).collect();
-        return found(doc, directs, holder, keys);
+        return Ok(Cuts::new(None, found(doc, directs, holder, keys)?));
     }
     let (holder, keys): (Holder, Vec<Name>) = match rule {
         "6.10-1" => (
@@ -370,10 +461,6 @@ pub(crate) fn cuts_for(
             place.object.map(|id| (id, Vec::new())),
             vec![Name::new(*b"A"), Name::new(*b"AA")],
         ),
-        "6.3.3-2" | "6.5.3-4" => place
-            .object
-            .and_then(|id| looks(doc, directs, id))
-            .ok_or_else(|| "/AP of the annotation is no dictionary with /N".to_owned())?,
         "6.9-1" | "6.4.1-3" | "6.4.2-1" => (
             match place.object {
                 Some(id) => Some((id, Vec::new())),
@@ -383,20 +470,14 @@ pub(crate) fn cuts_for(
         ),
         _ => (place.object.map(|id| (id, Vec::new())), vec![named]),
     };
-    found(doc, directs, holder, keys)
+    Ok(Cuts::new(None, found(doc, directs, holder, keys)?))
 }
 
 /// Whether the key of `cut` in object `id` refers to null: null itself, a null object or no object.
 pub(crate) fn is_null(doc: &Document, directs: &Directs, id: ObjId, (path, key): &Cut) -> bool {
-    let null = |dict: &Dict| match walk(dict, path).and_then(|dict| dict.get(key.as_bytes())) {
-        Some(Object::Null) => true,
-        Some(Object::Ref(at)) => match (doc.follow(*at), chain::get(doc, *at)) {
-            (Ok(Chain::End(_)), Ok(end)) => {
-                end.is_none_or(|(_, end)| matches!(end.body, Body::Object(Object::Null)))
-            }
-            _ => false,
-        },
-        _ => false,
+    let null = |dict: &Dict| {
+        let value = walk(dict, path).and_then(|dict| dict.get(key.as_bytes()));
+        value.is_some_and(|value| no_value(doc, value))
     };
     directs.with(doc, id, null).unwrap_or(false)
 }
@@ -419,12 +500,15 @@ fn found(
             let Some(value) = dict.get(key.as_bytes()) else {
                 return false;
             };
-            let value = chain::object(doc, value);
-            let name = value.as_ref().and_then(Object::as_name);
+            let value = chain::read(doc, value);
+            let name = value.as_ref().and_then(Got::name);
             match key.as_bytes() {
                 b"Subtype2" => name == Some(b"PS".as_slice()),
                 b"TR2" => name != Some(b"Default".as_slice()),
-                b"Interpolate" => value != Some(Object::Bool(false)),
+                b"Interpolate" => !matches!(
+                    value.as_ref().and_then(Got::object),
+                    Some(Object::Bool(false))
+                ),
                 _ => !key.as_bytes().is_empty(),
             }
         });
@@ -493,13 +577,30 @@ pub(crate) fn set(batch: &mut Batch<'_>, sets: Sets) -> Result<(), Error> {
     Ok(())
 }
 
-/// Remove `key` at `path` of `dict`; whether it was there.
-fn cut(dict: &mut Dict, path: &[Name], key: &Name) -> bool {
-    let mut done = false;
+/// Remove the keys of `cuts`, all at one path, from `dict` in one pass; the names of those that were
+/// there.
+fn cut(dict: &mut Dict, cuts: &[&Cut]) -> Vec<String> {
+    let mut names = Vec::new();
+    let Some((path, _)) = cuts.first() else {
+        return names;
+    };
     at(dict, path, &mut |dict| {
-        done = dict.remove(key.as_bytes()).is_some();
+        crate::tally::add("passes", 1);
+        let keys = cuts.iter().map(|(_, key)| key);
+        let there: BTreeSet<&Name> = keys
+            .filter(|key| dict.contains_key(key.as_bytes()))
+            .collect();
+        dict.retain(|key, _| !there.contains(key));
+        for key in there {
+            let mut name = String::new();
+            for step in path.iter().chain(std::iter::once(key)) {
+                name.push('/');
+                name.push_str(&String::from_utf8_lossy(step.as_bytes()));
+            }
+            names.push(name);
+        }
     });
-    done
+    names
 }
 
 /// Make the removals; returns per object changed the keys removed, for `pdfa.removed`.
@@ -515,15 +616,10 @@ pub(crate) fn run(
                 Put::Object(Object::Dict(dict)) | Put::Stream { dict, .. } => dict,
                 Put::Object(_) => return Ok(()),
             };
-            for (path, key) in list {
-                if cut(dict, path, key) {
-                    let mut name = String::new();
-                    for step in path.iter().chain(std::iter::once(key)) {
-                        name.push('/');
-                        name.push_str(&String::from_utf8_lossy(step.as_bytes()));
-                    }
-                    names.push(name);
-                }
+            // In the order of path and key: the cuts of one dictionary stand together.
+            let cuts: Vec<&Cut> = list.iter().collect();
+            for cuts in cuts.chunk_by(|left, right| left.0 == right.0) {
+                names.extend(cut(dict, cuts));
             }
             Ok(())
         })?;
@@ -532,4 +628,113 @@ pub(crate) fn run(
         }
     }
     Ok(removed)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The states with `/HT` looked at on this thread.
+    static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use ifpdf_conform::Place;
+    use ifpdf_cos::ObjId;
+    use ifpdf_model::{Bytes, Document, Limits};
+
+    use super::{STEPS, halftone_cuts};
+
+    /// The states looked at for a finding on each of `n` single halftones, each in a state of its own.
+    fn steps(n: usize) -> usize {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>".to_owned(),
+        ];
+        objects.extend((0..n).map(|at| format!("<< /Type /ExtGState /HT {} 0 R >>", 4 + n + at)));
+        objects.extend((0..n).map(|_| "<< /Type /Halftone /HalftoneType 1 >>".to_owned()));
+        let objects: Vec<Vec<u8>> = objects.into_iter().map(String::into_bytes).collect();
+        let bytes = Bytes::from(ifpdf_cos::testing::document(&objects));
+        let doc = Document::open(bytes, &Limits::default()).expect("opens");
+        STEPS.with(|steps| steps.set(0));
+        let mut known = super::Known::default();
+        for at in 0..n {
+            let number = |at: usize| u32::try_from(at).expect("a small number");
+            let id = |at: usize| ObjId {
+                num: number(at),
+                r#gen: 0,
+            };
+            let place = Place {
+                object: Some(id(4 + n + at)),
+                ..Place::default()
+            };
+            let cuts =
+                halftone_cuts(&doc, "6.2.5-4", &place, &mut known).expect("a state names it");
+            let cuts = cuts.new.iter().flat_map(|(_, cuts)| cuts);
+            let holders: Vec<ObjId> = cuts.map(|(holder, _)| *holder).collect();
+            assert_eq!(holders, [id(4 + at)]);
+        }
+        STEPS.with(std::cell::Cell::get)
+    }
+
+    /// A finding on a halftone looks at the states of that halftone, not at every state of the document.
+    #[test]
+    fn a_finding_looks_at_the_states_of_its_halftone() {
+        const N: usize = 200;
+        let (one, two) = (steps(N), steps(2 * N));
+        assert!(one >= N, "{one} steps for {N} states");
+        assert!(two <= 2 * one, "{two} steps for twice the states of {one}");
+    }
+
+    /// The keys of one dictionary leave it in one pass, named in the order of the cuts; one that is not
+    /// there is not named. Catches a pass for each key.
+    #[test]
+    fn keys_leave_in_one_pass() {
+        const KEYS: usize = 2_000;
+        let keys: String = (0..KEYS).map(|at| format!("/k{at} 1 ")).collect();
+        let below = "/Below << /a 1 /b 2 /c 3 >>";
+        let mut doc = crate::tally::testing::open(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>".to_vec(),
+            format!("<< /N 3 0 R {keys} {below} >>").into_bytes(),
+        ]);
+        let id = ObjId { num: 4, r#gen: 0 };
+        let name = |name: String| ifpdf_cos::Name::new(name);
+        let mut cuts: BTreeSet<super::Cut> = (0..KEYS)
+            .map(|at| (Vec::new(), name(format!("k{at}"))))
+            .collect();
+        cuts.insert((Vec::new(), name("absent".into())));
+        for key in ["a", "c", "d"] {
+            cuts.insert((vec![name("Below".into())], name(key.into())));
+        }
+        crate::tally::testing::reset();
+        let cut = crate::convert::batch(&mut doc, |batch| {
+            super::run(batch, &BTreeMap::from([(id, cuts)]))
+        })
+        .expect("edits");
+        let passes = crate::tally::testing::of("passes");
+        let mut names: Vec<String> = (0..KEYS).map(|at| format!("/k{at}")).collect();
+        names.sort();
+        names.extend(["/Below/a".to_owned(), "/Below/c".to_owned()]);
+        assert_eq!(cut, [(id, names)]);
+        let left = doc.get(id).expect("reads").expect("there");
+        let left: Vec<_> = super::dict_of(&left)
+            .expect("a dictionary")
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    value.as_dict().map(|below| below.iter().count()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            left,
+            [(name("N".into()), None), (name("Below".into()), Some(1))]
+        );
+        assert_eq!(passes, 2, "one for each dictionary");
+    }
 }

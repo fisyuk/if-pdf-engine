@@ -409,3 +409,79 @@ fn form_piece_info_tree() {
         assert!(matches!(refused, Err(Error::Options(_))), "{object:?}");
     }
 }
+
+/// A stream with 1 MiB in the middle of its chain and nothing at the end spends the middle from
+/// `TreeLimits::data`: with room for two, the third is cut.
+#[test]
+fn a_large_middle_of_a_chain_is_charged() {
+    const MIB: usize = 1 << 20;
+    // 1 MiB of spaces by runs of 128, then the end of the hexadecimal data.
+    let data = format!("{}003E80>", "8120".repeat(MIB / 128));
+    let chain = stream(
+        "/Filter [/ASCIIHexDecode /RunLengthDecode /ASCIIHexDecode]",
+        data.as_bytes(),
+    );
+    let doc = page_with(
+        "/PieceInfo << /App << /Private [4 0 R 5 0 R 6 0 R] >> >>",
+        vec![chain.clone(), chain.clone(), chain],
+    );
+    let mut limits = TreeLimits::default();
+    limits.data = 5 * MIB / 2;
+    let found = read(&doc, limits);
+    let texts: Vec<_> = found.warnings.iter().map(|w| w.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        ["the raw tree of /PieceInfo is cut at the data bound"]
+    );
+}
+
+/// A `/XObject` dictionary of more than 1 024 items is held and counts in `TreeLimits::data`: 20
+/// forms with one of 1 100 pairs each pass a small `data` with one warning, the paths before it
+/// there; with 1 000 pairs nothing is counted. So does one of more than 64 KiB of strings.
+///
+#[test]
+fn heavy_dictionaries_of_forms_are_charged() {
+    let paths = |pairs: usize, text: usize| {
+        let mut rest = Vec::new();
+        let forms: String = (0..20)
+            .map(|at| format!("/F{at:02} {} 0 R ", 7 + 2 * at))
+            .collect();
+        rest.push(format!("<< /App << {forms} >> >>").into_bytes());
+        rest.push(b"<< /None true >>".to_vec());
+        rest.push(stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9]",
+            b"0 0 m 5 5 l S",
+        ));
+        for at in 0..20 {
+            rest.push(stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 9 9] \
+                     /Resources << /XObject {} 0 R >>",
+                    8 + 2 * at
+                ),
+                b"0 0 m 9 9 l S /X1 Do",
+            ));
+            let named: String = (0..pairs).map(|at| format!("/X{at} 6 0 R ")).collect();
+            rest.push(format!("<< {named} /T ({}) >>", "t".repeat(text)).into_bytes());
+        }
+        let doc = page_with("/PieceInfo 4 0 R", rest);
+        let mut limits = TreeLimits::default();
+        limits.data = 1 << 20;
+        let found = read(&doc, limits);
+        let app = get(found.tree.as_ref().expect("a tree"), b"App");
+        let paths: Vec<usize> = (0..20)
+            .map(|at| {
+                let node = get(app, format!("F{at:02}").as_bytes());
+                form(node).expect("a form").paths.len()
+            })
+            .collect();
+        (paths, cuts(&found.warnings, "geometry.tree_cut"))
+    };
+    assert_eq!(paths(1_000, 1_000), (vec![2; 20], Vec::new()));
+    for (pairs, text) in [(1_100, 0), (10, 70_000)] {
+        let (found, cut) = paths(pairs, text);
+        assert_eq!(cut.len(), 1, "{cut:?}");
+        assert!(cut[0].contains("data bound"), "{cut:?}");
+        assert_eq!((found[0], found[19]), (2, 1), "{found:?}");
+    }
+}

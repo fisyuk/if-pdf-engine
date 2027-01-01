@@ -6,17 +6,120 @@ use std::ops::Range;
 use roxmltree::{Attribute, Document, Node};
 
 use crate::decode::Decoded;
-use crate::{Encoding, Form, Packet, Property, RDF, Value, XML, XMP_DEPTH, XPacket};
+use crate::{
+    Encoding, Error, ErrorKind, Form, Packet, Property, RDF, Value, XML, XMP_BUDGET, XMP_DEPTH,
+    XMP_EQ, XMP_NODES, XMP_URIS, XPacket,
+};
 
-pub(crate) fn build(tree: &Document<'_>, decoded: &Decoded<'_>) -> Packet {
+/// How much of one kind the properties may still hold.
+struct Room {
+    left: usize,
+    most: usize,
+    of: &'static str,
+}
+
+impl Room {
+    fn new(most: usize, of: &'static str) -> Self {
+        let left = most;
+        Self { left, most, of }
+    }
+
+    /// `n` more, before they are made.
+    fn take(&mut self, n: usize) -> Result<(), Error> {
+        let Some(left) = self.left.checked_sub(n) else {
+            let text = format!("more than {} {}", self.most, self.of);
+            return Err(Error::new(ErrorKind::Limit, text));
+        };
+        self.left = left;
+        Ok(())
+    }
+}
+
+/// What the walk of the properties has met and may still hold. An `rdf:RDF` inside a property is
+/// walked for each one around it, so what is made can be more than the packet has.
+struct Bounds {
+    /// A value was cut at [`XMP_DEPTH`].
+    cut: bool,
+    /// The bytes of namespace URIs.
+    uris: Room,
+    /// Values: of a property, an array item, an attribute.
+    values: Room,
+    /// The bytes of prefixes, names and values.
+    texts: Room,
+    /// The bound that was passed first: the walk ends, what it made is dropped. A field, not the
+    /// result of each call, which would take more of the stack at each of [`XMP_DEPTH`] levels.
+    refused: Option<Error>,
+}
+
+impl Bounds {
+    /// The bounds of a packet of `length` bytes. One walk makes at most a value for each node and
+    /// each attribute, and at most `length` bytes of texts: a packet walked once is within them.
+    fn new(length: usize) -> Self {
+        let values = (XMP_NODES as usize).saturating_add(XMP_EQ);
+        Self {
+            cut: false,
+            uris: Room::new(XMP_URIS, "bytes of namespace URIs"),
+            values: Room::new(values, "values of properties"),
+            texts: Room::new(length.max(4 * XMP_BUDGET), "bytes of names and values"),
+            refused: None,
+        }
+    }
+
+    /// Whether the walk goes on after `taken`.
+    fn goes_on(&mut self, taken: Result<(), Error>) -> bool {
+        if self.refused.is_none() {
+            self.refused = taken.err();
+        }
+        self.refused.is_none()
+    }
+
+    /// One value more.
+    fn value(&mut self) -> bool {
+        let taken = self.values.take(1);
+        self.goes_on(taken)
+    }
+
+    /// The namespace URI of a property.
+    fn uri(&mut self, uri: &str) -> String {
+        let taken = self.uris.take(uri.len());
+        if self.goes_on(taken) {
+            uri.to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    /// A prefix, a name or a value.
+    fn text(&mut self, text: &str) -> String {
+        let taken = self.texts.take(text.len());
+        if self.goes_on(taken) {
+            text.to_string()
+        } else {
+            String::new()
+        }
+    }
+}
+
+pub(crate) fn build(tree: &Document<'_>, decoded: &Decoded<'_>) -> Result<Packet, Error> {
+    build_within(tree, decoded, &mut Bounds::new(decoded.text.len()))
+}
+
+/// [`build`] with properties within `bounds`.
+fn build_within(
+    tree: &Document<'_>,
+    decoded: &Decoded<'_>,
+    bounds: &mut Bounds,
+) -> Result<Packet, Error> {
     let text: &str = &decoded.text;
     let mut properties = Vec::new();
-    let mut truncated = false;
     let mut rdf_end = None;
     let mut about = None;
     for rdf in tree.descendants().filter(|node| is_rdf(node, "RDF")) {
         for description in rdf.children().filter(|node| is_rdf(node, "Description")) {
-            fields(description, text, 0, &mut truncated, &mut properties);
+            fields(description, text, 0, bounds, &mut properties);
+            if let Some(error) = bounds.refused.take() {
+                return Err(error);
+            }
             about = about
                 .or_else(|| rdf_attribute(&description, "about").map(|a| a.value().to_string()));
         }
@@ -26,17 +129,17 @@ pub(crate) fn build(tree: &Document<'_>, decoded: &Decoded<'_>) -> Packet {
         }
     }
     translate(&mut properties, &mut rdf_end, decoded);
-    Packet {
+    Ok(Packet {
         encoding: decoded.encoding,
         header: xpacket(tree),
         namespaces: namespaces(tree, text),
         properties,
-        truncated,
+        truncated: bounds.cut,
         rdf: Box::new(crate::Rdf {
             end: rdf_end,
             about: about.unwrap_or_default(),
         }),
-    }
+    })
 }
 
 fn is_rdf(node: &Node<'_, '_>, local: &str) -> bool {
@@ -76,28 +179,43 @@ fn service(attribute: &Attribute<'_, '_>) -> bool {
         || matches!(rdf_name(attribute), Some("about" | "ID" | "nodeID"))
 }
 
-/// The fields of `rdf:Description` (top or nested): attributes, then child elements. `cut` is the
-/// flag of a nesting cut ([`XMP_DEPTH`]).
+/// The fields of `rdf:Description` (top or nested): attributes, then child elements. `bounds`
+/// gets the flag of a nesting cut and pays for what is made.
 fn fields(
     description: Node<'_, '_>,
     text: &str,
     depth: usize,
-    cut: &mut bool,
+    bounds: &mut Bounds,
     out: &mut Vec<Property>,
 ) {
     for attribute in description.attributes().filter(|a| !service(a)) {
-        out.push(attribute_property(&attribute, text));
+        if bounds.refused.is_some() {
+            return;
+        }
+        out.push(attribute_property(&attribute, text, bounds));
     }
-    for child in description.children().filter(Node::is_element) {
-        out.push(element_property(child, text, depth, cut));
+    elements(description, text, depth, bounds, out);
+}
+
+/// The child elements of `node` as fields.
+fn elements(
+    node: Node<'_, '_>,
+    text: &str,
+    depth: usize,
+    bounds: &mut Bounds,
+    out: &mut Vec<Property>,
+) {
+    for child in node.children().filter(Node::is_element) {
+        if bounds.refused.is_some() {
+            return;
+        }
+        out.push(element_property(child, text, depth, bounds));
     }
 }
 
 /// The prefix of the name `qname` (`p:name` → `p`; without a colon it is empty).
-fn prefix(qname: &str) -> String {
-    qname
-        .split_once(':')
-        .map_or(String::new(), |(prefix, _)| prefix.to_string())
+fn prefix(qname: &str) -> &str {
+    qname.split_once(':').map_or("", |(prefix, _)| prefix)
 }
 
 /// The start of the whitespace characters before `at`.
@@ -110,16 +228,16 @@ fn space_before(text: &str, at: usize) -> usize {
     kept.min(at)
 }
 
-fn attribute_property(attribute: &Attribute<'_, '_>, text: &str) -> Property {
+fn attribute_property(attribute: &Attribute<'_, '_>, text: &str, bounds: &mut Bounds) -> Property {
+    bounds.value();
     let range = attribute.range();
     let qname = text.get(attribute.range_qname()).unwrap_or_default();
     Property {
-        uri: rdf_name(attribute)
-            .map_or(attribute.namespace().unwrap_or_default(), |_| RDF)
-            .to_string(),
-        prefix: prefix(qname),
-        name: attribute.name().to_string(),
-        value: Value::Text(attribute.value().to_string()),
+        uri: bounds
+            .uri(rdf_name(attribute).map_or(attribute.namespace().unwrap_or_default(), |_| RDF)),
+        prefix: bounds.text(prefix(qname)),
+        name: bounds.text(attribute.name()),
+        value: Value::Text(bounds.text(attribute.value())),
         form: Form::Attribute,
         span: attribute.range_value(),
         whole: space_before(text, range.start)..range.end,
@@ -166,7 +284,7 @@ fn content(node: &Node<'_, '_>, text: &str) -> Range<usize> {
     start..end
 }
 
-fn element_property(node: Node<'_, '_>, text: &str, depth: usize, cut: &mut bool) -> Property {
+fn element_property(node: Node<'_, '_>, text: &str, depth: usize, bounds: &mut Bounds) -> Property {
     let range = node.range();
     let qname: &str = text
         .get(range.start + 1..)
@@ -177,11 +295,11 @@ fn element_property(node: Node<'_, '_>, text: &str, depth: usize, cut: &mut bool
             rest.get(..end)
         })
         .unwrap_or_default();
-    let (value, span) = value_of(node, text, depth, cut);
+    let (value, span) = value_of(node, text, depth, bounds);
     Property {
-        uri: node.tag_name().namespace().unwrap_or_default().to_string(),
-        prefix: prefix(qname),
-        name: node.tag_name().name().to_string(),
+        uri: bounds.uri(node.tag_name().namespace().unwrap_or_default()),
+        prefix: bounds.text(prefix(qname)),
+        name: bounds.text(node.tag_name().name()),
         value,
         form: Form::Element,
         span,
@@ -194,62 +312,80 @@ fn element_property(node: Node<'_, '_>, text: &str, depth: usize, cut: &mut bool
 /// 1), `rdf:resource` is a URI (rule 2, §7.5), otherwise empty text (rule 3) or attribute fields
 /// (rule 4, §7.9.2.4). `rdf:parseType` and `rdf:resource` also without a prefix ([`BARE_RDF`]).
 ///
-fn value_of(node: Node<'_, '_>, text: &str, depth: usize, cut: &mut bool) -> (Value, Range<usize>) {
+fn value_of(
+    node: Node<'_, '_>,
+    text: &str,
+    depth: usize,
+    bounds: &mut Bounds,
+) -> (Value, Range<usize>) {
     let span = content(&node, text);
+    let held = bounds.value();
     if depth >= XMP_DEPTH {
-        *cut = true;
+        bounds.cut = true;
+    }
+    if !held || depth >= XMP_DEPTH {
         return (Value::Struct(Vec::new()), span);
     }
-    let elements: Vec<Node<'_, '_>> = node.children().filter(Node::is_element).collect();
-    if rdf_attribute(&node, "parseType").map(|kind| kind.value()) == Some("Resource") {
-        let fields = elements
-            .into_iter()
-            .map(|child| element_property(child, text, depth + 1, cut))
-            .collect();
-        return (Value::Struct(fields), span);
-    }
-    if let [only] = elements.as_slice() {
-        if is_rdf(only, "Seq") || is_rdf(only, "Bag") || is_rdf(only, "Alt") {
-            return (array(*only, text, depth + 1, cut), span);
+    let mut inner = node.children().filter(Node::is_element);
+    let (first, more) = (inner.next(), inner.next().is_some());
+    let resource = rdf_attribute(&node, "parseType").map(|kind| kind.value()) == Some("Resource");
+    let mut out = Vec::new();
+    if let Some(first) = first.filter(|_| !resource && !more) {
+        if is_rdf(&first, "Seq") || is_rdf(&first, "Bag") || is_rdf(&first, "Alt") {
+            return (array(first, text, depth + 1, bounds), span);
         }
-        if is_rdf(only, "Description") {
-            let mut out = Vec::new();
-            fields(*only, text, depth + 1, cut, &mut out);
+        if is_rdf(&first, "Description") {
+            fields(first, text, depth + 1, bounds, &mut out);
             return (Value::Struct(out), span);
         }
     }
-    if !elements.is_empty() {
-        let fields = elements
-            .into_iter()
-            .map(|child| element_property(child, text, depth + 1, cut))
-            .collect();
-        return (Value::Struct(fields), span);
+    if first.is_none() && !resource {
+        return simple(node, text, span, bounds);
     }
-    let value: String = node
-        .children()
-        .filter(Node::is_text)
-        .filter_map(|child| child.text())
-        .collect();
+    elements(node, text, depth + 1, bounds, &mut out);
+    (Value::Struct(out), span)
+}
+
+/// [`value_of`] an element without elements inside; apart from it, for the stack.
+fn simple(
+    node: Node<'_, '_>,
+    text: &str,
+    span: Range<usize>,
+    bounds: &mut Bounds,
+) -> (Value, Range<usize>) {
+    let texts = || {
+        let texts = node.children().filter(Node::is_text);
+        texts.filter_map(|child| child.text())
+    };
+    let taken = bounds.texts.take(texts().map(str::len).sum());
+    if !bounds.goes_on(taken) {
+        return (Value::Struct(Vec::new()), span);
+    }
+    let value: String = texts().collect();
     if value.is_empty()
         && let Some(simple) = node.attribute_node((RDF, "value"))
     {
         return (
-            Value::Text(simple.value().to_string()),
+            Value::Text(bounds.text(simple.value())),
             simple.range_value(),
         );
     }
     if let Some(resource) = rdf_attribute(&node, "resource") {
         return (
-            Value::Uri(resource.value().to_string()),
+            Value::Uri(bounds.text(resource.value())),
             resource.range_value(),
         );
     }
     if value.is_empty() {
-        let fields: Vec<Property> = node
-            .attributes()
-            .filter(|attribute| !service(attribute) && rdf_name(attribute) != Some("parseType"))
-            .map(|attribute| attribute_property(&attribute, text))
-            .collect();
+        let mut fields = Vec::new();
+        for attribute in node.attributes() {
+            if bounds.refused.is_some() {
+                break;
+            }
+            if !service(&attribute) && rdf_name(&attribute) != Some("parseType") {
+                fields.push(attribute_property(&attribute, text, bounds));
+            }
+        }
         if !fields.is_empty() {
             return (Value::Struct(fields), span);
         }
@@ -258,22 +394,22 @@ fn value_of(node: Node<'_, '_>, text: &str, depth: usize, cut: &mut bool) -> (Va
 }
 
 /// An array (§7.7): the `rdf:li` elements in order; for `Alt`, the `xml:lang` of the element.
-fn array(list: Node<'_, '_>, text: &str, depth: usize, cut: &mut bool) -> Value {
-    let items = list.children().filter(|node| is_rdf(node, "li"));
-    if is_rdf(&list, "Alt") {
-        return Value::Alt(
-            items
-                .map(|item| {
-                    let lang = item.attribute((XML, "lang")).map(str::to_string);
-                    (lang, value_of(item, text, depth, cut).0)
-                })
-                .collect(),
-        );
+fn array(list: Node<'_, '_>, text: &str, depth: usize, bounds: &mut Bounds) -> Value {
+    let (mut values, mut languages) = (Vec::new(), Vec::new());
+    let alt = is_rdf(&list, "Alt");
+    for item in list.children().filter(|node| is_rdf(node, "li")) {
+        if bounds.refused.is_some() {
+            break;
+        }
+        if alt {
+            let lang = item.attribute((XML, "lang"));
+            languages.push(lang.map(|lang| bounds.text(lang)));
+        }
+        values.push(value_of(item, text, depth, bounds).0);
     }
-    let values = items
-        .map(|item| value_of(item, text, depth, cut).0)
-        .collect();
-    if is_rdf(&list, "Seq") {
+    if alt {
+        Value::Alt(languages.into_iter().zip(values).collect())
+    } else if is_rdf(&list, "Seq") {
         Value::Seq(values)
     } else {
         Value::Bag(values)
@@ -447,5 +583,152 @@ fn apply_value(value: &mut Value, map: &mut impl FnMut(usize) -> usize) {
             .iter_mut()
             .for_each(|(_, item)| apply_value(item, map)),
         Value::Text(_) | Value::Uri(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The URIs of the properties are bounded, whatever way a property is written.
+    #[test]
+    fn namespace_texts_are_bounded() {
+        let uri = "u".repeat(100);
+        let built = |count: usize, head: &str, each: &dyn Fn(usize) -> String, tail: &str| {
+            let properties: String = (0..count).map(each).collect();
+            let text = format!(
+                "<rdf:RDF xmlns:rdf=\"{RDF}\" xmlns:q=\"{uri}\">\
+                 <rdf:Description rdf:about=\"\"{head}{properties}{tail}</rdf:RDF>"
+            );
+            let decoded = crate::decode::decode(text.as_bytes()).expect("decodes");
+            let tree = Document::parse(&decoded.text).expect("parses");
+            let mut bounds = Bounds::new(text.len());
+            bounds.uris = Room::new(10_000, "bytes");
+            let values = bounds.values.left;
+            let built = build_within(&tree, &decoded, &mut bounds);
+            (built, values - bounds.values.left)
+        };
+        let element = |at: usize| format!("<q:p{at}>1</q:p{at}>");
+        let attribute = |at: usize| format!(" q:p{at}=\"1\"");
+        type Way<'w> = (
+            &'w str,
+            usize,
+            &'w str,
+            &'w dyn Fn(usize) -> String,
+            &'w str,
+        );
+        // The structures take one property of their own.
+        let ways: [Way<'_>; 5] = [
+            ("elements", 0, ">", &element, "</rdf:Description>"),
+            ("attributes", 0, "", &attribute, "/>"),
+            (
+                "fields of a resource",
+                1,
+                "><q:s rdf:parseType=\"Resource\">",
+                &element,
+                "</q:s></rdf:Description>",
+            ),
+            (
+                "fields of a description",
+                1,
+                "><q:s><rdf:Description>",
+                &element,
+                "</rdf:Description></q:s></rdf:Description>",
+            ),
+            (
+                "fields as attributes",
+                1,
+                "><q:s",
+                &attribute,
+                "/></rdf:Description>",
+            ),
+        ];
+        for (name, own, head, each, tail) in ways {
+            let (held, _) = built(100 - own, head, each, tail);
+            assert!(held.is_ok(), "{name}: {held:?}");
+            // The walk ends at the first property past the bound.
+            let (over, met) = built(1_000, head, each, tail);
+            assert_eq!(over.expect_err(name).kind, ErrorKind::Limit, "{name}");
+            assert_eq!(met, 101 + own, "{name}");
+        }
+    }
+
+    /// The values of `properties` and the bytes of the texts they hold.
+    fn held(properties: &[Property]) -> (usize, usize) {
+        fn value(of: &Value) -> (usize, usize) {
+            let all = |parts: Vec<(usize, usize)>| {
+                let sum =
+                    |sum: (usize, usize), part: (usize, usize)| (sum.0 + part.0, sum.1 + part.1);
+                parts.into_iter().fold((1, 0), sum)
+            };
+            match of {
+                Value::Text(text) | Value::Uri(text) => (1, text.len()),
+                Value::Struct(fields) => {
+                    let (values, texts) = held(fields);
+                    (1 + values, texts)
+                }
+                Value::Seq(items) | Value::Bag(items) => all(items.iter().map(value).collect()),
+                Value::Alt(items) => all(items.iter().map(|(_, item)| value(item)).collect()),
+            }
+        }
+        properties.iter().fold((0, 0), |(values, texts), property| {
+            let (more, text) = value(&property.value);
+            let names = property.prefix.len() + property.name.len();
+            (values + more, texts + text + names)
+        })
+    }
+
+    /// An `rdf:RDF` inside a property is read for each one around it; what the properties
+    /// hold is bounded over all of them.
+    #[test]
+    fn nested_packets_are_bounded() {
+        let nested = |deep: usize, inner: &str| {
+            let (open, close) = (
+                "<s><rdf:RDF><rdf:Description>",
+                "</rdf:Description></rdf:RDF></s>",
+            );
+            format!(
+                "<rdf:RDF xmlns:rdf=\"{RDF}\"><rdf:Description>{}{inner}{}</rdf:Description></rdf:RDF>",
+                open.repeat(deep),
+                close.repeat(deep)
+            )
+        };
+        let (values, texts) = (2_000, 20_000);
+        let items = "<rdf:li>1</rdf:li>".repeat(500);
+        let mut over = Vec::new();
+        for (name, inner) in [
+            ("properties", "<p>1</p>".repeat(500)),
+            (
+                "attributes",
+                "<p a=\"1\" b=\"2\" c=\"3\" d=\"4\"/>".repeat(100),
+            ),
+            ("items", format!("<p><rdf:Seq>{items}</rdf:Seq></p>")),
+            ("one text", format!("<p>{}</p>", "t".repeat(5_000))),
+            (
+                "one attribute",
+                format!("<p rdf:value=\"{}\"/>", "t".repeat(5_000)),
+            ),
+            (
+                "one reference",
+                format!("<p rdf:resource=\"{}\"/>", "t".repeat(5_000)),
+            ),
+        ] {
+            for deep in [0, 10] {
+                let text = nested(deep, &inner);
+                let decoded = crate::decode::decode(text.as_bytes()).expect("decodes");
+                let tree = Document::parse(&decoded.text).expect("parses");
+                let mut bounds = Bounds::new(text.len());
+                bounds.values = Room::new(values, "values");
+                bounds.texts = Room::new(texts, "bytes");
+                let built = build_within(&tree, &decoded, &mut bounds);
+                let refused = built.as_ref().err().map(|error| error.kind);
+                assert_eq!(refused, (deep > 0).then_some(ErrorKind::Limit), "{name}");
+                let (made, bytes) = built.map_or((0, 0), |packet| held(&packet.properties));
+                if made > values || bytes > texts {
+                    over.push(format!("{name}, {deep} deep: {made} values, {bytes} bytes"));
+                }
+            }
+        }
+        assert!(over.is_empty(), "{over:#?}");
     }
 }

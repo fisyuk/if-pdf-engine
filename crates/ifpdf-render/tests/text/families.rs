@@ -10,9 +10,9 @@ use crate::build::{
     pdf_string, post3, stream,
 };
 use crate::cases::{
-    CID_NOTDEF, CLIP_NO_GLYPHS, Case, Expect, MAC_OS_ROMAN, MISSING_WIDTH, NEGATIVE_FIT, OC_HIDDEN,
-    T1_BUILTIN, T1_NOTDEF, T3_NO_PROC, T3_WIDTH, TEXT_STROKE, TR3_ADVANCE, TR7_TYPE3, TT_ENCODING,
-    advance, case, cid2, codes, line, ls_font, one_code, round6, tj, tt_with,
+    CID_NOTDEF, CLIP_NO_GLYPHS, Case, Expect, FD_MATRIX, MAC_OS_ROMAN, MISSING_WIDTH, NEGATIVE_FIT,
+    OC_HIDDEN, T1_BUILTIN, T1_NOTDEF, T3_NO_PROC, T3_WIDTH, TEXT_STROKE, TR3_ADVANCE, TR7_TYPE3,
+    TT_ENCODING, advance, case, cid2, codes, line, ls_font, one_code, round6, tj, tt_with,
 };
 use crate::common::Lcg;
 
@@ -378,17 +378,22 @@ fn p() -> Vec<Case> {
     );
     let page = Page::new(100.0, 40.0, vec![font], text(&[5, 50]));
     v.push(case("П-cid-fm-none-two-fd", &page, &[], Expect::Match));
-    // A FontMatrix in one FD of two without a top one: gs treats the FD without it by the quirk of
-    // §25.2 (not measured), FreeType as an identity: the font refused, the show left out with its
-    // `font` record.
-    let program = cid_cff_fm(60, None, &[diag(0.001), None], &[(0, 0), (30, 1)]);
-    let font = cid0(
-        Program::file3("CIDFontType0C", program),
-        "Identity-H",
-        "/W [5 [275] 50 [270]]",
+    // The second of two FDs has no FontMatrix, nor has the top dictionary: gs draws none of its
+    // glyphs, the engine draws them at the default. The equivalent file has the default in that
+    // FD.
+    let mixed = |second: Matrix| {
+        let program = cid_cff_fm(60, None, &[diag(0.001), second], &[(0, 0), (30, 1)]);
+        let font = cid0(
+            Program::file3("CIDFontType0C", program),
+            "Identity-H",
+            "/W [5 [275] 50 [270]]",
+        );
+        Page::new(100.0, 40.0, vec![font], text(&[5, 50]))
+    };
+    v.push(
+        case("П-cid-fm-none-mixed", &mixed(None), &[], Expect::Match)
+            .standard(&mixed(diag(0.001)), FD_MATRIX),
     );
-    let page = Page::new(100.0, 40.0, vec![font], text(&[5, 50]));
-    v.push(case("П-cid-fm-none-mixed", &page, &[], Expect::LeftOut));
     v
 }
 

@@ -14,7 +14,8 @@
 //! <http://www.simplesystems.org/libtiff/bigtiffdesign.html>. A value up to 8 bytes is in the
 //! entry. The worst-case estimate ([`worst_size`]) decides only how a file starts: a file started
 //! as BigTIFF that with a classic IFD is not larger than 2³² − 1 bytes ends as a classic one, its
-//! strips from byte 16. The choice depends on the output bytes only, so it is deterministic.
+//! strips from byte 16. The choice depends on the output bytes only, so it is deterministic. A
+//! 1-bit file starts classic and turns into BigTIFF where it stands, at the strip that would take it over the limit ([`TiffFile::strip`]).
 //!
 //! The file is written as a stream into `Write + Seek`: the header, the strips in order, the IFD;
 //! the IFD offset (the whole header of a file that changes its form) is patched at the end. The
@@ -44,6 +45,8 @@ const LONG8: u16 = 16;
 pub(crate) const STRIP_OFFSETS: u16 = 273;
 /// StripByteCounts.
 pub(crate) const STRIP_BYTE_COUNTS: u16 = 279;
+/// The header of a BigTIFF without the IFD offset, its last 8 bytes.
+const BIG_HEADER: &[u8; 16] = b"II\x2b\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
 /// The signature of a classic TIFF.
 pub(crate) const CLASSIC: &[u8; 4] = b"II\x2a\x00";
 
@@ -230,9 +233,9 @@ pub(crate) struct Layout {
     /// The resolution by axes (rx, ry), ppi.
     pub ppi: [f64; 2],
     pub inkset: bool,
-    /// 1-bit samples: the Compression tag value, which replaces `bits` and `compression`;
-    /// rows are `w × samples` bits padded to a byte. The caller chooses BigTIFF
-    /// (`force_big`).
+    /// 1-bit samples: the Compression tag value, which replaces `bits` and `compression`; rows
+    /// are `w × samples` bits padded to a byte. The file starts classic and becomes BigTIFF by
+    /// the sum of its strips ([`TiffFile::strip`]).
     pub one_bit: Option<u16>,
 }
 
@@ -455,7 +458,8 @@ pub(crate) struct TiffFile {
     /// The ICC profile by tag 34675 (composite `tiff32nc`).
     icc: Option<Arc<[u8]>>,
     big: bool,
-    /// BigTIFF was asked for (`force_big`), not chosen by the estimate: it stays.
+    /// BigTIFF was asked for (`force_big`) or is needed by the sum of a 1-bit file, not chosen by
+    /// the estimate: it stays.
     forced: bool,
     /// The largest classic file: [`TIFF_MAX`] but in the tests.
     limit: u64,
@@ -463,6 +467,12 @@ pub(crate) struct TiffFile {
     strips: usize,
     offsets: Vec<u64>,
     counts: Vec<u64>,
+    /// A 1-bit file: the size it is at most as a classic one, by what is written: the profile,
+    /// 1,024 bytes of the IFD, and each strip with its filler byte and two longs.
+    sum: u64,
+    /// A classic 1-bit file: the bytes of the strips that start before byte 16, where the header
+    /// of a BigTIFF lies. One strip, or two when the first one is of at most 6 bytes.
+    head: Vec<Vec<u8>>,
 }
 
 impl TiffFile {
@@ -477,7 +487,7 @@ impl TiffFile {
     }
 
     /// [`TiffFile::start`] with the largest classic file `limit`.
-    fn start_at<W: Write + Seek>(
+    pub(crate) fn start_at<W: Write + Seek>(
         layout: Layout,
         icc: Option<Arc<[u8]>>,
         force_big: bool,
@@ -489,12 +499,15 @@ impl TiffFile {
         }
         crate::page::check_resolution(layout.ppi)?;
         let extra = icc.as_ref().map_or(0, |icc| icc.len() as u64);
+        let sum = extra.saturating_add(1024);
+        // A 1-bit file over the limit without a strip is BigTIFF to the end.
+        let force_big = force_big || layout.one_bit.is_some() && sum > limit;
         let big = force_big || layout.big(extra, limit);
         let row_bytes = layout.row_bytes();
         let rps = rows_per_strip(row_bytes as u64, layout.h) as usize;
         let strips = (layout.h as usize).div_ceil(rps);
         if big {
-            out.write(b"II\x2b\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")?;
+            out.write(BIG_HEADER)?;
         } else {
             out.write(b"II\x2a\x00\x00\x00\x00\x00")?;
         }
@@ -508,6 +521,8 @@ impl TiffFile {
             strips,
             offsets: Vec::new(),
             counts: Vec::new(),
+            sum,
+            head: Vec::new(),
         })
     }
 
@@ -530,7 +545,9 @@ impl TiffFile {
         self.layout.compression
     }
 
-    /// The next strip: bytes (compressed or raw) and a filler byte after an odd one.
+    /// The next strip: bytes (compressed or raw) and a filler byte after an odd one. A classic
+    /// 1-bit file that this strip would take over the limit becomes BigTIFF before it: its
+    /// rows are gone, so it cannot be written again.
     pub(crate) fn strip<W: Write + Seek>(
         &mut self,
         out: &mut Out<W>,
@@ -539,8 +556,16 @@ impl TiffFile {
         if self.done() >= self.strips {
             return Err(Error::Usage("more bands than rows".into()));
         }
-        let start = out.len();
         let count = data.len() as u64;
+        if self.layout.one_bit.is_some() && !self.big {
+            self.sum = self.sum.saturating_add(count + 1 + 8);
+            if self.sum > self.limit {
+                self.become_big(out)?;
+            } else if out.len() < BIG_HEADER.len() as u64 {
+                self.head.push(data.to_vec());
+            }
+        }
+        let start = out.len();
         if !self.big {
             offset(start)?;
             offset(count)?;
@@ -551,6 +576,23 @@ impl TiffFile {
         }
         self.offsets.push(start);
         self.counts.push(count);
+        Ok(())
+    }
+
+    /// The file is BigTIFF from here on: its header takes bytes 0 to 15, and the strips that lay
+    /// there go to the end of the file. No tag points to what is left of them, which TIFF 6.0
+    /// allows: StripOffsets gives each strip a place of its own (section 8).
+    fn become_big<W: Write + Seek>(&mut self, out: &mut Out<W>) -> Result<(), Error> {
+        (self.big, self.forced) = (true, true);
+        out.write_at(0, BIG_HEADER)?;
+        let head = std::mem::take(&mut self.head);
+        for (offset, data) in self.offsets.iter_mut().zip(&head) {
+            *offset = out.len();
+            out.write(data)?;
+            if data.len() % 2 == 1 {
+                out.write(&[0])?;
+            }
+        }
         Ok(())
     }
 

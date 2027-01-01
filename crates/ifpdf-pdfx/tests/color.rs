@@ -284,6 +284,117 @@ fn spots() {
     assert_eq!(count(&report, SPOT_NAME_CONFUSING, Level::Warning), 1);
 }
 
+/// Findings and `unchecked` items of the rule for two Separations of one ink, `first` and `second`
+/// their alternates and tints; `extra` are the objects from 15.
+fn two_inks(extra: &[String], first: &str, second: &str) -> (usize, usize) {
+    let mut b = painted();
+    b.extra.extend_from_slice(extra);
+    space(&mut b, "S1", &format!("[/Separation /Ink {first}]"));
+    space(&mut b, "S2", &format!("[/Separation /Ink {second}]"));
+    let fill = "cs 1 sc 0 0 1 1 re f";
+    paint(&mut b, &format!("{PAINTED} /S1 {fill} /S2 {fill}"));
+    let report = b.report(Some(&X4));
+    let unchecked = report.unchecked.iter();
+    (
+        count(&report, SEPARATION_CONSISTENT, Level::Error),
+        unchecked
+            .filter(|item| item.rule == SEPARATION_CONSISTENT)
+            .count(),
+    )
+}
+
+/// [`tint`] with `entries` for its `/Domain`.
+fn tint_with(entries: &str) -> String {
+    let mut tint = tint(1);
+    swap(&mut tint, "/Domain [0 1 ]", entries);
+    tint
+}
+
+/// What the definitions of an ink refer to is compared by its value; one tint object is equal to
+/// itself whatever it names, but its data has to be there.
+///
+#[test]
+fn definitions_behind_references() {
+    let lab = |white: &str| format!("[/Lab << /WhitePoint [{white} 1 0.8] >>]");
+    let (one, other) = (lab("0.9"), lab("0.95"));
+    let behind = [
+        "[0 1]".to_string(),
+        "[0.0 17 0 R]".to_string(),
+        "1".to_string(),
+        tint_with("/Domain 15 0 R"),
+        tint_with("/Domain 16 0 R /Order null"),
+    ];
+    let labs = [one.clone(), one.clone()];
+    let own = [tint_with("/Domain [0 1] /Own 15 0 R")];
+    let broken = [tint_with("/Domain [0 1] /Filter /FlateDecode")];
+    let icc = |version| hex_stream("/N 4", &profile(version, b"prtr", b"CMYK"));
+    let profiles = [icc([2, 0x10]), icc([4, 0x20])];
+    for (extra, first, second, expected) in [
+        (
+            &behind[..],
+            "/DeviceCMYK 18 0 R",
+            "/DeviceCMYK 19 0 R",
+            (0, 0),
+        ),
+        (&labs, "15 0 R 11 0 R", "16 0 R 11 0 R", (0, 0)),
+        (&labs, "15 0 R 11 0 R", &format!("{one} 11 0 R"), (0, 0)),
+        (&labs, "15 0 R 11 0 R", &format!("{other} 11 0 R"), (1, 0)),
+        (
+            &profiles,
+            "[/ICCBased 15 0 R] 11 0 R",
+            "[/ICCBased 16 0 R] 11 0 R",
+            (1, 0),
+        ),
+        (&own, "/DeviceCMYK 15 0 R", "/DeviceCMYK 15 0 R", (0, 0)),
+        (&broken, "/DeviceCMYK 15 0 R", "/DeviceCMYK 15 0 R", (0, 1)),
+    ] {
+        let found = two_inks(extra, first, second);
+        assert_eq!(found, expected, "{first}, {second}: {extra:?}");
+    }
+}
+
+/// An object is read once however many name it: a private key of both tints leads to 15 levels of
+/// dictionaries, each with four references to the next.
+#[test]
+fn shared_objects_are_read_once() {
+    let mut extra = vec![
+        tint_with("/Domain [0 1] /X 17 0 R"),
+        tint_with("/Domain [0.0 1] /X 17 0 R"),
+    ];
+    for next in 18..32 {
+        extra.push(format!(
+            "<< /A {next} 0 R /B {next} 0 R /C {next} 0 R /D {next} 0 R >>"
+        ));
+    }
+    extra.push("<< >>".to_string());
+    let found = two_inks(&extra, "/DeviceCMYK 15 0 R", "/DeviceCMYK 16 0 R");
+    assert_eq!(found, (0, 0));
+}
+
+/// The verdict does not depend on which tint comes first. One names an object at the top, the other
+/// at the deepest level read: what the object holds is then too deep to compare, but for entries
+/// that are not there (ISO 32000-2, 7.3.7, 7.3.10).
+#[test]
+fn depth_counts_in_any_order() {
+    for (entries, expected) in [("/A << >>", (0, 1)), ("/A null /B 99 0 R", (1, 0))] {
+        let mut extra = vec![
+            tint_with("/Domain [0 1] /X 48 0 R"),
+            tint_with("/Domain [0 1] /X 17 0 R"),
+        ];
+        // Object 17 is at depth 1, object 48 at depth 32.
+        extra.extend((18..=48).map(|next| format!("<< /X {next} 0 R >>")));
+        extra.push(format!("<< {entries} >>"));
+        let (top, deep) = ("/DeviceCMYK 15 0 R", "/DeviceCMYK 16 0 R");
+        for (first, second) in [(top, deep), (deep, top)] {
+            assert_eq!(
+                two_inks(&extra, first, second),
+                expected,
+                "{first}: {entries}"
+            );
+        }
+    }
+}
+
 #[test]
 fn attributes() {
     let base = painted();

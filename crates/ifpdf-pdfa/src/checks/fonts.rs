@@ -10,9 +10,10 @@ use std::sync::Arc;
 use ifpdf_conform::{Cause, Place};
 use ifpdf_content::{CMapKind, Font, FontKind, Glyph, Span};
 use ifpdf_cos::{Body, Dict, ObjId, Object, Stream};
-use ifpdf_model::Category;
+use ifpdf_model::{Category, filter::Work};
 
-use super::content::{Key, Pass, Site, Target};
+use super::content::{Halt, Key, Pass, Site, Skipped, Target};
+use super::objects::text;
 use super::{Ctx, Got, Stop};
 
 mod cff;
@@ -406,12 +407,35 @@ impl CidRules {
     }
 }
 
+/// The text of the finding of a font shown without a program, after its name.
+pub(crate) const NO_PROGRAM: &str = "shown, its program is not embedded";
+
+/// The TrueType encoding rules of part `number`.
+pub(crate) fn encoding_rules(number: u8) -> Vec<&'static str> {
+    TrueTypeRules::of(number).all()
+}
+
 /// Decoding budget of one CMap stream (its own call budget, as the ICC header).
 pub(crate) const CMAP_BUDGET: usize = 1 << 22;
 
 /// Facts of embedded CMaps read once per object; `None` — not read (its rules were made
 /// `unchecked` at the first read).
-type CMaps = HashMap<ObjId, Option<cmap::Facts>>;
+#[derive(Default)]
+struct CMaps {
+    embedded: HashMap<ObjId, Option<Arc<Embedded>>>,
+    /// Facts of the predefined CMaps by their names.
+    predefined: HashMap<Vec<u8>, Arc<cmap::Facts>>,
+}
+
+/// An embedded CMap and the names it uses that the rules find fault with: `/UseCMap` of the
+/// dictionary comes before `usecmap` of the program.
+struct Embedded {
+    facts: cmap::Facts,
+    /// The first name of a CMap neither predefined nor embedded.
+    foreign: Option<Vec<u8>>,
+    /// The first name outside Table 118 of ISO 32000-1, that of an embedded `/UseCMap` included.
+    outside: Option<Vec<u8>>,
+}
 
 fn wanted(cx: &Ctx<'_>, tails: &[&'static str]) -> bool {
     tails
@@ -419,9 +443,88 @@ fn wanted(cx: &Ctx<'_>, tails: &[&'static str]) -> bool {
         .any(|tail| cx.id(tail).is_some_and(|id| cx.out.wants(id)))
 }
 
+/// The rules `rules` are `unchecked` where the pass did not read a page to its end: what it saw there
+/// proves nothing about the rest.
+pub(crate) fn unread(cx: &mut Ctx<'_>, pass: &Pass, rules: &[&'static str]) {
+    let mut skipped = Skipped::default();
+    for (page, reason, cause) in &pass.cut {
+        for rule in rules {
+            skipped.add(rule, || format!("{reason} (page {page})"), *cause);
+        }
+    }
+    for (target, lexis) in &pass.lexis {
+        let (reason, cause) = match &lexis.halt {
+            None => continue,
+            Some(Halt::Unpack(stop) | Halt::Failed(stop)) => (stop.reason.clone(), stop.cause),
+            Some(Halt::Budget) => (
+                "lexis of content streams: over the step cap".to_owned(),
+                Cause::Engine,
+            ),
+            Some(Halt::Broken) => (
+                format!(
+                    "content stream {}: truncated token or operand",
+                    super::content::describe(*target)
+                ),
+                Cause::File,
+            ),
+        };
+        for rule in rules {
+            skipped.add(rule, || reason.clone(), cause);
+        }
+    }
+    skipped.emit(cx);
+}
+
+/// The limits of the fonts of one check: its programs share what is left of the decompression budget of
+/// the check, one program has [`PROGRAM_BUDGET`] at most.
+pub(crate) fn program_limits(cx: &Ctx<'_>) -> ifpdf_font::Limits {
+    let mut limits = ifpdf_font::Limits {
+        programs: u64::try_from(cx.work.left()).unwrap_or(u64::MAX),
+        ..ifpdf_font::Limits::default()
+    };
+    limits.freetype.program_bytes = limits.freetype.program_bytes.min(PROGRAM_BUDGET);
+    limits
+}
+
+/// Charge the decompression budget of the check for the programs `fonts` decoded since `paid`, after
+/// each font: the judges spend the same budget in the same loop. `false` — it ran out, and `rules` are
+/// `unchecked`.
+pub(crate) fn pay(
+    cx: &mut Ctx<'_>,
+    fonts: &Option<ifpdf_font::Fonts<'_, '_>>,
+    paid: &mut u64,
+    rules: &[&str],
+) -> bool {
+    let spent = fonts.as_ref().map_or(0, |fonts| fonts.spent().programs);
+    let cost = usize::try_from(spent - *paid).unwrap_or(usize::MAX);
+    *paid = spent;
+    match cx.work.left().checked_sub(cost) {
+        Some(_) if cost == 0 => true,
+        Some(left) if left > 0 => {
+            cx.work = Work::new(left);
+            true
+        }
+        _ => {
+            cx.work = Work::new(0);
+            for rule in rules {
+                let reason = "fonts: the decompression budget of the check ran out";
+                cx.unchecked(rule, reason, Cause::Engine);
+            }
+            false
+        }
+    }
+}
+
 /// Font judges after the pass; the number of program streams decoded is returned
 /// (K6 counter).
 pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) -> u64 {
+    let mut rules = dictionary_rules(cx.number).to_vec();
+    rules.extend(CidRules::of(cx.number).all());
+    rules.extend(TrueTypeRules::of(cx.number).all());
+    let sets = SetRules::of(cx.number);
+    rules.extend([sets.char_set, sets.cid_set]);
+    rules.extend(GlyphRules::of(cx.number).all());
+    unread(cx, pass, &rules);
     if !pass
         .used
         .keys()
@@ -429,12 +532,8 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) -> u64 {
     {
         return 0;
     }
-    // One `ifpdf_font::Fonts` per check; its program budget is the call budget of one
-    // program.
-    let limits = ifpdf_font::Limits {
-        programs: u64::try_from(PROGRAM_BUDGET).unwrap_or(u64::MAX),
-        ..ifpdf_font::Limits::default()
-    };
+    // One `ifpdf_font::Fonts` per check.
+    let limits = program_limits(cx);
     let library = ifpdf_font::Library::new(&limits.freetype);
     let mut fonts = match &library {
         Ok(library) => ifpdf_font::Fonts::new(cx.doc, library, &limits).ok(),
@@ -443,6 +542,8 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) -> u64 {
     let mut programs = Programs::default();
     referenced(cx, pass, &mut fonts, &mut programs);
     shown(cx, pass, &mut fonts, &mut programs);
+    // The last font; the rules are judged.
+    pay(cx, &fonts, &mut programs.paid, &[]);
     programs.reads
 }
 
@@ -466,10 +567,13 @@ fn referenced(
     }
     let mut all = rules.to_vec();
     all.extend(cid.all());
-    let mut cmaps = CMaps::new();
+    let mut cmaps = CMaps::default();
     for ((category, key), used) in &pass.used {
         if *category != Category::Font {
             continue;
+        }
+        if !pay(cx, fonts, &mut programs.paid, &all) {
+            return;
         }
         if !cx.spend(1) {
             cx.exhausted(&all, "fonts");
@@ -1166,20 +1270,31 @@ fn predefined(name: &[u8], number: u8) -> bool {
     cmap::identity(name) || (number != 1 && cmap::TABLE_118.contains(&name))
 }
 
-/// Facts of the embedded CMap `id`, read once.
+/// The embedded CMap `id`, read once. The number of its entries and names is paid for.
 fn embedded_cmap(
     cx: &mut Ctx<'_>,
     id: ObjId,
     stream: &Stream,
     cmaps: &mut CMaps,
     rules: &[&'static str],
-) -> Option<cmap::Facts> {
-    if let Some(known) = cmaps.get(&id) {
+) -> Option<Arc<Embedded>> {
+    if let Some(known) = cmaps.embedded.get(&id) {
         return known.clone();
+    }
+    // `/UseCMap` of the dictionary: a name or an embedded stream.
+    let mut own: Option<(Vec<u8>, bool)> = None;
+    if let Some(got) = cx.value(&stream.dict, b"UseCMap", rules) {
+        if let Some(name) = got.name() {
+            own = Some((name.to_vec(), false));
+        } else if let Some(base) = got.stream() {
+            let name = cx.name_of(base.dict.get(b"CMapName"), rules);
+            own = Some((name.unwrap_or_default(), true));
+        }
     }
     let read = cx.unpack(id, stream, CMAP_BUDGET).and_then(|data| {
         let facts = cmap::read(&data);
-        if cx.spend(facts.entries) {
+        let names = u64::try_from(facts.usecmap.len()).unwrap_or(u64::MAX);
+        if cx.spend(facts.entries.saturating_add(names)) {
             Ok(facts)
         } else {
             Err(Stop {
@@ -1189,7 +1304,7 @@ fn embedded_cmap(
         }
     });
     let read = match read {
-        Ok(facts) => Some(facts),
+        Ok(facts) => Some(Arc::new(Embedded::of(facts, own, cx.number))),
         Err(stop) => {
             for rule in rules {
                 cx.unchecked(rule, stop.reason.clone(), stop.cause);
@@ -1197,8 +1312,38 @@ fn embedded_cmap(
             None
         }
     };
-    cmaps.insert(id, read.clone());
+    cmaps.embedded.insert(id, read.clone());
     read
+}
+
+impl Embedded {
+    /// `own` is the name in `/UseCMap` and whether that CMap is embedded.
+    fn of(facts: cmap::Facts, own: Option<(Vec<u8>, bool)>, number: u8) -> Self {
+        let (mut foreign, mut outside) = (None, None);
+        let program = facts.usecmap.iter().filter(|name| {
+            // The same CMap as in the dictionary.
+            own.as_ref().is_none_or(|(known, _)| known != *name)
+        });
+        let program = program.map(|name| (name, false));
+        for (name, embedded) in own.iter().map(|(name, held)| (name, *held)).chain(program) {
+            if foreign.is_some() && outside.is_some() {
+                break;
+            }
+            crate::tally::add("usecmap", 1);
+            if foreign.is_none() && !embedded && !predefined(name, number) {
+                foreign = Some(name.clone());
+            }
+            let listed = cmap::identity(name) || cmap::TABLE_118.contains(&name.as_slice());
+            if outside.is_none() && !listed {
+                outside = Some(name.clone());
+            }
+        }
+        Self {
+            facts,
+            foreign,
+            outside,
+        }
+    }
 }
 
 /// CID and CMap rules on a Type0 font `font` with its CIDFont `cidfont` (ISO 19005-2,
@@ -1241,33 +1386,38 @@ fn composite(
             }
         }
     }
-    let Some(encoding) = font.get(b"Encoding").cloned() else {
+    let Some(encoding) = font.get(b"Encoding") else {
         return;
     };
     // The CMap: a name (direct or behind a reference) or an embedded stream.
-    let (id, got) = cx.open(&encoding, &all).unzip();
-    let name = got.as_ref().and_then(|got| got.name().map(<[u8]>::to_vec));
-    let stream = got.as_ref().and_then(|got| got.stream().cloned());
+    let (id, got) = cx.open(encoding, &all).unzip();
+    let name = got.as_ref().and_then(Got::name);
+    let stream = got.as_ref().and_then(Got::stream);
     let mut system = System::default();
-    if let Some(name) = &name {
+    if let Some(name) = name {
         if !predefined(name, number) {
             cx.fail(
                 rules.embedded,
                 site.place(),
                 format!(
                     "{what}: CMap /{} is neither predefined nor embedded",
-                    String::from_utf8_lossy(name)
+                    text(name)
                 ),
             );
         }
-        if let Some(facts) = cmap::predefined(name) {
+        let known = cmaps.predefined.get(name).cloned().or_else(|| {
+            let facts = Arc::new(cmap::predefined(name)?);
+            cmaps.predefined.insert(name.to_vec(), Arc::clone(&facts));
+            Some(facts)
+        });
+        if let Some(facts) = known {
             system = System::from_facts(&facts);
         }
-    } else if let (Some(stream), Some(id)) = (&stream, id.flatten()) {
+    } else if let (Some(stream), Some(id)) = (stream, id.flatten()) {
         system = System::of(cx, &stream.dict, &all);
         embedded_rules(cx, id, stream, site, rules, cmaps);
     }
-    let identity = name.as_deref().is_some_and(cmap::identity);
+    let identity = name.is_some_and(cmap::identity);
     if !identity {
         let font_system =
             cidfont.map_or_else(System::default, |cidfont| System::of(cx, cidfont, &all));
@@ -1291,32 +1441,15 @@ fn embedded_rules(
     cmaps: &mut CMaps,
 ) {
     let what = site;
-    let number = cx.number;
+
     let program = [rules.wmode, rules.limit, rules.embedded]
         .into_iter()
         .chain(rules.reference)
         .collect::<Vec<_>>();
-    // Used CMaps: `/UseCMap` of the dictionary (a name or an embedded stream) and
-    // `usecmap` of the program.
-    let mut used: Vec<(Vec<u8>, bool)> = Vec::new();
-    if let Some(got) = cx.value(&stream.dict, b"UseCMap", &program) {
-        if let Some(name) = got.name() {
-            used.push((name.to_vec(), false));
-        } else if let Some(base) = got.stream() {
-            let name = cx
-                .name_of(base.dict.get(b"CMapName"), &program)
-                .unwrap_or_default();
-            used.push((name, true));
-        }
-    }
-    let Some(facts) = embedded_cmap(cx, id, stream, cmaps, &program) else {
+    let Some(cmap) = embedded_cmap(cx, id, stream, cmaps, &program) else {
         return;
     };
-    for name in &facts.usecmap {
-        if !used.iter().any(|(known, _)| known == name) {
-            used.push((name.clone(), false));
-        }
-    }
+    let facts = &cmap.facts;
     let dict_wmode = cx
         .value(&stream.dict, b"WMode", &program)
         .and_then(|got| got.int())
@@ -1335,30 +1468,23 @@ fn embedded_rules(
             format!("{what}: the CMap maps to CID {max}, above 65535"),
         );
     }
-    let foreign = used
-        .iter()
-        .find(|(name, embedded)| !embedded && !predefined(name, number));
-    if let Some((name, _)) = foreign {
+    if let Some(name) = &cmap.foreign {
         cx.fail(
             rules.embedded,
             site.place(),
             format!(
                 "{what}: the CMap uses /{}, neither predefined nor embedded",
-                String::from_utf8_lossy(name)
+                text(name)
             ),
         );
     }
-    if let Some(reference) = rules.reference
-        && let Some((name, _)) = used
-            .iter()
-            .find(|(name, _)| !cmap::identity(name) && !cmap::TABLE_118.contains(&name.as_slice()))
-    {
+    if let (Some(reference), Some(name)) = (rules.reference, &cmap.outside) {
         cx.fail(
             reference,
             site.place(),
             format!(
                 "{what}: the CMap references /{}, not a CMap of ISO 32000-1, Table 118",
-                String::from_utf8_lossy(name)
+                text(name)
             ),
         );
     }
@@ -1423,6 +1549,8 @@ struct Programs {
     differences: HashMap<ObjId, Arc<Differences>>,
     /// Program streams decoded (K6 counter).
     reads: u64,
+    /// What `ifpdf_font` decoded and the check has paid for ([`pay`]).
+    paid: u64,
 }
 
 /// The font dictionary that holds the program: the font itself, for Type0 its CIDFont.
@@ -1543,6 +1671,9 @@ fn shown(
             cx.exhausted(&all, "fonts");
             return;
         }
+        if !pay(cx, fonts, &mut programs.paid, &all) {
+            return;
+        }
         let Some(dict) = shown.font.value.dict() else {
             continue;
         };
@@ -1562,7 +1693,7 @@ fn shown(
                 None => cx.fail(
                     rules.embedded,
                     show_place(cx, pass, first),
-                    format!("{what}: shown, its program is not embedded"),
+                    format!("{what}: {NO_PROGRAM}"),
                 ),
                 Some((key, object)) => {
                     let sfnt = *key == b"FontFile2".as_slice()

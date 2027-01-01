@@ -37,6 +37,73 @@ fn limits_of_the_walk_and_of_ink() {
         walk(&s1(), &options).expect_err("points").code(),
         "geometry.limit"
     );
+    // Each distinct list counts its ink and each 16 bytes of its name; a list met again counts
+    // nothing. 20 rectangles of at most 5 points, room for 5 lists.
+    let name = "n".repeat(60_000);
+    let shapes = |tint: &dyn Fn(u32) -> f64| {
+        let content: String = (0..20)
+            .map(|k| format!("/L cs {} scn 0 0 9 9 re f\n", tint(k)))
+            .collect();
+        open(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Contents 4 0 R /Resources << \
+                 /ColorSpace << /L [/Separation /{name} /DeviceCMYK << /FunctionType 2 \
+                 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>] >> >> >>"
+            )
+            .into_bytes(),
+            stream("", content.as_bytes()),
+        ])
+    };
+    let mut options = Options::default();
+    options.limits.points = 5 * (1 + 60_000 / 16) + 20 * 5;
+    let error = walk(&shapes(&|k| f64::from(k) / 20.0), &options).expect_err("20 names");
+    assert_eq!(error.code(), "geometry.limit");
+    let geometry = walk(&shapes(&|_| 0.5), &options).expect("one list");
+    assert_eq!(geometry.objects().len(), 20);
+    // 20 cells painted by the page. Where each paints with the one before, the unions read 210
+    // records; the paths and the lists are those of cells apart.
+    let cells = |nested: bool| {
+        let named = |cells: std::ops::Range<usize>| -> String {
+            let names = cells.map(|at| format!("/P{at} {} 0 R ", 5 + at));
+            format!("/Pattern << {} >>", names.collect::<String>())
+        };
+        let paint = |at: usize| format!("/Pattern cs /P{at} scn 0 0 9 9 re f\n");
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Contents 4 0 R /Resources \
+                 << {} >> >>",
+                named(0..20)
+            )
+            .into_bytes(),
+            stream("", (0..20).map(paint).collect::<String>().as_bytes()),
+        ];
+        objects.extend((0..20).map(|at| {
+            let (used, content) = match at {
+                1.. if nested => (at - 1..at, paint(at - 1)),
+                _ => (0..0, String::from("0 0 9 9 re f")),
+            };
+            stream(
+                &format!(
+                    "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] \
+                     /XStep 9 /YStep 9 /Resources << {} >>",
+                    named(used)
+                ),
+                content.as_bytes(),
+            )
+        }));
+        open(&objects)
+    };
+    let mut options = Options::default();
+    options.limits.points = 209;
+    walk(&cells(false), &options).expect("cells apart");
+    let Err(Error::Limit { what, .. }) = walk(&cells(true), &options) else {
+        panic!("210 records");
+    };
+    assert_eq!(what, "inks and links of the pattern cells of the page");
     let mut options = Options::default();
     options.limits.flattened = 10;
     let geometry = walk(&s1(), &options).expect("a walk");
@@ -147,6 +214,14 @@ fn query_regions_and_budget() {
         let error = ask(&geometry, &query).expect_err("a region");
         assert_eq!(error.code(), "geometry.options", "{region:?}");
     }
+    // A number the page does not have, a list of nothing.
+    let mut query = Query::default();
+    query.objects = Some(vec![0, geometry.objects().len()]);
+    let error = ask(&geometry, &query).expect_err("an unknown object");
+    assert_eq!(error.code(), "geometry.options");
+    query.objects = Some(Vec::new());
+    let answer = ask(&geometry, &query).expect("edges");
+    assert!(matches!(answer, Answer::Done { work: 0, .. }), "{answer:?}");
     let mut query = Query::default();
     query.budget = Some(1);
     let answer = ask(&geometry, &query).expect("edges");
@@ -567,4 +642,102 @@ fn broken_content_never_panics() {
         }
         Err(error) => assert!(!error.code().is_empty()),
     }
+}
+
+/// A dash of eight numbers or more counts one point for each eight, once for each array, and is
+/// work of a query. A form that sets one of 10 000 numbers and is painted 50 times passes a bound
+/// that one such dash and 1 000 strokes keep within.
+#[test]
+fn a_long_dash_is_counted() {
+    let dash = |numbers: usize| format!("[{}] 0 d", "1 ".repeat(numbers));
+    let mut options = Options::default();
+    options.limits.points = 10_000;
+    let strokes = "0 0 m 99 9 l S\n".repeat(1_000);
+    let shared = with_content(&format!("{}\n{strokes}", dash(10_000)));
+    let geometry = walk(&shared, &options).expect("one dash");
+    assert_eq!(geometry.objects().len(), 1_000);
+    let page = |content: &str, form: &str| {
+        open(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Contents 4 0 R \
+               /Resources << /XObject << /Fm 5 0 R >> >> >>"
+                .to_vec(),
+            stream("", content.as_bytes()),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 99 99]",
+                form.as_bytes(),
+            ),
+        ])
+    };
+    let form = format!("{} 0 0 m 99 9 l S", dash(10_000));
+    let error = walk(&page(&"/Fm Do\n".repeat(50), &form), &options).expect_err("50 dashes");
+    assert_eq!(error.code(), "geometry.limit");
+    // The same marks from a dash of two numbers and from one of 10 000.
+    let work = |numbers: usize| {
+        let doc = page(&format!("{} 0 9 m 99 9 l S", dash(numbers)), "");
+        let geometry = walk(&doc, &Options::default()).expect("a walk");
+        ask(&geometry, &Query::default()).expect("edges").work()
+    };
+    let (short, long) = (work(2), work(10_000));
+    assert!(long >= short + 10_000 / 8, "{long} against {short}");
+}
+
+/// A comb of `teeth` teeth between x 0 and 380, each from y 0 to 100, as the clip `W n`.
+fn comb(teeth: usize) -> String {
+    let step = 380.0 / teeth as f64;
+    let mut out = String::from("0 -10 m ");
+    for k in 0..teeth {
+        let x = step * k as f64;
+        out.push_str(&format!(
+            "{x:.4} 0 l {x:.4} 100 l {0:.4} 100 l {0:.4} 0 l ",
+            x + step / 2.0
+        ));
+    }
+    out.push_str("380 -10 l h W n\n");
+    out
+}
+
+/// The spans a clip cuts a line into count in `Limits::flattened`, and their sweep is work past
+/// one free part of 65 536 units for the whole query.
+#[test]
+fn the_spans_of_a_clip_are_bounded() {
+    let lines = |teeth: usize, lines: usize| {
+        let content: String = (0..lines)
+            .map(|k| {
+                let y = 10.0 + 80.0 * k as f64 / lines as f64;
+                format!("-5 {y:.5} m 395 {y:.5} l S\n")
+            })
+            .collect();
+        with_content(&format!("q {}/CX CS 1 SCN\n{content}Q", comb(teeth)))
+    };
+    // 10 lines of some 2 000 spans each over a bound of 10 000 points, which the comb itself keeps.
+    let mut options = Options::default();
+    options.limits.flattened = 10_000;
+    let ink = |count| {
+        walk(&lines(1_000, count), &options)
+            .expect("a walk")
+            .ink(b"X", 0.1, &Cancel::new())
+    };
+    assert_eq!(ink(1).expect("one line").paths.len(), 1);
+    let error = ink(10).expect_err("the spans");
+    assert_eq!(error.code(), "geometry.limit");
+    // A line over a comb of 10 teeth: 21 spans, 20 edges in the range of its y, 20 near it.
+    let sweep = 40 * 5;
+    let work = |count| {
+        let geometry = walk(&lines(10, count), &Options::default()).expect("a walk");
+        let mut query = Query::default();
+        query.strokes = StrokeAs::Path;
+        query.budget = None;
+        ask(&geometry, &query).expect("edges").work()
+    };
+    // Within the free part a line takes what it takes without its sweep.
+    let line = (work(20) - work(10)) / 10;
+    let count = 400;
+    let (half, whole) = (work(count), work(2 * count));
+    println!("a line {line}, its sweep {sweep}, {count} lines {half}, twice as many {whole}");
+    assert!(
+        whole - half >= count as u64 * (line + sweep),
+        "{whole} against {half}"
+    );
 }

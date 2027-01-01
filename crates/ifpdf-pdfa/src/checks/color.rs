@@ -13,6 +13,7 @@
 //! A budget step — per space node, DeviceN name and `/Colorants` entry, T64 comparison node and JPX
 //! box; when the budget is exhausted — the undecided rules are 'unchecked' (`Engine`).
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ifpdf_conform::{Cause, Place};
 use ifpdf_cos::{Dict, ErrorKind, ObjId, Object, Stream};
@@ -22,6 +23,7 @@ use super::content::{
     Family, Halt, Key, Pass, Skipped, Spread, Target, Used, color_rules, describe, device_family,
     place,
 };
+use super::objects::text;
 use super::{Ctx, Got, Intent, Silent, Stop};
 
 /// The decompression budget of the ICC profile header per call: the first piece of `ifpdf-cos`
@@ -39,6 +41,9 @@ const SPACE_DEPTH: usize = 32;
 /// Nesting limit of objects compared by value (T64, 6.2.4.4-2): past it the comparison is not
 /// decided and the rule is "unchecked" (`File`).
 const EQUAL_DEPTH: usize = 32;
+
+/// Names held until the end of the check.
+type Names = BTreeSet<Arc<[u8]>>;
 
 /// The process components of DeviceN (ISO 32000-1, 8.6.6.4).
 const PROCESS: [&[u8]; 4] = [b"Cyan", b"Magenta", b"Yellow", b"Black"];
@@ -177,6 +182,11 @@ struct Judge {
     profiles: BTreeSet<ObjId>,
     /// Separation by name: the representative — the alternate and the function (T64).
     separations: BTreeMap<Vec<u8>, (Object, Object)>,
+    /// The `/Components` of NChannel spaces by what the innermost reference on the way to them leads to
+    /// and the number of keys from there; spaces direct all the way are not here.
+    components: BTreeMap<(ObjId, u8), Arc<Names>>,
+    /// The names of all `/Components` read, each once.
+    names: Names,
     /// `/Default*` entries judged as having replaced spaces inside objects.
     defaults: BTreeSet<Key>,
     counts: Counts,
@@ -396,7 +406,7 @@ impl Judge {
                 at.place(),
                 format!(
                     "Separation /{}: alternate or tintTransform not as in the first",
-                    String::from_utf8_lossy(&name)
+                    text(&name)
                 ),
             );
         }
@@ -520,6 +530,22 @@ impl Judge {
         Some(data.first() == data.get(1))
     }
 
+    /// `name` as it is held until the end of the check: one copy of each text, paid for by its
+    /// length, 64 bytes a step; `None` — the budget is exhausted.
+    fn name(&mut self, cx: &mut Ctx<'_>, name: &[u8]) -> Option<Arc<[u8]>> {
+        if let Some(known) = self.names.get(name) {
+            return Some(Arc::clone(known));
+        }
+        let steps = u64::try_from(name.len() / 64).unwrap_or(u64::MAX);
+        if !self.spend(cx, steps) {
+            return None;
+        }
+        crate::tally::add("component bytes", name.len());
+        let name: Arc<[u8]> = Arc::from(name);
+        self.names.insert(Arc::clone(&name));
+        Some(name)
+    }
+
     /// DeviceN and NChannel (T64): the number of colourants (6.1.13-9), spot colourants in
     /// `/Colorants` (6.2.4.4-1); nested — the alternate, `/Colorants`, `/Process /ColorSpace`.
     fn device_n(&mut self, cx: &mut Ctx<'_>, items: &[Object], at: &At<'_>) -> u8 {
@@ -557,11 +583,41 @@ impl Judge {
             .unwrap_or_default();
         if let Some(rule) = self.tails.colorants {
             let mut missing: Option<Vec<u8>> = None;
-            let process_names: Vec<_> = if nchannel {
-                let name = |item| cx.name_of(Some(item), rules);
-                components.iter().filter_map(name).collect()
+            let process_names = if nchannel {
+                // What the innermost reference leads to, with the keys from there to the names.
+                let written = process.and_then(|process| process.get(b"Components"));
+                let below = attrs.and_then(|attrs| attrs.get(b"Process"));
+                let ways = [(written, 0), (below, 1), (items.get(4), 2)];
+                let mut ways = ways.into_iter();
+                let way = ways.find_map(|(object, keys)| Some((cx.end_of(object?)?, keys)));
+                match way.and_then(|way| self.components.get(&way)) {
+                    Some(known) => Arc::clone(known),
+                    None => {
+                        let count = u64::try_from(components.len()).unwrap_or(u64::MAX);
+                        if !self.spend(cx, count) {
+                            return mask;
+                        }
+                        crate::tally::add("components", components.len());
+                        let mut names = Names::new();
+                        for item in components {
+                            let got = cx.read(item, rules);
+                            let Some(name) = got.as_ref().and_then(Got::name) else {
+                                continue;
+                            };
+                            let Some(name) = self.name(cx, name) else {
+                                return mask;
+                            };
+                            names.insert(name);
+                        }
+                        let names = Arc::new(names);
+                        if let Some(way) = way {
+                            self.components.insert(way, Arc::clone(&names));
+                        }
+                        names
+                    }
+                }
             } else {
-                PROCESS.iter().map(|name| name.to_vec()).collect()
+                Arc::new(PROCESS.iter().map(|name| Arc::from(*name)).collect())
             };
             for name in names {
                 if !self.spend(cx, 1) {
@@ -571,7 +627,7 @@ impl Judge {
                     continue;
                 };
                 if name == b"None"
-                    || process_names.contains(&name)
+                    || process_names.contains(name.as_slice())
                     || colorants.is_some_and(|colorants| colorants.contains_key(&name))
                 {
                     continue;
@@ -585,7 +641,7 @@ impl Judge {
                     at.place(),
                     format!(
                         "DeviceN spot colourant /{} is not in /Colorants",
-                        String::from_utf8_lossy(&name)
+                        text(&name)
                     ),
                 );
             }
@@ -1154,6 +1210,8 @@ pub(crate) fn run(cx: &mut Ctx<'_>, pass: &Pass) -> Counts {
         depth: 0,
         profiles: BTreeSet::new(),
         separations: BTreeMap::new(),
+        components: BTreeMap::new(),
+        names: Names::new(),
         defaults: BTreeSet::new(),
         counts: Counts::default(),
     };

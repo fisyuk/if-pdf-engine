@@ -11,7 +11,7 @@
 //! its events (an empty form is not transparent); if not entered (a repeat of a form, which the
 //! census skips, a form with a zero `BBox`), the form is transparent (Q.2), so a repeat does not
 //! lose the inherited transparency. A form with `/Group /S /Transparency` that is executed is
-//! transparency (Q.3); an image with an `/SMask` stream or, of a JPX, `SMaskInData` > 0 (Q.4; the
+//! transparency (Q.3); an image with an `/SMask` stream or, of a JPX, a non-zero `SMaskInData` (Q.4; the
 //! key has no meaning for another filter, ISO 32000-2 Table 87); a pattern cell
 //! and a Type 3 glyph — like forms: their drawing is judged by their own events (Q.2, Q.5). The
 //! content of a soft mask group is not a page element: it is not drawn, and drawing under a mask is
@@ -29,9 +29,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use ifpdf_blend::Mode;
 use ifpdf_content::{
-    Flow, GState, Interpreter, Operator, Options, Paint, PaintKind, Scope, Sink, Src,
+    Flow, GState, Interpreter, Operator, Options, Paint, PaintKind, Scope, Sink, Src, Unread,
+    Visibility,
 };
-use ifpdf_model::{Annotation, Document, Layers, Name, ObjId, Object, Value};
+use ifpdf_model::{Annotation, Document, Name, ObjId, Object, Value};
 
 use crate::error::{Error, INPUT, LIMIT};
 use crate::read::{Held, held, readable};
@@ -49,7 +50,7 @@ pub enum Reason {
     SoftMask { stream: Option<ObjId> },
     /// An executed form with `/Group /S /Transparency` (Q.3).
     Group { form: ObjId },
-    /// An image with an `/SMask` stream or, of a JPX, `SMaskInData` > 0 (Q.4).
+    /// An image with an `/SMask` stream or, of a JPX, a non-zero `SMaskInData` (Q.4).
     ImageMask { image: ObjId },
     /// Transparency keys of the `/ExtGState` of the shading pattern with which the element is drawn
     /// (T1).
@@ -140,9 +141,68 @@ pub struct AnnotDetection {
     pub reason: Option<Reason>,
 }
 
+/// What an element of `/Annots` takes of [`Limits::walk`]: itself and the three keys every
+/// annotation is asked for (`/F`, `/AP`, `/OC`).
+const ELEMENT: usize = 4;
+
+/// Charges the elements of the `/Annots` of `pages`, null and broken ones included, to a count of
+/// their own against [`Limits::walk`], from the page dictionaries alone: many pages can share one
+/// array, and each keeps a record for each of its elements. A page or an array that cannot be read
+/// adds nothing: the pass over the pages gives its error.
+pub(crate) fn charge_annotations(
+    doc: &Document,
+    pages: std::ops::Range<u32>,
+    limits: &Limits,
+) -> Result<(), Error> {
+    let mut left = limits.walk;
+    for number in pages {
+        let Some(Ok(page)) = doc.page_value(number as usize + 1) else {
+            continue;
+        };
+        let annots = held(doc, page.dict().and_then(|page| page.get(b"Annots")));
+        let items = match annots.as_ref().ok().and_then(Option::as_ref) {
+            Some(annots) => match annots.object() {
+                Some(Object::Array(items)) => items.len(),
+                _ => 0,
+            },
+            None => 0,
+        };
+        let taken = items.saturating_mul(ELEMENT);
+        left = left.checked_sub(taken).ok_or_else(|| {
+            Error::new(
+                LIMIT,
+                format!(
+                    "annotations: more than {} elements of /Annots, each counted as {ELEMENT}, per document (Limits::walk)",
+                    limits.walk
+                ),
+            )
+            .on_page(number)
+        })?;
+    }
+    Ok(())
+}
+
 /// Detection on page `page` (from 0) by Annex Q.
 pub fn detect(doc: &Document, page: u32, limits: &Limits) -> Result<Detection, Error> {
+    charge_annotations(doc, page..page.saturating_add(1), limits)?;
     Detector::new(doc, limits, false)?.page(page)
+}
+
+/// [`detect`] of every page of the document, in order: the interpreter, the layers and what is
+/// remembered of shared objects are made once. The counts against [`Limits::walk`] begin anew on
+/// each page, so each detection is the one [`detect`] gives for that page; only the elements of
+/// `/Annots` have one count for the document.
+pub fn detect_pages(doc: &Document, limits: &Limits) -> Result<Vec<Detection>, Error> {
+    let count =
+        u32::try_from(doc.page_count()).map_err(|_| Error::new(INPUT, "pages exceed u32"))?;
+    charge_annotations(doc, 0..count, limits)?;
+    let mut detector = Detector::new(doc, limits, false)?;
+    (0..count)
+        .map(|page| {
+            detector.renew();
+            detector.page(page)
+        })
+        .collect()
 }
 
 /// Whether any page of the document is one [`crate::prepare`] flattens at
@@ -151,21 +211,29 @@ pub fn detect(doc: &Document, page: u32, limits: &Limits) -> Result<Detection, E
 ///
 /// The pages are shared out among `threads` threads, up to the first transparent one. Each page has
 /// the limits of a document of its own, as in [`detect`], so the answer does not depend on
-/// `threads`. A page whose detection fails counts as opaque: the step that writes the document
-/// gives the error.
+/// `threads`. A page whose content or drawn annotations cannot be judged counts as opaque: the step
+/// that writes the document gives the error. The appearances that are not drawn are not judged, so
+/// a transparent page where [`detect`] fails on one of them counts as transparent, and that step
+/// gives the error too. The answer is also `true` where the elements of `/Annots` of all pages are
+/// over their count of [`Limits::walk`]: no page is read then, and [`crate::prepare`] refuses.
 pub fn transparent(doc: &Document, limits: &Limits, threads: usize) -> bool {
     let count = u32::try_from(doc.page_count()).unwrap_or(u32::MAX);
+    if charge_annotations(doc, 0..count, limits).is_err() {
+        return true;
+    }
     let next = AtomicU32::new(0);
     let found = AtomicBool::new(false);
     let work = || {
+        let Ok(mut detector) = Detector::new(doc, limits, true) else {
+            return;
+        };
         while !found.load(Ordering::Relaxed) {
             let page = next.fetch_add(1, Ordering::Relaxed);
             if page >= count {
                 break;
             }
-            let detection =
-                Detector::new(doc, limits, true).and_then(|mut detector| detector.page(page));
-            if detection.is_ok_and(|detection| detection.transparent()) {
+            detector.renew();
+            if detector.census(page).is_ok_and(|seen| seen.transparent()) {
                 found.store(true, Ordering::Relaxed);
             }
         }
@@ -186,11 +254,26 @@ pub fn transparent(doc: &Document, limits: &Limits, threads: usize) -> bool {
     found.into_inner()
 }
 
+/// What the run of a page gives: the detection without the records of its annotations, the
+/// annotations and, for those drawn, the first reason for transparency by number.
+struct Census {
+    detection: Detection,
+    annots: Vec<Annotation>,
+    drawn: BTreeMap<usize, Option<Reason>>,
+}
+
+impl Census {
+    /// As [`Detection::transparent`] of the whole detection.
+    fn transparent(&self) -> bool {
+        !self.detection.content.is_empty() || self.drawn.values().any(Option::is_some)
+    }
+}
+
 /// Detection over the pages of one document: the interpreter and the layers — once.
 pub(crate) struct Detector<'d> {
     doc: &'d Document,
     interpreter: Interpreter<'d>,
-    layers: Layers<'d>,
+    layers: Visibility<'d>,
     /// Remainder of the limit `Limits::walk` of 'by presence' judgements per document: traversals
     /// of appearance streams share one limit, and with them the items of the `/BM` arrays of shading
     /// pattern states ([`Probe::array_transparent`]).
@@ -218,7 +301,7 @@ impl<'d> Detector<'d> {
         };
         let mut interpreter = Interpreter::new(doc, options)?.value;
         interpreter.set_viewer_appearances(render);
-        let layers = doc.layers()?;
+        let layers = Visibility::new(doc, doc.layers()?, limits.walk);
         Ok(Detector {
             doc,
             interpreter,
@@ -230,7 +313,14 @@ impl<'d> Detector<'d> {
         })
     }
 
-    pub(crate) fn page(&mut self, number: u32) -> Result<Detection, Error> {
+    /// The counts against `Limits::walk` begin anew; what is remembered stays.
+    fn renew(&mut self) {
+        self.left = self.walk;
+        self.layers.renew();
+    }
+
+    /// The run of page `number` (from 0): its content and the annotations it draws.
+    fn census(&mut self, number: u32) -> Result<Census, Error> {
         let doc = self.doc;
         let place = |error: ifpdf_model::Error| {
             let mut error = Error::from(error);
@@ -276,21 +366,39 @@ impl<'d> Detector<'d> {
             return Err(error);
         }
         let content: Vec<Reason> = probe.content.iter().cloned().collect();
-        let mut detection = Detection {
+        let detection = Detection {
             idle: probe.idle && content.is_empty(),
             content,
             hidden: probe.hidden.iter().cloned().collect(),
             hidden_views: probe.hidden_views.iter().cloned().collect(),
-            annotations: Vec::with_capacity(annots.len()),
+            annotations: Vec::new(),
             layers: probe.layers,
             structure: probe.structure,
         };
         let drawn = std::mem::take(&mut probe.drawn);
+        Ok(Census {
+            detection,
+            annots,
+            drawn,
+        })
+    }
+
+    pub(crate) fn page(&mut self, number: u32) -> Result<Detection, Error> {
+        let doc = self.doc;
+        let Census {
+            mut detection,
+            annots,
+            drawn,
+        } = self.census(number)?;
+        detection.annotations.reserve_exact(annots.len());
         for (index, annotation) in annots.iter().enumerate() {
             let seen = drawn.get(&index);
             let reason = seen.cloned().flatten();
-            let layer_hidden =
-                seen.is_none() && annotation.printed() && self.hidden_by_layer(annotation);
+            let layer_hidden = seen.is_none()
+                && annotation.printed()
+                && self
+                    .hidden_by_layer(annotation)
+                    .map_err(|error| error.on_page(number))?;
             let drawn_stream = seen.and(annotation.appearance.as_ref()).and_then(Value::id);
             let mut other = Vec::new();
             if let Some(ap) = annotation.dict().get(b"AP") {
@@ -336,15 +444,28 @@ impl<'d> Detector<'d> {
     /// Whether a printed annotation is hidden by a layer: `/OC` of the dictionary or of the
     /// appearance stream is off (§8.11.3.3; as the interpreter). `/OC` not a dictionary — not
     /// hidden (gs repair: it draws).
-    fn hidden_by_layer(&self, annotation: &Annotation) -> bool {
-        let off = |oc: &Object| matches!(self.layers.visible(oc), Ok(read) if !read.value);
-        annotation.oc().is_some_and(off)
-            || annotation
-                .appearance
-                .as_ref()
-                .and_then(Value::dict)
-                .and_then(|dict| dict.get(b"OC"))
-                .is_some_and(off)
+    fn hidden_by_layer(&mut self, annotation: &Annotation) -> Result<bool, Error> {
+        let view = annotation
+            .appearance
+            .as_ref()
+            .and_then(Value::dict)
+            .and_then(|dict| dict.get(b"OC"));
+        for oc in annotation.oc().into_iter().chain(view) {
+            match self.layers.visible(oc) {
+                Ok(false) => return Ok(true),
+                Ok(true) | Err(Unread::File(_)) => {}
+                Err(Unread::Limit) => {
+                    return Err(Error::new(
+                        LIMIT,
+                        format!(
+                            "optional content of the annotations: more than {} elements of membership dictionaries (Limits::walk)",
+                            self.walk
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// An appearance stream is transparent by the presence of the §6.16 keys in it and in the
@@ -588,7 +709,7 @@ impl Probe<'_, '_> {
         Ok(false)
     }
 
-    /// An image with an `/SMask` stream or, of a JPX, `SMaskInData` > 0 (Q.4).
+    /// An image with an `/SMask` stream or, of a JPX, a non-zero `SMaskInData` (Q.4).
     fn image_mask(&self, image: &ifpdf_content::Image) -> Result<Option<ObjId>, Error> {
         let Src::Value(value) = &image.dict else {
             return Ok(None);
@@ -601,11 +722,12 @@ impl Probe<'_, '_> {
         // As the renderer: the key has a meaning for a JPX alone (Table 87).
         let filter = image.filters.last().map(Name::as_bytes);
         if !masked && filter == Some(b"JPXDecode") {
+            // The numbers the image readers take: any integer but 0.
             let flag = held(self.doc, dict.get(b"SMaskInData"))?;
             masked = flag
                 .as_ref()
                 .and_then(Held::number)
-                .is_some_and(|flag| flag > 0.0);
+                .is_some_and(|flag| flag.fract() == 0.0 && flag != 0.0 && flag.abs() < 9.0e15);
         }
         Ok(masked.then(|| value.id().unwrap_or_else(|| value.holder())))
     }

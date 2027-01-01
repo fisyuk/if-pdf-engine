@@ -7,6 +7,7 @@ use ifpdf_cos::{
 };
 
 use super::annots::{self, Death, Kind, Member, Members};
+use super::elements::Elements;
 use super::{Report, Transfer, argument, unsupported, warning};
 use crate::document::Document;
 use crate::edit::Batch;
@@ -106,6 +107,8 @@ pub struct Session<'t, 's> {
     /// The strings of the file specifications of such streams, and their objects read.
     externals: BTreeSet<Vec<u8>>,
     externals_read: BTreeSet<ObjId>,
+    /// The pages of structure elements, for destinations on them.
+    elements: Elements<'s>,
 }
 
 /// The value of [`Session::extra`]: in source terms or built at write.
@@ -184,6 +187,7 @@ impl<'t, 's> Session<'t, 's> {
             external_as_is: false,
             externals: BTreeSet::new(),
             externals_read: BTreeSet::new(),
+            elements: Elements::new(tr.source()),
         })
     }
 
@@ -306,12 +310,12 @@ impl<'t, 's> Session<'t, 's> {
     /// actions.
     fn refs(&self, object: &Object, k: usize, out: &mut Vec<ObjId>) {
         if self.members.is_none() {
-            collect(object, out);
+            collect(object, &self.elements, out);
             return;
         }
         let member = |id: ObjId| self.member_planned(id, k);
         let gone = |id: ObjId| self.page_gone(id);
-        annots::collect_live(object, out, &member, &gone);
+        annots::collect_live(object, &self.elements, out, &member, &gone);
     }
 
     /// A walk of a direct value of the copy with number k.
@@ -319,6 +323,19 @@ impl<'t, 's> Session<'t, 's> {
         let mut refs = Vec::new();
         self.refs(object, k, &mut refs);
         self.walk(batch, refs)
+    }
+
+    /// [`Session::walk_live`] of the entry `key` of a dictionary: a destination on a structure
+    /// element is walked as the one on its page that [`Rewriter::entry`] writes.
+    pub(crate) fn walk_entry(
+        &mut self,
+        batch: &Batch<'_>,
+        (dict, key): (&Dict, &Name),
+        value: &Object,
+        k: usize,
+    ) -> Result<(), Error> {
+        let own = self.elements.entry(dict, key.as_bytes(), value);
+        self.walk_live(batch, own.as_ref().unwrap_or(value), k)
     }
 
     /// The target number of the object with index `index`.
@@ -421,7 +438,8 @@ impl<'t, 's> Session<'t, 's> {
                         if self.members.is_some() {
                             let member = |id: ObjId| self.member_planned(id, 1);
                             let gone = |id: ObjId| self.page_gone(id);
-                            if let Some(death) = annots::dead(dict, &member, &gone) {
+                            if let Some(death) = annots::dead(dict, &self.elements, &member, &gone)
+                            {
                                 match death {
                                     Death::Page => self.report.page_refs += 1,
                                     Death::Annot => self.report.annot_refs += 1,
@@ -447,7 +465,7 @@ impl<'t, 's> Session<'t, 's> {
                     if self.refuse_bare_forms {
                         refuse_bare_form(&stream.dict, id)?;
                     }
-                    collect_stream_dict(&stream.dict, &mut refs);
+                    collect_stream_dict(&stream.dict, &self.elements, &mut refs);
                 }
             }
             #[cfg(test)]
@@ -523,6 +541,7 @@ impl<'t, 's> Session<'t, 's> {
                 reg_fields: &self.tr.field_copies,
                 new_fields: &self.copies.fields,
                 dead: &self.dead,
+                elements: &self.elements,
             },
             k: 1,
             dest_k: None,
@@ -652,11 +671,14 @@ impl Done {
 }
 
 /// The references of a value in value order (dictionary keys — in file order).
-pub(crate) fn collect(object: &Object, out: &mut Vec<ObjId>) {
+fn collect(object: &Object, elements: &Elements<'_>, out: &mut Vec<ObjId>) {
     match object {
         Object::Ref(id) => out.push(*id),
-        Object::Array(items) => items.iter().for_each(|item| collect(item, out)),
-        Object::Dict(dict) => dict.iter().for_each(|(_, item)| collect(item, out)),
+        Object::Array(items) => items.iter().for_each(|item| collect(item, elements, out)),
+        Object::Dict(dict) => dict.iter().for_each(|(key, item)| {
+            let own = elements.entry(dict, key.as_bytes(), item);
+            collect(own.as_ref().unwrap_or(item), elements, out);
+        }),
         _ => {}
     }
 }
@@ -675,10 +697,10 @@ fn known(version: Version) -> Version {
 
 /// The references of a stream dictionary without `/Length`: the length is written by the write
 /// (R3).
-fn collect_stream_dict(dict: &Dict, out: &mut Vec<ObjId>) {
+fn collect_stream_dict(dict: &Dict, elements: &Elements<'_>, out: &mut Vec<ObjId>) {
     for (key, item) in dict.iter() {
         if key.as_bytes() != b"Length" {
-            collect(item, out);
+            collect(item, elements, out);
         }
     }
 }
@@ -717,6 +739,7 @@ struct Links<'r> {
     reg_fields: &'r BTreeMap<(ObjId, usize), ObjId>,
     new_fields: &'r BTreeMap<(ObjId, usize), u32>,
     dead: &'r BTreeSet<ObjId>,
+    elements: &'r Elements<'r>,
 }
 
 /// Copies by (object, k): of the registry and of the call.
@@ -846,7 +869,7 @@ impl Rewriter<'_> {
                 let death = {
                     let member = |id: ObjId| self.member_exists(id, k);
                     let gone = |id: ObjId| self.pages.contains(&id) && !self.has_page_copy(&id);
-                    annots::dead(dict, &member, &gone)
+                    annots::dead(dict, self.links.elements, &member, &gone)
                 };
                 match death {
                     Some(Death::Page) => self.page_refs += 1,
@@ -860,13 +883,16 @@ impl Rewriter<'_> {
         }
     }
 
-    /// Writing the dictionary `dict` with key `key`: `None` — the key is dropped.
+    /// Writing the dictionary `dict` with key `key`: `None` — the key is dropped. A
+    /// destination on a structure element is written as one on its page.
     pub fn entry(
         &mut self,
         dict: &Dict,
         key: &Name,
         value: &Object,
     ) -> Result<Option<Object>, Error> {
+        let own = self.links.elements.entry(dict, key.as_bytes(), value);
+        let value = own.as_ref().unwrap_or(value);
         if self.links.members.is_some() {
             if self.dead_value(value) {
                 return Ok(None);

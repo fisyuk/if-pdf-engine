@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use ifpdf_conform::Error;
 pub(super) use ifpdf_content::edit::states::body;
-use ifpdf_content::edit::states::states;
+use ifpdf_content::edit::states::{live, states};
 use ifpdf_cos::{Dict, Name, ObjId, Object, Put, Real};
 use ifpdf_model::{Batch, BoxKind, Document, Page};
 
 use super::{CANNOT_CONFORM, Mode, PdfxIntent};
-use crate::facts::{Got, got_past};
+use crate::facts::{Got, got, got_past};
 use crate::output_intents;
 
 /// A box as an array of four numbers.
@@ -182,7 +182,7 @@ pub(super) fn lay(batch: &mut Batch<'_>, id: ObjId, object: Object) -> Result<()
 /// A step of the way from an object to a direct value in it.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Hop {
-    Key(Vec<u8>),
+    Key(Name),
     Index(usize),
 }
 
@@ -232,7 +232,7 @@ fn descend<'p>(
             for (key, value) in dict.iter() {
                 let below = below(&String::from_utf8_lossy(key.as_bytes()));
                 if !below.is_empty() {
-                    way.push(Hop::Key(key.as_bytes().to_vec()));
+                    way.push(Hop::Key(key.clone()));
                     descend(value, &below, way, out);
                     way.pop();
                 }
@@ -260,7 +260,7 @@ fn descend<'p>(
 /// The value at the end of `way`.
 pub(super) fn reach<'o>(object: &'o Object, way: &[Hop]) -> Option<&'o Object> {
     way.iter().try_fold(object, |at, step| match (step, at) {
-        (Hop::Key(key), Object::Dict(dict)) => dict.get(key),
+        (Hop::Key(key), Object::Dict(dict)) => dict.get(key.as_bytes()),
         (Hop::Index(index), Object::Array(items)) => items.get(*index),
         _ => None,
     })
@@ -274,16 +274,15 @@ pub(super) fn edit(object: &mut Object, way: &[Hop], f: impl FnOnce(&mut Object)
     };
     match (step, object) {
         (Hop::Key(key), Object::Dict(dict)) => {
-            if !dict.contains_key(key) {
+            if !dict.contains_key(key.as_bytes()) {
                 return false;
             }
             // Out of its place and back: the entry keeps its position, nothing is copied.
-            let key = Name::new(key.as_slice());
             let mut value = dict
                 .insert(key.clone(), Object::Null)
                 .unwrap_or(Object::Null);
             let done = edit(&mut value, rest, f);
-            dict.insert(key, value);
+            dict.insert(key.clone(), value);
             done
         }
         (Hop::Index(index), Object::Array(items)) => items
@@ -309,30 +308,92 @@ pub(crate) fn transfer(doc: &mut Document, mode: Mode) -> Result<usize, Error> {
     })
 }
 
-/// The object that holds the `/Annots` array of `page`, the page or the array itself, and the array.
-fn annots(doc: &Document, page: &Page<'_>) -> Option<(ObjId, Vec<Object>)> {
-    let page_id = page.id()?;
-    match page.dict().get(b"Annots")? {
-        Object::Array(items) => Some((page_id, items.clone())),
-        Object::Ref(id) => match body(doc, *id)? {
-            Object::Array(items) => Some((*id, items)),
-            _ => None,
-        },
-        _ => None,
+/// The object that holds the `/Annots` array of `page`, the page or the array at the end of the
+/// reference chain, as the check reads it; `None`: no array, or one that `taken` holds.
+fn annots<'p>(
+    doc: &Document,
+    page: &'p Page<'_>,
+    taken: &mut BTreeSet<ObjId>,
+) -> Option<(ObjId, Got<'p>)> {
+    let found = got(doc, page.dict().get(b"Annots"));
+    let holder = found.id().or(page.id())?;
+    let Some(Object::Array(items)) = found.object() else {
+        return None;
+    };
+    if !taken.insert(holder) {
+        return None;
+    }
+    crate::tally::add("annots", items.len());
+    Some((holder, found))
+}
+
+/// The items of what [`annots`] found.
+fn items<'g>(found: &'g Got<'_>) -> &'g [Object] {
+    match found.object() {
+        Some(Object::Array(items)) => items,
+        _ => &[],
+    }
+}
+
+/// The objects no value of the trailer reaches, through dictionaries, arrays and stream
+/// dictionaries. The service streams of the source are none: nothing reaches them, and the store
+/// frees none. An object that cannot be read is reached as any other.
+pub(crate) fn unreachable(doc: &Document) -> BTreeSet<ObjId> {
+    let store = doc.store();
+    let mut reached = BTreeSet::new();
+    let mut queue = Vec::new();
+    for (_, value) in store.trailer().iter() {
+        references(value, &mut queue);
+    }
+    while let Some(id) = queue.pop() {
+        if !reached.insert(id) {
+            continue;
+        }
+        let parsed = store.get(id).ok().flatten();
+        match parsed.as_ref().map(|parsed| &parsed.body) {
+            Some(ifpdf_cos::Body::Object(object)) => references(object, &mut queue),
+            Some(ifpdf_cos::Body::Stream(stream)) => {
+                for (_, value) in stream.dict.iter() {
+                    references(value, &mut queue);
+                }
+            }
+            None => {}
+        }
+    }
+    let numbers: BTreeSet<u32> = reached.iter().map(|id| id.num).collect();
+    live(store)
+        .into_iter()
+        .filter(|(number, _)| !numbers.contains(number) && !store.is_service(*number))
+        .map(|(number, generation)| ObjId::new(number, generation))
+        .collect()
+}
+
+/// The references of `value`.
+fn references(value: &Object, out: &mut Vec<ObjId>) {
+    let mut stack = vec![value];
+    while let Some(value) = stack.pop() {
+        match value {
+            Object::Ref(id) => out.push(*id),
+            Object::Array(items) => stack.extend(items),
+            Object::Dict(dict) => stack.extend(dict.iter().map(|(_, value)| value)),
+            _ => {}
+        }
     }
 }
 
 /// The indirect annotations in the `/Annots` of every page.
 pub(crate) fn listed(doc: &Document) -> BTreeSet<ObjId> {
-    let pages = (1..=doc.page_count()).filter_map(|number| doc.page(number)?.ok());
-    pages
-        .filter_map(|page| annots(doc, &page))
-        .flat_map(|(_, items)| items)
-        .filter_map(|item| match item {
-            Object::Ref(id) => Some(id),
-            _ => None,
-        })
-        .collect()
+    let mut taken = BTreeSet::new();
+    let mut out = BTreeSet::new();
+    for page in (1..=doc.page_count()).filter_map(|number| doc.page(number)?.ok()) {
+        if let Some((_, found)) = annots(doc, &page, &mut taken) {
+            out.extend(items(&found).iter().filter_map(|item| match item {
+                Object::Ref(id) => Some(*id),
+                _ => None,
+            }));
+        }
+    }
+    out
 }
 
 /// D7, D8: the indirect annotations `gone` removed from the `/Annots` of every page; the number
@@ -340,15 +401,17 @@ pub(crate) fn listed(doc: &Document) -> BTreeSet<ObjId> {
 pub(crate) fn remove_annots(doc: &mut Document, gone: &BTreeSet<ObjId>) -> Result<usize, Error> {
     let mut edits: Vec<(ObjId, Object)> = Vec::new();
     let mut removed = BTreeSet::new();
+    let mut taken = BTreeSet::new();
     for number in 1..=doc.page_count() {
         let Some(Ok(page)) = doc.page(number) else {
             continue;
         };
-        let Some((holder, array)) = annots(doc, &page) else {
+        let Some((holder, found)) = annots(doc, &page, &mut taken) else {
             continue;
         };
+        let array = items(&found);
         let mut kept = Vec::with_capacity(array.len());
-        for item in &array {
+        for item in array {
             match item {
                 Object::Ref(id) if gone.contains(id) => _ = removed.insert(*id),
                 _ => kept.push(item.clone()),
@@ -364,11 +427,12 @@ pub(crate) fn remove_annots(doc: &mut Document, gone: &BTreeSet<ObjId>) -> Resul
         } else {
             Object::Array(kept)
         };
+        crate::tally::add("edits", 1);
         edits.push((holder, object));
     }
     super::batch(doc, |batch| {
-        for (id, object) in &edits {
-            lay(batch, *id, object.clone())?;
+        for (id, object) in edits {
+            lay(batch, id, object)?;
         }
         Ok(())
     })?;
@@ -401,4 +465,47 @@ pub(crate) fn intent(doc: &mut Document, intent: &PdfxIntent) -> Result<bool, Er
         })?;
     }
     Ok(done.action != output_intents::IntentAction::Kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tally::{counting, open, pages};
+
+    /// `/Annots` past a reference chain, as the check reads it: the array at its end is edited.
+    #[test]
+    fn annotations_past_a_chain_are_removed() {
+        let mut bodies = pages("", 6, 1, "/Annots 3 0 R");
+        bodies[2] = "4 0 R".to_string();
+        bodies[3] = "[5 0 R]".to_string();
+        bodies[4] = "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] >>".to_string();
+        let mut doc = open(&bodies);
+        let link = BTreeSet::from([ObjId::new(5, 0)]);
+        assert_eq!(listed(&doc), link);
+        assert_eq!(remove_annots(&mut doc, &link).expect("edits"), 1);
+        let left = |num| body(&doc, ObjId::new(num, 0));
+        assert_eq!(left(4), Some(Object::Array(Vec::new())));
+        assert_eq!(left(3), Some(Object::Ref(ObjId::new(4, 0))));
+    }
+
+    #[test]
+    fn shared_annotations_are_removed_once() {
+        let mut bodies = pages("", 4, 100, "/Annots 3 0 R");
+        let link = "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] >>".to_string();
+        let refs: String = (104..604).map(|num| format!("{num} 0 R ")).collect();
+        bodies[2] = format!("[{refs}]");
+        bodies.extend(std::iter::repeat_n(link, 500));
+        let gone: BTreeSet<ObjId> = (104..603).map(|num| ObjId::new(num, 0)).collect();
+        for what in ["annots", "edits"] {
+            let mut doc = open(&bodies);
+            let (count, steps) = counting(what, || remove_annots(&mut doc, &gone).expect("edits"));
+            assert_eq!(count, 499);
+            let left = Object::Array(vec![Object::Ref(ObjId::new(603, 0))]);
+            assert_eq!(body(&doc, ObjId::new(3, 0)), Some(left));
+            assert!(
+                steps <= if what == "edits" { 1 } else { 500 },
+                "{what}: {steps}"
+            );
+        }
+    }
 }

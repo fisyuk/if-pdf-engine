@@ -9,6 +9,7 @@ use ifpdf_cos::ObjId;
 use ifpdf_xmp::{Encoding, Packet, Property, RDF, Value};
 
 use super::Ctx;
+use super::objects::text;
 use super::schemas::{Layered, attribute_values, simple, text_of, unmodelled};
 use super::xmp::State;
 use crate::predefined::{EXTENSION, SCHEMAS, edition, predefined_type};
@@ -98,8 +99,10 @@ fn properties(
                 described,
                 at,
                 format!(
-                    "property {}:{name} ({uri}) is neither predefined nor described",
-                    property.prefix
+                    "property {}:{} ({}) is neither predefined nor described",
+                    property.prefix,
+                    text(name.as_bytes()),
+                    text(uri.as_bytes())
                 ),
             );
             continue;

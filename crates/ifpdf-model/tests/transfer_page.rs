@@ -2,8 +2,8 @@
 //! structure, determinism.
 use ifpdf_cos::testing::{Builder, Row, flat, stream_object, zlib};
 use ifpdf_model::{
-    Body, Bytes, Dict, Document, ErrorKind, Limits, Name, ObjId, Object, Put, SaveOptions,
-    Transfer, Version,
+    Body, Bytes, Dict, Document, ErrorKind, Layout, Limits, Name, ObjId, Object, Put, Real,
+    SaveOptions, Transfer, Version,
 };
 
 const V17: Version = Version { major: 1, minor: 7 };
@@ -1233,4 +1233,275 @@ fn a_page_below_a_stream_node_keeps_its_resources() {
     );
     let resources = source.edit_pages(|edit| edit.resources(1)).unwrap();
     assert_eq!(keys(&resources), ["Font"]);
+}
+
+/// A destination on a structure element is written as one on the page of its first content, or on
+/// the first page without content; nothing of the structure comes along.
+#[test]
+fn a_destination_on_an_element_leads_to_its_page() {
+    let link = |rest: &str| format!("<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] {rest} >>");
+    let links = [
+        link("/Dest [20 0 R /Fit]"),
+        link("/Dest 15 0 R"),
+        link("/A << /S /GoTo /D [20 0 R /Fit] >>"),
+        link("/Dest [21 0 R /Fit]"),
+        link("/Dest [23 0 R /Fit]"),
+    ];
+    let mut objects = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>"),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 9 9] >>",
+        ),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /Annots [10 0 R 11 0 R 12 0 R 13 0 R 14 0 R] >>",
+        ),
+        (4, "<< /Type /Page /Parent 2 0 R >>"),
+        (6, "<< /Type /StructTreeRoot /K [20 0 R 23 0 R] >>"),
+        (15, "[20 0 R /XYZ 1 2 0]"),
+        // Without content first, then content whose page is not that of its element.
+        (
+            20,
+            "<< /Type /StructElem /S /Sect /P 6 0 R /Pg 3 0 R /K [21 0 R 22 0 R] >>",
+        ),
+        (21, "<< /Type /StructElem /S /P /P 20 0 R /Pg 4 0 R >>"),
+        (
+            22,
+            "<< /S /P /P 20 0 R /Pg 3 0 R /K << /Type /MCR /Pg 4 0 R /MCID 0 >> >>",
+        ),
+        // A loop.
+        (23, "<< /Type /StructElem /S /P /P 6 0 R /K 24 0 R >>"),
+        (24, "<< /Type /StructElem /S /P /P 23 0 R /K [23 0 R] >>"),
+    ];
+    objects.extend((10..15).zip(links.iter().map(String::as_str)));
+    let source = doc(&objects);
+    let mut target = empty();
+    let moved = Transfer::new(&source)
+        .pages(&mut target, &[1, 2], 1)
+        .unwrap();
+    let [first, second] = moved.value[..] else {
+        panic!("two pages");
+    };
+    let to: Vec<Object> = annots(&target, first)
+        .iter()
+        .map(|link| {
+            let link = dict(&target, link.as_ref_id().unwrap());
+            let action = link.get(b"A").and_then(Object::as_dict);
+            let dest = link.get(b"Dest").or_else(|| action?.get(b"D"));
+            match dest {
+                Some(Object::Array(items)) => items[0].clone(),
+                other => panic!("no destination in place: {other:?}"),
+            }
+        })
+        .collect();
+    assert_eq!(to, [second, second, second, first, first].map(Object::Ref));
+    assert_eq!(
+        moved.report.copied,
+        2 + links.len(),
+        "pages and links alone"
+    );
+}
+
+/// Two pages of which the second is that of the element 20, `annots` on the first; 10 is a
+/// destination array on the element with a dictionary and an action that name 10 again; `more`.
+fn self_naming(annots: &str, more: &[(u32, &str)]) -> Document {
+    let first = format!("<< /Type /Page /Parent 2 0 R /Annots [{annots}] >>");
+    let mut objects = vec![
+        (1, "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>"),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 9 9] >>",
+        ),
+        (3, first.as_str()),
+        (4, "<< /Type /Page /Parent 2 0 R >>"),
+        (6, "<< /Type /StructTreeRoot /K 20 0 R >>"),
+        (
+            10,
+            "[20 0 R /XYZ 1 << /Dest 10 0 R >> [<< /S /GoTo /D 10 0 R >>] 0.5]",
+        ),
+        (20, "<< /Type /StructElem /S /P /P 6 0 R /Pg 4 0 R /K 0 >>"),
+    ];
+    objects.extend(more);
+    doc(&objects)
+}
+
+/// What a destination that names array 10 of [`self_naming`] becomes on the copy `page`: the
+/// numbers keep their places.
+fn cut(page: ObjId) -> Object {
+    Object::Array(vec![
+        Object::Ref(page),
+        Object::Name(Name::new("XYZ")),
+        Object::Int(1),
+        Object::Null,
+        Object::Null,
+        Object::Real(Real::new(0.5).unwrap()),
+    ])
+}
+
+//
+//
+#[test]
+fn a_self_naming_destination_ends_in_an_object() {
+    let source = self_naming("", &[(11, "<< /X << /Dest 10 0 R >> >>")]);
+    let mut target = empty();
+    let moved = Transfer::new(&source)
+        .objects(&mut target, &[id(11)])
+        .unwrap();
+    assert_eq!(moved.report.copied, 1, "neither the array nor the element");
+}
+
+/// The same in the walk of a stream dictionary, from a direct array that leads to array 10 by a
+/// reference below it.
+#[test]
+fn a_self_naming_destination_ends_in_a_stream() {
+    let source = self_naming(
+        "",
+        &[(
+            11,
+            "<< /X << /Dest [20 0 R /Fit << /Dest 10 0 R >>] >> /Length 1 >>\nstream\nx\nendstream",
+        )],
+    );
+    let mut target = empty();
+    let moved = Transfer::new(&source)
+        .objects(&mut target, &[id(11)])
+        .unwrap();
+    assert_eq!(moved.report.copied, 1, "neither the array nor the element");
+}
+
+/// The same in the walk of a page's annotations, with what is written.
+#[test]
+fn a_self_naming_destination_ends_in_a_page() {
+    let link = |rest: &str| format!("<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] {rest} >>");
+    let links = [
+        link("/Dest 10 0 R"),
+        link("/A << /S /GoTo /D 10 0 R >>"),
+        link("/Dest [20 0 R /Fit << /Dest 10 0 R >>]"),
+    ];
+    let source = self_naming(
+        "11 0 R 12 0 R 13 0 R",
+        &[
+            (11, links[0].as_str()),
+            (12, links[1].as_str()),
+            (13, links[2].as_str()),
+        ],
+    );
+    let mut target = empty();
+    let moved = Transfer::new(&source)
+        .pages(&mut target, &[1, 2], 1)
+        .unwrap();
+    let [first, second] = moved.value[..] else {
+        panic!("two pages");
+    };
+    let list = annots(&target, first);
+    let link = |at: usize| dict(&target, list[at].as_ref_id().unwrap());
+    assert_eq!(link(0).get(b"Dest"), Some(&cut(second)));
+    let action = link(1).get(b"A").and_then(Object::as_dict).cloned();
+    assert_eq!(action.unwrap().get(b"D"), Some(&cut(second)));
+    let Some(Object::Array(direct)) = link(2).get(b"Dest").cloned() else {
+        panic!("no destination");
+    };
+    let below = direct[2].as_dict().and_then(|below| below.get(b"Dest"));
+    assert_eq!(below, Some(&cut(second)));
+    assert_eq!(
+        moved.report.copied,
+        2 + links.len(),
+        "pages and links alone"
+    );
+}
+
+/// The same in the write alone: the value of a caller is written without a walk.
+#[test]
+fn a_self_naming_destination_ends_in_the_write() {
+    let source = self_naming("", &[]);
+    let mut target = empty();
+    let mut transfer = Transfer::new(&source);
+    let call = transfer.prepare_pages(&target, &[2], 1).unwrap().unwrap();
+    let (pages, done) = target
+        .batch(|batch| {
+            let mut step = transfer.plan_pages(batch, call)?;
+            step.place(batch)?;
+            step.session().extra_build(Box::new(|rewriter| {
+                let dest = Object::Ref(id(10));
+                rewriter.object(&Object::Dict(Dict::from_pairs(vec![(
+                    Name::new("Dest"),
+                    dest,
+                )])?))
+            }));
+            step.finish(batch)
+        })
+        .unwrap();
+    let written = done.extra()[0].as_dict().and_then(|own| own.get(b"Dest"));
+    assert_eq!(written, Some(&cut(pages[0])));
+}
+
+/// Many links that name one destination array do not write its heavy items again each: neither
+/// a string, an array or a dictionary, nor a name or a number of a great length. The output is
+/// no longer than the input.
+#[test]
+fn a_heavy_destination_is_not_multiplied() {
+    const LINKS: u32 = 50;
+    let heavy = "1".repeat(20_000);
+    let link = "<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] /Dest 10 0 R >>";
+    let plain = |doc: &Document| {
+        let options = SaveOptions {
+            layout: Layout::Classic,
+            compress: false,
+            ..SaveOptions::default()
+        };
+        doc.save(&options).unwrap().bytes.len()
+    };
+    for item in [
+        format!("({heavy})"),
+        format!("[({heavy})]"),
+        format!("<< /X ({heavy}) >>"),
+        format!("/N{heavy}"),
+        format!("0.{heavy}"),
+    ] {
+        let array = format!("[20 0 R /XYZ {item} 1]");
+        let annots: String = (100..100 + LINKS).map(|n| format!("{n} 0 R ")).collect();
+        let first = format!("<< /Type /Page /Parent 2 0 R /Annots [{annots}] >>");
+        let mut objects = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (
+                2,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] >>",
+            ),
+            (3, first.as_str()),
+            (10, array.as_str()),
+            (20, "<< /Type /StructElem /S /P /Pg 3 0 R /K 0 >>"),
+        ];
+        objects.extend((100..100 + LINKS).map(|n| (n, link)));
+        let source = doc(&objects);
+        let mut target = empty();
+        Transfer::new(&source).pages(&mut target, &[1], 1).unwrap();
+        let (before, after) = (plain(&source), plain(&target));
+        assert!(after <= before, "{after} of {before}: {item:.9}");
+    }
+}
+
+/// The copy of a page written as a stream is a dictionary: no key of the stream comes along, nor
+/// what one refers to.
+#[test]
+fn a_page_as_a_stream_leaves_the_keys_of_the_stream() {
+    let source = doc(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 9 9] >>",
+        ),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /Rotate 90 /Filter /FlateDecode /DecodeParms 5 0 R \
+             /DL 1 /Length 1 >>\nstream\nx\nendstream",
+        ),
+        (5, "<< /Predictor 1 >>"),
+    ]);
+    let mut target = empty();
+    let moved = Transfer::new(&source).pages(&mut target, &[1], 1).unwrap();
+    assert_eq!(
+        keys(&dict(&target, moved.value[0])),
+        ["Type", "Parent", "Rotate", "Resources", "MediaBox"]
+    );
+    assert_eq!(moved.report.copied, 1, "the page alone");
 }

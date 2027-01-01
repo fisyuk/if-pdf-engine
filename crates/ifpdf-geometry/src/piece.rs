@@ -4,9 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ifpdf_content::decode_charge;
 use ifpdf_content::edit::{OpTarget, each_operator};
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Dict, Document, ErrorKind, ObjId, Object, Page, Warning};
+use ifpdf_model::{Dict, Document, ErrorKind, Name, ObjId, Object, Page, Value, Warning};
 
 use crate::flat::{Flat, Meter};
 use crate::store::{self, Seg};
@@ -18,6 +19,11 @@ const Q_DEPTH: usize = 1 << 16;
 /// The most levels the tree walk takes, whatever `TreeLimits::depth` says: the walk recurses per
 /// level, so a larger value would overflow the stack.
 const MAX_DEPTH: usize = 256;
+
+/// The items of an object ([`Value::items`]) from which on a `/XObject` dictionary kept of it counts in
+/// `TreeLimits::data`, and the bytes of its names and strings from which on it does.
+const HEAVY: usize = 1024;
+const LONG: usize = HEAVY * size_of::<(Name, Object)>();
 
 /// The painting operators (ISO 32000-2, 8.5.3.1, Table 59) and those that close the subpath first.
 const PAINTS: [&[u8]; 10] = [
@@ -143,8 +149,18 @@ struct Tree<'d, 'o> {
     /// Forms whose data decoded within the bounds (`true`) or not.
     decoded: BTreeMap<ObjId, bool>,
     parsed: BTreeMap<ObjId, Arc<[Op]>>,
-    /// The `/Resources /XObject` of each form walked, resolved once.
-    xobjects: BTreeMap<ObjId, Option<Arc<Dict>>>,
+    /// The `/Resources /XObject` of each form walked, resolved once. The values here and in the two
+    /// maps below share the parsed objects they lie in; `None`: no such dictionary, or it does not
+    /// fit in `TreeLimits::data`.
+    xobjects: BTreeMap<ObjId, Option<Value>>,
+    /// The `/XObject` dictionary of a `/Resources` that is an object of its own.
+    resources: BTreeMap<ObjId, Option<Value>>,
+    /// The `/XObject` dictionaries that are objects of their own.
+    dictionaries: BTreeMap<ObjId, Option<Value>>,
+    /// The objects the kept dictionaries lie in: each is weighed once.
+    weighed: BTreeSet<ObjId>,
+    /// The `/Matrix` of each target of a `Do` that is a form; `None`: it is no form.
+    targets: BTreeMap<ObjId, Option<[f64; 6]>>,
     walks: usize,
     /// Operators walked by the call, repeats counted (`TreeLimits::operators`).
     walked: u64,
@@ -155,6 +171,31 @@ struct Tree<'d, 'o> {
     /// Whether a path was dropped as not finite after the CTM (one warning per call).
     unbounded: bool,
     warnings: Vec<Warning>,
+}
+
+/// The bytes of the names and the strings of a dictionary, at every depth.
+fn text(dict: &Dict) -> usize {
+    let mut bytes = 0usize;
+    let mut dicts = vec![dict];
+    let mut rest: Vec<&Object> = Vec::new();
+    loop {
+        if let Some(object) = rest.pop() {
+            match object {
+                Object::Str(text) => bytes = bytes.saturating_add(text.len()),
+                Object::Name(name) => bytes = bytes.saturating_add(name.as_bytes().len()),
+                Object::Array(items) => rest.extend(items),
+                Object::Dict(dict) => dicts.push(dict),
+                _ => {}
+            }
+        } else if let Some(dict) = dicts.pop() {
+            for (key, value) in dict.iter() {
+                bytes = bytes.saturating_add(key.as_bytes().len());
+                rest.push(value);
+            }
+        } else {
+            return bytes;
+        }
+    }
 }
 
 /// Whether every coordinate of `seg` is finite.
@@ -290,7 +331,8 @@ impl Tree<'_, '_> {
         })
     }
 
-    /// The decoded data of a stream within `TreeLimits::stream`, charged to `TreeLimits::data`.
+    /// The decoded data of a stream within `TreeLimits::stream`. The work of the decode is charged
+    /// to `TreeLimits::data`, also where it gave less than it took or failed ([`decode_charge`]).
     fn decode(&mut self, id: ObjId, stream: &ifpdf_model::Stream) -> Option<Vec<u8>> {
         let limits = &self.options.limits;
         let left = limits.data.saturating_sub(self.data);
@@ -300,9 +342,18 @@ impl Tree<'_, '_> {
         let found = self.doc.decode(stream, budget, &mut work, |block| {
             bytes.extend_from_slice(block)
         });
+        let whole = found.as_ref().ok().filter(|found| found.image.is_none());
+        let external = whole.map_or(0, |found| found.external);
+        let used = budget - work.left();
+        let charge = decode_charge(used, bytes.len(), external, whole.is_some());
+        self.data = self.data.saturating_add(charge);
         let text = match found {
+            Ok(decoded) if decoded.image.is_none() && charge > left => {
+                self.decoded.insert(id, false);
+                self.bound("data");
+                return None;
+            }
             Ok(decoded) if decoded.image.is_none() && bytes.len() <= budget => {
-                self.data = self.data.saturating_add(bytes.len());
                 self.decoded.insert(id, true);
                 return Some(bytes);
             }
@@ -562,16 +613,14 @@ impl Tree<'_, '_> {
                 }
                 Op::Do(name) => {
                     let (id, ctm) = (frame.id, frame.ctm);
-                    let xobjects = match self.xobjects.get(&id) {
-                        Some(found) => found.clone(),
-                        None => {
-                            let found = self.xobjects(id).map(Arc::new);
-                            self.xobjects.insert(id, found.clone());
-                            found
-                        }
-                    };
-                    let Some(Object::Ref(nested)) =
-                        xobjects.as_deref().and_then(|dict| dict.get(&name))
+                    if !self.xobjects.contains_key(&id) {
+                        let found = self.xobjects(id);
+                        self.xobjects.insert(id, found);
+                    }
+                    let xobjects = self.xobjects.get(&id).and_then(Option::as_ref);
+                    let Some(Object::Ref(nested)) = xobjects
+                        .and_then(Value::dict)
+                        .and_then(|dict| dict.get(&name))
                     else {
                         continue;
                     };
@@ -580,19 +629,9 @@ impl Tree<'_, '_> {
                     if walking.get(&nested).is_some_and(|count| *count > 0) {
                         continue;
                     }
-                    let Some(value) = self.doc.value(nested).ok().flatten() else {
+                    let Some(own) = self.target(nested) else {
                         continue;
                     };
-                    let Some(stream) = value.stream() else {
-                        continue;
-                    };
-                    let is_form = matches!(stream.dict.get(b"Subtype"),
-                        Some(Object::Name(n)) if n.as_bytes() == b"Form");
-                    if !is_form {
-                        continue;
-                    }
-                    let own = matrix(stream.dict.get(b"Matrix"))
-                        .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
                     if let Some(next) = self.frame(nested, store::mul(&own, &ctm))? {
                         *walking.entry(nested).or_insert(0) += 1;
                         stack.push(next);
@@ -607,20 +646,75 @@ impl Tree<'_, '_> {
         }))
     }
 
-    /// A form's `/Resources /XObject` dictionary.
-    fn xobjects(&self, id: ObjId) -> Option<Dict> {
-        let value = self.doc.value(id).ok()??;
-        let resources = self.resolve(value.dict()?.get(b"Resources")?)?;
-        self.resolve(resources.get(b"XObject")?)
+    /// The `/Matrix` of the target `id` of a `Do`, read once; `None`: it is no form.
+    fn target(&mut self, id: ObjId) -> Option<[f64; 6]> {
+        if let Some(known) = self.targets.get(&id) {
+            return *known;
+        }
+        let value = self.doc.value(id).ok().flatten();
+        let own = value.as_ref().and_then(Value::stream).and_then(|stream| {
+            let form = matches!(stream.dict.get(b"Subtype"),
+                Some(Object::Name(n)) if n.as_bytes() == b"Form");
+            form.then(|| {
+                matrix(stream.dict.get(b"Matrix")).unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+            })
+        });
+        self.targets.insert(id, own);
+        own
     }
 
-    /// A dictionary, through one reference.
-    fn resolve(&self, object: &Object) -> Option<Dict> {
-        match object {
-            Object::Dict(dict) => Some(dict.clone()),
-            Object::Ref(id) => self.doc.value(*id).ok()??.dict().cloned(),
-            _ => None,
+    /// A form's `/Resources /XObject` dictionary, each of the two through one reference.
+    fn xobjects(&mut self, id: ObjId) -> Option<Value> {
+        let form = self.doc.value(id).ok()??;
+        let resources = form.key(b"Resources")?;
+        let Some(Object::Ref(at)) = resources.object() else {
+            return self.within(&form, &resources);
+        };
+        if let Some(known) = self.resources.get(at) {
+            return known.clone();
         }
+        let found = self.doc.value(*at).ok().flatten();
+        let found = found.and_then(|resources| self.within(&resources, &resources));
+        self.resources.insert(*at, found.clone());
+        found
+    }
+
+    /// The `/XObject` dictionary of `resources`, which lies in the object `root`.
+    fn within(&mut self, root: &Value, resources: &Value) -> Option<Value> {
+        let found = resources.key(b"XObject")?;
+        let Some(Object::Ref(at)) = found.object() else {
+            return self.kept(root, found);
+        };
+        if let Some(known) = self.dictionaries.get(at) {
+            return known.clone();
+        }
+        let whole = self.doc.value(*at).ok().flatten();
+        let whole = whole.and_then(|whole| self.kept(&whole, whole.clone()));
+        self.dictionaries.insert(*at, whole.clone());
+        whole
+    }
+
+    /// The dictionary `value` to be kept, and with it the object `root` it lies in: one of more than
+    /// [`HEAVY`] items or [`LONG`] bytes of names and strings is charged to `TreeLimits::data`, once.
+    fn kept(&mut self, root: &Value, value: Value) -> Option<Value> {
+        let dict = root.dict()?;
+        value.dict()?;
+        if self.weighed.contains(&root.holder()) {
+            return Some(value);
+        }
+        let (items, bytes) = (root.items(), text(dict));
+        if items > HEAVY || bytes > LONG {
+            let size = items
+                .saturating_mul(size_of::<(Name, Object)>())
+                .saturating_add(bytes);
+            if size > self.options.limits.data.saturating_sub(self.data) {
+                self.bound("data");
+                return None;
+            }
+            self.data += size;
+        }
+        self.weighed.insert(root.holder());
+        Some(value)
     }
 }
 
@@ -685,6 +779,10 @@ fn walk(doc: &Document, dict: &Dict, options: &TreeOptions) -> Result<PieceInfo,
         decoded: BTreeMap::new(),
         parsed: BTreeMap::new(),
         xobjects: BTreeMap::new(),
+        resources: BTreeMap::new(),
+        dictionaries: BTreeMap::new(),
+        weighed: BTreeSet::new(),
+        targets: BTreeMap::new(),
         walks: 0,
         walked: 0,
         flat: Flat::new(t),

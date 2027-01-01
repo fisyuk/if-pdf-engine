@@ -15,12 +15,23 @@
             "minimum": 0,
             "type": "integer"
           },
+          "intents": {
+            "description": "The names of `/Intent`, sorted, each once, in the spelling of the other names; `View`\nwithout the key, none for an empty array, under which no layer has an effect. With the\nstates of `layers` they are the choice of the render for this configuration.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "layers": {
             "description": "The layers under this configuration: one element per element of `layers` of the data, in\nthat order.",
             "items": {
               "additionalProperties": false,
               "description": "A layer under an alternate configuration.",
               "properties": {
+                "counts": {
+                  "description": "The state of the layer affects visibility under `intents` (§8.11.2.3): one of the intents of\nthe layer is among them, or its `/Intent` cannot be read. `LayerData` answers for `/D`, whose\nrule takes a second-class name, or a name by reference, as no intent.",
+                  "type": "boolean"
+                },
                 "default": {
                   "description": "The state without `/AS`: by `/BaseState`, `/ON` and `/OFF` of the entry; with `/BaseState`\n`/Unchanged`, over the state of `/D`.",
                   "enum": [
@@ -34,12 +45,16 @@
                   "type": "boolean"
                 },
                 "print": {
-                  "description": "The state in print: `default` with the `/AS` of the entry for `/Print`, applied by the\nstandard (§8.11.4.4). A layer without `/PrintState` keeps its state, where `LayerData` has\nit on, as Ghostscript does: one dictionary can print differently as `/D` and as an\nalternate. Of the categories of `/Category` only `/Print` is evaluated; another one gets a\n`pdf.oc` note. A layer the file lists in both `/ON` and `/OFF`, which Table 99 forbids, is\noff here also where no `/AS` sets it, as under `/D`, while `default` can be on.",
+                  "description": "The state in print: `default` with the `/AS` of the entry for `/Print`, applied by the\nstandard (§8.11.4.4). A layer without `/PrintState` keeps its state, where `LayerData` has\nit on, as Ghostscript does: one dictionary can print differently as `/D` and as an\nalternate. Of the categories of `/Category` `/Print`, `/View` and `/Export` are evaluated: the\nlayer is on when every state it has for them is; another one gets a `pdf.oc` note.",
                   "enum": [
                     "on",
                     "off"
                   ],
                   "type": "string"
+                },
+                "print_set": {
+                  "description": "`print` is by such a state, as in `LayerData`.",
+                  "type": "boolean"
                 },
                 "unchanged": {
                   "description": "`/BaseState` `/Unchanged` leaves the layer alone, as it is in neither `/ON` nor `/OFF`: a\nviewer that applies the entry over the states its user has set keeps the user's state.",
@@ -49,6 +64,8 @@
               "required": [
                 "default",
                 "print",
+                "print_set",
+                "counts",
                 "locked",
                 "unchanged"
               ],
@@ -119,6 +136,7 @@
           "name",
           "order",
           "rb_groups",
+          "intents",
           "layers"
         ],
         "type": "object"
@@ -868,7 +886,7 @@
           "type": "array"
         },
         "inks": {
-          "description": "The facts by ink: by kind and by the bytes of the name, as `inks` of the report. A process\nink can be here and not there: one that is only set, or one that a blend mode or a group\ncan put ink on. `painted` there can name an ink that is in none of the three lists of a\npage: under overprint mode 1 it asks the profile of the first output intent, not\n`Request::output_profile`.",
+          "description": "The facts by ink: by kind and by the bytes of the name, as `inks` of the report. A process\nink can be here and not there: one that is only set, or one that a blend mode or a group\ncan put ink on. `painted` there can name an ink that is in none of the three lists of a\npage: it asks the profile of the first PDF/X output intent, else of the first one, not\n`Request::output_profile`.\n`above` can name a spot ink that `painted` leaves out, one that a group converts.",
           "items": {
             "additionalProperties": false,
             "description": "The facts of an ink. `above`, `zero` and `unknown` have no page in common; a page in none of\nthem has no visible painting that marks the ink, and no conversion that can give it.",
@@ -912,7 +930,7 @@
                 "type": "string"
               },
               "set": {
-                "description": "The pages whose content sets the ink, visible or hidden by a layer, painted or not: by the\ncolour operators, the images and the shadings, whose space would mark it in a painting\nwithout overprint. Not a space or an image that is only listed in the resources, nor the\ninitial DeviceGray with nothing painted in it, nor the content of an annotation that its\nflags or the request leave out. `null` for a spot ink and for `All`: they have `plates` in\n`inks` of the report, which leaves out content that an `/OC` of its own hides.",
+                "description": "The pages whose content sets the ink, visible or hidden by a layer, painted or not: by the\ncolour operators, the images and the shadings, whose space would mark it in a painting\nwithout overprint, and by the group and the blend mode of a painting. Not a space or an image\nthat is only listed in the resources, nor the initial DeviceGray with nothing painted in it,\nnor the content of an annotation that its flags or the request leave out. `null` for a spot\nink and for `All`: they have `plates` in `inks` of the report, which leaves out content that\nan `/OC` of its own hides.",
                 "items": {
                   "items": {
                     "format": "uint32",
@@ -1414,7 +1432,7 @@
             "type": "integer"
           },
           "painted": {
-            "description": "The pages with visible drawing that marks this ink: not under a switched-off layer, not in\na soft mask group, not in a Type 3 glyph shown in `Tr 3`/`Tr 7`. A Separation or DeviceN\nmarks the inks it names; DeviceGray marks `Black` (ISO 32000-2 §10.4.2.3); any other device\nor CIE-based space marks the four process inks, except that with overprint on and\noverprint mode 1 a zero component of a DeviceCMYK or CalCMYK current colour (a path, text\nor a stencil mask) is not marked (§8.6.7), unless an enclosing transparency group's colour\nspace is not CMYK. An ICCBased current colour with 4 components whose profile equals the\nfirst output intent's `/DestOutputProfile` takes the same rule (§8.6.5.7), unless an\nenclosing transparency group's colour space is ICCBased with another profile. Overprint\nmode does not apply to images and shadings (§8.6.7).",
+            "description": "The pages with visible drawing that marks this ink: not under a switched-off layer, not in\na soft mask group, not in a Type 3 glyph shown in `Tr 3`/`Tr 7`. A Separation or DeviceN\nmarks the inks it names; DeviceGray marks `Black` (ISO 32000-2 §10.4.2.3); any other device\nor CIE-based space marks the four process inks, except that with overprint on and\noverprint mode 1 a zero component of a DeviceCMYK or CalCMYK current colour (a path, text\nor a stencil mask) is not marked (§8.6.7). An ICCBased current colour with 4 components whose\nprofile equals the `/DestOutputProfile` of the output intent takes the same rule\n(§8.6.5.7): of the first with `/S /GTS_PDFX` (ISO 15930-7, 6.4.2.1), else of the first one.\nOverprint mode does not apply to images and shadings (§8.6.7).\n\nIn a page group, or an isolated group of a form, whose colour space is not DeviceCMYK,\nCalCMYK or ICCBased with that profile, a painting is converted (§11.7.2, §11.7.3): it marks\nthe four process inks, or `Black` alone where the outermost such group is DeviceGray, and\nno spot ink that shares a DeviceN with a process ink, unless the innermost group is CMYK.\nOne in spot inks alone, or in `All`, marks these there too.\n\nA painting under a blend mode that does not keep white (§11.7.4.2), its own or that of a\ngroup around it, marks the four process inks beside its own; where the outermost converting\ngroup is DeviceGray and the mode is inside it, `Black` alone. An ink named here can have an\nempty plate.",
             "items": {
               "items": {
                 "format": "uint32",
@@ -1657,12 +1675,16 @@
             ]
           },
           "print": {
-            "description": "The state when printing by the Ghostscript rule, with `/AS`.",
+            "description": "The state when printing: `/D` by the standard, then its `/AS` as Ghostscript applies it.",
             "enum": [
               "on",
               "off"
             ],
             "type": "string"
+          },
+          "print_set": {
+            "description": "`print` is a state written in the `/Usage` of the layer that a dictionary of the `/AS` of\n`/D` for a print applies (§8.11.4.4), also where it is the default one. A host that prints\ntakes `print` where this is true or `print` differs from `default`, else the state its user\nhas now. False for a layer that is on for want of `/PrintState`, as Ghostscript has it. In\ndata read for the screen it speaks of `/View` and `/ViewState`, as `print` does.",
+            "type": "boolean"
           },
           "processing_step": {
             "additionalProperties": false,
@@ -1695,6 +1717,7 @@
           "name",
           "default",
           "print",
+          "print_set",
           "locked",
           "counts",
           "processing_step"
@@ -1881,7 +1904,7 @@
       "type": "integer"
     },
     "page_output_intents": {
-      "description": "The pages' own `/OutputIntents` (ISO 32000-2 §7.7.3.3, Table 31, and §14.11.5), equal sets\ngrouped, by first page. The key is not inherited, and nothing of `output_intents` is mixed\nin: for a page in an entry its set stands in place of the document's. A page in no entry\nhas none of its own, and `output_intents` applies to it, unless the page is in `unread` or\nan `info.limit` note names it among the pages whose own output intents are not listed: of\nthose the report does not know. An array the core refuses is read as absent, with a note at\nthe first page that names the array: later pages with the same array are in no entry and\nhave no note. The profiles are read once for the document and the pages.\n\nThe other lists do not use it: `painted` of `inks` under overprint mode 1 compares with the\nfirst intent of the document, as the render does, and `trees` and the mixing hints read\nthose of the catalog.",
+      "description": "The pages' own `/OutputIntents` (ISO 32000-2 §7.7.3.3, Table 31, and §14.11.5), equal sets\ngrouped, by first page. The key is not inherited, and nothing of `output_intents` is mixed\nin: for a page in an entry its set stands in place of the document's. A page in no entry\nhas none of its own, and `output_intents` applies to it, unless the page is in `unread` or\nan `info.limit` note names it among the pages whose own output intents are not listed: of\nthose the report does not know. An array the core refuses is read as absent, with a note at\nthe first page that names the array: later pages with the same array are in no entry and\nhave no note. The profiles are read once for the document and the pages.\n\nThe other lists do not use it: `painted` of `inks` under overprint mode 1 compares with one\nintent of the document, the first PDF/X one, else the first, and `trees` and the mixing\nhints read those of the catalog.",
       "items": {
         "additionalProperties": false,
         "description": "The pages that have one set of output intents of their own.",

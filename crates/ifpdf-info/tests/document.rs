@@ -213,8 +213,8 @@ fn layer_config_keys() {
 }
 
 /// A dictionary gives the same name, order, radio groups, states and locks as an entry of
-/// `/Configs` beside `/D <<>>` and as `/D` of its own file. Catches a second rule for the states:
-/// the two rules of `/D` differ on B of the first dictionary.
+/// `/Configs` beside `/D <<>>` and as `/D` of its own file. Catches a second rule for the states: B
+/// of the first dictionary is in both arrays.
 #[test]
 fn alternate_reads_as_d() {
     let objects: [(u32, &[u8]); 3] = [
@@ -299,7 +299,8 @@ fn alternates_by_the_standard() {
               <</Order 200 0 R>> \
               <</OFF [101 0 R] /AS [<</Event /Print /Category [/Print /Zoom] \
               /OCGs [101 0 R 104 0 R]>> <</Event /Print /Category [/View] /OCGs [102 0 R]>>]>> \
-              <</Order [] /RBGroups [] /Intent /Design /AS [<</Event /Print /OCGs [102 0 R]>>]>>]",
+              <</Order [] /RBGroups [] /Intent /Design /AS [<</Event /Print /OCGs [102 0 R]>>]>> \
+              <</Intent 5>> <</Intent [5]>> <</Intent [/View /A#20B /View]>> <</Intent []>>]",
         ),
         (112, b"113 0 R"),
         (113, b"[101 0 R]"),
@@ -315,10 +316,10 @@ fn alternates_by_the_standard() {
         .expect("a file");
     let (on, off) = (State::On, State::Off);
     for (report, indexes, refused) in [
-        (report(&bytes), vec![0, 5, 6], "pdf.malformed"),
+        (report(&bytes), vec![0, 5, 6, 7, 8, 9, 10], "pdf.malformed"),
         (
             info(&gs, &Limits::default()).expect("a report"),
-            vec![0, 3, 5, 6],
+            vec![0, 3, 5, 6, 7, 8, 9, 10],
             "pdf.oc",
         ),
     ] {
@@ -379,14 +380,27 @@ fn alternates_by_the_standard() {
         assert_eq!(codes(2), ["pdf.missing_object"], "{notes:?}");
         assert_eq!(codes(3), [refused], "{notes:?}");
         assert_eq!(codes(4), ["info.limit"], "{notes:?}");
-        assert_eq!(codes(5), ["pdf.oc"; 2], "{notes:?}");
-        assert_eq!(codes(6), ["pdf.oc"; 2], "{notes:?}");
-        for part in [
-            "/Zoom",
-            "/View)",
-            "/Intent",
-            "/Category of /AS item 0 is absent",
+        assert_eq!(codes(5), ["pdf.oc"], "{notes:?}");
+        assert_eq!(codes(6), ["pdf.oc"], "{notes:?}");
+        // Of the intents only the broken kinds have a note.
+        for (index, intents, counts, noted) in [
+            (0, &["View"][..], true, 0),
+            (6, &["Design"], false, 1),
+            (7, &["View"], true, 1),
+            (8, &["View"], true, 1),
+            (9, &["A B", "View"], true, 0),
+            (10, &[], false, 0),
         ] {
+            let entry = entry(index);
+            assert_eq!(entry.intents, intents, "{index}");
+            assert!(
+                entry.layers.iter().all(|layer| layer.counts == counts),
+                "{index}: {:?}",
+                entry.layers
+            );
+            assert_eq!(codes(index).len(), noted, "{index}: {notes:?}");
+        }
+        for part in ["/Zoom", "/Intent", "/Category of /AS item 0 is absent"] {
             let count = notes.iter().filter(|note| note.text.contains(part)).count();
             assert!(count >= 1, "{part}: {notes:?}");
         }
@@ -397,6 +411,90 @@ fn alternates_by_the_standard() {
             "{notes:?}"
         );
     }
+}
+
+/// The categories of an entry of `/Configs` (§8.11.4.4): the group is on when every state it has
+/// for them is, over all the dictionaries, in any order; without one it keeps its state. Each entry
+/// gives the `print` and `print_set` of A (`/PrintState` on, `/ViewState` off), B (`/PrintState`
+/// on, `/ExportState` off) and C (no `/Usage`), all on by default. `alternates_by_ the_standard`
+/// has one state per group.
+#[test]
+fn alternates_by_category() {
+    let of = |category: &str| format!("<</Event /Print /Category [{category}] /OCGs 110 0 R>>");
+    let (print, export) = (of("/Print"), of("/Export"));
+    let rows = [
+        (of("/Print /View"), [(false, true), (true, true)]),
+        (of("/View"), [(false, true), (true, false)]),
+        (of("/Export"), [(true, false), (false, true)]),
+        (format!("{print} {export}"), [(true, true), (false, true)]),
+        (format!("{export} {print}"), [(true, true), (false, true)]),
+    ];
+    let entries: String = rows
+        .iter()
+        .map(|(usage, _)| format!("<</AS [{usage}]>>"))
+        .collect();
+    let bytes = layer_file(
+        &format!("<</OCGs 110 0 R /D <<>> /Configs [{entries}]>>"),
+        &[
+            (
+                101,
+                b"<</Type /OCG /Name (A) /Usage <</Print <</PrintState /ON>> /View <</ViewState /OFF>>>>>>",
+            ),
+            (
+                102,
+                b"<</Type /OCG /Name (B) /Usage <</Print <</PrintState /ON>> /Export <</ExportState /OFF>>>>>>",
+            ),
+            (103, b"<</Type /OCG /Name (C)>>"),
+            (110, b"[101 0 R 102 0 R 103 0 R]"),
+        ],
+    );
+    let entries = data(&bytes).alternate_configs;
+    assert_eq!(entries.len(), rows.len());
+    for (entry, (usage, [a, b])) in entries.iter().zip(rows) {
+        let found: Vec<_> = entry
+            .layers
+            .iter()
+            .map(|layer| (layer.print == State::On, layer.print_set))
+            .collect();
+        assert_eq!(found, [a, b, (true, false)], "{usage}");
+    }
+}
+
+/// `print_set` tells a state `/AS` applies from one that is there without it, as `/D` and as an
+/// entry of `/Configs`: A has the default state as its `/PrintState`; B is off, in `/AS` without a
+/// state, so on in print under `/D` alone, as in Ghostscript; C is outside `/AS`.
+#[test]
+fn print_state_is_told() {
+    let dictionary = "<</OFF [102 0 R] /AS [<</Event /Print /Category [/Print] \
+                      /OCGs [101 0 R 102 0 R]>>]>>";
+    let bytes = layer_file(
+        &format!("<</OCGs [101 0 R 102 0 R 103 0 R] /D {dictionary} /Configs [{dictionary}]>>"),
+        &[
+            (
+                101,
+                b"<</Type /OCG /Name (A) /Usage <</Print <</PrintState /ON>>>>>>",
+            ),
+            (102, b"<</Type /OCG /Name (B)>>"),
+            (
+                103,
+                b"<</Type /OCG /Name (C) /Usage <</Print <</PrintState /OFF>>>>>>",
+            ),
+        ],
+    );
+    let data = data(&bytes);
+    let (on, off) = (State::On, State::Off);
+    let own: Vec<_> = data
+        .layers
+        .iter()
+        .map(|layer| (layer.default, layer.print, layer.print_set))
+        .collect();
+    assert_eq!(own, [(on, on, true), (off, on, false), (on, on, false)]);
+    let entry: Vec<_> = data.alternate_configs[0]
+        .layers
+        .iter()
+        .map(|layer| (layer.default, layer.print, layer.print_set))
+        .collect();
+    assert_eq!(entry, [(on, on, true), (off, off, false), (on, on, false)]);
 }
 
 /// Catches keys swapped or misspelt (a), the type made required (b), a reference not followed (c),
@@ -956,10 +1054,32 @@ fn lost_content_has_its_code() {
             ),
         ),
         (
-            "",
-            "Flate cut between two operators",
+            "truncated",
+            "L8 Flate cut",
             ("# 0 R".into(), vec![flate(&short)]),
         ),
+        // The same cut at the other entries of a content stream.
+        (
+            "truncated",
+            "Flate cut, mask",
+            plain(format!("/Mask gs {DRAW}")),
+        ),
+        (
+            "truncated",
+            "Flate cut, cell",
+            plain("/Pattern cs /Short scn 0 0 50 50 re f".into()),
+        ),
+        (
+            "truncated",
+            "Flate cut, glyph",
+            plain("BT /T 10 Tf (b) Tj ET".into()),
+        ),
+        (
+            "truncated",
+            "Flate cut, annotation",
+            ("# 0 R /Annots [91 0 R]".into(), vec![draw()]),
+        ),
+        ("", "form of no bytes", plain("/Empty Do".into())),
         (
             "resource_kind",
             "L9 absent item",
@@ -1006,8 +1126,8 @@ fn lost_content_has_its_code() {
     let cell = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] \
                 /XStep 9 /YStep 9 /Resources <<>>";
     let font = "<</Type /Font /Subtype /Type3 /FontBBox [0 0 500 500] /FontMatrix [0.001 0 0 0.001 \
-                0 0] /FirstChar 97 /LastChar 97 /Widths [500] /Encoding <</Type /Encoding \
-                /Differences [97 /a]>> /CharProcs <</a 82 0 R>> /Resources <<>>>>";
+                0 0] /FirstChar 97 /LastChar 98 /Widths [500 500] /Encoding <</Type /Encoding \
+                /Differences [97 /a /b]>> /CharProcs <</a 82 0 R /b 89 0 R>> /Resources <<>>>>";
     let mut doc = Doc::new(Vec::new())
         .obj(80, &stream(box50, cut.as_bytes()))
         .obj(81, &stream(cell, cut.as_bytes()))
@@ -1021,9 +1141,27 @@ fn lost_content_has_its_code() {
             ),
         )
         .obj(
+            86,
+            &stream(&format!("{box50} /Filter /FlateDecode"), b""),
+        )
+        .obj(
+            87,
+            &stream(
+                &format!("{box50} /Group <</S /Transparency /CS /DeviceGray>> /Filter /FlateDecode"),
+                &short,
+            ),
+        )
+        .obj(88, &stream(&format!("{cell} /Filter /FlateDecode"), &short))
+        .obj(89, &flate(&short))
+        .obj(
+            91,
+            b"<</Type /Annot /Subtype /Stamp /Rect [0 0 50 50] /F 4 /AP <</N 92 0 R>>>>",
+        )
+        .obj(92, &stream(&format!("{box50} /Filter /FlateDecode"), &short))
+        .obj(
             85,
             format!(
-                "<</XObject <</Cut 80 0 R /Flat 84 0 R>> /Pattern <</Cell 81 0 R>> /Font \
+                "<</ExtGState <</Mask <</SMask <</S /Luminosity /G 87 0 R>>>>>> /XObject <</Cut 80 0 R /Flat 84 0 R /Empty 86 0 R>> /Pattern <</Cell 81 0 R /Short 88 0 R>> /Font \
                  <</T 83 0 R>> /ColorSpace <</Spot {}>>>>",
                 sep("Ink")
             )

@@ -11,6 +11,9 @@
 //!
 
 mod common;
+#[allow(dead_code)]
+#[path = "../../ifpdf-font/tests/common/fd_matrix.rs"]
+mod fd_matrix;
 
 use common::slots::{Case, KINDS, case_pdf, equals_gs, files, ok, probes, repo, run};
 use common::{bin, call, dir, raw, stream_bytes, without_gs};
@@ -546,15 +549,14 @@ fn nocache_no_effect_with_text_antialiasing() {
     assert!(nocache == plain, "-dNOCACHE acts with anti-aliasing");
 }
 
-/// A Type 3 `d1` glyph that fills its box and then strokes a square inside it, with
-/// `-dNOCACHE`, equals the same glyph by `d0` without it: outside the cache a stroke is
-/// painted in the stroke colour over the fill (gs `f_t3stk`, under the compositor `c_stk`
-/// `twin:nc` 0), the refused-cache cut does not touch it and both origins round alike at a
-/// whole point. Two arms: the opaque page and a page whose resources hold an unused `/BM
-/// /Multiply`, which turns the compositor on while the text is painted at Normal, where the
-/// paint order shows.
+/// A Type 3 `d1` glyph that fills its box and then strokes a square inside it, with `-dNOCACHE`,
+/// equals the same glyph by `d0` stroked in the fill colour: a `d1` glyph 'specifies only shape,
+/// not colour' (ISO 32000-2 Table 111), and a cache is no exception. The refused-cache cut does
+/// not touch it and both origins round alike at a whole point. Two arms: the opaque page and a
+/// page whose resources hold an unused `/BM /Multiply`, which turns the compositor on while the
+/// text is painted at Normal.
 #[test]
-fn nocache_type3_strokes_in_stroke_colour() {
+fn nocache_type3_strokes_in_fill_colour() {
     let font = |proc_: &str| {
         vec![
             b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
@@ -566,7 +568,8 @@ fn nocache_type3_strokes_in_stroke_colour() {
             b"<< /Type /ExtGState /BM /Multiply >>".to_vec(),
         ]
     };
-    let show = "0 0 0 1 k 1 0 0 0 K BT /T 20 Tf 1 0 0 1 50 50 Tm (D) Tj ET";
+    let show =
+        |stroke: &str| format!("0 0 0 1 k {stroke} K BT /T 20 Tf 1 0 0 1 50 50 Tm (D) Tj ET");
     for (arm, resources) in [
         ("opaque", "/Font << /T 5 0 R >>"),
         (
@@ -576,54 +579,102 @@ fn nocache_type3_strokes_in_stroke_colour() {
     ] {
         let d1 = dir(&format!("s1123_u3_{arm}_d1"));
         let proc_ = "1000 0 0 0 600 600 d1 0 0 600 600 re f 50 w 100 100 400 400 re S";
-        std::fs::write(d1.join("in.pdf"), page_200(show, resources, font(proc_))).unwrap();
+        let page = page_200(&show("1 0 0 0"), resources, font(proc_));
+        std::fs::write(d1.join("in.pdf"), page).unwrap();
         let d0 = dir(&format!("s1123_u3_{arm}_d0"));
         let proc_ = "1000 0 d0 0 0 600 600 re f 50 w 100 100 400 400 re S";
-        std::fs::write(d0.join("in.pdf"), page_200(show, resources, font(proc_))).unwrap();
+        let page = page_200(&show("0 0 0 1"), resources, font(proc_));
+        std::fs::write(d0.join("in.pdf"), page).unwrap();
         let nocache = ours(&d1, "tiff32nc", &["-dNOCACHE"], "n.tif");
-        let plain = ours(&d1, "tiff32nc", &[], "g.tif");
         let twin = ours(&d0, "tiff32nc", &[], "t.tif");
         assert!(nocache == twin, "{arm}: -dNOCACHE is not the d0 twin");
-        assert!(nocache != plain, "{arm}: -dNOCACHE changes nothing");
     }
+}
+
+/// A program of `ifpdf-font/tests/fixtures`.
+fn program(name: &str) -> Vec<u8> {
+    std::fs::read(repo(&format!("crates/ifpdf-font/tests/fixtures/{name}"))).expect("fixture")
+}
+
+/// The objects from 5 on of a Type 0 font, its descendant `sub` with the stream `program` as `key`.
+fn type0(sub: &str, key: &str, program: Vec<u8>) -> Vec<Vec<u8>> {
+    let map = if sub == "CIDFontType2" {
+        " /CIDToGIDMap /Identity"
+    } else {
+        ""
+    };
+    vec![
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /S1123X /Encoding /Identity-H \
+          /DescendantFonts [6 0 R] >>"
+            .to_vec(),
+        format!(
+            "<< /Type /Font /Subtype /{sub} /BaseFont /S1123X /CIDSystemInfo << \
+             /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 \
+             /FontDescriptor 7 0 R{map} >>"
+        )
+        .into_bytes(),
+        format!(
+            "<< /Type /FontDescriptor /FontName /S1123X /Flags 4 \
+             /FontBBox [-200 -300 1200 1000] /ItalicAngle 0 /Ascent 900 /Descent -200 \
+             /CapHeight 700 /StemV 80 /{key} 8 0 R >>"
+        )
+        .into_bytes(),
+        program,
+    ]
+}
+
+/// Under `-dNoOutputFonts` a glyph of a CID-keyed CFF whose FontMatrix has no inverse is left out
+/// alone: the output is that of the page without it, the glyph of the other FD in both. As the only
+/// glyph of a clip it lets nothing through.
+#[test]
+fn no_output_fonts_leaves_out_a_glyph_under_a_flat_matrix() {
+    let scale = [0.001, 0.0, 0.0, 0.001, 0.0, 0.0];
+    let flat = [0.001, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let cff =
+        fd_matrix::with_fd_matrices(&program("cid-fdarray.cff"), None, [Some(scale), Some(flat)]);
+    // CID 36 is of FD 0, CID 35 of FD 1.
+    let written = |name: &str, text: &str| {
+        let d = dir(&format!("s1447_flat_{name}"));
+        let content = format!("0 0 0 1 k BT /F 40 Tf 20 100 Td {text}");
+        let font = type0(
+            "CIDFontType0",
+            "FontFile3",
+            stream_bytes("/Subtype /CIDFontType0C", &cff),
+        );
+        let page = page_200(&content, "/Font << /F 5 0 R >>", font);
+        std::fs::write(d.join("page.pdf"), page).unwrap();
+        let args = [
+            "-q",
+            "-dBATCH",
+            "-dNOPAUSE",
+            "-sDEVICE=pdfwrite",
+            "-dNoOutputFonts",
+            "-o",
+            "in.pdf",
+            "page.pdf",
+        ];
+        let done = call(&bin(), &args, &d);
+        let text = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{name}: {text}");
+        ours(&d, "tiff32nc", &[], "o.tif")
+    };
+    let twin = written("twin", "<0024> Tj ET");
+    let blank = written("blank", "ET");
+    assert!(twin != blank, "the good glyph is not written");
+    let page = written("page", "<00240023> Tj ET");
+    assert!(page == twin, "not the page without it");
+    let clip = written("clip", "7 Tr <0023> Tj ET 0 0 200 200 re f");
+    assert!(clip == blank, "the clip is lost");
 }
 
 /// `-dNOCACHE` on a page with a Type 0 font over a CIDFontType0 is refused before any
 /// render; over a CIDFontType2 it is not.
 #[test]
 fn nocache_refuses_cid_type0() {
-    let fixture = |name: &str| {
-        std::fs::read(repo(&format!("crates/ifpdf-font/tests/fixtures/{name}"))).expect("fixture")
-    };
-    let type0 = |sub: &str, key: &str, program: Vec<u8>| {
-        let map = if sub == "CIDFontType2" {
-            " /CIDToGIDMap /Identity"
-        } else {
-            ""
-        };
-        vec![
-            b"<< /Type /Font /Subtype /Type0 /BaseFont /S1123X /Encoding /Identity-H \
-              /DescendantFonts [6 0 R] >>"
-                .to_vec(),
-            format!(
-                "<< /Type /Font /Subtype /{sub} /BaseFont /S1123X /CIDSystemInfo << \
-                 /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600 \
-                 /FontDescriptor 7 0 R{map} >>"
-            )
-            .into_bytes(),
-            format!(
-                "<< /Type /FontDescriptor /FontName /S1123X /Flags 4 \
-                 /FontBBox [-200 -300 1200 1000] /ItalicAngle 0 /Ascent 900 /Descent -200 \
-                 /CapHeight 700 /StemV 80 /{key} 8 0 R >>"
-            )
-            .into_bytes(),
-            program,
-        ]
-    };
     let content = "0 0 0 1 k BT /F 20 Tf 20 100 Td <0024002500260027> Tj ET";
     let resources = "/Font << /F 5 0 R >>";
     let c0 = dir("s1123_u4_c0");
-    let cff = stream_bytes("/Subtype /CIDFontType0C", &fixture("cid-fdarray.cff"));
+    let cff = stream_bytes("/Subtype /CIDFontType0C", &program("cid-fdarray.cff"));
     std::fs::write(
         c0.join("in.pdf"),
         page_200(content, resources, type0("CIDFontType0", "FontFile3", cff)),
@@ -636,7 +687,7 @@ fn nocache_refuses_cid_type0() {
     assert!(text.contains("CIDFontType0"), "{text}");
     assert!(!c0.join("r.tif").exists(), "a file is written");
     let c2 = dir("s1123_u4_c2");
-    let ttf = stream_bytes("", &fixture("pdfetest-sans.ttf"));
+    let ttf = stream_bytes("", &program("pdfetest-sans.ttf"));
     std::fs::write(
         c2.join("in.pdf"),
         page_200(content, resources, type0("CIDFontType2", "FontFile2", ttf)),

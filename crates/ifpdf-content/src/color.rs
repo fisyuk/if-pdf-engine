@@ -21,12 +21,26 @@ impl Src {
     /// The same value of the file (place and content) or the same inline object: two runs of one
     /// page give equal ones.
     pub fn same(&self, other: &Src) -> bool {
+        self.same_within(other, &mut { usize::MAX }) == Some(true)
+    }
+
+    /// [`Src::same`] by at most `steps` steps, taken from them ([`ColorSpace::same_within`]).
+    fn same_within(&self, other: &Src, steps: &mut usize) -> Option<bool> {
         match (self, other) {
             (Src::Value(a), Src::Value(b)) => {
-                a.holder() == b.holder() && a.id() == b.id() && a.object() == b.object()
+                if a.holder() != b.holder() || a.id() != b.id() {
+                    return Some(false);
+                }
+                match (a.object(), b.object()) {
+                    (Some(a), Some(b)) => equal(a, b, steps),
+                    (a, b) => Some(a.is_none() && b.is_none()),
+                }
             }
-            (Src::Inline(a), Src::Inline(b)) => a == b,
-            _ => false,
+            // No steps: every `BI` parses its own objects anew, and `==` ends at the first
+            // difference, lengths first, so it reads no more than that parse did. A resource that
+            // an inline image names is a `Value` and takes steps: its parse passes over the tint.
+            (Src::Inline(a), Src::Inline(b)) => Some(a == b),
+            _ => Some(false),
         }
     }
 
@@ -43,6 +57,78 @@ impl Src {
             Src::Inline(_) => None,
         }
     }
+}
+
+/// `a == b` of two names of a space: a step for each 64 bytes, none where they share the bytes.
+/// `None`: `steps` ran out.
+fn same_name(a: &Name, b: &Name, steps: &mut usize) -> Option<bool> {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if std::ptr::eq(a, b) {
+        return Some(true);
+    }
+    take(steps, a.len() / 64)?;
+    Some(a == b)
+}
+
+/// [`same_name`] of two lists.
+fn same_names(a: &[Name], b: &[Name], steps: &mut usize) -> Option<bool> {
+    if a.len() != b.len() {
+        return Some(false);
+    }
+    for (a, b) in a.iter().zip(b) {
+        if !same_name(a, b, steps)? {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// `a == b` of two parsed objects, one object at once: a step for each object gone through and for
+/// each 64 bytes of a string, a name or a number. `None`: `steps` ran out.
+fn equal(a: &Object, b: &Object, steps: &mut usize) -> Option<bool> {
+    if std::ptr::eq(a, b) {
+        return Some(true);
+    }
+    let bytes = match a {
+        Object::Str(bytes) => bytes.len(),
+        Object::Name(name) => name.as_bytes().len(),
+        Object::Real(real) => real.lexeme().len(),
+        _ => 0,
+    };
+    take(steps, 1 + bytes / 64)?;
+    match (a, b) {
+        (Object::Array(a), Object::Array(b)) => {
+            if a.len() != b.len() {
+                return Some(false);
+            }
+            for (a, b) in a.iter().zip(b) {
+                if !equal(a, b, steps)? {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        }
+        (Object::Dict(a), Object::Dict(b)) => {
+            if a.len() != b.len() {
+                return Some(false);
+            }
+            for ((key, a), (other, b)) in a.iter().zip(b.iter()) {
+                take(steps, key.as_bytes().len() / 64)?;
+                if key != other || !equal(a, b, steps)? {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        }
+        _ => Some(a == b),
+    }
+}
+
+/// `count` steps out of `steps`; `None`: they ran out, and none is left.
+fn take(steps: &mut usize, count: usize) -> Option<()> {
+    let left = steps.checked_sub(count);
+    *steps = left.unwrap_or(0);
+    left.map(|_| ())
 }
 
 /// A colour space (§8.6).
@@ -536,20 +622,34 @@ impl ColorSpace {
     /// The same space by content: family, names and values of the file (`Src::same`). Two runs of
     /// one page give equal spaces.
     pub fn same(&self, other: &ColorSpace) -> bool {
+        self.same_within(other, &mut { usize::MAX }) == Some(true)
+    }
+
+    /// [`ColorSpace::same`] by at most `steps` steps, which are taken from `steps`: one for each
+    /// object of the file gone through and each name of a DeviceN, and one for each 64 bytes of a
+    /// name. One parsed object held by both takes none, nor do the bytes of a name both share, and
+    /// neither do the objects written in inline images. `None`: the steps ran out,
+    /// and it is not known.
+    pub fn same_within(&self, other: &ColorSpace, steps: &mut usize) -> Option<bool> {
         use ColorSpace as S;
-        let boxed = |a: &Option<Box<ColorSpace>>, b: &Option<Box<ColorSpace>>| match (a, b) {
-            (Some(a), Some(b)) => a.same(b),
-            (None, None) => true,
-            _ => false,
+        if std::ptr::eq(self, other) {
+            return Some(true);
+        }
+        let boxed = |a: &Option<Box<ColorSpace>>,
+                     b: &Option<Box<ColorSpace>>,
+                     steps: &mut usize| match (a, b) {
+            (Some(a), Some(b)) => a.same_within(b, steps),
+            (None, None) => Some(true),
+            _ => Some(false),
         };
-        match (self, other) {
+        Some(match (self, other) {
             (S::DeviceGray, S::DeviceGray)
             | (S::DeviceRGB, S::DeviceRGB)
             | (S::DeviceCMYK, S::DeviceCMYK) => true,
             (S::CalGray(a), S::CalGray(b))
             | (S::CalRGB(a), S::CalRGB(b))
             | (S::CalCMYK(a), S::CalCMYK(b))
-            | (S::Lab(a), S::Lab(b)) => a.same(b),
+            | (S::Lab(a), S::Lab(b)) => a.same_within(b, steps)?,
             (
                 S::IccBased {
                     n,
@@ -569,8 +669,8 @@ impl ColorSpace {
                 n == n2
                     && p == p2
                     && alternate_dropped == dropped2
-                    && profile.same(profile2)
-                    && boxed(alternate, alternate2)
+                    && profile.same_within(profile2, steps)?
+                    && boxed(alternate, alternate2, steps)?
             }
             (
                 S::Indexed {
@@ -583,8 +683,12 @@ impl ColorSpace {
                     hival: hival2,
                     lookup: lookup2,
                 },
-            ) => hival == hival2 && lookup.same(lookup2) && base.same(base2),
-            (S::Pattern { base }, S::Pattern { base: base2 }) => boxed(base, base2),
+            ) => {
+                hival == hival2
+                    && lookup.same_within(lookup2, steps)?
+                    && base.same_within(base2, steps)?
+            }
+            (S::Pattern { base }, S::Pattern { base: base2 }) => boxed(base, base2, steps)?,
             (
                 S::Separation {
                     name,
@@ -598,7 +702,12 @@ impl ColorSpace {
                     tint: tint2,
                     cut: cut2,
                 },
-            ) => name == name2 && cut == cut2 && tint.same(tint2) && alternate.same(alternate2),
+            ) => {
+                same_name(name, name2, steps)?
+                    && cut == cut2
+                    && tint.same_within(tint2, steps)?
+                    && alternate.same_within(alternate2, steps)?
+            }
             (
                 S::DeviceN {
                     names,
@@ -617,22 +726,23 @@ impl ColorSpace {
                     ..
                 },
             ) => {
-                names == names2
+                take(steps, names.len())?;
+                same_names(names, names2, steps)?
                     && derived
                         .slots
                         .iter()
                         .map(|slot| slot.cut)
                         .eq(derived2.slots.iter().map(|slot| slot.cut))
-                    && tint.same(tint2)
-                    && alternate.same(alternate2)
+                    && tint.same_within(tint2, steps)?
+                    && alternate.same_within(alternate2, steps)?
                     && match (attributes, attributes2) {
-                        (Some(a), Some(b)) => a.same(b),
+                        (Some(a), Some(b)) => a.same_within(b, steps)?,
                         (None, None) => true,
                         _ => false,
                     }
             }
             _ => false,
-        }
+        })
     }
 
     /// The name of the family for texts.
@@ -697,6 +807,11 @@ pub struct PatternRef<'d> {
     pub(crate) context: usize,
     /// The space and the shading type of a shading pattern.
     pub shading: Option<(Arc<ColorSpace>, u8)>,
+    /// [`Color::default_in_mask`] for the space of the shading.
+    #[doc(hidden)]
+    pub default_in_mask: bool,
+    /// [`Color::default_outside`] for the space of the shading.
+    pub(crate) default_outside: bool,
     /// The state at the start of the frame where the pattern is set as a colour (`scn`, `SCN`): the
     /// parent stream of the pattern (ISO 32000-2 §8.7.3.1 b, §8.7.4.1 Table 75, §11.6.7). The start
     /// of the cell of a tiling pattern (T2) and the base of the state of a shading pattern (T3) are
@@ -723,6 +838,13 @@ pub struct Color<'d> {
     /// The space is an `/Indexed` whose table is shorter than (hival + 1)·m bytes, set at `cs` or
     /// `CS` where gs reads the missing bytes as 0: [`Color::short_table`].
     pub(crate) short_table: bool,
+    /// The space is a default space applied in the content of a soft mask group (ISO 32000-2
+    /// 8.6.5.6): a luminosity mask takes it by its own profile. The same space set explicitly
+    /// has no mark.
+    pub(crate) default_in_mask: bool,
+    /// The same outside a soft mask group: a mask that inherits the colour takes it by the profile
+    /// of the default space too. Apart, for the content that set the colour is not that of a mask.
+    pub(crate) default_outside: bool,
     /// The colour was kept by a `cs` or `CS` skipped by the standard, its member above
     /// `/Size`: [`SizeSkip`]. Only a space change of its side clears it.
     pub(crate) size_skip: Option<SizeSkip>,
@@ -756,6 +878,8 @@ pub struct PatternOwned {
     pub id: Option<ObjId>,
     context: usize,
     pub shading: Option<(Arc<ColorSpace>, u8)>,
+    pub default_in_mask: bool,
+    default_outside: bool,
     pub start: Arc<crate::state::GStateOwned>,
     depth: usize,
 }
@@ -772,9 +896,19 @@ impl PatternRef<'_> {
             id: self.id,
             context: self.context,
             shading: self.shading.clone(),
+            default_in_mask: self.default_in_mask,
+            default_outside: self.default_outside,
             start: Arc::new(self.start.owned()),
             depth: self.depth,
         }
+    }
+}
+
+impl PatternRef<'_> {
+    /// [`Color::default_for_mask`] for the space of the shading.
+    #[doc(hidden)]
+    pub fn default_for_mask(&self) -> bool {
+        self.default_in_mask || self.default_outside
     }
 }
 
@@ -791,6 +925,8 @@ impl PatternOwned {
             id: self.id,
             context: self.context,
             shading: self.shading.clone(),
+            default_in_mask: self.default_in_mask,
+            default_outside: self.default_outside,
             start: Arc::new(self.start.bind(resources)),
             depth: self.depth,
         }
@@ -808,6 +944,9 @@ pub struct ColorOwned {
     pub set_by: Option<Span>,
     gs_differs: bool,
     short_table: bool,
+    /// [`Color::default_in_mask`].
+    pub default_in_mask: bool,
+    default_outside: bool,
     size_skip: Option<SizeSkip>,
 }
 
@@ -822,12 +961,20 @@ impl Color<'_> {
             set_by: self.set_by,
             gs_differs: self.gs_differs,
             short_table: self.short_table,
+            default_in_mask: self.default_in_mask,
+            default_outside: self.default_outside,
             size_skip: self.size_skip,
         }
     }
 }
 
 impl ColorOwned {
+    /// [`Color::default_for_mask`].
+    #[doc(hidden)]
+    pub fn default_for_mask(&self) -> bool {
+        self.default_in_mask || self.default_outside
+    }
+
     /// The colour with its pattern bound to `resources`.
     #[doc(hidden)]
     pub fn bind<'d>(&self, resources: &Resources<'d>) -> Color<'d> {
@@ -838,6 +985,8 @@ impl ColorOwned {
             set_by: self.set_by,
             gs_differs: self.gs_differs,
             short_table: self.short_table,
+            default_in_mask: self.default_in_mask,
+            default_outside: self.default_outside,
             size_skip: self.size_skip,
             // A prepared page tells the records of its put again.
             noted: false,
@@ -857,6 +1006,8 @@ impl<'d> Color<'d> {
             set_by: None,
             gs_differs: false,
             short_table: false,
+            default_in_mask: false,
+            default_outside: false,
             size_skip: None,
             noted: false,
         }
@@ -869,5 +1020,19 @@ impl<'d> Color<'d> {
     #[doc(hidden)]
     pub fn short_table(&self) -> bool {
         self.short_table
+    }
+
+    /// Whether the space of this colour is a default space applied in the content of a soft mask
+    /// group: a luminosity mask takes it by its own profile.
+    #[doc(hidden)]
+    pub fn default_in_mask(&self) -> bool {
+        self.default_in_mask
+    }
+
+    /// Whether a luminosity mask takes this colour by the profile of its space: a default space
+    /// applied where the colour was set, in the mask or in the content the mask inherits it from.
+    #[doc(hidden)]
+    pub fn default_for_mask(&self) -> bool {
+        self.default_in_mask || self.default_outside
     }
 }

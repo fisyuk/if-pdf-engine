@@ -377,34 +377,91 @@ fn restore_before_stencil_only() {
     }
 }
 
-/// The new colour of a fill stands at the start of its path, so a stencil inline image inside the
-/// path would take it; no series is open there. The page goes through `on_paint`, the form nothing
-/// calls through `walk`. A gray image takes no fill colour.
+/// The new colour of a fill stands at the start of its path, so a stencil or a form inside the path
+/// would take it; no series is open there. The page goes through `on_paint` and `on_operator`, the
+/// form nothing calls through `walk`. A gray image takes no fill colour.
+///
 #[test]
-fn stencil_inside_a_path_refuses_vector() {
-    let page = |mask: &str| {
-        format!("0.05 0.05 0.05 rg 10 10 50 50 re BI /W 1 /H 1 {mask} ID x EI f").into_bytes()
+fn stencil_or_form_inside_a_path_refuses_vector() {
+    let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1";
+    let objects = || {
+        vec![
+            stream(
+                &format!("{image} /ImageMask true /BitsPerComponent 1"),
+                b"x",
+            ),
+            stream(
+                &format!("{image} /ColorSpace /DeviceGray /BitsPerComponent 8"),
+                b"x",
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 100 100]",
+                b"0 0 9 9 re f",
+            ),
+        ]
     };
-    let stencil = page("/IM true /BPC 1");
-    let uncalled = stream(
-        "/Type /XObject /Subtype /Form /BBox [0 0 100 100]",
-        &stencil,
-    );
-    let cases = [
-        ("page", doc("", &[&stencil], vec![]), false),
-        (
-            "form",
-            doc("/XObject << /Fm0 5 0 R >>", &[b"q Q"], vec![uncalled]),
-            false,
-        ),
-        ("gray", doc("", &[&page("/CS /G /BPC 8")], vec![]), true),
-    ];
-    for (name, mut doc, runs) in cases {
-        match run(&mut doc, &plan(false, true), &Limits::default()) {
-            Ok(_) => assert!(runs, "{name}: not refused"),
-            Err(error) => assert!(!runs && error.code == code::CONTEXT, "{name}: {error:?}"),
+    for (operator, runs) in [
+        ("BI /W 1 /H 1 /IM true /BPC 1 ID x EI", false),
+        ("BI /W 1 /H 1 /CS /G /BPC 8 ID x EI", true),
+        ("/Mk Do", false),
+        ("/Im Do", true),
+        ("/Fm Do", false),
+    ] {
+        let content = format!("0.05 0.05 0.05 rg 10 10 50 50 re {operator} f");
+        let names = "/XObject << /Mk 5 0 R /Im 6 0 R /Fm 7 0 R /Fm0 8 0 R >>";
+        let mut uncalled = objects();
+        uncalled.push(stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << {names} >>"),
+            content.as_bytes(),
+        ));
+        for (place, mut doc) in [
+            ("page", doc(names, &[content.as_bytes()], objects())),
+            ("form", doc(names, &[b"q Q"], uncalled)),
+        ] {
+            match run(&mut doc, &plan(false, true), &Limits::default()) {
+                Ok(_) => assert!(runs, "{place}, {operator}: not refused"),
+                Err(error) => assert!(
+                    !runs && error.code == code::CONTEXT,
+                    "{place}, {operator}: {error:?}"
+                ),
+            }
         }
     }
+}
+
+/// `EI` glued to `Q` after coded data ends the image, so the fill between it and the next image is
+/// not taken for image data: both fills are black, `Q` is still there.
+#[test]
+fn a_fill_after_an_image_ended_by_a_glued_operator_is_black() {
+    let image = |end: &str| {
+        let data = b"x\x01\x01\x01\x00\xfe\xffa\x00b\x00b";
+        [
+            &b"BI /W 1 /H 1 /CS /G /BPC 8 /F /Fl ID "[..],
+            data,
+            end.as_bytes(),
+        ]
+        .concat()
+    };
+    let fill = b" 0.05 0.05 0.05 rg 10 10 50 50 re f ";
+    let content = [&b"q "[..], &image("EIQ"), fill, &image("EI"), fill].concat();
+    let mut doc = doc("", &[&content], vec![]);
+    run(&mut doc, &plan(false, true), &Limits::default()).expect("run");
+    let page = doc.page(1).unwrap().unwrap();
+    let names: Vec<_> = operators(&doc, OpTarget::Page(&page))
+        .unwrap()
+        .into_iter()
+        .map(|op| String::from_utf8(op.name).unwrap())
+        .collect();
+    let paints: Vec<_> = names.iter().filter(|name| *name != "re").collect();
+    assert_eq!(paints.iter().filter(|name| **name == "f").count(), 2);
+    assert_eq!(names.iter().filter(|name| *name == "Q").count(), 1);
+    // The colour each fill is painted with stands before its path.
+    let shown = lines(&doc, None).join(" | ");
+    assert_eq!(
+        shown.matches("0 g | 10 10 50 50 re | f").count(),
+        2,
+        "{shown}"
+    );
 }
 
 #[test]

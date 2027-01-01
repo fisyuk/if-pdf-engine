@@ -69,6 +69,11 @@ fn ccitt_matches_ghostscript_rows() {
 /// bytes behind the last row, and with wide rows that the order of gs misreads without a code
 /// error. Where gs draws the same rows (`both`), or only its order gives them (`only1w`, one EOL
 /// before row 0), there is no note.
+///
+/// Without `/EndOfLine` a row needs no EOL, with `/EncodedByteAlign` or not, also behind one that
+/// has it (`solo`, `two`, `cut`, `bad`). At `/K` 2 gs loses such rows: the note, which rows with
+/// every EOL (`k2_rtc`) do not get. A stray bit pattern that reads as a row (`k2_stray`) is damage,
+/// not a row without its EOL. Rows beside the 8 are not drawn, wrong ones are seen.
 #[test]
 fn ccitt_eols_under_byte_align() {
     let read = |name: &str| std::fs::read(fixtures().join(format!("{name}.ccitt"))).unwrap();
@@ -88,40 +93,62 @@ fn ccitt_eols_under_byte_align() {
     };
     // Behind the last row an EOL that ends inside a byte, and a bit after it, as if a row followed.
     let tail = [read("k0_end"), vec![0x00, 0x00, 0x20, 0x80]].concat();
-    for (name, data, height, rows, by_standard) in [
-        ("k0_rtc", read("k0_rtc"), 10, narrow.clone(), true),
-        ("k2_rtc", read("k2_rtc"), 10, narrow.clone(), true),
-        ("k0_end and a tail", tail, 8, narrow.clone(), true),
-        ("k0_wide", read("k0_wide"), 8, wide(77), true),
-        ("k0_both", read("k0_both"), 8, narrow, false),
-        ("k0_only1w", read("k0_only1w"), 8, wide(2415), false),
+    //
+    let stray = "0019a8aa0004c3800dc208001357001d8830004c3800f854e00261c006003001800c006003";
+    let stray: Vec<u8> = (0..stray.len() / 2)
+        .map(|at| u8::from_str_radix(&stray[2 * at..2 * at + 2], 16).unwrap())
+        .collect();
+    let first = |rows: usize| -> Vec<String> {
+        let white = std::iter::repeat_n("0".repeat(8), 8 - rows);
+        narrow.iter().take(rows).cloned().chain(white).collect()
+    };
+    let (align, plain) = ("/EncodedByteAlign true", "");
+    let mut failed = Vec::new();
+    let file = |name: &'static str| (name, read(name));
+    for ((name, data), flags, height, rows, by_standard, repair) in [
+        (file("k0_rtc"), align, 10, first(8), true, false),
+        (file("k2_rtc"), align, 10, first(8), true, false),
+        (("k0_end and a tail", tail), align, 8, first(8), true, false),
+        (file("k0_wide"), align, 8, wide(77), true, false),
+        (file("k0_both"), align, 8, first(8), false, false),
+        (file("k0_only1w"), align, 8, wide(2415), false, false),
+        (file("k0_solo"), plain, 8, first(8), false, false),
+        (file("k0_two"), plain, 8, first(8), false, false),
+        (file("k0_cut"), plain, 8, first(5), false, true),
+        (file("k2_solo"), plain, 8, first(8), true, false),
+        (file("k2_bare"), align, 8, first(8), true, false),
+        (file("k2_rtc"), plain, 10, first(8), false, false),
+        (file("k2_bad"), plain, 8, first(3), true, true),
+        (("k2_stray", stray), plain, 20, first(4), false, true),
     ] {
         let k = if name.starts_with("k2") { 2 } else { 0 };
-        let width = rows[0].len() / 8 * 32;
-        let width = if width > 32 { 2550 } else { width };
+        let width = if rows[0].len() > 8 { 2550 } else { 32 };
+        let name = format!("{name} {flags}");
         let dict = format!(
             "/Width {width} /Height {height} /ImageMask true /Filter /CCITTFaxDecode \
-             /DecodeParms <</K {k} /Columns {width} /EncodedByteAlign true>>"
+             /DecodeParms <</K {k} /Columns {width} {flags}>>"
         );
         let got = xobject(dict.as_bytes(), &data).unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert!(painted(&got.rows, width, 8, false) == rows, "{name}: rows");
+        let drawn = painted(&got.rows, width, 8, false);
         let notes = &got.notes;
-        assert!(
-            notes.repairs.is_empty() && notes.not_ready.is_empty() && notes.warnings.is_empty(),
-            "{name}: {notes:?}"
-        );
-        if by_standard {
-            let [note] = &notes.standard[..] else {
-                panic!("{name}: {notes:?}");
-            };
-            assert!(note.contains("7.4.6"), "{name}: {note}");
-        } else {
-            assert!(
-                notes.standard.is_empty() && notes.drawn.is_empty(),
-                "{name}: {notes:?}"
-            );
+        let short = height > 8 || repair;
+        let expected = drawn == rows
+            && notes.not_ready.is_empty()
+            && notes.warnings.is_empty()
+            && (short || notes.drawn.is_empty())
+            && notes.repairs.len() == usize::from(repair)
+            && notes
+                .repairs
+                .iter()
+                .all(|r| r.contains("CCITT: code error"))
+            && notes.standard.len() == usize::from(by_standard)
+            && notes.standard.iter().all(|note| note.contains("7.4.6"));
+        if !expected {
+            let right = (0..8).filter(|&y| drawn[y] == rows[y]).count();
+            failed.push(format!("{name}: {right} of 8 rows as expected, {notes:?}"));
         }
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// Counts what the thread under [`peak_of`] holds, as in `bombs.rs`: the other tests run beside it.
@@ -953,6 +980,33 @@ fn jpx_openjpeg_warning_is_class_2() {
             got.notes
         );
         assert_eq!(got.rows.concat(), plane);
+    }
+    // Every message, in 16 at most, and the rest as a number. A `colr` box (METH 1, EnumCS 17)
+    // behind `jp2h` is misplaced.
+    let codestream = data.windows(4).position(|at| at == b"jp2c").unwrap() - 4;
+    let colr = [
+        &[0, 0, 0, 15][..],
+        b"colr",
+        &[1, 0, 0],
+        &17u32.to_be_bytes(),
+    ]
+    .concat();
+    let warnings = |boxes: usize| {
+        let mut data = data.clone();
+        data.splice(codestream..codestream, colr.repeat(boxes));
+        let got = xobject(b"/Width 40 /Height 30 /Filter /JPXDecode", &data).unwrap();
+        assert_eq!(got.rows.concat(), plane);
+        got.notes.warnings
+    };
+    for (boxes, texts) in [
+        (1, ["Found a misplaced 'colr' box", "TPsot==TNsot"]),
+        (17, ["Found a misplaced 'colr' box", "warning: 2 more"]),
+    ] {
+        let warnings = warnings(boxes);
+        assert_eq!(warnings.len(), 2, "{boxes}: {warnings:?}");
+        for (warning, text) in warnings.iter().zip(texts) {
+            assert!(warning.contains(text), "{boxes}: {warnings:?}");
+        }
     }
 }
 
@@ -1956,7 +2010,9 @@ impl Drop for Cleanup {
 /// several tiles are copied into the image, and 64 of them have tables of their own. Of the first
 /// two the peak is also below two sets of planes: nothing copies them. The last image, 8192 × 4096
 /// gray with opacity, is that of the opacity channel decoded alone: OpenJPEG's tables grow with the
-/// samples of the skipped component too.
+/// samples of the skipped component too. `blocks_4` and `precincts_32` are images of small code
+/// blocks and precincts, whose tables pass the samples.
+///
 #[test]
 fn jpx_codec_memory_bounds_the_counted_peak() {
     for (name, copied) in [
@@ -1964,6 +2020,8 @@ fn jpx_codec_memory_bounds_the_counted_peak() {
         ("tiles_1.jp2", true),
         ("tiles_2.jp2", true),
         ("tiles_64.jp2", false),
+        ("blocks_4.jp2", false),
+        ("precincts_32.jp2", false),
     ] {
         let data = std::fs::read(fixtures().join(name)).unwrap();
         let header = ifpdf_jpx::read_header(&data, &Default::default()).unwrap();
@@ -2202,6 +2260,12 @@ fn jpx_division_before_sycc() {
     let (divided, two) = both(&fixture("sycc_premultiplied.jp2"), "/SMaskInData 2", true);
     assert_eq!(one.rows, two.rows);
     assert_eq!(plain.rows, divided.rows);
+    // gs draws Y, Cb and Cr as R, G and B without the key too (measure `jpx`).
+    let bare = b"/Width 8 /Height 6 /Filter /JPXDecode";
+    let bare = xobject(bare, &fixture("sycc_plain.jp2")).unwrap();
+    assert_eq!(bare.rows, plain.rows);
+    let sycc = |note: &&String| note.contains("sYCC");
+    assert_eq!(bare.notes.standard.iter().filter(sycc).count(), 1);
 }
 
 /// A key beside its abbreviation (measures `inline`, `k_d_*`, `k_dp_*`, and `rare`,
@@ -2249,5 +2313,87 @@ fn a_key_beside_its_abbreviation() {
                 assert_eq!(got, alone[usize::from(inline)], "{both}, inline {inline}");
             }
         }
+    }
+}
+
+/// The counter spent by the opening of an image with `extra` items more than its components allow in
+/// the array `key`, and the result of that opening with `left` of work.
+fn long_array(key: &str, extra: usize, left: usize) -> (usize, Option<Error>) {
+    let more = "0 ".repeat(extra);
+    // The profile has three components and no `/Decode`: a header read here would be charged.
+    let mut space = "[/ICCBased 5 0 R]";
+    let mut range = String::new();
+    let keys = match key {
+        "Range" => {
+            range = format!("/Range [0 1 0 1 0 1 {more}]");
+            String::new()
+        }
+        "DecodeParms" => {
+            space = "/DeviceRGB";
+            format!(
+                "/Filter /FlateDecode /DecodeParms [null {}]",
+                "null ".repeat(extra)
+            )
+        }
+        _ => {
+            space = "/DeviceRGB";
+            format!("/{key} [0 1 0 1 0 1 {more}]")
+        }
+    };
+    let mut profile = vec![0u8; 256];
+    profile[..4].copy_from_slice(&256u32.to_be_bytes());
+    profile[16..20].copy_from_slice(b"RGB ");
+    profile[36..40].copy_from_slice(b"acsp");
+    let image = format!(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace \
+         {space} {keys}"
+    );
+    let doc = open(&pdf(
+        b"/Im1 Do",
+        b"<</XObject <</Im1 11 0 R>>>>",
+        &[
+            (5, stream(format!("/N 3 {range}").as_bytes(), &profile)),
+            (11, stream(image.as_bytes(), &zlib(&[0, 0, 0]))),
+        ],
+    ));
+    let image = images(&doc).remove(0);
+    let mut work = Work::new(left);
+    let limits = Limits::default();
+    let error = ifpdf_image::open_deferred(&doc, &image, None, &limits, &mut work).err();
+    (left - work.left(), error)
+}
+
+/// The arrays of [`long_array`].
+const LONG_ARRAYS: [&str; 4] = ["Decode", "Mask", "Range", "DecodeParms"];
+
+/// The items of an array beyond those the standard allows are image work, asked before they are
+/// read.
+#[test]
+fn items_beyond_the_allowed_are_image_work() {
+    let item = std::mem::size_of::<ifpdf_model::Object>();
+    for key in LONG_ARRAYS {
+        let (spent, _) = long_array(key, 1000, 1 << 30);
+        assert!(spent >= 1000 * item, "/{key}: {spent}");
+        let (_, error) = long_array(key, 1000, 1000);
+        assert!(
+            matches!(
+                error,
+                Some(Error::Limit {
+                    what: "image_work",
+                    ..
+                })
+            ),
+            "/{key}: {error:?}"
+        );
+    }
+}
+
+/// T4, guard: an array of the allowed length costs nothing, and an opening whose answer waits reads
+/// no profile header.
+#[test]
+fn items_of_the_allowed_number_are_free() {
+    for key in LONG_ARRAYS {
+        let (spent, error) = long_array(key, 0, 1 << 30);
+        assert_eq!((spent, error.map(|e| e.to_string())), (0, None), "/{key}");
     }
 }

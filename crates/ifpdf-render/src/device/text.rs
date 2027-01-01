@@ -49,9 +49,14 @@ struct Type3Frame {
     /// A `d1` glyph in the cache (`would_cache`, with and without the compositor): its stroke is
     /// part of the glyph shape and is painted with the fill colour of the text with the flag `op`
     /// (ISO 32000-1 Table 113). When the cache refuses, gs paints the stroke with the stroke
-    /// colour — it stays so.
+    /// colour; the engine does not ([`Device::strokes_by_fill`]).
     cached: bool,
+    /// Opened by `d1`: the number of open tiling cells at it.
+    by_d1: Option<usize>,
 }
+
+/// A stroke in a `d1` glyph that gs would not cache, where the two colours are unlike.
+const D1_STROKE_BY_STANDARD: &str = "by the standard (ISO 32000-2 Table 111: a glyph opened by d1 specifies only shape, not colour): a stroke in a large Type 3 glyph, or under -dNOCACHE, takes the nonstroking colour of the show";
 
 /// The fills of a Type 3 glyph with a cache until its end, and the kind of the first of them.
 #[derive(Default)]
@@ -756,6 +761,37 @@ impl<'a, T> GlyphInk<'a, T> {
     }
 }
 
+/// The show `glyphs` of the state `state` draws nothing: its `Tm`, its CTM or the matrix of a glyph
+/// has no inverse (ISO 32000-2 8.3.4, NOTE 3 leaves the result open; gs draws nothing). All three
+/// are asked: the product alone can keep a rest for a matrix of rank 1.
+fn flat_show(state: &GState<'_>, glyphs: &[Glyph]) -> bool {
+    state.text.matrix.singular()
+        || state.ctm.singular()
+        || (glyphs.iter()).any(|glyph| glyph.matrix.is_some_and(|matrix| matrix.singular()))
+}
+
+/// Whether two colours are written alike: the space, the components and the pattern. In a soft mask
+/// (`in_mask`) the object of a default space goes to the gray by its profile where it replaces a
+/// Device space, by its number of components where it is written, so the marks are asked too.
+///
+fn like(a: &ifpdf_content::Color<'_>, b: &ifpdf_content::Color<'_>, in_mask: bool) -> bool {
+    let marked = |a: bool, b: bool| !in_mask || a == b;
+    let pattern = match (&a.pattern, &b.pattern) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            Arc::ptr_eq(a, b)
+                || (a.id.is_some()
+                    && a.id == b.id
+                    && marked(a.default_for_mask(), b.default_for_mask()))
+        }
+        _ => false,
+    };
+    pattern
+        && marked(a.default_for_mask(), b.default_for_mask())
+        && a.components == b.components
+        && (Arc::ptr_eq(&a.space, &b.space) || a.space.same(&b.space))
+}
+
 fn shifted(gs: ifpdf_content::GlyphGs, offset: (i32, i32)) -> ifpdf_content::GlyphGs {
     ifpdf_content::GlyphGs {
         origin: [
@@ -922,6 +958,7 @@ impl Device<'_> {
         if ready {
             self.font_mend(font);
         }
+        let ready = ready && !flat_show(paint.state, glyphs);
         // A fill with a tiling pattern: the region is what an ordinary glyph fill would paint; the
         // tiles — as interpreter cells after the batch (under the compositor — in the group of
         // rule 2).
@@ -992,7 +1029,7 @@ impl Device<'_> {
             self.fill_meets_tiled_stroke(super::tiles::known_box(&area), Some(pattern));
             // Under transparency the group a late stroke may follow: a frame holding both
             // parts, the fill's area grown by a bound of the pen.
-            if self.composing() && super::compose::fill_stroke_grouped(paint.state) {
+            if self.composing() && self.fill_stroke_grouped(paint.state)? {
                 let rect = super::compose::box_of(&area.0.outer());
                 let frame = if rect.is_empty() {
                     ifpdf_blend::Rect::new(0, 0, self.width, self.height)
@@ -1028,7 +1065,8 @@ impl Device<'_> {
     /// drawing ([`Text`]'s `loads`), a glyph whose box misses H left out (not rasterised, the cut
     /// set).
     ///
-    /// Not culled, no load made: a Type 3 font, modes 3 and 7, a pattern colour, the first
+    /// Not culled, no load made: a Type 3 font, modes 3 and 7, a flat show ([`flat_show`]), a
+    /// pattern colour, the first
     /// predicate of [`Device::whole_path_readers`] or [`Device::whole_glyph_readers`], overprint
     /// whose `op_seen` hangs on the draw ([`Device::cull_overprint`]), a stroked mode under the
     /// compositor (its glyph count and groups follow the drawing's branch) or past the page's
@@ -1053,7 +1091,11 @@ impl Device<'_> {
         let pattern = |color: &ifpdf_content::Color<'_>| {
             matches!(&*color.space, ifpdf_content::ColorSpace::Pattern { .. })
         };
-        if font.type3.is_some() || matches!(render, 3 | 7) || glyphs.is_empty() {
+        if font.type3.is_some()
+            || matches!(render, 3 | 7)
+            || glyphs.is_empty()
+            || flat_show(state, glyphs)
+        {
             return Ok(false);
         }
         let rough = self.image_cut.rough();
@@ -1477,17 +1519,20 @@ impl Device<'_> {
         if ready {
             self.font_mend(font);
         }
+        let ready = ready && !flat_show(paint.state, glyphs);
         if !ready || glyphs.is_empty() {
             return nothing();
         }
         let opm1 = |device: &Self| device.converter.as_ref().is_some_and(|c| c.opm1());
-        // The shading pattern of the fill and stroke: the region is what a solid colour would
-        // mark, past the colour conversion; under the compositor — as an object (T4). In a `d1`
-        // glyph in the cache the text's fill and stroke are parts of the glyph's shape painted
-        // with the show's fill, the stroke colour unused (ISO 32000-2 9.6.4, 8.6.8): a shading
-        // pattern of the show's fill paints them as its region
-        // ([`Device::shaded_glyph_outlines`]), a solid one in its ink.
-        let aside = self.in_cached_glyph();
+        // The shading pattern of the fill and stroke: the region is what a solid colour would mark,
+        // past the colour conversion; under the compositor — as an object (T4). In a `d1` glyph in
+        // the cache the text's fill and stroke are parts of the glyph's shape painted with the
+        // show's fill, the stroke colour unused (ISO 32000-2 9.6.4, 8.6.8): a shading pattern of
+        // the show's fill paints them as its region ([`Device::shaded_glyph_outlines`]), a solid
+        // one in its ink. A glyph that collects its shape out of the cache (`Keys::no_glyph_cache`)
+        // does the same.
+        let aside =
+            self.in_cached_glyph() || (self.glyph_collecting() && self.strokes_by_fill(state));
         if aside && let Some(pattern) = super::shading_fill_pattern(state) {
             self.shaded_glyph_outlines(font, glyphs, render, state, &pattern)?;
             return nothing();
@@ -1609,7 +1654,7 @@ impl Device<'_> {
             // `Tr` 2, 6 under transparency: one implicit group per paint (a glyph by the
             // standard, the show in gs mode: the interpreter's batches) holds the fill and
             // the stroke's area; it stays open until the stroke's cell.
-            if outlines.both && super::compose::fill_stroke_grouped(state) {
+            if outlines.both && self.fill_stroke_grouped(state)? {
                 let region = self.tiled_stroke_region(font, glyphs, state, pen_matrix, &pen)?;
                 self.fs_want = Some(super::tiles::area_runs(&region.0));
                 let painted = if outlines.fill.is_some() || outlines.fill_shading.is_some() {
@@ -2402,7 +2447,7 @@ impl Device<'_> {
             return self.compose_look(&stroke.runs, &look);
         }
         if outlines.fill_shading.is_some() || outlines.stroke_shading.is_some() {
-            if outlines.both && super::compose::fill_stroke_grouped(state) {
+            if outlines.both && self.fill_stroke_grouped(state)? {
                 return self.compose_shaded_outline_grouped(outlines, fill, stroke, state);
             }
             return self.compose_shaded_outline(outlines, fill, stroke, state);
@@ -2785,6 +2830,7 @@ impl Device<'_> {
         let (mut segments_total, mut moves_total): (u64, u64) = (0, 0);
         let mut path = Path::new(DEVICE);
         let mut refused = false;
+        let mut flat = false;
         let offset = self.offset();
         for (font, glyph) in glyphs {
             let Some(text) = self.text.as_mut() else {
@@ -2800,6 +2846,10 @@ impl Device<'_> {
                 refused = true;
                 continue;
             };
+            if glyph.matrix.is_some_and(|matrix| matrix.singular()) {
+                flat = true;
+                continue;
+            }
             let gs = shifted(gs, offset);
             match text
                 .fonts
@@ -2839,9 +2889,10 @@ impl Device<'_> {
         }
         if path.is_empty() {
             // Glyphs without an outline (spaces): ISO 32000-1 §9.3.6 — 'no clipping shall occur';
-            // gs clips everything, the standard is stronger than gs. An implicit `ET` at a `Tr`
-            // change is broken input: as gs.
-            if implicit {
+            // gs clips everything, the standard is stronger than gs. An implicit `ET` at a `Tr` change
+            // is broken input: as gs. A glyph under a matrix without an inverse has an outline without
+            // an area: everything is clipped, as gs.
+            if implicit || flat {
                 return Ok(empty);
             }
             if let Some(text) = self.text.as_mut() {
@@ -2872,6 +2923,7 @@ impl Device<'_> {
                 cut: None,
                 collect: None,
                 cached: false,
+                by_d1: None,
             });
         }
         !matches!(render, 3 | 7)
@@ -3033,6 +3085,53 @@ impl Device<'_> {
             .is_some_and(|frame| frame.cached)
     }
 
+    /// A stroke in the state `state` takes its nonstroking colour, alpha and overprint: the
+    /// innermost Type 3 glyph is opened by `d1`, which 'specifies only shape, not colour' (ISO
+    /// 32000-2 Table 111), of any size. Not where the nonstroking colour is a tiling pattern, nor in
+    /// a cell of one: the cells lose their own colours there.
+    pub(super) fn strokes_by_fill(&self, state: &GState<'_>) -> bool {
+        self.text
+            .as_ref()
+            .and_then(|text| text.frames.last())
+            .and_then(|frame| frame.by_d1)
+            .is_some_and(|cells| cells == self.tilings_depth())
+            && !super::tiling_color(&state.fill)
+    }
+
+    /// The state of the paint `paint` with the stroke of [`Device::strokes_by_fill`]; `None`: the
+    /// paint keeps its own. A glyph out of the gs cache whose colours are unlike has its note.
+    pub(super) fn glyph_stroke_state<'s>(&mut self, paint: &Paint<'s>) -> Option<GState<'s>> {
+        let state = paint.state;
+        let strokes = match &paint.kind {
+            ifpdf_content::PaintKind::Path { stroke, .. } => *stroke,
+            ifpdf_content::PaintKind::Text { font, .. } => {
+                font.type3.is_none() && matches!(state.text.render, 1 | 2 | 5 | 6)
+            }
+            _ => false,
+        };
+        if !strokes || !paint.visible || self.records_depth > 0 || !self.strokes_by_fill(state) {
+            return None;
+        }
+        let unlike = !like(&state.fill, &state.stroke, self.compose_in_mask());
+        if unlike
+            && !self.in_cached_glyph()
+            && let Some(text) = self.text.as_mut()
+        {
+            text.by_standard(D1_STROKE_BY_STANDARD);
+        }
+        if !unlike
+            && state.alpha.fill == state.alpha.stroke
+            && state.overprint.fill == state.overprint.stroke
+        {
+            return None;
+        }
+        let mut state = state.clone();
+        state.stroke = state.fill.clone();
+        state.alpha.stroke = state.alpha.fill;
+        state.overprint.stroke = state.overprint.fill;
+        Some(state)
+    }
+
     /// The drawing goes into the raster of the gs glyph cache: a `d1` glyph in the cache is open, not
     /// necessarily the innermost one (a nested glyph is drawn into the cache of the outer).
     pub(crate) fn draws_to_glyph_cache(&self) -> bool {
@@ -3076,8 +3175,8 @@ impl Device<'_> {
     }
 
     /// A Type 3 glyph with a cache accumulates fills (the compositor) at the current stack level.
-    /// With `Keys::no_glyph_cache` a `d1` glyph collects its fills but not its strokes, and
-    /// `cached` is false.
+    /// With `Keys::no_glyph_cache` `cached` is false for it, and under a tiling pattern as
+    /// nonstroking colour it does not collect its strokes ([`Device::strokes_by_fill`]).
     pub(crate) fn glyph_collecting(&self) -> bool {
         let depth = self.compose.as_ref().map_or(0, |c| c.stack_depth());
         self.text
@@ -3114,6 +3213,11 @@ impl Device<'_> {
         operands: &[ifpdf_model::Object],
         state: &GState<'_>,
     ) -> Result<(), Error> {
+        // The clause of Table 111 binds without a frame to cut by too.
+        let cells = self.tilings_depth();
+        if let Some(frame) = self.text.as_mut().and_then(|t| t.frames.last_mut()) {
+            frame.by_d1 = Some(cells);
+        }
         let numbers: Vec<f64> = operands.iter().filter_map(number).collect();
         let [_, _, llx, lly, urx, ury] = numbers[..] else {
             return Ok(());

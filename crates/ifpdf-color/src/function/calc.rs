@@ -16,8 +16,9 @@ thread_local! {
     static SPARE: std::cell::Cell<Option<Box<Stack>>> = const { std::cell::Cell::new(None) };
 }
 
-/// The length of a number token that gs reads (F3).
-const TOKEN: usize = 16;
+/// The longest number token that gs reads whole: past it the note [`Quirks::LONG_NUMBER`] is
+/// given.
+const GS_TOKEN: usize = 16;
 
 /// The cost of `sin`, `cos`, `atan`, `ln` and `log`: 5 to 14 ns, a very large angle 77. `sqrt` is an
 /// instruction of the processor and costs as a cheap operator does.
@@ -140,23 +141,56 @@ enum Item {
     IfElse,
 }
 
+/// The entries of a program so far, each counted as an operator against the limit `cache` before it
+/// is made: a parsed program holds no more operators than entries.
+struct Entries {
+    count: usize,
+    limit: usize,
+}
+
+impl Entries {
+    fn push(&mut self, frame: &mut Vec<Item>, item: Item) -> Result<(), Error> {
+        self.count += 1;
+        let need = self.count.saturating_mul(std::mem::size_of::<Op>());
+        if need > self.limit {
+            return Err(Error::Limit {
+                what: "cache",
+                need: need as u64,
+                limit: self.limit as u64,
+            });
+        }
+        frame.push(item);
+        Ok(())
+    }
+}
+
 /// A PDF space (Table 1) and the program delimiters.
 fn space(byte: u8) -> bool {
     matches!(byte, 0 | 9 | 10 | 12 | 13 | 32)
 }
 
-/// A number token: only digits, `-` and `.` (§3.4, 'Parsing').
+/// A number token: only digits, `-` and `.` (§3.4, 'Parsing'), or one leading `+` before a number
+/// without a sign (ISO 32000-2, 7.3.3). A `+` elsewhere is no number.
 fn numeric(token: &[u8]) -> bool {
-    !token.is_empty()
-        && token
+    let rest = match token {
+        [b'+', b'.', rest @ ..] | [b'+', rest @ ..] => {
+            if !rest.first().is_some_and(u8::is_ascii_digit) {
+                return false;
+            }
+            rest
+        }
+        _ => token,
+    };
+    !rest.is_empty()
+        && rest
             .iter()
             .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b'.'))
 }
 
-/// The prefix `[-]digits[.digits]`, as `atoi` and `atof` read it.
+/// The prefix `[+|-]digits[.digits]` of a number token.
 fn prefix(token: &[u8]) -> &[u8] {
     let mut end = 0;
-    if token.first() == Some(&b'-') {
+    if matches!(token.first(), Some(b'+' | b'-')) {
         end = 1;
     }
     while token.get(end).is_some_and(u8::is_ascii_digit) {
@@ -171,33 +205,29 @@ fn prefix(token: &[u8]) -> &[u8] {
     token.get(..end).unwrap_or_default()
 }
 
-/// A program number as gs reads it (F3): a part before the point with a sign longer than 16
-/// characters — a creation error; otherwise the token is cut to 16 characters; with a point —
-/// `atof`, then float; without a point — `atoi`.
-fn number(token: &[u8], quirks: &mut Quirks) -> Result<Op, Broken> {
-    let whole = token.iter().position(|&b| b == b'.').unwrap_or(token.len());
-    if whole > TOKEN {
-        return Err(Broken(
-            "type 4 program number is longer than the parse limit",
-        ));
-    }
-    let cut = token.get(..TOKEN.min(token.len())).unwrap_or(token);
-    if cut.len() < token.len() {
+/// A program number, read whole with its sign (ISO 32000-2, 7.10.5.2: operands have the syntax of
+/// PDF; 7.3.3 sets no length). An integer beyond 32 bits is a real of its value (PostScript
+/// Language Reference, 3.2.2). Gs cuts, refuses or wraps such numbers: the note
+/// [`Quirks::LONG_NUMBER`].
+fn number(token: &[u8], quirks: &mut Quirks) -> Op {
+    if token.len() > GS_TOKEN || token.first() == Some(&b'+') {
         *quirks |= Quirks::LONG_NUMBER;
     }
-    let text = std::str::from_utf8(prefix(cut)).unwrap_or("");
+    let text = std::str::from_utf8(prefix(token)).unwrap_or("");
+    // A prefix without a digit (`-`, `.`) is 0.
+    let real = || text.parse::<f64>().unwrap_or(0.0) as f32;
     if token.contains(&b'.') {
-        let value = match text {
-            "" | "-" | "." | "-." => 0.0,
-            _ => text.parse::<f64>().unwrap_or(0.0),
-        };
-        Ok(Op::Real(value as f32))
-    } else {
-        let value = match text {
-            "" | "-" => 0,
-            _ => text.parse::<i64>().unwrap_or(0),
-        };
-        Ok(Op::Int(value as i32))
+        return Op::Real(real());
+    }
+    match text {
+        "" | "-" => Op::Int(0),
+        _ => text.parse::<i32>().map_or_else(
+            |_| {
+                *quirks |= Quirks::LONG_NUMBER;
+                Op::Real(real())
+            },
+            Op::Int,
+        ),
     }
 }
 
@@ -234,6 +264,7 @@ pub(super) fn parse<P: Purse>(
     let program = match program(
         &text,
         reader.limits.function_depth,
+        reader.limits.cache,
         reader.reading,
         &mut quirks,
     )? {
@@ -282,13 +313,18 @@ fn measure(ops: &[Op]) -> (u64, usize) {
     (cost, memory)
 }
 
-/// Parsing the program text; `Err` — the nesting limit.
+/// Parsing the program text; `Err` — the nesting limit, or more entries than fit in `cache` bytes.
 fn program(
     text: &[u8],
     depth: usize,
+    cache: usize,
     reading: Reading,
     quirks: &mut Quirks,
 ) -> Result<Result<Program, Broken>, Error> {
+    let mut entries = Entries {
+        count: 0,
+        limit: cache,
+    };
     let mut frames: Vec<Vec<Item>> = Vec::new();
     let mut done: Option<Vec<Op>> = None;
     let mut at = 0;
@@ -329,7 +365,7 @@ fn program(
                 Err(broken) => return Ok(Err(broken)),
             };
             match frames.last_mut() {
-                Some(parent) => parent.push(Item::Proc(ops)),
+                Some(parent) => entries.push(parent, Item::Proc(ops))?,
                 None => done = Some(ops),
             }
             continue;
@@ -346,18 +382,15 @@ fn program(
             return Ok(Err(Broken("type 4 program does not start with {")));
         };
         if token == b"if" || token == b"ifelse" {
-            frame.push(if token == b"if" {
-                Item::If
-            } else {
-                Item::IfElse
-            });
+            let item = match token {
+                b"if" => Item::If,
+                _ => Item::IfElse,
+            };
+            entries.push(frame, item)?;
             continue;
         }
         let op = if numeric(token) {
-            match number(token, quirks) {
-                Ok(op) => op,
-                Err(broken) => return Ok(Err(broken)),
-            }
+            number(token, quirks)
         } else {
             match operator(token) {
                 Some(op) => op,
@@ -368,7 +401,7 @@ fn program(
                 None => return Ok(Err(Broken("unknown type 4 operator"))),
             }
         };
-        frame.push(Item::Op(op));
+        entries.push(frame, Item::Op(op))?;
     }
     match done {
         Some(ops) if frames.is_empty() => Ok(Ok(Program { ops })),

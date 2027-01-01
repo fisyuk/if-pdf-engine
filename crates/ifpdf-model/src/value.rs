@@ -214,8 +214,9 @@ impl Value {
     }
 
     /// The parsed indirect object where the value lies: the holder of a tree entry is pinned by
-    /// this `Arc`.
-    pub(crate) fn parsed(&self) -> &Arc<Parsed> {
+    /// this `Arc`. For the crates of the engine: what the value keeps alive.
+    #[doc(hidden)]
+    pub fn parsed(&self) -> &Arc<Parsed> {
         &self.parsed
     }
 

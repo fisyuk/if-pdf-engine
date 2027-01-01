@@ -46,6 +46,11 @@ pub(crate) const THIN_SEGMENT: u64 = 2;
 pub(crate) const MARK: u64 = 1;
 /// The edge test of a line against a clip area: `(segments · clip-area vertices) >> EDGE_TEST`.
 pub(crate) const EDGE_TEST: u32 = 3;
+/// The sweeps of lines over clip areas ([`Work::sweep`]) that one [`Work`] does not count: some
+/// 0.7 ms, 1/32 of the default budget.
+const FREE: u64 = 1 << 16;
+/// The numbers of a dash made the stroker's, at each call of it: `numbers >> DASH`, before.
+pub(crate) const DASH: u32 = 3;
 /// The points of a ring left whole compared with those of the object's own subpaths, two for a box:
 /// `points >> COMPARED`, rounded up, after.
 pub(crate) const COMPARED: u32 = 3;
@@ -72,6 +77,8 @@ pub(crate) struct Work {
     on: bool,
     /// A charge was refused: the query gives up.
     pub(crate) gave_up: bool,
+    /// What is left of [`FREE`].
+    free: u64,
     /// The edges of the operation being charged, and those it pairs with ([`sweep`]'s `others`).
     edges: Vec<Edge>,
     others: Vec<Edge>,
@@ -92,6 +99,7 @@ impl Work {
             poll: 0,
             on: false,
             gave_up: false,
+            free: FREE,
             edges: Vec::new(),
             others: Vec::new(),
             sweeper: Sweeper::default(),
@@ -118,6 +126,20 @@ impl Work {
     /// Whether the cancel flag is set.
     pub(crate) fn cancelled(&self) -> bool {
         self.cancel.is_cancelled()
+    }
+
+    /// The sweep of one segment over `edges` edges of a clip area with `spans` spans between its
+    /// cuts, before it runs: a unit for each edge and step of a search among them, from the free
+    /// part first.
+    pub(crate) fn sweep(&mut self, edges: u64, spans: u64) -> Result<(), Error> {
+        if !self.on {
+            return Ok(());
+        }
+        let steps = u64::from(spans.next_power_of_two().trailing_zeros());
+        let units = edges.saturating_mul(steps);
+        let free = units.min(self.free);
+        self.free -= free;
+        self.charge(units - free)
     }
 
     /// Makes the charge `n`, or refuses it whole when it would pass the budget: the count stays,
@@ -164,6 +186,11 @@ pub(crate) fn vertices(area: &Area) -> u64 {
 /// vertices.
 pub(crate) fn edge_test(segments: u64, area: u64) -> u64 {
     segments.saturating_mul(area) >> EDGE_TEST
+}
+
+/// The charge of a dash of `numbers` numbers made the stroker's.
+pub(crate) fn dash(numbers: u64) -> u64 {
+    numbers >> DASH
 }
 
 /// The charge of `points` compared for a ring left whole.

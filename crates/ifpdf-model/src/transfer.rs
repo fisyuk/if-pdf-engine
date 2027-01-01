@@ -19,6 +19,7 @@ use crate::document::Document;
 use crate::edit::Batch;
 
 mod annots;
+mod elements;
 mod layers;
 mod page;
 pub mod steps;

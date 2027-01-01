@@ -1,90 +1,21 @@
-//! The output files of a `pdfwrite` run: each is written beside its target and takes its place at
-//! the end of the run, all of them in page order (D2, D3). Any failure and any cancel before the
-//! first rename leaves every target as it was.
+//! The spools of `pdfwrite` over the files of a run ([`Files`]): a document is saved into its new
+//! file and checked there by a mapping.
 
-use std::io::Write as _;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
-use ifpdf_host::{Cancel, Interrupts, OutputFile, Placement, cancel_on_signals, placement};
+use ifpdf_host::{OutputFile, Placement, placement};
 use ifpdf_model::{Bytes, ErrorKind, Spool, Spools};
 
 use crate::CliError;
-use crate::gs::exec::Report;
-
-/// The files of a run. Dropped before [`Files::commit`], the new files are removed.
-pub(super) struct Files {
-    /// The finished files with their names, unmapped and closed: only the paths are kept.
-    done: Vec<(String, OutputFile)>,
-    /// After `done`: the handler stays while the files are removed.
-    run: Arc<Run>,
-}
-
-/// The cancel of the run.
-struct Run {
-    cancel: Cancel,
-    signals: bool,
-    /// The handler of SIGINT and SIGTERM, from the first new file on (D7): before it there is
-    /// nothing to clean, and a signal ends the process at once.
-    interrupts: Mutex<Option<Interrupts>>,
-}
-
-/// The flag of the run is asked once for so many bytes of a long piece.
-const ASK: usize = 1 << 20;
-
-fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    of.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// An `output.write` error about the file `path`.
-fn failed(path: &str, error: impl std::fmt::Display) -> CliError {
-    CliError::new(ErrorKind::Output.code(), format!("{path}: {error}"))
-}
-
-impl Run {
-    /// The flag of the run, as an error.
-    fn cancelled(&self) -> std::io::Result<()> {
-        if self.cancel.is_cancelled() {
-            return Err(std::io::Error::other("the run is cancelled"));
-        }
-        Ok(())
-    }
-
-    /// A new file beside the target `path`.
-    fn create(&self, path: &str) -> std::io::Result<OutputFile> {
-        if self.signals {
-            lock(&self.interrupts).get_or_insert_with(|| cancel_on_signals(&self.cancel));
-        }
-        self.cancelled()?;
-        OutputFile::create(Path::new(path))
-    }
-
-    /// Appends `bytes`, asking the flag before every [`ASK`] of them.
-    fn append(&self, file: &mut OutputFile, bytes: &[u8]) -> std::io::Result<()> {
-        for piece in bytes.chunks(ASK) {
-            self.cancelled()?;
-            file.append(piece)?;
-        }
-        Ok(())
-    }
-}
+pub(super) use crate::files::Files;
+use crate::files::{Run, failed, lock, write_target};
 
 impl Files {
-    pub(super) fn new(report: &Report) -> Files {
-        Files {
-            done: Vec::new(),
-            run: Arc::new(Run {
-                cancel: report.cancel.clone(),
-                signals: report.signals,
-                interrupts: Mutex::new(None),
-            }),
-        }
-    }
-
     /// The document of `make` as the file `path`: `make` saves it into the spools it is given, or
     /// into the memory without them. A target of [`Placement::Direct`] has the bytes at once, the
     /// others at [`Files::commit`].
-    pub(super) fn write(
+    pub(crate) fn write(
         &mut self,
         path: &str,
         make: impl FnOnce(Option<Arc<dyn Spools>>) -> Result<Bytes, CliError>,
@@ -94,9 +25,7 @@ impl Files {
         let file = match placement(Path::new(path)).map_err(fail)? {
             Placement::Direct => {
                 let bytes = make(None)?;
-                return std::fs::File::create(path)
-                    .and_then(|mut file| file.write_all(&bytes))
-                    .map_err(fail);
+                return write_target(path, &bytes).map_err(fail);
             }
             Placement::Replaced => {
                 let bytes = make(None)?;
@@ -123,36 +52,8 @@ impl Files {
                 file.ok_or_else(|| failed(path, "nothing was written"))?
             }
         };
-        self.done.push((path.to_owned(), file));
+        self.push(path, file);
         Ok(())
-    }
-
-    /// The finished `bytes` as a new file beside `path`.
-    fn copy(&self, path: &str, bytes: &[u8]) -> std::io::Result<OutputFile> {
-        let mut file = self.run.create(path)?;
-        self.run.append(&mut file, bytes)?;
-        file.finish()?;
-        Ok(file)
-    }
-
-    /// Every file in the place of its target, in page order. The flag of the run is asked before
-    /// the first rename only. A rename that fails: the files before it stay, since their old
-    /// targets are gone, and those after it are removed.
-    pub(super) fn commit(&mut self) -> Result<(), CliError> {
-        if let Some((path, _)) = self.done.first() {
-            self.run.cancelled().map_err(|error| failed(path, error))?;
-        }
-        for (path, file) in std::mem::take(&mut self.done) {
-            file.commit().map_err(|error| failed(&path, error))?;
-        }
-        Ok(())
-    }
-
-    /// The signal that cancelled the run, if any.
-    pub(super) fn received(&self) -> Option<i32> {
-        lock(&self.run.interrupts)
-            .as_ref()
-            .and_then(Interrupts::received)
     }
 }
 
@@ -224,65 +125,5 @@ impl Spool for Piecewise {
     fn finish(&mut self) -> std::io::Result<Bytes> {
         let result = self.map();
         self.target.noted(result)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn saved(spools: Option<Arc<dyn Spools>>) -> Result<Bytes, CliError> {
-        let write = |spools: Arc<dyn Spools>| {
-            let mut spool = spools.create()?;
-            spool.append(b"new")?;
-            spool.finish()
-        };
-        write(spools.expect("a mapped target")).map_err(|error| failed("input", error))
-    }
-
-    /// A cancel after the last file is finished and before the first rename: every target is as it
-    /// was and no new file is left; without the cancel both are replaced.
-    #[test]
-    fn a_cancel_before_the_first_rename_changes_nothing() {
-        for cancel in [true, false] {
-            let folder =
-                std::env::temp_dir().join(format!("s395-files-{}-{cancel}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&folder);
-            std::fs::create_dir(&folder).expect("folder");
-            let name = |n: u8| folder.join(format!("{n}.pdf"));
-            std::fs::write(name(1), b"old").expect("the old target");
-            let report = Report::default();
-            let mut files = Files::new(&report);
-            for n in [1, 2] {
-                let path = name(n);
-                files
-                    .write(path.to_str().expect("UTF-8"), saved)
-                    .expect("a finished file");
-            }
-            assert_eq!(std::fs::read(name(1)).expect("the target"), b"old");
-            if cancel {
-                report.cancel.cancel();
-            }
-            assert_eq!(files.commit().is_err(), cancel);
-            drop(files);
-            let mut left: Vec<(String, Vec<u8>)> = std::fs::read_dir(&folder)
-                .expect("the folder")
-                .map(|entry| entry.expect("an entry").path())
-                .map(|path| {
-                    let bytes = std::fs::read(&path).expect("a file");
-                    let name = path.file_name().expect("a name").to_string_lossy();
-                    (name.into_owned(), bytes)
-                })
-                .collect();
-            left.sort();
-            let is = |name: &str, bytes: &[u8]| (name.to_owned(), bytes.to_vec());
-            let expected = if cancel {
-                vec![is("1.pdf", b"old")]
-            } else {
-                vec![is("1.pdf", b"new"), is("2.pdf", b"new")]
-            };
-            assert_eq!(left, expected);
-            std::fs::remove_dir_all(folder).expect("the folder removed");
-        }
     }
 }

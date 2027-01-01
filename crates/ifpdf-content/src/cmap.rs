@@ -26,6 +26,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use ifpdf_model::{Error, ErrorKind, ObjId, Object, Value, Warning};
 
+use crate::run::quoted;
+
 /// Longest code length, in bytes (gs reads longer ones too; the standard allows up to 4).
 pub(crate) const MAX_CODE: usize = 8;
 /// Limit on the number of codespace ranges (the 141 Adobe CMaps have at most 5 with the base).
@@ -580,6 +582,11 @@ impl CMap {
             + (self.notes.iter().chain(&self.repairs))
                 .map(|n| 32 + n.len())
                 .sum::<usize>()
+    }
+
+    /// The CMap it is based on.
+    pub(crate) fn base(&self) -> Option<&Arc<CMap>> {
+        self.base.as_ref()
     }
 
     /// The numbers of entries: CID ranges (after merging) and notdef, for tests.
@@ -1559,7 +1566,7 @@ pub fn tounicode_chain<B: AsRef<[u8]>, E>(
                 // code without an entry next: the entries read before are the whole answer.
                 Some(Object::Name(name)) if known_base(name.as_bytes()) => {}
                 Some(Object::Name(name)) => {
-                    let what = format!("/UseCMap /{} is unknown", lossy(name.as_bytes()));
+                    let what = format!("/UseCMap /{} is unknown", quoted(name.as_bytes()));
                     bodies.unused(READING, id, &what);
                 }
                 _ => bodies.unused(READING, id, "/UseCMap is neither a name nor a stream"),
@@ -2402,7 +2409,7 @@ fn predefined_at(name: &[u8], depth: usize) -> Option<Result<Arc<CMap>, String>>
         let base = match &parsed.usecmap {
             Some(base) if depth < MAX_DEPTH => match predefined_at(base, depth + 1) {
                 Some(found) => Some(found?),
-                None => return Err(format!("usecmap /{}: no such CMap", lossy(base))),
+                None => return Err(format!("usecmap /{}: no such CMap", quoted(base))),
             },
             Some(_) => return Err(format!("usecmap deeper than {MAX_DEPTH}")),
             None => None,
@@ -2436,7 +2443,7 @@ pub(crate) fn body_base(name: &[u8]) -> Result<Arc<CMap>, CMapFault> {
         Some(found) => found.map_err(|why| CMapFault::new(CMapFaultKind::Broken, why)),
         None => Err(CMapFault::new(
             CMapFaultKind::UnknownBase,
-            format!("CMap stream: usecmap /{} is unknown", lossy(name)),
+            format!("CMap stream: usecmap /{} is unknown", quoted(name)),
         )),
     }
 }
@@ -2452,10 +2459,6 @@ pub fn split(cmap: &CMap, bytes: &[u8]) -> Vec<(u32, usize)> {
         at += d.len.max(1);
     }
     out
-}
-
-fn lossy(name: &[u8]) -> String {
-    String::from_utf8_lossy(name).into_owned()
 }
 
 #[cfg(test)]

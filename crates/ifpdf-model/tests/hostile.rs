@@ -392,7 +392,7 @@ fn layer_order_bombs() {
         .config()
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit, "{error}");
-    assert!(error.message.contains("too many elements"), "{error}");
+    assert!(error.message.contains("(Limits::items)"), "{error}");
     // (c) A chain of `Limits::depth` + 1 one-element arrays.
     let depth = Limits::default().depth as u32;
     let mut bodies = vec![ocg.clone()];
@@ -414,9 +414,10 @@ fn layer_order_bombs() {
     assert!(error.message.contains("nested deeper"), "{error}");
     // (d) One label of `size` bytes (object 9) opening the array 11, which `/Order` holds
     // `copies` times: the labels taken are `copies * size` bytes, while the file is far
-    // shorter. The bound admits exactly that sum and refuses one byte less.
-    let (size, copies) = (1_000, 40);
-    let bodies = || {
+    // shorter. An array costs one, its label one and a sixteenth of its bytes, its OCG one. The
+    // bound admits exactly that sum and refuses a label one byte longer.
+    let (size, copies) = (1_008, 40);
+    let bodies = |size: usize| {
         vec![
             ocg.clone(),
             (9, format!("({})", "l".repeat(size))),
@@ -424,12 +425,15 @@ fn layer_order_bombs() {
             (10, format!("[{}]", vec!["11 0 R"; copies].join(" "))),
         ]
     };
-    let taken = copies * size;
     let exact = Limits {
-        file_bytes: taken,
+        items: copies * (3 + size / 16),
         ..Limits::default()
     };
-    let config = open(bodies(), &exact).layers().unwrap().config().unwrap();
+    let config = open(bodies(size), &exact)
+        .layers()
+        .unwrap()
+        .config()
+        .unwrap();
     let labels = config
         .value
         .order
@@ -437,27 +441,20 @@ fn layer_order_bombs() {
         .filter(|entry| entry.item == LayerItem::Label(vec![b'l'; size]))
         .count();
     assert_eq!(labels, copies, "{:?}", config.warnings);
-    let short = Limits {
-        file_bytes: taken - 1,
-        ..Limits::default()
-    };
-    let error = open(bodies(), &short)
+    let error = open(bodies(size + 1), &exact)
         .layers()
         .unwrap()
         .config()
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Limit, "{error}");
-    assert!(
-        error.message.contains("longer than the file limit"),
-        "{error}"
-    );
+    assert!(error.message.contains("(Limits::items)"), "{error}");
 }
 
 /// The number of configurations in `/Configs`, which `layer_order_bombs` does not cover. (a)
 /// References to one entry are bounded by `Limits::items`: by the layers of each entry, by the
 /// objects read, by the elements taken over from `/D`. (b) The warnings are bounded, and those of
-/// the OCGs are not given again. (c) The bytes of names and of labels taken over from `/D` are
-/// bounded by `Limits::file_bytes`.
+/// the OCGs are not given again. (c) The bytes of names, of intents and of labels taken over from
+/// `/D` count too, 16 for one.
 #[test]
 fn alternate_bombs() {
     let refs = |numbers: std::ops::Range<u32>| {
@@ -532,24 +529,33 @@ fn alternate_bombs() {
         read.warnings
     );
 
+    // A text of 16,000 bytes costs 1,000 of each entry, the rest of the entry less than 25.
     let limits = Limits {
-        file_bytes: 39_999,
+        items: 39_999,
         ..Limits::default()
     };
     for (default, entry) in [
         ("<< >>", "<< /Name 9 0 R >>"),
         ("<< /Order [[9 0 R 100 0 R]] >>", "<< >>"),
+        ("<< >>", "<< /Intent 8 0 R >>"),
+        ("<< >>", "<< /Intent [8 0 R] >>"),
     ] {
         let bodies = vec![
             (100, String::from("<< /Type /OCG /Name (g) >>")),
-            (9, format!("({})", "l".repeat(1_000))),
+            (8, format!("/{}", "n".repeat(16_000))),
+            (9, format!("({})", "l".repeat(16_000))),
         ];
         let catalog = format!(
             "/OCProperties << /OCGs [100 0 R] /D {default} /Configs [{}] >>",
             entry.repeat(40)
         );
         let (_, read) = alternates(with_page(&catalog, "", bodies), &limits);
-        assert_eq!(read.value.len(), 39, "{default}: {:?}", read.warnings);
+        assert_eq!(
+            read.value.len(),
+            39,
+            "{default} {entry}: {:?}",
+            read.warnings
+        );
     }
 
     // One name of 2,000,000 bytes that are not UTF-8 is the category of every entry. In the text it is
@@ -575,6 +581,170 @@ fn alternate_bombs() {
     let text = &read.warnings[0].text;
     assert!(text.contains(&format!("(/{shown}…)")), "{text}");
     assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+/// The OCGs of the tests of `/Intent`, the first of them, and the items of the array they share.
+const OWNERS: u32 = 50;
+const OWNER: u32 = 100;
+const SHARED: usize = 200;
+
+/// `OWNERS` groups with the `/Intent` that `intent` gives by the place, each group beside an object
+/// 200 + place that refers to the array 300; `bodies` are the other objects.
+fn intent_owners(
+    configs: &str,
+    intent: impl Fn(u32) -> String,
+    mut bodies: Vec<(u32, String)>,
+) -> Vec<u8> {
+    let mut listed = String::new();
+    for at in 0..OWNERS {
+        let number = OWNER + at;
+        listed += &format!("{number} 0 R ");
+        let intent = intent(at);
+        bodies.push((number, format!("<< /Type /OCG /Name (g) {intent} >>")));
+        bodies.push((200 + at, String::from("300 0 R")));
+    }
+    let catalog = format!("/OCProperties << /OCGs [{listed}] /D << >> {configs} >>");
+    with_page(&catalog, "", bodies)
+}
+
+/// A shared `/Intent` array is read once for all the groups that refer to it, each through a chain
+/// of its own, and each reading charges its items to the caller, a repeated reference too. `/D`
+/// reads names alone, the chosen intents a reference too.
+#[test]
+fn a_shared_intent_is_walked_once() {
+    let chain = |at: u32| format!("/Intent {} 0 R", 200 + at);
+    let names = format!("[{}]", "/Design ".repeat(SHARED));
+    let repeated = format!("[{}]", "301 0 R ".repeat(SHARED));
+    let direct = format!("<< /Type /OCG /Intent {names} >>");
+    for (chosen, array) in [(false, &names), (true, &names), (true, &repeated)] {
+        let bodies = vec![
+            (300, array.clone()),
+            (301, String::from("/Design")),
+            (302, String::from("<< /Type /OCG /Name (g) >>")),
+            // The groups of `/OCGs`, which the side of Ghostscript alone reads.
+            (
+                303,
+                String::from("<< /Type /OCMD /VE [/Not 302 0 R] /OCGs 304 0 R >>"),
+            ),
+            (
+                304,
+                format!(
+                    "[{}]",
+                    (0..OWNERS)
+                        .map(|at| format!("{} 0 R ", OWNER + at))
+                        .collect::<String>()
+                ),
+            ),
+            // A direct group in an array and in an expression that dictionaries share.
+            (305, format!("[{direct}]")),
+            (306, String::from("<< /Type /OCMD /OCGs 305 0 R >>")),
+            (307, format!("[/Not {direct}]")),
+            (308, String::from("<< /Type /OCMD /VE 307 0 R >>")),
+        ];
+        let file = intent_owners("", chain, bodies);
+        let document = Document::open(Bytes::from(file), &Limits::default()).unwrap();
+        let asked = |numbers: &[u32]| {
+            let mut layers = document.layers().unwrap();
+            if chosen {
+                layers = layers.with_intents([b"View".to_vec()].into());
+            }
+            let mut items = 0;
+            for number in numbers {
+                let oc = Object::Ref(ObjId::new(*number, 0));
+                let spend = &mut |count| {
+                    items += count;
+                    Ok(())
+                };
+                layers.visible_metered(&oc, spend).unwrap();
+            }
+            items
+        };
+        let groups: Vec<u32> = (OWNER..OWNER + OWNERS).collect();
+        assert_eq!(asked(&groups), SHARED, "the groups, {chosen} {array:.9}");
+        // The intents of the groups of `/OCGs` play a part under chosen ones alone.
+        let own = 2 + OWNERS as usize;
+        let read = if chosen { SHARED } else { 0 };
+        assert_eq!(asked(&[303]), own + read, "the side of gs, {chosen}");
+        assert_eq!(asked(&[306, 306]), 2 * (1 + SHARED), "/OCGs, {chosen}");
+        assert_eq!(asked(&[308, 308]), 2 * (2 + SHARED), "/VE, {chosen}");
+    }
+}
+
+/// `Layers::counts`, which has no budget, reads the items of a shared `/Intent` once for all the
+/// groups, also where an item cannot be read.
+#[test]
+fn a_shared_intent_is_counted_once() {
+    let limits = Limits {
+        cache_items: 0,
+        ..Limits::default()
+    };
+    // The parses of the calls for all the groups, and how many of them refused.
+    let calls = |items: u32, last: &str| {
+        let array: String = (0..items).map(|at| format!("{} 0 R ", 400 + at)).collect();
+        let mut bodies = vec![(300, format!("[{array}]"))];
+        bodies.extend((1..items).map(|at| (399 + at, String::from("/Design"))));
+        bodies.push((399 + items.max(1), String::from(last)));
+        let chain = |at: u32| format!("/Intent {} 0 R", 200 + at);
+        let file = intent_owners("", chain, bodies);
+        let document = Document::open(Bytes::from(file), &limits).unwrap();
+        let layers = document
+            .layers()
+            .unwrap()
+            .with_intents([b"View".to_vec()].into());
+        let parses = || document.store().file().map_or(0, |file| file.parse_count());
+        let before = parses();
+        let refused = (OWNER..OWNER + OWNERS)
+            .filter(|number| layers.counts(ObjId::new(*number, 0)).is_err())
+            .count();
+        (parses() - before, refused)
+    };
+    let (none, _) = calls(0, "/Design");
+    assert_eq!(calls(20, "/Design"), (none + 20, 0));
+    let (parses, refused) = calls(20, "<< /A >>");
+    assert_eq!(refused, OWNERS as usize);
+    assert!(parses <= none + 20, "{parses} after {none}");
+}
+
+/// `Layers::alternates` counts the items of an `/Intent` of a group, a repeated reference too,
+/// once for all the groups that refer to it through chains of their own.
+#[test]
+fn a_shared_intent_of_the_groups_is_charged_once() {
+    let least = |intent: &dyn Fn(u32) -> String, array: String| {
+        // Ten entries, so that the bound sought is above the items one array may have.
+        let configs = format!("/Configs [{}]", "<< /Intent /Design >>".repeat(10));
+        let bodies = vec![(300, array), (301, String::from("/Design"))];
+        let file = Bytes::from(intent_owners(&configs, intent, bodies));
+        // The smallest `Limits::items` under which the entries are given.
+        let given = |items: usize| {
+            let limits = Limits {
+                items,
+                ..Limits::default()
+            };
+            let document = Document::open(file.clone(), &limits).unwrap();
+            let layers = document.layers().unwrap();
+            let default = layers.config().unwrap().value;
+            layers.alternates(&default).value.len() == 10
+        };
+        let (mut low, mut high) = (SHARED, 1_000_000);
+        assert!(given(high) && !given(low));
+        while high - low > 1 {
+            let middle = (low + high) / 2;
+            if given(middle) {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        high
+    };
+    let without = least(&|_| String::new(), String::from("[]"));
+    let chain = |at: u32| format!("/Intent {} 0 R", 200 + at);
+    // An item costs one, a name read one for its six bytes, the value compared two: itself and its
+    // one name.
+    let names = least(&chain, format!("[{}]", "/Design ".repeat(SHARED)));
+    assert_eq!(names - without, 2 * SHARED + 2);
+    let repeated = least(&chain, format!("[{}]", "301 0 R ".repeat(SHARED)));
+    assert_eq!(repeated - without, SHARED + 1 + 2);
 }
 
 /// 200,000 references in `/Annots` to one widget with a `/Parent` chain of 60 nodes: the annotation

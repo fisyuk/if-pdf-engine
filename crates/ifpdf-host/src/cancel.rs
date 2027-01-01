@@ -85,7 +85,7 @@ impl Interrupts {
 ///
 /// A signal whose action is "ignore" at the call keeps it: Ghostscript 10.08 started with SIGINT
 /// ignored runs to the end on SIGINT. Only one install at a time is meant; the command line makes
-/// it around a raster run.
+/// it around a raster run, and in a `pdfwrite` or `txtwrite` run with the first new file.
 ///
 ///
 /// Windows and other platforms: nothing is installed.

@@ -7,7 +7,8 @@
 //! `ifpdf_version::lower` (flattening below PDF 1.4, optional content below 1.5, the header),
 //! under `X4` the default optional content configuration and `/Colorants`, boxes, `LZWDecode`
 //! streams, fonts, the annotations of class `Remove`, the `X4` metadata; last R1 by every judged
-//! part. It never writes a claim: [`write`](crate::write) does.
+//! part. It never writes a claim: [`write`](crate::write) does. A part is judged by what is written:
+//! where an object nothing reaches breaks a rule, all such objects are freed first.
 mod colorants;
 mod halftone;
 mod layers;
@@ -20,7 +21,11 @@ pub use halftone::halftone_incomplete;
 pub use plan::{Class, Field, Item, class};
 pub(crate) use xmp::claim;
 
-use ifpdf_conform::{Claim, Date, Edit, Error, Limits, Note, Options, Part, Report};
+use std::collections::BTreeSet;
+
+use ifpdf_conform::{
+    Claim, Date, Edit, Error, Finding, Level, Limits, Note, Options, Part, Report,
+};
 use ifpdf_cos::{ErrorKind, ObjId, Version};
 use ifpdf_model::{Batch, Bytes, Document};
 
@@ -153,7 +158,8 @@ pub struct Converted {
     pub lowered: Option<ifpdf_version::Lowered>,
     pub fixed: Vec<Step>,
     pub removed: Vec<Step>,
-    /// Violations kept under `Keep` and what else keeps R1 from a claim.
+    /// Violations kept under `Keep` and what else keeps R1 from a claim; none of a part whose R1 is
+    /// clean.
     pub kept: Vec<Item>,
     pub warnings: Vec<Note>,
 }
@@ -212,6 +218,62 @@ fn check(doc: &Document, part: &'static Part, limits: &Limits) -> Result<Report,
         limits: *limits,
     };
     ifpdf_conform::check(doc, &crate::SET, &options)
+}
+
+/// Whether an object nothing reaches keeps `report` from `Conforms`: a blocking item names one of
+/// `loose`, or there is one and an `unchecked` item, which names no object.
+fn blamed(report: &Report, loose: &BTreeSet<ObjId>) -> bool {
+    let errors = |finding: &&Finding| finding.level == Level::Error;
+    let named = report.findings.iter().filter(errors).count();
+    let mut items = plan::blocking(report, &[]).enumerate();
+    items.any(|(at, (_, object, _))| match object {
+        Some(id) => loose.contains(&id),
+        None => at >= named && !loose.is_empty(),
+    })
+}
+
+/// The reports of `reports` with those checked again that an object nothing reaches spoils: every
+/// such object is freed, for [`write`](crate::write) never writes one. `None`: nothing was freed.
+///
+fn without_leftovers(
+    doc: &mut Document,
+    reports: &[(&'static Part, Report)],
+    limits: &Limits,
+) -> Result<Option<Vec<(&'static Part, Report)>>, Error> {
+    let blocked = |(_, report): &(_, Report)| plan::blocking(report, &[]).next().is_some();
+    if !reports.iter().any(blocked) {
+        return Ok(None);
+    }
+    let loose = steps::unreachable(doc);
+    if !reports.iter().any(|(_, report)| blamed(report, &loose)) {
+        return Ok(None);
+    }
+    batch(doc, |batch| {
+        for &id in &loose {
+            batch.free(id)?;
+        }
+        Ok(())
+    })?;
+    let again = reports.iter().map(|(part, report)| {
+        let report = match blamed(report, &loose) {
+            true => check(doc, part, limits)?,
+            false => report.clone(),
+        };
+        Ok((*part, report))
+    });
+    again.collect::<Result<_, Error>>().map(Some)
+}
+
+/// [`check`] of the document as it is written ([`without_leftovers`]).
+fn check_written(
+    doc: &mut Document,
+    part: &'static Part,
+    limits: &Limits,
+) -> Result<Report, Error> {
+    let report = check(doc, part, limits)?;
+    let mut again = without_leftovers(doc, &[(part, report.clone())], limits)?;
+    let again = again.as_mut().and_then(Vec::pop);
+    Ok(again.map_or(report, |(_, report)| report))
 }
 
 /// How many different reasons [`Left`] names.
@@ -325,6 +387,17 @@ fn refused(blockers: &[Item], dates: &[&'static str]) -> Error {
     error
 }
 
+/// The refusal of the claim of another part under `X4`.
+fn conflicting(part: &Part) -> Error {
+    Error::new(
+        CANNOT_CONFORM,
+        format!(
+            "the claim {} conflicts with the PDF/X-4 claim of -dPDFX=4 (ISO 15930-7, 6.10.2)",
+            part.name
+        ),
+    )
+}
+
 /// `pdfx.kept` notes: one per rule with its number of places.
 fn kept_notes(items: &[Item]) -> Vec<Note> {
     let mut counts: Vec<(&str, &str, usize)> = Vec::new();
@@ -344,6 +417,34 @@ fn kept_notes(items: &[Item]) -> Vec<Note> {
             text: format!("{part} {rule}: {count} place(s) kept"),
         })
         .collect()
+}
+
+/// The refusal of a feature the lowering to `goal` cannot take out.
+fn lowerable(
+    census: &ifpdf_version::Census,
+    goal: Version,
+    target: &PdfxTarget,
+) -> Result<(), Error> {
+    for found in &census.features {
+        if found.class == ifpdf_version::Class::Refuse {
+            return Err(version_error(found.refusal(goal)));
+        }
+        if found.feature == ifpdf_version::Feature::Transparency && target.flatten.is_none() {
+            let page = found
+                .places
+                .first()
+                .and_then(|place| place.page)
+                .unwrap_or(1);
+            return Err(Error::new(
+                ifpdf_version::LOWER,
+                format!(
+                    "lowering to PDF {}: flattening below PDF 1.4 needs a CMYK output profile (transparency on page {page})",
+                    dotted(goal)
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Convert the document by `target` in memory. A refusal on the plan leaves the document as
@@ -393,9 +494,21 @@ pub fn convert(
     // 1. The parts to judge (T307): every PDF/X claim present, under `X4` the target too.
     use ifpdf_conform::RuleSet;
     let claims = crate::SET.claims(doc, limits)?;
+    // The claims the metadata step takes out of a packet that states several are not judged: they
+    // conflict with the target from the start.
+    let taken = match mode {
+        Mode::X4 => xmp::taken(doc, limits),
+        Mode::X1 | Mode::X3 => Default::default(),
+    };
+    let mut conflict: Vec<&str> = Vec::new();
     let mut parts: Vec<(&'static Part, bool)> = Vec::new();
     for claim in &claims {
-        if !parts.iter().any(|(part, _)| **part == *claim.part) {
+        if taken.contains(&claim.value) {
+            if target.policy == Policy::Fail {
+                return Err(conflicting(claim.part));
+            }
+            conflict.push(claim.part.name);
+        } else if !parts.iter().any(|(part, _)| **part == *claim.part) {
             parts.push((claim.part, true));
         }
     }
@@ -416,36 +529,24 @@ pub fn convert(
             });
         }
     }
-    // 2. Refusals before any edit: the census of the lowering (T303), the plan (T309, T310).
+    // 2. Refusals before any edit but the freeing of what nothing reaches, which a refusal takes
+    // back: the census of the lowering (T303), the plan (T309, T310).
     let ppi = target.flatten.as_ref().map_or(720, |flatten| flatten.ppi);
     let version_limits = ifpdf_version::Limits::for_ppi(ppi);
-    let census = ifpdf_version::census(doc, goal, &version_limits).map_err(version_error)?;
-    for found in &census.features {
-        if found.class == ifpdf_version::Class::Refuse {
-            return Err(version_error(found.refusal(goal)));
+    let (planned, mut plan) = doc.all_or_nothing(|doc| {
+        let again = without_leftovers(doc, &before, limits)?;
+        let planned = again.unwrap_or_else(|| before.clone());
+        let census = ifpdf_version::census(doc, goal, &version_limits).map_err(version_error)?;
+        lowerable(&census, goal, target)?;
+        let plan = plan::plan(doc, &planned, target, limits, &census);
+        if let Some(error) = plan::refusal(&plan, target.policy) {
+            return Err(error);
         }
-        if found.feature == ifpdf_version::Feature::Transparency && target.flatten.is_none() {
-            let page = found
-                .places
-                .first()
-                .and_then(|place| place.page)
-                .unwrap_or(1);
-            return Err(Error::new(
-                ifpdf_version::LOWER,
-                format!(
-                    "lowering to PDF {}: flattening below PDF 1.4 needs a CMYK output profile (transparency on page {page})",
-                    dotted(goal)
-                ),
-            ));
+        if target.policy != Policy::Keep && !kept.is_empty() {
+            return Err(plan::cannot_conform(&kept));
         }
-    }
-    let mut plan = plan::plan(doc, &before, target, limits);
-    if let Some(error) = plan::refusal(&plan, target.policy) {
-        return Err(error);
-    }
-    if target.policy != Policy::Keep && !kept.is_empty() {
-        return Err(plan::cannot_conform(&kept));
-    }
+        Ok((planned, plan))
+    })?;
     kept.extend(plan.cannot.iter().cloned());
     if target.policy == Policy::Keep {
         kept.extend(plan.remove.iter().cloned());
@@ -477,7 +578,7 @@ pub fn convert(
     }
     // After the intent: the primary inks are those of its profile's space.
     let intent = fixed.iter().any(|step| step.kind == "output_intent");
-    if intent || reported(&before, &[crate::walk::HALFTONE]) {
+    if intent || reported(&planned, &[crate::walk::HALFTONE]) {
         let judged: Vec<&'static Part> = before.iter().map(|(part, _)| *part).collect();
         halftone::run(doc, &judged, limits)?.record("halftones", &mut fixed, &mut tails, &mut idle);
     }
@@ -499,10 +600,10 @@ pub fn convert(
             objects: lowered.flattened.len(),
         });
     }
-    if mode == Mode::X4 && reported(&before, &[crate::oc::NAME, crate::oc::ORDER]) {
-        layers::run(doc)?.record("layers", &mut fixed, &mut tails, &mut idle);
+    if mode == Mode::X4 && reported(&planned, &[crate::oc::NAME, crate::oc::ORDER]) {
+        layers::run(doc, limits)?.record("layers", &mut fixed, &mut tails, &mut idle);
     }
-    if mode == Mode::X4 && reported(&before, &[crate::color::DEVICEN_COLORANTS]) {
+    if mode == Mode::X4 && reported(&planned, &[crate::color::DEVICEN_COLORANTS]) {
         colorants::run(doc, limits)?.record("colorants", &mut fixed, &mut tails, &mut idle);
     }
     let objects = steps::boxes(doc, mode)?;
@@ -516,7 +617,7 @@ pub fn convert(
         if target.policy == Policy::Remove {
             let mut reports = Vec::new();
             for (part, _) in &before {
-                reports.push((*part, check(doc, part, limits)?));
+                reports.push((*part, check_written(doc, part, limits)?));
             }
             plan::boxed(doc, &reports, mode, &mut plan);
             if let Some(error) = plan::refusal(&plan, target.policy) {
@@ -524,6 +625,8 @@ pub fn convert(
             }
         }
     }
+    // A freed stream needs no other filter.
+    plan.lzw.retain(|id| doc.store().live_gen(id.num).is_some());
     if !plan.lzw.is_empty() {
         let objects = batch(doc, |batch| lzw::run(batch, &plan.lzw, limits))?;
         fixed.push(Step {
@@ -584,9 +687,18 @@ pub fn convert(
                 objects,
             });
         }
+        // What it took out goes from `/Info` too, before R1: the two have to agree (ISO 15930-7,
+        // Table 3).
+        for claim in claims.iter().filter(|claim| taken.contains(&claim.value)) {
+            batch(doc, |batch| crate::keep::drop_claim(batch, claim))?;
+        }
+        let info = crate::facts::info_text(doc, b"GTS_PDFXVersion");
+        if let Some(value) = info.filter(|value| taken.contains(value)) {
+            batch(doc, |batch| crate::drop_unknown_claim(batch, &value))?;
+        }
     }
     if let Some(date) = &target.date {
-        for claim in &claims {
+        for claim in claims.iter().filter(|claim| !taken.contains(&claim.value)) {
             batch(doc, |batch| {
                 crate::keep::maintain(batch, claim, Edit::Content, date)
             })?;
@@ -612,7 +724,6 @@ pub fn convert(
     // refuses; then the `X4` target, after the drops.
     let mut judged = Vec::new();
     let mut dropped = Vec::new();
-    let mut conflict: Vec<&str> = Vec::new();
     for (part, report) in &before {
         let claimed = parts
             .iter()
@@ -620,7 +731,7 @@ pub fn convert(
         if !claimed {
             continue;
         }
-        let after = check(doc, part, limits)?;
+        let after = check_written(doc, part, limits)?;
         let blockers: Vec<Item> = plan::blocking(&after, &["pdfx.trailer.id"])
             .map(|(rule, object, reason)| Item {
                 part: part.name,
@@ -630,6 +741,10 @@ pub fn convert(
             })
             .collect();
         let mut allowed = blockers.is_empty();
+        if allowed {
+            // R1 finds none of what R0 found.
+            kept.retain(|item| item.part != part.name);
+        }
         if !allowed {
             if target.policy != Policy::Keep {
                 return Err(if mode == Mode::X4 && **part == crate::X4 {
@@ -638,23 +753,14 @@ pub fn convert(
                     plan::cannot_conform(&blockers)
                 });
             }
-            for item in blockers {
-                if !kept.contains(&item) {
-                    kept.push(item);
-                }
-            }
+            let mut known = plan::Known::of(part, &kept);
+            kept.extend(blockers.into_iter().filter(|item| known.add(item)));
         } else if mode == Mode::X4 && **part != crate::X4 {
             // One `GTS_PDFXVersion` per file: `/Info` and the packet carry the same value
             // (ISO 15930-7, 6.10.2, Table 3), so a claim of another part conflicts with the
             // PDF/X-4 claim the mode writes.
             if target.policy == Policy::Fail {
-                return Err(Error::new(
-                    CANNOT_CONFORM,
-                    format!(
-                        "the claim {} conflicts with the PDF/X-4 claim of -dPDFX=4 (ISO 15930-7, 6.10.2)",
-                        part.name
-                    ),
-                ));
+                return Err(conflicting(part));
             }
             allowed = false;
             conflict.push(part.name);
@@ -695,7 +801,7 @@ pub fn convert(
             .iter()
             .find(|(part, _)| **part == crate::X4)
             .map(|(_, report)| report.clone());
-        let after = check(doc, &crate::X4, limits)?;
+        let after = check_written(doc, &crate::X4, limits)?;
         let skip: &[&str] = if claimed {
             &["pdfx.trailer.id"]
         } else {
@@ -710,16 +816,16 @@ pub fn convert(
             })
             .collect();
         claimable = blockers.is_empty();
+        if claimable {
+            kept.retain(|item| item.part != crate::X4.name);
+        }
         if !claimable {
             if target.policy != Policy::Keep {
                 return Err(refused(&blockers, &dates));
             }
             advice = asked(&blockers, &dates);
-            for item in blockers {
-                if !kept.contains(&item) {
-                    kept.push(item);
-                }
-            }
+            let mut known = plan::Known::of(&crate::X4, &kept);
+            kept.extend(blockers.into_iter().filter(|item| known.add(item)));
         }
         judged.retain(|judged| *judged.part != crate::X4);
         if let Some(report) = report {

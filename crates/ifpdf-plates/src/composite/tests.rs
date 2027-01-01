@@ -77,3 +77,48 @@ fn sums_at_the_u32_border_equal_reference() {
         rows.push((&[3; 5], Equivalent([43_691; 4])));
     }
 }
+
+/// At 16 bits every value of a process ink alone comes back, and the sums and the cut are those
+/// of counting in `u128`; three plates of full ink on one channel are more than `u32`.
+#[test]
+fn sixteen_bits_equal_a_slow_count() {
+    let codes: Vec<u16> = (0..=u16::MAX).collect();
+    for (channel, ink) in Equivalent::PROCESS.into_iter().enumerate() {
+        let mut out = vec![0u16; 4 * codes.len()];
+        composite_row16(&[(&codes, ink)], &mut out);
+        for (pixel, code) in out.as_chunks::<4>().0.iter().zip(&codes) {
+            let mut want = [0; 4];
+            want[channel] = *code;
+            assert_eq!(*pixel, want, "channel {channel}");
+        }
+    }
+    let [_, magenta, _, black] = Equivalent::PROCESS;
+    let spot = Equivalent([0, FULL / 2, 1, FULL]);
+    let full = vec![u16::MAX; codes.len()];
+    let half: Vec<u16> = codes.iter().map(|v| v / 2).collect();
+    let back: Vec<u16> = codes.iter().rev().copied().collect();
+    let sets: [&[(&[u16], Equivalent)]; 3] = [
+        &[(&full, black), (&full, spot), (&full, spot)],
+        &[(&half, black), (&half, spot), (&back, magenta)],
+        &[
+            (&codes, black),
+            (&half, spot),
+            (&back, spot),
+            (&codes, spot),
+        ],
+    ];
+    for (n, rows) in sets.into_iter().enumerate() {
+        let mut out = vec![0u16; 4 * codes.len()];
+        composite_row16(rows, &mut out);
+        for (x, pixel) in out.as_chunks::<4>().0.iter().enumerate() {
+            let want = [0, 1, 2, 3].map(|c| {
+                let sum: u128 = rows
+                    .iter()
+                    .map(|(row, e)| u128::from(row[x]) * u128::from(e.0[c]))
+                    .sum();
+                (sum / u128::from(FULL)).min(65535) as u16
+            });
+            assert_eq!(*pixel, want, "set {n}, pixel {x}");
+        }
+    }
+}

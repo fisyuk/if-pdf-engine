@@ -200,8 +200,9 @@ fn page_sides_are_not_averaged() {
     }
 }
 
-/// The page of 30.5 pt leaves row 0 out, and its side is no edge for a line beside it: a line of
-/// width 0 on the pixels of row 1 stands on them.
+/// The page of 30.5 pt holds the row it covers by half at its top, and its side is no edge for a
+/// line beside it: a line of width 0 on the pixels of row 1 stands on them.
+///
 #[test]
 fn a_line_beside_the_page_side_stands_on_pixels() {
     let pdf = page("0 0 40.5 30.5", "0 w -5 29.25 m 50 29.25 l S", "");

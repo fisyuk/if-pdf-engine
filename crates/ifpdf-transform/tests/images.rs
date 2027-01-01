@@ -416,6 +416,55 @@ fn s196_short_image_completed_before_endstream_is_refused() {
     );
 }
 
+/// What a decoder repairs reaches the user. A DCT scan cut inside is written as gs draws it, with
+/// one line at the image; the whole one has none. A CCITT row that `/DamagedRowsBeforeError` lets a
+/// reader repair is refused by name.
+#[test]
+fn notes_of_a_decoder() {
+    let path = format!(
+        "{}/../ifpdf-render/tests/fixtures/dct_rgb_restart_444.jpg",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let jpg = std::fs::read(path).expect("fixture");
+    let frame = jpg
+        .windows(2)
+        .position(|w| w == [0xff, 0xc0])
+        .expect("SOF0");
+    let size = |at: usize| u16::from_be_bytes([jpg[frame + at], jpg[frame + at + 1]]);
+    let dict = format!(
+        "/Width {} /Height {} /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode",
+        size(7),
+        size(5)
+    );
+    let cut = &jpg[..jpg.len() * 6 / 10];
+    for (label, data, lines) in [("whole", &jpg[..], 0), ("cut", cut, 1)] {
+        let (report, _) = converted(label, &|| one(&dict, data, vec![]), &plan());
+        let repairs = report.warnings.iter().filter(|w| w.code == code::GS_REPAIR);
+        assert_eq!(repairs.count(), lines, "{label}: {report}");
+        assert_eq!(report.warnings.is_empty(), lines == 0, "{label}: {report}");
+        for line in &report.warnings {
+            assert_eq!(line.places, ["obj 5 0"], "{label}: {report}");
+        }
+    }
+    let path = format!(
+        "{}/../ifpdf-image/tests/fixtures/M6.damaged3.ccitt",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    refused(
+        "damaged row",
+        one(
+            "/Width 32 /Height 8 /BitsPerComponent 1 /ColorSpace [/CalGray << /WhitePoint \
+             [0.9505 1 1.089] >>] /Filter /CCITTFaxDecode /DecodeParms << /K 0 /EndOfLine true \
+             /DamagedRowsBeforeError 3 /Columns 32 >>",
+            &std::fs::read(path).expect("fixture"),
+            vec![],
+        ),
+        &plan(),
+        code::NOT_READY,
+        "CCITT: damaged row with /DamagedRowsBeforeError",
+    );
+}
+
 /// T5, rule I: an unfiltered RGB inline image of W·H = 12 bytes whose first `EI` comes after 3;
 /// the render reads `abc EI defgh` as its data (rule I), the conversion refuses rather than
 /// re-encode those bytes, operator bytes included, as samples. Catches the `Image::past_ei` check

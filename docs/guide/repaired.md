@@ -78,6 +78,12 @@ Each id keeps its meaning whatever the warning texts say. A viewer keys its own 
 | `shading` | The shading's data or function is broken and was drawn as far as it goes, or a value of its dictionary has a wrong length and was read another way. |
 | `annotation` | The annotation's appearance lacks an entry the standard requires, or has it broken, and was drawn. |
 
+`misplaced` names, for example, a path or an inline image inside a text object, and an image, a form,
+`sh` or an inline image inside path construction. `operands` also names an object whose operator has
+more operands than it takes, or operands of more elements together than the limit: the last ones are
+taken; and a text whose string ends inside a code of its composite font, which is taken as CID 0
+(within the first 65,536 glyphs of one text operator).
+
 `image_data` alone does not prove that samples are lost: it also names whole images, such as an inline
 image without `EI` or with bytes after its samples; the text tells. An inline image without an `/L`
 or `/Length` that holds whose `EI` comes before the end of its W·H bytes also has a record among the

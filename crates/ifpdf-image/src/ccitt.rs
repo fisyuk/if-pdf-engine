@@ -67,6 +67,8 @@ struct Given<'a> {
     same: bool,
     /// The order of gs has a row behind the last one as given.
     more: bool,
+    /// The rows compared.
+    rows: u32,
 }
 
 impl Decoder for Rows<'_> {
@@ -98,16 +100,19 @@ impl Decoder for Rows<'_> {
         }
         match &mut self.given {
             None => self.out.extend_from_slice(&self.row),
-            Some(given) => match given.left.split_at_checked(self.row.len()) {
-                Some((row, left)) => {
-                    given.same &= row == self.row;
-                    given.left = left;
+            Some(given) => {
+                given.rows += 1;
+                match given.left.split_at_checked(self.row.len()) {
+                    Some((row, left)) => {
+                        given.same &= row == self.row;
+                        given.left = left;
+                    }
+                    None => {
+                        given.same = false;
+                        given.more = true;
+                    }
                 }
-                None => {
-                    given.same = false;
-                    given.more = true;
-                }
-            },
+            }
         }
     }
 }
@@ -127,12 +132,23 @@ fn starts_with_eol(data: &[u8]) -> bool {
     false
 }
 
-/// The EOLs of the first `rows` rows all end on a byte boundary, as the fill of an encoder that aligns
-/// them puts them (TIFF 6.0, T4Options). The scan stops before two EOLs in a row, the end-of-block
+/// The EOLs of the first rows.
+struct Eols {
+    /// EOLs with a row behind them, no more than the rows asked for.
+    found: u32,
+    /// They all end on a byte boundary, as the fill of an encoder that aligns them puts them (TIFF
+    /// 6.0, T4Options).
+    on_byte: bool,
+}
+
+/// The EOLs of the first `rows` rows. The scan stops before two EOLs in a row, the end-of-block
 /// code, which encoders do not fill; with `tagged` (K > 0) a tag bit 1 stands between them.
-fn eols_end_on_byte(data: &[u8], tagged: bool, rows: u32) -> bool {
+fn eols(data: &[u8], tagged: bool, rows: u32) -> Eols {
     let mut zeros = 0usize;
-    let mut found = 0u32;
+    let mut eols = Eols {
+        found: 0,
+        on_byte: true,
+    };
     // The last EOL, while nothing but its tag bit has followed it: whether it ends on a byte.
     let mut last: Option<bool> = None;
     let mut tag = false;
@@ -156,12 +172,12 @@ fn eols_end_on_byte(data: &[u8], tagged: bool, rows: u32) -> bool {
             }
             match last.take() {
                 // Two EOLs in a row.
-                Some(_) if eol => return true,
-                Some(false) => return false,
-                Some(true) => {
-                    found += 1;
-                    if found >= rows {
-                        return true;
+                Some(_) if eol => return eols,
+                Some(on_byte) => {
+                    eols.found += 1;
+                    eols.on_byte &= on_byte;
+                    if eols.found >= rows {
+                        return eols;
                     }
                 }
                 None => {}
@@ -173,7 +189,7 @@ fn eols_end_on_byte(data: &[u8], tagged: bool, rows: u32) -> bool {
         }
     }
     // An EOL without a row behind it decides nothing.
-    true
+    eols
 }
 
 /// One coded row of `columns` pixels, padded to a byte; its pixels do not matter. Put before the
@@ -231,6 +247,11 @@ fn lead(k: i64, columns: u32) -> Vec<u8> {
 const EOL_ON_BYTE: &str = "CCITT: EOL patterns that end on a byte boundary under \
     /EncodedByteAlign are accepted before each row (ISO 32000-2, 7.4.6, Table 11)";
 
+/// The note of rows without an EOL at K > 0, of which gs draws the first at most and a part of the
+/// next.
+const NO_EOL: &str = "CCITT: rows without an EOL pattern are drawn: they need one only with \
+    /EndOfLine true (ISO 32000-2, 7.4.6, Table 11)";
+
 /// Decompression: no more than `rows` rows. A code error — G, the rows before it are delivered
 /// (K20); with `/DamagedRowsBeforeError` > 0, `/EndOfLine true` and K ≥ 0 gs repairs the row — R7+.
 /// The caller has charged the pixels of one reading; every further one is charged here to `work`.
@@ -256,70 +277,151 @@ pub(crate) fn decode(
     } else {
         rows
     };
-    let (out, error) = if params.byte_align && !params.end_of_line && params.k >= 0 && eol {
-        aligned(data, params, rows, work, notes)?
+    let tagged = params.k > 0;
+    // Group 3 rows that need no EOL.
+    let free = params.k >= 0 && !params.end_of_line;
+    let eols = (free && (tagged || eol && params.byte_align)).then(|| eols(data, tagged, rows));
+    let taken = if free && eol && params.byte_align {
+        let on_byte = eols.as_ref().is_some_and(|eols| eols.on_byte);
+        aligned(data, params, rows, on_byte, work)?
+    } else if free && eol {
+        let found = eols.as_ref().map(|eols| eols.found);
+        unaligned(data, params, rows, found, work)?
     } else {
-        read(data, params, rows, false, None).kept()
+        Taken::new(read(data, params, rows, false, None), Way::Lone)
     };
-    if let Some(error) = error {
+    // A lone reading that ends in a code error has the repair alone.
+    let without = tagged
+        && (taken.way == Way::Second || taken.error.is_none())
+        && eols.is_some_and(|eols| (eols.found as usize) < taken.out.len() / params.row_bytes());
+    if taken.way == Way::OnByte {
+        notes.by_standard(EOL_ON_BYTE);
+    } else if without {
+        notes.by_standard(NO_EOL);
+    }
+    if let Some(error) = taken.error {
         if params.damaged_rows > 0 && params.end_of_line && params.k >= 0 {
             notes.not_ready("CCITT: damaged row with /DamagedRowsBeforeError");
         } else {
             notes.repair(format!("CCITT: code error ({error:?}), the rows before it"));
         }
     }
-    Ok(out)
+    Ok(taken.out)
 }
 
-/// Group 3 data that begin with an EOL under `/EncodedByteAlign true` without `/EndOfLine`
-/// (measure `ccitt`): the rows and the code error of the reading taken. The filter "shall always
-/// accept end-of-line bit patterns" and begins "each line at a byte boundary" (ISO 32000-2, 7.4.6,
-/// Table 11); an EOL that starts on a byte and one that ends on a byte both meet this. gs skips to
-/// a byte after each row and then takes an EOL, so it loses rows of the second kind. That order
-/// never comes first: an EOL the skip cuts, with the bits after it, can read as a make-up code of
-/// 1792 pixels and more, a wrong row without a code error. The rows of one reading at most are
-/// held at a time: no limit counts those of a second.
+/// The rows and the code error of the reading taken.
+struct Taken {
+    out: Vec<u8>,
+    error: Option<DecodeError>,
+    way: Way,
+}
+
+/// How the reading taken was found.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Way {
+    /// As the data ask for it.
+    Lone,
+    /// As given, where the order of gs gives other rows.
+    OnByte,
+    /// In the order of gs, which has more rows than the data as given.
+    Second,
+}
+
+impl Taken {
+    fn new(reading: Reading<'_>, way: Way) -> Self {
+        Self {
+            out: reading.sink.out,
+            error: reading.error,
+            way,
+        }
+    }
+}
+
+/// Group 3 data that begin with an EOL under `/EncodedByteAlign true` without `/EndOfLine` (measure
+/// `ccitt`). The filter "shall always accept end-of-line bit patterns" and begins "each line at a
+/// byte boundary" (ISO 32000-2, 7.4.6, Table 11); an EOL that starts on a byte and one that ends on
+/// a byte (`on_byte`) both meet this. gs skips to a byte after each row and then takes an EOL, so
+/// it loses rows of the second kind. That order never comes first: an EOL the skip cuts, with the
+/// bits after it, can read as a make-up code of 1792 pixels and more, a wrong row without a code
+/// error.
 fn aligned(
     data: &mut Vec<u8>,
     params: &Params,
     rows: u32,
+    on_byte: bool,
     work: &mut Work,
-    notes: &mut Notes,
-) -> Result<(Vec<u8>, Option<DecodeError>), Error> {
-    let as_given = eols_end_on_byte(data, params.k > 0, rows);
+) -> Result<Taken, Error> {
+    let behind = put_lead(data, params);
+    if !on_byte {
+        return Ok(Taken::new(read(data, params, rows, true, None), Way::Lone));
+    }
+    let as_given = data.get(behind..).unwrap_or_default();
+    let given = read(as_given, params, rows, false, None);
+    compared(data, params, rows, given, None, work)
+}
+
+/// The same data without `/EncodedByteAlign`: read as given, and in the order of gs only after a
+/// code error. At K > 0 `eols` counts the EOLs: a few stray bits behind a damaged row can be a row
+/// by the codes, and the rows behind it shift. So the order of gs is the result only where at most
+/// half of its rows have an EOL; else the row without one is the damage.
+fn unaligned(
+    data: &mut Vec<u8>,
+    params: &Params,
+    rows: u32,
+    eols: Option<u32>,
+    work: &mut Work,
+) -> Result<Taken, Error> {
+    let given = read(data, params, rows, false, None);
+    if given.error.is_none() || !at_most_half(eols, rows) {
+        return Ok(Taken::new(given, Way::Lone));
+    }
+    put_lead(data, params);
+    compared(data, params, rows, given, eols, work)
+}
+
+/// The EOLs are at most half of the rows, rounded up: an EOL before each one-dimensional row at
+/// `/K` 2 makes 5 of 9.
+fn at_most_half(eols: Option<u32>, rows: u32) -> bool {
+    eols.is_none_or(|eols| eols <= rows.div_ceil(2))
+}
+
+/// The reading as given, or that in the order of gs. Only `/EndOfLine true` asks for an EOL before
+/// each row; hayro-ccitt, once it has seen one, stops at the first row without. So where the reading
+/// as given ends in a code error and the order of gs has more rows, they are the result. The rows
+/// of one reading at most are held at a time: no limit counts those of a second. `data` begin with
+/// the row of [`lead`].
+fn compared(
+    data: &[u8],
+    params: &Params,
+    rows: u32,
+    given: Reading<'_>,
+    eols: Option<u32>,
+    work: &mut Work,
+) -> Result<Taken, Error> {
+    let pixels = u64::from(params.columns).saturating_mul(u64::from(rows));
+    charge_pixels(work, pixels)?;
+    let gs = read(data, params, rows, true, Some(&given.sink.out));
+    if given.error.is_none() {
+        let way = if gs.same() { Way::Lone } else { Way::OnByte };
+        return Ok(Taken::new(given, way));
+    }
+    if !gs.more() || !at_most_half(eols, gs.compared()) {
+        return Ok(Taken::new(given, Way::Lone));
+    }
+    drop(given);
+    charge_pixels(work, pixels)?;
+    let second = read(data, params, rows, true, None);
+    Ok(Taken::new(second, Way::Second))
+}
+
+/// Put the row of [`lead`] before the data; its length.
+fn put_lead(data: &mut Vec<u8>, params: &Params) -> usize {
     let lead = lead(params.k, params.columns);
     let behind = lead.len();
     // A plain insert would double a full `Vec`.
     data.reserve_exact(behind);
     data.splice(0..0, lead);
-    if !as_given {
-        return Ok(read(data, params, rows, true, None).kept());
-    }
-    let given = read(
-        data.get(behind..).unwrap_or_default(),
-        params,
-        rows,
-        false,
-        None,
-    )
-    .kept();
-    let pixels = u64::from(params.columns).saturating_mul(u64::from(rows));
-    charge_pixels(work, pixels)?;
-    let gs = read(data, params, rows, true, Some(&given.0));
-    if given.1.is_none() {
-        if !gs.same() {
-            notes.by_standard(EOL_ON_BYTE);
-        }
-        return Ok(given);
-    }
-    // Only `/EndOfLine true` asks for an EOL before each row; hayro-ccitt, once it has seen one,
-    // stops at the first row without. So where the order of gs has more rows, they are the result.
-    if !gs.more() {
-        return Ok(given);
-    }
-    drop(given);
-    charge_pixels(work, pixels)?;
-    Ok(read(data, params, rows, true, None).kept())
+    behind
 }
 
 /// One reading of the data.
@@ -329,10 +431,6 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
-    fn kept(self) -> (Vec<u8>, Option<DecodeError>) {
-        (self.sink.out, self.error)
-    }
-
     /// The rows are those of the other reading, none missing.
     fn same(&self) -> bool {
         self.sink
@@ -344,6 +442,11 @@ impl Reading<'_> {
     /// The other reading has fewer rows.
     fn more(&self) -> bool {
         self.sink.given.as_ref().is_some_and(|given| given.more)
+    }
+
+    /// The rows compared with those of the other reading.
+    fn compared(&self) -> u32 {
+        self.sink.given.as_ref().map_or(0, |given| given.rows)
     }
 }
 
@@ -383,6 +486,7 @@ fn read<'a>(
             left,
             same: true,
             more: false,
+            rows: 0,
         }),
     };
     let mut context = DecoderContext::new(settings);

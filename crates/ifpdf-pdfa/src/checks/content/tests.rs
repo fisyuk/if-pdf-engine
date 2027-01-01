@@ -1,6 +1,8 @@
 use super::*;
 use ifpdf_cos::Bytes;
 
+use crate::tally::testing as tally;
+
 /// A classic PDF from object bodies starting at number 1 (the catalog is 1).
 fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
@@ -1780,6 +1782,7 @@ fn a_set_flag_stops_the_walks_of_annotations_and_hidden_text() {
     };
     let walked = |cancel: &Cancel| {
         let mut pass = Pass::default();
+        pass.colors.kept = Kept::up_to(9);
         let mut list = List {
             doc: &doc,
             number: 2,
@@ -1791,6 +1794,8 @@ fn a_set_flag_stops_the_walks_of_annotations_and_hidden_text() {
             pairs: &mut pass.pairs,
             lists: &mut pass.lists,
             leads: &mut pass.leads,
+            glyphs: &mut pass.glyphs,
+            shared: &mut pass.shared,
             annotations: &pass.known.annotations,
             borrowed: &mut pass.borrowed,
             walked: &mut pass.walked,
@@ -1800,7 +1805,12 @@ fn a_set_flag_stops_the_walks_of_annotations_and_hidden_text() {
             fresh: Vec::new(),
         };
         for item in read(&Cancel::new()) {
-            list.annotation(item, cancel);
+            let mut meter = Meter {
+                budget: &mut 1_000,
+                work: &mut Work::new(1 << 20),
+                cancel,
+            };
+            list.annotation(item, &mut meter);
         }
         pass.streams.len()
     };
@@ -1814,4 +1824,412 @@ fn a_set_flag_stops_the_walks_of_annotations_and_hidden_text() {
     assert_eq!((read(&unset).len(), read(&set).len()), (2, 0), "/Annots");
     assert_eq!((walked(&unset), walked(&set)), (2, 0), "the states");
     assert_eq!((shown(&unset), shown(&set)), (true, false), "the census");
+}
+
+/// A check box that shows `/Off` (object 21, empty), its other state is object 20.
+const BUTTON: &str = "<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [0 0 9 9] /F 4 /AS /Off \
+     /AP << /N << /On 20 0 R /Off 21 0 R >> >> >>";
+
+/// Pages of `resources` and the content 4, each with the check box 10 or, on page 2, 11; `on` is the
+/// state it does not show; `rest` are the objects from 22 on.
+fn buttons(resources: &[&str], contents: &str, on: Vec<u8>, rest: &[Vec<u8>]) -> Vec<u8> {
+    let pages: Vec<Vec<u8>> = resources
+        .iter()
+        .zip([10, 11])
+        .map(|(resources, button)| {
+            obj(&format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R \
+                 /Resources << {resources} >> /Annots [{button} 0 R] >>"
+            ))
+        })
+        .collect();
+    let mut objects = vec![obj("null"); 21];
+    objects[0] = obj("<< /Type /Catalog /Pages 2 0 R >>");
+    objects[1] = obj(if pages.len() == 1 {
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>"
+    } else {
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>"
+    });
+    objects[3] = stream("", contents);
+    for (page, at) in pages.into_iter().zip([2, 4]) {
+        objects[at] = page;
+    }
+    objects[9] = obj(BUTTON);
+    objects[10] = obj(BUTTON);
+    objects[19] = on;
+    objects[20] = stream(&format!("{FORM} /Resources << >>"), "n");
+    objects.extend_from_slice(rest);
+    pdf(&objects)
+}
+
+/// The initial gray counts in a state that is not shown and under a layer that is off; a gray that
+/// is shown stays one place.
+#[test]
+fn the_initial_gray_of_content_not_shown_counts() {
+    let gray = stream(&format!("{FORM} /Resources << >>"), "0 0 1 1 re f");
+    for number in [1, 2] {
+        let pass = run_pass(buttons(&[""], "0 0 1 1 re f", gray.clone(), &[]), number);
+        assert_eq!(device(&pass, PAGE), [1, 0, 0], "part {number}");
+        assert_eq!(
+            device(&pass, Target::Object(id(20))),
+            [1, 0, 0],
+            "part {number}"
+        );
+    }
+    let layers = "/OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >>";
+    let file = |contents: &str| {
+        pdf(&[
+            obj(&format!("<< /Type /Catalog /Pages 2 0 R {layers} >>")),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R \
+                 /Resources << /Properties << /L 5 0 R >> >> >>",
+            ),
+            stream("", contents),
+            obj("<< /Type /OCG /Name (l) >>"),
+        ])
+    };
+    let hidden = "/OC /L BDC 0 0 1 1 re f EMC";
+    assert_eq!(device(&run_pass(file(hidden), 2), PAGE), [1, 0, 0]);
+    let both = format!("0 0 1 1 re f {hidden}");
+    assert_eq!(device(&run_pass(file(&both), 2), PAGE), [1, 0, 0]);
+}
+
+/// A state that can call no further stream takes one second census in the document; a state whose
+/// form takes the resources of the page is judged with those of each page.
+#[test]
+fn a_state_is_judged_once_unless_the_page_lends_it_resources() {
+    let contents = "q Q ".repeat(500);
+    let full = Limits::default().ceiling.items;
+    let steps = |pages: &[&str], on: Vec<u8>| spent(buttons(pages, &contents, on, &[]), full).0;
+    let mark = || {
+        stream(
+            &format!("{FORM} /Resources << /Font << /H << /Subtype /Type1 >> >> >>"),
+            "n",
+        )
+    };
+    let runs = |pages: &[&str]| (steps(pages, mark()) - steps(pages, obj("null"))) / 1_000;
+    assert_eq!((runs(&[""]), runs(&["", ""])), (1, 1));
+
+    let gray = "/ColorSpace << /DefaultGray [/CalGray << /WhitePoint [0.95 1 1.09] >>] >>";
+    let on = stream(
+        &format!("{FORM} /Resources << /XObject << /F 22 0 R >> >>"),
+        "/F Do",
+    );
+    let form = stream(FORM, "0 0 1 1 re f");
+    let pass = run_pass(buttons(&[gray, ""], "n", on, &[form]), 2);
+    let hit = pass.colors.device[&Target::Object(id(22))].gray;
+    assert_eq!((hit.count, hit.page), (1, Some(2)));
+}
+
+/// A second census over the budget leaves its page unchecked.
+#[test]
+fn a_cut_second_census_is_no_pass() {
+    let on = stream(&format!("{FORM} /Resources << >>"), &"q Q ".repeat(500));
+    let full = Limits::default().ceiling.items;
+    let budget = spent(buttons(&[""], "n", obj("null"), &[]), full).0 + 500;
+    let (_, alone) = spent(buttons(&[""], "n", obj("null"), &[]), budget);
+    assert!(alone.cut.is_empty(), "{:?}", alone.cut);
+    let (_, both) = spent(buttons(&[""], "n", on, &[]), budget);
+    let engine = |(page, _, cause): &(usize, String, Cause)| (*page, *cause) == (1, Cause::Engine);
+    assert!(both.cut.iter().any(engine), "{:?}", both.cut);
+}
+
+/// The budget of the check pays for the search for states that are not shown, one stream many times
+/// over too; an annotation that is not printed has no search.
+#[test]
+fn the_search_for_states_is_paid() {
+    const ENTRIES: u64 = 2_000;
+    let states: String = (0..ENTRIES).map(|at| format!("/s{at} 6 0 R ")).collect();
+    let file = |flags: u8| {
+        pdf(&[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj(&format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R /Annots \
+                 [<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /F {flags} /AP << /N 5 0 R >> >>] >>"
+            )),
+            stream("", "n"),
+            obj(&format!("<< {states} >>")),
+            stream(&format!("{FORM} /Resources << >>"), "n"),
+        ])
+    };
+    let steps = |flags| spent(file(flags), u64::MAX).0;
+    let (printed, not) = (steps(4), steps(0));
+    assert!(printed >= not + ENTRIES, "{printed} and {not} steps");
+    let (_, short) = spent(file(4), not + ENTRIES / 2);
+    let reasons: Vec<&str> = short.cut.iter().map(|(_, reason, _)| &**reason).collect();
+    assert_eq!(reasons, ["annotations: over the step cap"]);
+}
+
+/// T87: each appearance of a printed annotation counts for the transparency of its page (ISO 19005-2,
+/// A.2), one that is not shown too. Page 1 has two transparent states and page 2 the second alone,
+/// which went through its only run on page 1. Catches a state not remembered because its page was
+/// marked already, and a later page that is not asked. What a layer hides counts in an annotation and
+/// not in the content of the page (T83).
+#[test]
+fn transparency_of_appearances_not_shown_marks_their_pages() {
+    let alpha = "/Resources << /ExtGState << /G << /ca 0.5 >> >>";
+    let faint = || stream(&format!("{FORM} {alpha} >>"), "/G gs 0 0 1 1 re f");
+    let button = |states: &str| {
+        obj(&format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [0 0 9 9] /F 4 /AS /Off \
+             /AP << /N << {states} /Off 10 0 R >> >> >>"
+        ))
+    };
+    let page = |button: u8| {
+        obj(&format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R /Resources << >> \
+             /Annots [{button} 0 R] >>"
+        ))
+    };
+    let states = pdf(&[
+        obj("<< /Type /Catalog /Pages 2 0 R >>"),
+        obj("<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>"),
+        page(6),
+        stream("", "n"),
+        page(7),
+        button("/A 8 0 R /B 9 0 R"),
+        button("/B 9 0 R"),
+        faint(),
+        faint(),
+        stream(&format!("{FORM} /Resources << >>"), "n"),
+    ]);
+    assert_eq!(run_pass(states, 2).colors.transparent, [1, 2].into());
+
+    let hidden = |contents: &str, annotation: &str| {
+        pdf(&[
+            obj("<< /Type /Catalog /Pages 2 0 R \
+                 /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj(&format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R \
+                 {alpha} /Properties << /L 5 0 R >> >> /Annots [{annotation}] >>"
+            )),
+            stream("", contents),
+            obj("<< /Type /OCG /Name (l) >>"),
+            faint(),
+        ])
+    };
+    let square = "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /F 4 /OC 5 0 R \
+                  /AP << /N 6 0 R >> >>";
+    let marked = |bytes: Vec<u8>| run_pass(bytes, 2).colors.transparent.contains(&1);
+    assert!(marked(hidden("n", square)), "a hidden annotation");
+    let content = "/OC /L BDC /G gs 0 0 1 1 re f EMC";
+    assert!(!marked(hidden(content, "")), "hidden content of the page");
+}
+
+/// A page that sets a colour and calls the forms `/F` and `/G` (objects 7 and 8), which paint in it;
+/// 5 and 6 are profiles of three components, `/DefaultRGB` of the page names the first.
+fn inherited(contents: &str, forms: [(&str, usize); 2], shared: &str) -> Vec<u8> {
+    let form = |(resources, paints): (&str, usize)| {
+        stream(
+            &format!("{FORM} /Resources {resources}"),
+            &"0 0 1 1 re f ".repeat(paints),
+        )
+    };
+    color_page(
+        "/ColorSpace << /DefaultRGB [/ICCBased 5 0 R] /CS0 [/ICCBased 6 0 R] >> \
+         /XObject << /F 7 0 R /G 8 0 R >>",
+        contents,
+        &[
+            stream("/N 3", "profile"),
+            stream("/N 3", "another"),
+            form(forms[0]),
+            form(forms[1]),
+            obj(shared),
+        ],
+    )
+}
+
+/// The paints of one place of the file in one colour of another stream are one record, with the
+/// count and the first place of all. Apart stay two streams that share a resource dictionary, and
+/// two spaces of one stream, of which one stands for a Device colour.
+#[test]
+fn equal_paints_are_one_record() {
+    let (f, g) = (Target::Object(id(7)), Target::Object(id(8)));
+    let place = |pass: &Pass| pass.colors.device[&f].rgb.first;
+    let one = run_pass(inherited("1 0 0 rg /F Do", [("<< >>", 1); 2], "null"), 2);
+    assert!(place(&one).is_some());
+
+    let bytes = inherited("1 0 0 rg /F Do /G Do", [("9 0 R", 5); 2], "<< >>");
+    let pass = run_pass(bytes, 2);
+    assert_eq!((device(&pass, f), device(&pass, g)), ([0, 5, 0], [0, 5, 0]));
+
+    for contents in [
+        "1 0 0 rg /F Do /CS0 cs 1 0 0 sc /F Do",
+        "/CS0 cs 1 0 0 sc /F Do 1 0 0 rg /F Do",
+    ] {
+        let pass = run_pass(inherited(contents, [("<< >>", 5); 2], "null"), 2);
+        assert_eq!(device(&pass, f), [0, 5, 0], "{contents}");
+    }
+
+    let default =
+        |profile| format!("<< /ColorSpace << /DefaultRGB [/ICCBased {profile} 0 R] >> >>");
+    let forms = [default(5), default(6)];
+    let forms = [(forms[0].as_str(), 5), (forms[1].as_str(), 5)];
+    let pass = run_pass(inherited("1 0 0 rg /F Do /G Do", forms, "null"), 2);
+    assert_eq!((device(&pass, f), device(&pass, g)), ([0; 3], [0; 3]));
+    for (form, target) in [(7, f), (8, g)] {
+        let entry = direct(form, &["Resources", "ColorSpace", "DefaultRGB"]);
+        let used = &pass.colors.spread[&(Category::ColorSpace, entry)];
+        assert_eq!(used.first.gray, Some((target, 1)));
+    }
+
+    tally::reset();
+    let bytes = inherited("1 0 0 rg /F Do", [("<< >>", 1_000); 2], "null");
+    let pass = run_pass(bytes, 2);
+    assert_eq!(device(&pass, f), [0, 1_000, 0]);
+    assert_eq!(place(&pass), place(&one));
+    assert_eq!(tally::of("pending"), 1);
+}
+
+/// The pass of part 2 with the bounds `change` makes of the defaults.
+fn run_capped(bytes: Vec<u8>, change: impl Fn(&mut Caps)) -> Pass {
+    let doc = Document::open(Bytes::from(bytes), &ifpdf_model::Limits::default()).unwrap();
+    let limits = Limits::default();
+    let mut budget = limits.ceiling.items;
+    let mut work = Work::new(usize::try_from(limits.ceiling.decoded).unwrap());
+    let mut meter = Meter {
+        cancel: &Cancel::new(),
+        budget: &mut budget,
+        work: &mut work,
+    };
+    let mut caps = Caps::of(&limits);
+    change(&mut caps);
+    capped(&doc, &limits, &mut meter, caps)
+}
+
+/// The pages cut, each by the step cap as the engine's own bound.
+fn over_the_cap(pass: &Pass) -> Vec<usize> {
+    let pages = pass.cut.iter().map(|(page, reason, cause)| {
+        assert_eq!(*reason, format!("page {page}: over the step cap"));
+        assert_eq!(*cause, Cause::Engine);
+        *page
+    });
+    pages.collect()
+}
+
+/// The different records of a census are bounded, and past the bound the page is not judged to
+/// the end: none is left out in silence.
+#[test]
+fn records_are_bounded() {
+    let forms = 40;
+    let names: String = (0..forms)
+        .map(|n| format!("/F{n} {} 0 R ", 6 + n))
+        .collect();
+    let calls: String = (0..forms).map(|n| format!("/F{n} Do ")).collect();
+    let mut extra = vec![stream("/N 3", "profile")];
+    let form = stream(&format!("{FORM} /Resources << >>"), "0 0 1 1 re f");
+    extra.extend(vec![form; forms]);
+    let bytes = color_page(
+        &format!("/ColorSpace << /DefaultRGB [/ICCBased 5 0 R] >> /XObject << {names} >>"),
+        &format!("1 0 0 rg {calls}"),
+        &extra,
+    );
+    let cut = |most| over_the_cap(&run_capped(bytes.clone(), |caps| caps.paints = most));
+    assert_eq!((cut(20), cut(forms)), (vec![1], vec![]));
+}
+
+/// A page that selects the Type 3 fonts `fonts`, each with the rest of its dictionary, over the
+/// `/CharProcs` 5 of `glyphs` streams `contents` (from 6).
+fn glyph_fonts(fonts: &[&str], glyphs: usize, contents: &str) -> Vec<u8> {
+    let (names, text) = type3(fonts);
+    let mut extra = vec![char_procs(6, glyphs)];
+    extra.extend((0..glyphs).map(|_| stream("", contents)));
+    color_page(&format!("/Font << {names} >>"), &text, &extra)
+}
+
+/// The entries of `/Font` and the content that selects each.
+fn type3(fonts: &[&str]) -> (String, String) {
+    let mut names = String::new();
+    let mut text = String::from("BT ");
+    for (index, rest) in fonts.iter().enumerate() {
+        names.push_str(&format!("/T{index} {} ", type3_dict(rest)));
+        text.push_str(&format!("/T{index} 1 Tf "));
+    }
+    (names, text + "ET")
+}
+
+/// A Type 3 font over the `/CharProcs` 5.
+fn type3_dict(rest: &str) -> String {
+    format!(
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+         /CharProcs 5 0 R /Encoding << >> /FirstChar 0 /LastChar 0 /Widths [0] {rest} >>"
+    )
+}
+
+fn char_procs(first: usize, glyphs: usize) -> Vec<u8> {
+    let glyph = |index| format!("/g{index} {} 0 R ", first + index);
+    obj(&format!(
+        "<< {} >>",
+        (0..glyphs).map(glyph).collect::<String>()
+    ))
+}
+
+/// The glyph streams of a `/CharProcs` are found once, whatever fonts name it, and are one lead of
+/// each font. Every font stays an owner, and a glyph is read with the resources of each.
+#[test]
+fn glyphs_are_listed_once() {
+    let fonts = ["/Resources << /ExtGState << /G << >> >> >>", ""];
+    let pass = run_pass(glyph_fonts(&fonts, 2, "1 0 d0 /G gs 0 g"), 2);
+    let font = |index: usize| direct(3, &["Resources", "Font", ["T0", "T1"][index]]);
+    for glyph in [6, 7] {
+        let listed = &pass.streams[&Target::Object(id(glyph))];
+        let owners = [(Owner::Font(font(0)), true), (Owner::Font(font(1)), false)];
+        assert_eq!(listed.owners, BTreeMap::from(owners));
+        assert!(listed.kinds.any(Kinds::GLYPH));
+    }
+    let state = direct(
+        3,
+        &["Resources", "Font", "T0", "Resources", "ExtGState", "G"],
+    );
+    assert!(pass.used.contains_key(&(Category::ExtGState, state)));
+
+    tally::reset();
+    let pass = run_pass(glyph_fonts(&[""; 100], 100, "1 0 d0"), 2);
+    assert!(pass.cut.is_empty(), "{:?}", pass.cut);
+    assert_eq!(pass.streams[&Target::Object(id(6))].owners.len(), 100);
+    assert_eq!((tally::of("leads"), tally::of("glyphs")), (100, 100));
+}
+
+/// The products the streams of the list and the used objects make with the fonts and the resource
+/// dictionaries are bounded, and past a bound the page is not judged to the end. An owner met again
+/// on a later page is no new one, and objects used in Device spaces alone make no entry, so a long
+/// sound file reaches neither.
+#[test]
+fn owners_are_bounded() {
+    // The first font of each of 100 glyphs is free, the other 99 are counted.
+    let bytes = glyph_fonts(&[""; 100], 100, "1 0 d0");
+    let cut = |most| over_the_cap(&run_capped(bytes.clone(), |caps| caps.owners = most));
+    assert_eq!((cut(1_000), cut(9_900)), (vec![1], vec![]));
+
+    // A page: its content and 50 glyphs that paint, so each is judged with the page's resources.
+    let names = format!("/T0 {} 0 R", 6 + 50);
+    let mut extra = vec![char_procs(6, 50)];
+    extra.extend((0..50).map(|_| stream("", "1 0 d0 0 g")));
+    extra.push(obj(&type3_dict("")));
+    let bytes = many_pages(
+        3,
+        |_| format!("<< /Font << {names} >> >>"),
+        "BT /T0 1 Tf ET",
+        &extra,
+    );
+    let owners = run_capped(bytes.clone(), |caps| caps.owners = 1);
+    assert!(over_the_cap(&owners).is_empty());
+    let pairs = run_capped(bytes, |caps| caps.pairs = 110);
+    assert_eq!(over_the_cap(&pairs), [3]);
+
+    // 20 pages that name the 20 images of one `/XObject`.
+    let images: String = (0..20).map(|n| format!("/I{n} {} 0 R ", 7 + n)).collect();
+    let calls: String = (0..20).map(|n| format!("/I{n} Do ")).collect();
+    let mut extra = vec![obj(&format!("<< {images} >>")), stream("/N 3", "profile")];
+    let image = "/Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    extra.extend(vec![stream(image, "0"); 20]);
+    for (default, expected) in [("", false), ("/DefaultRGB [/ICCBased 6 0 R]", true)] {
+        let resources = format!("<< /XObject 5 0 R /ColorSpace << {default} >> >>");
+        let bytes = many_pages(20, |_| resources.clone(), &calls, &extra);
+        let pass = run_capped(bytes, |caps| caps.pairs = 110);
+        assert_eq!(!over_the_cap(&pass).is_empty(), expected, "{default}");
+    }
 }

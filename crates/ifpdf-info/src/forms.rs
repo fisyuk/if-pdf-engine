@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ifpdf_content::OcValue;
 use ifpdf_model::{Chain, Dict, Document, Error, ErrorKind, Layers, ObjId, Object};
@@ -58,7 +59,7 @@ pub struct Record {
     pub skipped: bool,
     pub visible: bool,
     /// The region's own optional content entries.
-    pub oc: Vec<FormOc>,
+    pub oc: Vec<Mark>,
 }
 
 struct Node {
@@ -68,7 +69,7 @@ struct Node {
     skipped: bool,
     visible: bool,
     /// The optional content list at the event, its own entries last.
-    oc: Vec<FormOc>,
+    oc: Vec<Mark>,
     children: Vec<usize>,
 }
 
@@ -89,7 +90,7 @@ struct Run {
 struct Visit {
     node: usize,
     t: [f64; 6],
-    base: Rc<Vec<FormOc>>,
+    base: Rc<Vec<Mark>>,
     cut: usize,
     /// The enclosing placement: its form and its index in that form's placements; `None` for a
     /// root.
@@ -97,11 +98,34 @@ struct Visit {
 }
 
 /// What an optional content value says, read once per indirect object.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Entry {
     layers: Vec<usize>,
     printed: Option<bool>,
     expression: bool,
+}
+
+/// An optional content value in effect, a [`FormOc`] whose layers are shared: only a placement
+/// that is listed copies them.
+#[derive(Clone)]
+pub struct Mark {
+    object: Option<[u32; 2]>,
+    membership: bool,
+    entry: Arc<Entry>,
+}
+
+impl Mark {
+    fn data(&self) -> FormOc {
+        #[cfg(test)]
+        crate::texts::count::add(crate::texts::count::Kind::Layers, self.entry.layers.len());
+        FormOc {
+            object: self.object,
+            membership: self.membership,
+            layers: self.entry.layers.clone(),
+            printed: self.entry.printed,
+            expression: self.entry.expression,
+        }
+    }
 }
 
 /// The forms of a call.
@@ -114,17 +138,17 @@ pub struct Forms<'a> {
     /// The layer index of each group of `layers` (the first index for a repeat).
     index: BTreeMap<ObjId, usize>,
     /// Each indirect optional content value read.
-    read: BTreeMap<ObjId, Entry>,
+    read: BTreeMap<ObjId, Arc<Entry>>,
     read_failed: bool,
     verdict_failed: bool,
     page: u32,
     stack: Vec<Frame>,
     /// The marked content levels of the run: an entry, or `None` for a neutral one.
-    marks: Vec<Option<FormOc>>,
+    marks: Vec<Option<Mark>>,
     /// The positions in `marks` of the entries.
     at: Vec<usize>,
     /// The entries the open form regions hold, each with the marks depth at its region's entry.
-    held: Vec<(usize, FormOc)>,
+    held: Vec<(usize, Mark)>,
     run: Run,
     /// The first run's nodes while the page runs a second time (D8).
     aside: Option<Run>,
@@ -141,9 +165,9 @@ pub struct Forms<'a> {
 }
 
 /// The size of an optional content list (D5): its entries plus the layers they name.
-fn size(list: &[FormOc]) -> usize {
-    list.iter().fold(0usize, |sum, entry| {
-        sum.saturating_add(1 + entry.layers.len())
+fn size(list: &[Mark]) -> usize {
+    list.iter().fold(0usize, |sum, mark| {
+        sum.saturating_add(1 + mark.entry.layers.len())
     })
 }
 
@@ -333,7 +357,7 @@ impl<'a> Forms<'a> {
     }
 
     /// A marked content level pushed: an entry, or `None` for a neutral one.
-    pub fn mark(&mut self, entry: Option<FormOc>) {
+    pub fn mark(&mut self, entry: Option<Mark>) {
         if entry.is_some() {
             self.at.push(self.marks.len());
         }
@@ -348,7 +372,7 @@ impl<'a> Forms<'a> {
 
     /// The optional content list in effect, ordered as `ifpdf_geometry` orders `Object::oc`: a
     /// held entry stands after the marks open at its region's entry.
-    fn list(&self) -> Vec<FormOc> {
+    fn list(&self) -> Vec<Mark> {
         let mut list = Vec::with_capacity(self.at.len() + self.held.len());
         let mut rest = self.held.iter().peekable();
         for &position in &self.at {
@@ -475,7 +499,7 @@ impl<'a> Forms<'a> {
             let Some(node) = run.nodes.get(visit.node) else {
                 continue;
             };
-            let mut list: Vec<FormOc> = visit.base.as_ref().clone();
+            let mut list: Vec<Mark> = visit.base.as_ref().clone();
             list.extend(node.oc.iter().skip(visit.cut).cloned());
             let cost = size(&list).saturating_add(1);
             if run.items.saturating_add(cost) > self.bound {
@@ -490,7 +514,7 @@ impl<'a> Forms<'a> {
             }
             let placed = mul(&node.matrix, &visit.t);
             let index = if placed.iter().all(|value| value.is_finite()) {
-                self.place(node.form, placed, list.clone(), visit.parent)
+                self.place(node.form, placed, &list, visit.parent)
             } else {
                 None
             };
@@ -546,10 +570,10 @@ impl<'a> Forms<'a> {
         &mut self,
         form: ObjId,
         matrix: [f64; 6],
-        oc: Vec<FormOc>,
+        oc: &[Mark],
         parent: Option<(ObjId, usize)>,
     ) -> Option<usize> {
-        if !self.charge(size(&oc).saturating_add(1)) {
+        if !self.charge(size(oc).saturating_add(1)) {
             return None;
         }
         let (bbox, piece_info) = self.info.get(&form).copied().unwrap_or_default();
@@ -566,7 +590,7 @@ impl<'a> Forms<'a> {
         placements.push(FormPlacement {
             page: self.page,
             matrix,
-            oc,
+            oc: oc.iter().map(Mark::data).collect(),
             parent: parent.map(|(form, placement)| FormParent {
                 form: [form.num, u32::from(form.r#gen)],
                 placement,
@@ -587,25 +611,23 @@ impl<'a> Forms<'a> {
 
     /// The entry of an `/OC` value the run evaluated (D3): the layers it names, as indexes into
     /// `layers`, and whether content under it prints.
-    pub fn entry(&mut self, doc: &Document, oc: &OcValue<'_>) -> FormOc {
+    pub fn entry(&mut self, doc: &Document, oc: &OcValue<'_>) -> Mark {
         let object = oc.object.map(|id| [id.num, u32::from(id.r#gen)]);
         let indirect = oc.object.filter(|_| matches!(oc.raw, Object::Ref(_)));
         let entry = match indirect.and_then(|id| self.read.get(&id)) {
-            Some(entry) => entry.clone(),
+            Some(entry) => Arc::clone(entry),
             None => {
-                let entry = self.members(doc, oc);
+                let entry = self.members(doc, oc).map(Arc::new);
                 if let (Some(id), Some(entry)) = (indirect, &entry) {
-                    self.read.insert(id, entry.clone());
+                    self.read.insert(id, Arc::clone(entry));
                 }
                 entry.unwrap_or_default()
             }
         };
-        FormOc {
+        Mark {
             object,
             membership: oc.membership,
-            layers: entry.layers,
-            printed: entry.printed,
-            expression: entry.expression,
+            entry,
         }
     }
 
@@ -749,12 +771,14 @@ mod tests {
     /// of page 2) reaches no placement of the next.
     #[test]
     fn oc_reset_per_run() {
-        let open = FormOc {
+        let open = Mark {
             object: Some([20, 0]),
             membership: false,
-            layers: vec![0],
-            printed: Some(true),
-            expression: false,
+            entry: Arc::new(Entry {
+                layers: vec![0],
+                printed: Some(true),
+                expression: false,
+            }),
         };
         let doc = crate::pages::tests::file(&[]);
         let verdicts = doc.layers_absent();
@@ -786,7 +810,7 @@ mod tests {
     struct Marks<'f, 'd> {
         forms: Forms<'f>,
         doc: &'d Document,
-        entries: Vec<FormOc>,
+        entries: Vec<Mark>,
     }
 
     impl ifpdf_content::Sink for Marks<'_, '_> {
@@ -843,10 +867,56 @@ mod tests {
         let read: Vec<_> = marks
             .entries
             .iter()
-            .map(|entry| (&entry.layers[..], entry.printed))
+            .map(|mark| (&mark.entry.layers[..], mark.entry.printed))
             .collect();
         assert_eq!(read, [(&[0][..], Some(true)), (&[][..], None)]);
         let note = marks.forms.note().expect("the note of the call");
         assert!(note.contains("more than 3000 items"), "{note}");
+    }
+
+    /// 200 marks on one membership dictionary of 500 layers share its entry.
+    #[test]
+    fn marks_share_the_entry_of_their_value() {
+        use crate::texts::count::{Kind, take};
+        let groups: Vec<ObjId> = (0..500).map(|at| ObjId::new(1_000 + at, 0)).collect();
+        let list: String = groups.iter().map(|id| format!("{} 0 R ", id.num)).collect();
+        let mut objects = vec![
+            (
+                4,
+                crate::pages::tests::stream("", &"/OC /A BDC EMC ".repeat(200)),
+            ),
+            (10, format!("<</Type /OCMD /OCGs [{list}]>>").into_bytes()),
+        ];
+        for id in &groups {
+            objects.push((id.num, b"<</Type /OCG /Name (L)>>".to_vec()));
+        }
+        let keys = "/Contents 4 0 R /Resources <</Properties <</A 10 0 R>>>>".to_string();
+        let doc = crate::pages::tests::paged(&[keys], &objects);
+        let verdicts = doc.layers_ignored();
+        let mut marks = Marks {
+            forms: Forms::new(&groups, &verdicts, FORM_ITEMS),
+            doc: &doc,
+            entries: Vec::new(),
+        };
+        let page = doc.page(1).expect("page 1").expect("the page");
+        let mut interpreter =
+            ifpdf_content::Interpreter::new(&doc, ifpdf_content::Options::default())
+                .expect("interpreter")
+                .value;
+        interpreter.set_census_forms(true);
+        take(Kind::Layers);
+        interpreter
+            .census_measured(&page, &mut marks)
+            .0
+            .expect("run");
+        let layers = take(Kind::Layers);
+        assert_eq!(marks.entries.len(), 200);
+        assert!(
+            marks
+                .entries
+                .iter()
+                .all(|mark| mark.entry.layers.len() == 500)
+        );
+        assert!(layers <= 2_000, "{layers}");
     }
 }

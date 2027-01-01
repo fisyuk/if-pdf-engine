@@ -702,7 +702,8 @@ fn text_of_the_changes_has_a_bound() {
     }
 }
 
-/// A room given and text put in a transaction or under a hold go with it.
+/// A room given and text put in a transaction or under a hold go with it, and so do the bytes of a
+/// source.
 #[test]
 fn text_and_rooms_roll_back() {
     let limits = Limits {
@@ -714,6 +715,7 @@ fn text_and_rooms_roll_back() {
     store.add(string(400)).unwrap();
     let room = store.text_room();
     assert_eq!(room, 400, "a store without a file gives its own text");
+    let sources = store.source_bytes();
     for held in [false, true] {
         let txn = match held {
             true => store.hold(),
@@ -721,16 +723,131 @@ fn text_and_rooms_roll_back() {
         }
         .unwrap();
         store.add_text_room(500);
+        store.add_source_bytes(500);
+        assert_eq!(store.source_bytes(), sources + 500);
         store.add(string(1100)).unwrap();
         assert_eq!(kind(store.add(string(1))), ErrorKind::Limit);
         match held {
             true => store.undo(txn),
             false => store.rollback(txn),
         }
-        assert_eq!(store.text_room(), room);
+        assert_eq!((store.text_room(), store.source_bytes()), (room, sources));
         assert_eq!(kind(store.add(string(601))), ErrorKind::Limit);
     }
     store.add(string(600)).unwrap();
+}
+
+/// The value of `file_bytes` in force, below the one given, rises by the room of a source up to
+/// the one given and falls with a rollback and an undo; the bound of the text counts the room
+/// once.
+#[test]
+fn rooms_raise_the_value_in_force() {
+    let string = |length: usize| Put::Object(Object::Str(vec![b'x'; length]));
+    let data = |length: usize| Put::Stream {
+        dict: Dict::default(),
+        data: StreamData::Plain(Bytes::from(vec![b' '; length])),
+    };
+    let limits = Limits {
+        file_bytes: 2000,
+        ..Limits::default()
+    };
+    let mut store = Store::new(Version { major: 1, minor: 7 }, &limits);
+    store.opening_bytes = 1000;
+    store.set_rooms(0);
+    for held in [false, true] {
+        assert_eq!(store.limits().file_bytes, 1000);
+        assert_eq!(kind(store.add(data(1500))), ErrorKind::Limit);
+        let txn = match held {
+            true => store.hold(),
+            false => store.begin(),
+        }
+        .unwrap();
+        store.add_text_room(700);
+        assert_eq!(store.limits().file_bytes, 1700);
+        let text = store.add(string(1700)).unwrap();
+        assert_eq!(kind(store.add(string(1))), ErrorKind::Limit);
+        store.free(text).unwrap();
+        store.add_text_room(700);
+        assert_eq!(store.limits().file_bytes, 2000);
+        store.add(data(1800)).unwrap();
+        assert_eq!(kind(store.add(data(300))), ErrorKind::Limit);
+        // The key /Length of the stream is 6 bytes of text.
+        store.add(string(2400 - 6)).unwrap();
+        assert_eq!(kind(store.add(string(1))), ErrorKind::Limit);
+        match held {
+            true => store.undo(txn),
+            false => store.rollback(txn),
+        }
+    }
+    assert_eq!(store.limits().file_bytes, 1000);
+}
+
+/// A caller's own document keeps the value as given, and an output longer than the value in force
+/// is written and passes the check of the output.
+#[test]
+fn the_output_has_the_value_as_given() {
+    let version = Version { major: 1, minor: 7 };
+    let given = Limits {
+        file_bytes: 2 << 30,
+        ..Limits::default()
+    };
+    assert_eq!(*Store::new(version, &given).limits(), given);
+
+    let bytes = simple();
+    let mut store = Store::from_file(open(bytes.clone()));
+    store.opening_bytes = bytes.len() / 2;
+    store.set_rooms(0);
+    let options = SaveOptions {
+        compress: false,
+        ..SaveOptions::default()
+    };
+    let saved = store.save(&options).unwrap();
+    assert!(saved.bytes.len() > store.limits().file_bytes);
+}
+
+/// A hold in a hold over one number and the trailer. The inner one undone gives the value the
+/// outer edit left; released, it leaves the first values to the outer one.
+#[test]
+fn a_hold_nests_in_a_hold() {
+    for inner_kept in [false, true] {
+        let mut store = Store::from_file(open(simple()));
+        let write = |store: &mut Store, value: i64| {
+            store.put(id(5), Put::Object(Object::Int(value))).unwrap();
+            store
+                .set_trailer(Name::new("Mark"), Some(Object::Int(value)))
+                .unwrap();
+            store.add(Put::Object(Object::Int(value))).unwrap();
+        };
+        let read = |store: &Store| {
+            let mark = store.trailer().get(b"Mark").cloned();
+            (object(store, 5), mark, store.next_id(), store.live())
+        };
+        let source = read(&store);
+        let outer = store.hold().unwrap();
+        if !inner_kept {
+            write(&mut store, 1);
+        }
+        let between = read(&store);
+        let inner = store.hold().unwrap();
+        for value in [2, 3] {
+            let txn = store.begin().unwrap();
+            assert_eq!(kind(store.hold()), ErrorKind::Unsupported);
+            write(&mut store, value);
+            store.commit(txn);
+        }
+        let last = read(&store);
+        if inner_kept {
+            store.release(inner);
+            assert_eq!(read(&store), last);
+            store.undo(outer);
+            assert_eq!(read(&store), source);
+        } else {
+            store.undo(inner);
+            assert_eq!(read(&store), between);
+            store.release(outer);
+            assert_eq!(read(&store), between);
+        }
+    }
 }
 
 #[test]

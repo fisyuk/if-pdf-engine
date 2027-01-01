@@ -636,6 +636,11 @@ fn painted(plates: &Plates, additive: bool) -> Vec<bool> {
 /// 112 pt page; `pre` — the content before the text, `resources` — the resources beyond the font.
 /// At the bottom right (x 120…240, y 0…20) there is no text.
 fn text_page(pre: &str, resources: &str) -> Vec<u8> {
+    text_pdf(pre, resources).bytes()
+}
+
+/// [`text_page`] before the serialization, for a page dictionary of its own.
+fn text_pdf(pre: &str, resources: &str) -> Pdf {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../ifpdf-font/tests/fixtures/pdfetest-sans.ttf");
     let font = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -660,7 +665,7 @@ fn text_page(pre: &str, resources: &str) -> Vec<u8> {
            /CapHeight 700 /StemV 80 /FontFile2 5 0 R >>"
             .to_vec(),
     ];
-    pdf.bytes()
+    pdf
 }
 
 /// N1 of step 4: on a page without transparency gs does not turn the compositor on, and a TrueType
@@ -738,6 +743,95 @@ fn text_with_transparency_as_without_on_device() {
             "{col:?}: the text coverage depends on the transparency on the page"
         );
     }
+}
+
+/// gs has two rasters that act only while its compositor runs, the glyph filled as an outline and
+/// the 'transparent painting' of a path; on a page that only the engine composes gs takes neither.
+/// The relation: the painted pixels of such a page are those of the page without the sign. Each
+/// case is a code path of its own: the reason to compose (a page group space, a chain of three
+/// references, `/BM` as an array) and the raster it reaches. The last assertion: the page still
+/// counts as composed for a 1-bit device (`Options::screen`), and its samples come back at 8 bits.
+///
+#[test]
+fn page_composed_by_engine_alone_keeps_the_raster() {
+    const GROUP: &str = " /Group << /S /Transparency /CS /DeviceRGB >>";
+    let text = |pre: &str, state: &str, group: &str| {
+        let mut pdf = text_pdf(pre, &format!("/ExtGState << /N << /SA true {state} >> >>"));
+        pdf.page.push_str(group);
+        pdf.bytes()
+    };
+    let lines = |state: &str, group: &str| {
+        let mut content = String::from("0.2 w /N gs 0 0 0 1 K ");
+        for k in 0..12 {
+            let (x, y) = (2.0 + 0.94 + 0.07 * k as f64, 3.5 + 5.0 * k as f64);
+            content.push_str(&format!("{x} {y} m {} {y} l S ", x + 37.3));
+        }
+        let mut pdf = Pdf::new("0 0 48 64", &content);
+        pdf.resources = format!("/ExtGState << /N << /SA true {state} >> >>");
+        pdf.page.push_str(group);
+        pdf.objects = vec![b"6 0 R".to_vec(), b"7 0 R".to_vec(), b"0.99".to_vec()];
+        pdf.bytes()
+    };
+    let cmyk = || Options::new(72);
+    let grouped = text("", "", GROUP);
+    let stroked = "/N gs 1 Tr 0.3 w ";
+    let mut changed = Vec::new();
+    for (case, options, additive, with, without, floor) in [
+        (
+            "text, a page group space, Cmyk",
+            cmyk(),
+            false,
+            grouped.clone(),
+            text("", "", ""),
+            1000,
+        ),
+        (
+            "lines under /OP, a page group space, Cmyk",
+            cmyk(),
+            false,
+            lines("/OP true", GROUP),
+            lines("/OP true", ""),
+            400,
+        ),
+        (
+            "lines with /CA behind three references, Rgb",
+            options(Col::Rgb, None),
+            true,
+            lines("/CA 5 0 R", ""),
+            lines("", ""),
+            400,
+        ),
+        (
+            "text in Tr 1 with /BM as an array, Cmyk",
+            cmyk(),
+            false,
+            text(stroked, "/BM [/Multiply]", ""),
+            text(stroked, "", ""),
+            1000,
+        ),
+    ] {
+        let got = |bytes: &[u8]| painted(&render(bytes, &options).expect(case), additive);
+        let (with, without) = (got(&with), got(&without));
+        assert!(
+            without.iter().filter(|&&p| p).count() > floor,
+            "{case}: the page is drawn"
+        );
+        let differ = with.iter().zip(&without).filter(|(a, b)| a != b).count();
+        if differ != 0 {
+            changed.push((case, differ));
+        }
+    }
+    assert!(
+        changed.is_empty(),
+        "the sign changes the raster: {changed:?}"
+    );
+    let mut screen = cmyk();
+    (screen.screen, screen.bits) = (true, Bits::Sixteen);
+    let plates = render(&grouped, &screen).expect("the screen input");
+    assert!(
+        (plates.planes.iter()).all(|plane| matches!(plane.samples, Samples::U8(_))),
+        "a page the engine composes is an 8-bit composite for a 1-bit device"
+    );
 }
 
 /// N1-remainder of step 4: on a page without transparency a stroke with `/OP true` in DeviceCMYK
@@ -1489,6 +1583,370 @@ fn same_bytes_across_threads_and_passes() {
                 outs.push(joined(&parts));
             }
             assert!(outs.windows(2).all(|w| w[0] == w[1]), "{col:?}");
+        }
+    }
+}
+
+//
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Class {
+    /// `Cmyk`: the plates of gs.
+    Plates,
+    /// `Cmyk` with `glyph_bitmap_in_compositor`: `tiff32nc`.
+    Composite,
+    Rgb,
+    Gray,
+    /// The plates, the images in the content of a luminosity mask over a black page.
+    InMask,
+    /// As `InMask`, there in a group: gs keeps the rules of the plates.
+    InMaskGroup,
+    /// As `InMask`, there under a soft mask of the state, all white: the rules of the plates too.
+    InMaskState,
+}
+
+impl Class {
+    fn in_mask(self) -> bool {
+        matches!(
+            self,
+            Class::InMask | Class::InMaskGroup | Class::InMaskState
+        )
+    }
+
+    fn options(self) -> Options {
+        match self {
+            Class::Plates | Class::InMask | Class::InMaskGroup | Class::InMaskState => {
+                Options::new(72)
+            }
+            Class::Composite => {
+                let mut o = Options::new(72);
+                o.glyph_bitmap_in_compositor = true;
+                o
+            }
+            Class::Rgb => options(Col::Rgb, None),
+            Class::Gray => options(Col::Gray, None),
+        }
+    }
+
+    /// The page of `content`, which draws the XObjects `names`; the `objects` are 5, 6, ….
+    fn page(self, (w, h): (u32, u32), content: &str, names: &str, objects: &[Vec<u8>]) -> Vec<u8> {
+        let mut pdf = Pdf::new(&format!("0 0 {w} {h}"), content);
+        pdf.objects = objects.to_vec();
+        pdf.resources = format!("/XObject << {names} >>");
+        if self.in_mask() {
+            let form = |resources: &str, keys: &str, content: &[u8]| {
+                stream(
+                    &format!(
+                        "/Type /XObject /Subtype /Form /BBox [0 0 {w} {h}] /Resources << {resources} >> \
+                         /Group << /S /Transparency {keys} >>"
+                    ),
+                    content,
+                )
+            };
+            if self == Class::InMaskGroup {
+                let inner = 5 + pdf.objects.len();
+                (pdf.objects).push(form(&pdf.resources, "", content.as_bytes()));
+                pdf.resources = format!("/XObject << /Y {inner} 0 R >>");
+                pdf.content = b"/Y Do".to_vec();
+            }
+            let keys = "/I true /CS /DeviceGray";
+            if self == Class::InMaskState {
+                let white = 5 + pdf.objects.len();
+                (pdf.objects).push(form("", keys, format!("1 g 0 0 {w} {h} re f").as_bytes()));
+                pdf.resources.push_str(&format!(
+                    " /ExtGState << /W << /SMask << /S /Luminosity /G {white} 0 R >> >> >>"
+                ));
+                pdf.content = format!("/W gs {content}").into_bytes();
+            }
+            let group = 5 + pdf.objects.len();
+            (pdf.objects).push(form(&pdf.resources, keys, &pdf.content));
+            pdf.content = format!("/M gs 0 g 0 0 {w} {h} re f").into_bytes();
+            pdf.resources =
+                format!("/ExtGState << /M << /SMask << /S /Luminosity /G {group} 0 R >> >> >>");
+        }
+        pdf.bytes()
+    }
+}
+
+/// Which of two samples takes a pixel whose centre lies on the edge between them, by the class of
+/// the device, the kind of image and its pose. An image of 16 samples of two colours in turn is
+/// drawn on 8 px along its row, so every centre lies on such an edge and a patch is flat: of the
+/// later sample by [a, b), of the earlier one by (a, b]. Source: gs 10.08.0, the table of D1.
+///
+///
+/// Catches a wrong class, a space sent to the wrong rule, a colour key asked where it is in
+/// effect and not in the dictionary (an own `/SMask` puts it out of effect, not out of the rule),
+/// and a mask of the image or of the state forgotten inside a luminosity mask.
+#[test]
+fn edge_between_two_samples_by_class() {
+    // The name, the dictionary, the first sample and the second one (dark, light); by [a, b) in
+    // portrait and landscape: on the plates, in the composite class.
+    type Kind = (
+        &'static str,
+        &'static str,
+        &'static [u8],
+        &'static [u8],
+        [bool; 2],
+        [bool; 2],
+    );
+    const LOW: bool = true;
+    const HIGH: bool = false;
+    const RGB8: &str = "/ColorSpace /DeviceRGB /BitsPerComponent 8";
+    const OWN_SMASK: &str = "rgb 8, an own /SMask";
+    let kinds: [Kind; 8] = [
+        (
+            "gray 8",
+            "/ColorSpace /DeviceGray /BitsPerComponent 8",
+            &[0],
+            &[255],
+            [LOW; 2],
+            [LOW; 2],
+        ),
+        ("rgb 8", RGB8, &[0; 3], &[255; 3], [HIGH; 2], [LOW, HIGH]),
+        (
+            "DeviceN 8",
+            "/ColorSpace [/DeviceN [/Cyan /Magenta] /DeviceCMYK 5 0 R] /BitsPerComponent 8",
+            &[255; 2],
+            &[0; 2],
+            [HIGH; 2],
+            [HIGH; 2],
+        ),
+        (
+            "rgb 16",
+            "/ColorSpace /DeviceRGB /BitsPerComponent 16",
+            &[0; 6],
+            &[255; 6],
+            [HIGH, LOW],
+            [HIGH; 2],
+        ),
+        (
+            "rgb 8, a colour key",
+            "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask [1 1 1 1 1 1]",
+            &[0; 3],
+            &[255; 3],
+            [HIGH; 2],
+            [HIGH; 2],
+        ),
+        (
+            "rgb 8, a colour key beside an own /SMask",
+            "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask [1 1 1 1 1 1] /SMask 6 0 R",
+            &[0; 3],
+            &[255; 3],
+            [HIGH; 2],
+            [HIGH; 2],
+        ),
+        (
+            OWN_SMASK,
+            "/ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 6 0 R",
+            &[0; 3],
+            &[255; 3],
+            [HIGH; 2],
+            [LOW, HIGH],
+        ),
+        // A black image, the samples are those of its own mask: the composite rule on the plates.
+        (
+            "gray 16, an own /SMask",
+            "",
+            &[255; 2],
+            &[0; 2],
+            [HIGH; 2],
+            [HIGH; 2],
+        ),
+    ];
+    let image = |dict: &str, first: &[u8], second: &[u8]| {
+        let row: Vec<u8> = (0..8).flat_map(|_| [first, second].concat()).collect();
+        stream(
+            &format!("/Type /XObject /Subtype /Image /Width 16 /Height 1 {dict}"),
+            &row,
+        )
+    };
+    let one = |dict: &str, sample: &[u8]| {
+        stream(
+            &format!("/Type /XObject /Subtype /Image /Width 1 /Height 1 {dict}"),
+            sample,
+        )
+    };
+    let mut objects = vec![
+        stream(
+            "/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1]",
+            b"{0 0}",
+        ),
+        one("/ColorSpace /DeviceGray /BitsPerComponent 8", &[255]),
+    ];
+    let (mut names, mut content) = (String::new(), String::new());
+    for (k, &(name, dict, first, second, ..)) in kinds.iter().enumerate() {
+        names.push_str(&format!("/I{k} {} 0 R ", 5 + objects.len()));
+        if dict.is_empty() {
+            let mask = 6 + objects.len();
+            objects.push(one(
+                &format!("/ColorSpace /DeviceGray /BitsPerComponent 8 /SMask {mask} 0 R"),
+                &[0],
+            ));
+            let gray16 = "/ColorSpace /DeviceGray /BitsPerComponent 16";
+            objects.push(image(gray16, first, second));
+        } else {
+            objects.push(image(dict, first, second));
+        }
+        assert!(!name.is_empty());
+        let x = 2 + 12 * k;
+        // The row runs in the growing device coordinate: to the right, then down.
+        content.push_str(&format!("q 8 0 0 8 {x} 14 cm /I{k} Do Q "));
+        content.push_str(&format!("q 0 -8 8 0 {x} 10 cm /I{k} Do Q "));
+    }
+    let size = (12 * kinds.len() as u32 + 2, 24);
+    for class in [
+        Class::Plates,
+        Class::Composite,
+        Class::Rgb,
+        Class::Gray,
+        Class::InMask,
+        Class::InMaskGroup,
+        Class::InMaskState,
+    ] {
+        let bytes = class.page(size, &content, &names, &objects);
+        let plates = render(&bytes, &class.options()).expect("render");
+        let additive = matches!(class, Class::Rgb | Class::Gray);
+        let dark = |x: usize, y: usize| {
+            let at = y * plates.width as usize + x;
+            let ink = plates.planes.iter().map(|plane| match &plane.samples {
+                Samples::U8(v) => v[at],
+                Samples::U16(v) => (v[at] >> 8) as u8,
+            });
+            let most = ink.clone().max().unwrap();
+            if additive { most < 200 } else { most > 100 }
+        };
+        for (k, &(name, .., on_plates, composite)) in kinds.iter().enumerate() {
+            // The backdrop of the mask is as black as the image of the last kind.
+            if class.in_mask() && name.starts_with("gray 16") {
+                continue;
+            }
+            let rule = match class {
+                Class::Plates | Class::InMaskGroup | Class::InMaskState => on_plates,
+                // Its own mask keeps it out of the composite rule there.
+                Class::InMask if name == OWN_SMASK => on_plates,
+                _ => composite,
+            };
+            for (pose, low) in rule.into_iter().enumerate() {
+                let (x0, y0) = (2 + 12 * k, 2 + 12 * pose);
+                let got: Vec<bool> = (y0..y0 + 8)
+                    .flat_map(|y| (x0..x0 + 8).map(move |x| (x, y)))
+                    .map(|(x, y)| dark(x, y))
+                    .collect();
+                // By [a, b) the later sample, the light one; a light sample of the mask lets the
+                // black page through.
+                let want = low == class.in_mask();
+                assert!(
+                    got.iter().all(|&dark| dark == want),
+                    "{class:?}, {name}, {}: by [a, b) {low}, dark px {} of 64",
+                    ["portrait", "landscape"][pose],
+                    got.iter().filter(|&&dark| dark).count()
+                );
+            }
+        }
+    }
+}
+
+/// An image with `/Interpolate` enlarged to more rows is converted before the filter in the
+/// composite class. Its twin is an image of the space painted into, made of the levels the engine
+/// gives to each sample without the key at 1 px a sample: with the key the two are equal within a
+/// level, reduced they are not. A Separation image is filtered first and is not its twin. Source:
+/// gs 10.08.0.
+///
+/// Catches the order lost on one of the ways: beside a spot plate, with one component, in the
+/// content of a luminosity mask on the plates, and in the rows of the workers.
+#[test]
+fn filter_takes_the_colours_of_an_enlargement() {
+    // The class, the space, its components, the samples of a side, whether the twin is equal at an
+    // enlargement.
+    let cases = [
+        (Class::Composite, "/DeviceRGB", 3, 20, true),
+        (
+            Class::Composite,
+            "[/CalGray << /WhitePoint [0.9505 1 1.089] /Gamma 2.2 >>]",
+            1,
+            20,
+            true,
+        ),
+        // RGB into the gray of a mask is linear within a level: the order would not show.
+        (Class::InMask, "/DeviceCMYK", 4, 20, true),
+        // A device with plates of its own for the colourant would not show the order.
+        (
+            Class::Rgb,
+            "[/Separation /Spot /DeviceCMYK 6 0 R]",
+            1,
+            20,
+            false,
+        ),
+        // Samples enough for the workers.
+        (Class::Composite, "/DeviceRGB", 3, 256, true),
+    ];
+    let tint = "/FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0.7 0.2 0.4] /N 1";
+    for (class, space, comps, side, equal) in cases {
+        let mut seed = 7u32;
+        let samples: Vec<u8> = (0..side * side * comps)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        // The page of an image of `space` drawn at `px`, beside a square of a spot colour.
+        let draw = |space: &str, data: &[u8], px: usize, key: bool, threads: usize| {
+            let mut objects = vec![stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width {side} /Height {side} \
+                     /BitsPerComponent 8 /ColorSpace {space} /Interpolate {key}"
+                ),
+                data,
+            )];
+            objects.push(format!("<< {tint} >>").into_bytes());
+            objects.push(stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /ColorSpace \
+                 << /S [/Separation /Other /DeviceCMYK 6 0 R] >> >>",
+                b"/S cs 0.5 scn 0 0 2 2 re f",
+            ));
+            let page = px as u32 + 8;
+            let content = format!("q {px} 0 0 {px} 4 4 cm /I Do Q /F Do");
+            let bytes = class.page((page, page), &content, "/I 5 0 R /F 7 0 R", &objects);
+            let mut options = class.options();
+            options.contone_samples = class != Class::InMask;
+            options.threads = threads;
+            render(&bytes, &options).expect("render")
+        };
+        let process: &[usize] = match class {
+            Class::InMask => &[3],
+            Class::Rgb => &[0, 1, 2],
+            _ => &[0, 1, 2, 3],
+        };
+        let levels = |plates: &Plates, px: usize| -> Vec<u8> {
+            let at = |x: usize, y: usize| y * plates.width as usize + x;
+            let plane = |p: usize| match &plates.planes[p].samples {
+                Samples::U8(v) => v,
+                Samples::U16(_) => panic!("8-bit plates"),
+            };
+            (0..px * px)
+                .flat_map(|i| process.iter().map(move |&p| (i, p)))
+                .map(|(i, p)| plane(p)[at(4 + i % px, 4 + i / px)])
+                .collect()
+        };
+        let twin = levels(&draw(space, &samples, side, false, 1), side);
+        let own = match class {
+            Class::InMask => "/DeviceGray",
+            Class::Rgb => "/DeviceRGB",
+            _ => "/DeviceCMYK",
+        };
+        for (px, same) in [(side + side / 5, equal), (side / 2, false)] {
+            let got = draw(space, &samples, px, true, 1);
+            assert_eq!(
+                got.planes,
+                draw(space, &samples, px, true, 8).planes,
+                "{class:?}, {space}, {side}: 1 and 8 threads"
+            );
+            let (got, of) = (levels(&got, px), levels(&draw(own, &twin, px, true, 1), px));
+            let far = got.iter().zip(&of).map(|(a, b)| a.abs_diff(*b)).max();
+            assert_eq!(
+                far <= Some(1),
+                same,
+                "{class:?}, {space}, {side} samples at {px} px: {far:?} levels from its twin"
+            );
         }
     }
 }

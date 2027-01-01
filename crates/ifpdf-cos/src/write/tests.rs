@@ -260,6 +260,61 @@ fn dict_insert_remove_and_index() {
     assert_eq!(big.get(b"K095"), Some(&Object::Int(95)));
 }
 
+/// The index holds the places of the pairs after every removal and below 32 pairs is none;
+/// neither one removal nor a `retain` that keeps all sorts the pairs.
+#[test]
+fn the_index_follows_removals() {
+    use crate::testing::steps;
+
+    let key = |index: i64| format!("K{:02}", index * 7 % 50);
+    let mut order: Vec<i64> = (0..40).collect();
+    let pairs = order
+        .iter()
+        .map(|n| (Name::new(key(*n)), Object::Int(*n)))
+        .collect();
+    let mut dict = Dict::from_pairs(pairs).unwrap();
+    let check = |dict: &Dict, order: &[i64]| {
+        let found: Vec<_> = dict.iter().map(|(_, value)| value.clone()).collect();
+        let expected: Vec<_> = order.iter().map(|n| Object::Int(*n)).collect();
+        assert_eq!(found, expected);
+        for n in 0..40 {
+            let value = order.contains(&n).then_some(Object::Int(n));
+            assert_eq!(dict.get(key(n).as_bytes()), value.as_ref(), "{n} {order:?}");
+        }
+    };
+    steps::take();
+    dict.retain(|_, _| true);
+    // The last pair: none behind it is moved.
+    assert_eq!(dict.remove(key(39).as_bytes()), Some(Object::Int(39)));
+    let sorted = steps::take();
+    order.pop();
+    check(&dict, &order);
+    for n in [0, 20, 5] {
+        dict.remove(key(n).as_bytes());
+        order.retain(|other| *other != n);
+        check(&dict, &order);
+    }
+    for (from, to) in [(6, 9), (10, 16)] {
+        let goes = |n: i64| (from..to).contains(&n);
+        dict.retain(|_, value| !value.as_int().is_some_and(goes));
+        order.retain(|n| !goes(*n));
+        check(&dict, &order);
+    }
+    // 27 pairs, and 40 again.
+    for n in (0..40).filter(|n| !order.contains(n)).collect::<Vec<_>>() {
+        assert_eq!(dict.insert(Name::new(key(n)), Object::Int(n)), None);
+        order.push(n);
+        check(&dict, &order);
+    }
+    // One by one through the bound of 32.
+    for n in 0..10 {
+        dict.remove(key(n).as_bytes());
+        order.retain(|other| *other != n);
+        check(&dict, &order);
+    }
+    assert_eq!(sorted, 0);
+}
+
 #[test]
 fn from_pairs_refuses_a_repeated_key() {
     let error = Dict::from_pairs(vec![

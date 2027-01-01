@@ -338,6 +338,38 @@ fn lowering_resolves_optional_content() {
     }
 }
 
+/// One content stream of two pages of which only the first is transparent: the flattening replaces
+/// it on that page alone, so the optional content and the UTF-8 text go from it for the other one.
+#[test]
+fn a_stream_of_a_flattened_page_is_lowered_for_the_other_page() {
+    let page = |alpha: &str| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 60] /Contents 5 0 R /Resources << /ExtGState << /G << /ca {alpha} >> >> /Properties << /off 6 0 R >> >> >>"
+        )
+    };
+    let content = "/OC /off BDC 0 0 0 1 k 0 0 20 20 re f EMC \
+         /Span << /ActualText <EFBBBF41> >> BDC /G gs 0 1 0 0 k 30 30 20 20 re f EMC";
+    let source = pdf(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> /Version /2.0 >>".into()),
+        (2, "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>".into()),
+        (3, page("0.5")),
+        (4, page("1")),
+        (5, stream("", content)),
+        (6, "<< /Type /OCG /Name (off) >>".into()),
+    ]);
+    let before = raster(&open(&source));
+    let mut doc = open(&source);
+    let change = Lower {
+        version: v(1, 3),
+        flatten: Some(flatten()),
+    };
+    let lowered = lower(&mut doc, &change, &limits()).unwrap();
+    assert_eq!((lowered.flattened, lowered.strings), (vec![1], 1));
+    let out = open(&saved(&doc));
+    assert!(raster(&out)[1] == before[1]);
+    assert_eq!(oc_left(&out), Vec::<String>::new());
+}
+
 /// E1 (b): a hidden showing in a text object that continues after `EMC`, and hidden clip text
 /// (`7 Tr`) in a text object closed inside the span: `version.lower`, nothing edited.
 #[test]

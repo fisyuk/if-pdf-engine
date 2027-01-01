@@ -1,5 +1,6 @@
-//! CMYK 8 bit composite by the `tiffsep` rule (measurement Z3, Z4): K_c = min(255, ⌊Σᵢ vᵢ·eᵢ,c /
-//! 32760⌋) — the sum entirely in integers, one division.
+//! CMYK composite by the `tiffsep` rule (measurement Z3, Z4): K_c = min(255, ⌊Σᵢ vᵢ·eᵢ,c / 32760⌋)
+//! — the sum entirely in integers, one division. At 16 bits the same with 65535 (gs is not measured
+//! there).
 
 use crate::Equivalent;
 
@@ -65,6 +66,34 @@ fn many_plates(rows: &[(&[u8], Equivalent)], pixels: &mut [[u8; 4]]) {
         }
         for (dst, acc) in pixel.iter_mut().zip(sum) {
             *dst = (acc / u64::from(FULL)).min(255) as u8;
+        }
+    }
+}
+
+/// [`composite_row8`] at 16 bits: ink 0…65535, `out` is 4·w samples of C, M, Y, K. A process ink
+/// alone gives its own values.
+pub fn composite_row16(rows: &[(&[u16], Equivalent)], out: &mut [u16]) {
+    for (at, block) in out.as_chunks_mut::<4>().0.chunks_mut(BLOCK).enumerate() {
+        let from = at * BLOCK;
+        // `u32` holds two plates of full ink and no more.
+        let mut sums = [[0u64; BLOCK]; 4];
+        for (row, Equivalent(e)) in rows {
+            let end = row.len().min(from + block.len());
+            let Some(values) = row.get(from..end) else {
+                continue;
+            };
+            if values.iter().all(|v| *v == 0) {
+                continue;
+            }
+            for (sum, &ec) in sums.iter_mut().zip(e).filter(|(_, ec)| **ec != 0) {
+                for (acc, &v) in sum.iter_mut().zip(values) {
+                    *acc += u64::from(v) * u64::from(ec);
+                }
+            }
+        }
+        let [c, m, y, k] = &sums;
+        for (pixel, (((c, m), y), k)) in block.iter_mut().zip(c.iter().zip(m).zip(y).zip(k)) {
+            *pixel = [c, m, y, k].map(|acc| (acc / u64::from(FULL)).min(65535) as u16);
         }
     }
 }

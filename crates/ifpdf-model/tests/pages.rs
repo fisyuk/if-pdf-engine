@@ -314,6 +314,89 @@ fn removed_page_and_strip_unreachable() {
     assert!(out.get(ObjId::new(11, 0)).unwrap().is_some());
 }
 
+/// `keep_pages` leaves the page tree `remove_pages` of the other pages leaves, on nested nodes,
+/// on a page object that stands twice and on `/Kids` by reference. A page left out that is a
+/// direct dictionary refuses in both; the refusals of the list change nothing.
+#[test]
+fn kept_pages_are_the_rest_of_the_removed() {
+    let build = |bodies: &[(u32, &str)]| build("1.7", &objects(bodies), "", &[]);
+    let twice = build(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (
+            2,
+            "<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 4 /MediaBox [0 0 10 10] /Resources << >> >>",
+        ),
+        (3, "<< /Type /Page /Parent 4 0 R >>"),
+        (
+            4,
+            "<< /Type /Pages /Parent 2 0 R /Kids [3 0 R 10 0 R] /Count 2 >>",
+        ),
+        (
+            5,
+            "<< /Type /Pages /Parent 2 0 R /Kids [3 0 R 11 0 R] /Count 2 >>",
+        ),
+        (10, "<< /Type /Page /Parent 4 0 R >>"),
+        (11, "<< /Type /Page /Parent 5 0 R >>"),
+    ]);
+    let by_reference = build(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (
+            2,
+            "<< /Type /Pages /Kids 6 0 R /Count 3 /MediaBox [0 0 10 10] /Resources << >> >>",
+        ),
+        (4, "<< /Type /Pages /Parent 2 0 R /Kids 7 0 R /Count 2 >>"),
+        (6, "[4 0 R 12 0 R]"),
+        (7, "[10 0 R 11 0 R]"),
+        (10, "<< /Type /Page /Parent 4 0 R >>"),
+        (11, "<< /Type /Page /Parent 4 0 R >>"),
+        (12, "<< /Type /Page /Parent 2 0 R >>"),
+    ]);
+    let strip = SaveOptions {
+        strip_unreachable: true,
+        ..classic()
+    };
+    for source in [deep(), twice, by_reference] {
+        let count = open(&source).page_count();
+        for mask in 1..1usize << count {
+            let (kept, others): (Vec<usize>, Vec<usize>) =
+                (1..=count).partition(|number| mask >> (number - 1) & 1 == 1);
+            let (mut one, mut two) = (open(&source), open(&source));
+            let numbers = pages(&one);
+            one.keep_pages(&kept).unwrap();
+            two.remove_pages(&others).unwrap();
+            assert_eq!(
+                pages(&one),
+                kept.iter().map(|n| numbers[n - 1]).collect::<Vec<_>>()
+            );
+            let [one, two] = [one, two].map(|doc| doc.save(&strip).unwrap().bytes);
+            assert!(*one == *two, "pages {kept:?}");
+        }
+        let mut doc = open(&source);
+        for (list, expected) in [
+            (vec![], ErrorKind::Unsupported),
+            (vec![1, 1], ErrorKind::Argument),
+            (vec![0], ErrorKind::Argument),
+            (vec![count + 1], ErrorKind::Argument),
+        ] {
+            assert_eq!(kind(doc.keep_pages(&list).unwrap_err()), expected);
+        }
+        assert!(changed(&doc).is_empty());
+    }
+    let direct = build(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+        (
+            2,
+            "<< /Type /Pages /Count 2 /Kids [<< /Type /Page /Parent 2 0 R >> 4 0 R] \
+             /MediaBox [0 0 10 10] >>",
+        ),
+        (4, "<< /Type /Page /Parent 2 0 R >>"),
+    ]);
+    let mut doc = open(&direct);
+    let refused = doc.keep_pages(&[2]).unwrap_err();
+    assert_eq!(kind(refused), kind(doc.remove_pages(&[1]).unwrap_err()));
+    assert!(changed(&doc).is_empty());
+}
+
 /// R6: references from a bookmark, `/Dests`, `/Names /Dests`, `/OpenAction`, references of another
 /// page and `/StructTreeRoot /Pg` — by count; an unreadable object — a skip and a count; a widget
 /// and `/PageLabels`; references to the remaining pages — without warnings.
@@ -1551,4 +1634,126 @@ fn page_tree_helpers_pin_their_refusals() {
     assert!(rect(0.0, 5.0, 10.0, 5.0).is_zero_area());
     // Inverted, with unequal sides: not of zero area.
     assert!(!rect(10.0, 20.0, 0.0, 0.0).is_zero_area());
+}
+
+/// Nodes over one shared `/Kids` array of a skipped item and a direct page of 100 KB. The page
+/// is written once, also where an item of the array gets a new object; the output is bounded by
+/// the input.
+#[test]
+fn a_shared_kids_array_is_written_once() {
+    const NODES: usize = 20;
+    let long = "0 ".repeat(50_000);
+    for (moved, more) in [(false, ""), (true, "7 0 R")] {
+        let kids: String = (0..NODES).map(|n| format!("{} 0 R ", 10 + n)).collect();
+        let leaves = 1 + usize::from(moved);
+        let root = format!(
+            "<< /Type /Pages /Kids [{kids}] /Count {} /MediaBox [0 0 9 9] /Resources << >> >>",
+            NODES * leaves
+        );
+        let array = format!("[null << /Type /Page /Parent 10 0 R /Long [{long}] >> {more}]");
+        let node = format!("<< /Type /Pages /Parent 2 0 R /Kids 6 0 R /Count {leaves} >>");
+        let mut list = objects(&[
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, &root),
+            (6, &array),
+            // Another object by its type, so the page gets a new one.
+            (7, "<< /Type /Other /MediaBox [0 0 9 9] >>"),
+        ]);
+        list.extend((0..NODES as u32).map(|n| (10 + n, node.clone())));
+        let input = build("1.7", &list, "", &[]);
+        let mut doc = open(&input);
+        assert_eq!(doc.page_count(), NODES * leaves);
+        doc.drop_null_kids().unwrap();
+        assert!(doc.null_kids().is_empty());
+        let saved = doc.save(&classic()).unwrap().bytes;
+        assert!(saved.len() < 2 * input.len(), "{moved}: {}", saved.len());
+        let reopened = open(&saved);
+        assert_eq!(reopened.page_count(), NODES * leaves);
+        let long = |doc: &Document| {
+            let page = doc.page_value(1).unwrap().unwrap();
+            page.dict().unwrap().get(b"Long").cloned()
+        };
+        assert!(long(&reopened).is_some());
+        assert_eq!(long(&reopened), long(&doc));
+    }
+}
+
+/// A page that gets a new object takes what leads to it along: a link, a name, a bookmark, `/P`
+/// of an annotation and of an article bead, `/Pg`. The object drawn as a form by another page
+/// is still drawn.
+#[test]
+fn what_leads_to_a_moved_page_follows_it() {
+    let list = objects(&[
+        (
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R /StructTreeRoot 12 0 R \
+             /Dests << /d << /D [4 0 R /XYZ 0 0 0] >> >> >>",
+        ),
+        (
+            2,
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 9 9] >>",
+        ),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /X 4 0 R >> >> \
+             /Annots [<< /Subtype /Link /Rect [0 0 9 9] /Dest [4 0 R /Fit] >>] >>",
+        ),
+        (
+            4,
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Annots [13 0 R] /B [14 0 R] \
+             /Resources << >> /Length 0 >>\nstream\n\nendstream",
+        ),
+        (
+            10,
+            "<< /Type /Outlines /First 11 0 R /Last 11 0 R /Count 1 >>",
+        ),
+        (11, "<< /Title (b) /Parent 10 0 R /Dest [4 0 R /FitH 3] >>"),
+        (
+            12,
+            "<< /Type /StructTreeRoot /K << /S /P /P 12 0 R /Pg 4 0 R >> >>",
+        ),
+        (13, "<< /Subtype /Text /Rect [0 0 1 1] /P 4 0 R >>"),
+        (
+            14,
+            "<< /T 15 0 R /N 14 0 R /V 14 0 R /P 4 0 R /R [0 0 9 9] >>",
+        ),
+        (15, "<< /F 14 0 R /Other [4 0 R 7] >>"),
+    ]);
+    let mut doc = open(&build("1.7", &list, "", &[]));
+    doc.drop_null_kids().unwrap();
+    let reopened = open(&doc.save(&classic()).unwrap().bytes);
+    let page = reopened.page(2).unwrap().unwrap().id().unwrap();
+    assert_ne!(page.num, 4);
+    // The references to `id` in the object `number`, wherever they stand.
+    let count = |number: u32, id: ObjId| {
+        let parsed = reopened.get(ObjId::new(number, 0)).unwrap().unwrap();
+        let mut stack: Vec<Object> = match &parsed.body {
+            ifpdf_model::Body::Object(object) => vec![object.clone()],
+            ifpdf_model::Body::Stream(stream) => vec![Object::Dict(stream.dict.clone())],
+        };
+        let mut found = 0;
+        while let Some(object) = stack.pop() {
+            match object {
+                Object::Ref(to) => found += usize::from(to == id),
+                Object::Array(items) => stack.extend(items),
+                Object::Dict(dict) => stack.extend(dict.iter().map(|(_, value)| value.clone())),
+                _ => {}
+            }
+        }
+        found
+    };
+    let old = ObjId::new(4, 0);
+    // By object: references to the new page and to the old object.
+    for (number, new, kept) in [
+        (1, 1, 0),
+        (3, 1, 1),
+        (11, 1, 0),
+        (12, 1, 0),
+        (13, 1, 0),
+        (14, 1, 0),
+        (15, 0, 1),
+    ] {
+        let found = (count(number, page), count(number, old));
+        assert_eq!(found, (new, kept), "object {number}");
+    }
 }

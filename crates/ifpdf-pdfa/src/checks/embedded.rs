@@ -19,6 +19,7 @@ use ifpdf_model::Document;
 use ifpdf_xmp::Value;
 
 use super::nested::{OPENED as NESTED, Outcome, outcome};
+use super::objects::{given, text};
 use super::{Ctx, Got, at, at_key};
 use crate::claim::{PDFAID, metadata_stream};
 
@@ -37,7 +38,7 @@ pub(super) fn run(cx: &mut Ctx<'_>) {
         let catalog = cx.doc.catalog().clone();
         let names = cx.value(&catalog, b"Names", &["6.1.11-2"]);
         if let Some(names) = names.as_ref().and_then(Got::dict)
-            && !matches!(names.get(b"EmbeddedFiles"), None | Some(Object::Null))
+            && given(cx.doc, names, b"EmbeddedFiles").is_some()
         {
             cx.fail(
                 "6.1.11-2",
@@ -67,7 +68,7 @@ pub(super) fn run(cx: &mut Ctx<'_>) {
             cx.fail("6.1.11-1", place, "file specification with /EF");
             continue;
         }
-        let present = |key: &[u8]| !matches!(spec.dict.get(key), None | Some(Object::Null));
+        let present = |key: &[u8]| given(cx.doc, &spec.dict, key).is_some();
         if !present(b"F") || !present(b"UF") {
             cx.fail(
                 "6.8-2",
@@ -250,10 +251,7 @@ fn mime(cx: &mut Ctx<'_>, id: ObjId, stream: &Stream, spec: &Dict) {
         Some(name) if !mime_type(&name) => cx.fail(
             "6.8-1",
             at_key(Some(id), "Subtype"),
-            format!(
-                "/Subtype '{}' is not a MIME type/subtype",
-                String::from_utf8_lossy(&name)
-            ),
+            format!("/Subtype '{}' is not a MIME type/subtype", text(&name)),
         ),
         Some(_) => {}
     }

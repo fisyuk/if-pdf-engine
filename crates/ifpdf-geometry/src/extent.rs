@@ -310,8 +310,6 @@ struct Run<'g, 'q> {
     /// The closed intersection of the boxes of a chain of rectangles and of clips with a zero
     /// side, and whether one of the latter is in it; `None`: the chain holds another clip.
     chains: HashMap<u32, Option<([f64; 4], bool)>>,
-    /// The boxes of the control points of the glyph outlines, in their own space.
-    boxes: HashMap<u32, Option<[f64; 4]>>,
     colours: &'g [crate::paints::Colour],
     white: &'q mut dyn FnMut(&Arc<ColorSpace>, &[f64]) -> bool,
     /// The answers of `white` by the index of the colour.
@@ -384,17 +382,37 @@ impl Run<'_, '_> {
 
     /// A polyline without an area: its parts in the clip or on its boundary. The point where a
     /// longer line only touches the clip is no part of it, unless the clip itself has no area.
-    fn line(&mut self, points: &[[f64; 2]], within: [f64; 4], room: &Room) -> Result<(), Error> {
+    /// `off`: how far the points of a thin line may lie from the line painted; 0 for another line.
+    fn line(
+        &mut self,
+        points: &[[f64; 2]],
+        off: f64,
+        within: [f64; 4],
+        room: &Room,
+    ) -> Result<(), Error> {
         let Some(own) = cut::box_of(points) else {
             return Ok(());
         };
-        let (b, area) = match room {
+        let eps = self.geo.eps.max(off);
+        // The box the line is cut to, and the same for the question whether its part is known.
+        let (b, near, area) = match room {
             Room::Nothing => return Ok(()),
-            Room::Rect(r) => (meet(*r, within), None),
-            Room::Area(area, hull) => (meet(grow(*hull, self.geo.eps), within), Some(area)),
-            Room::Thin(thin) => (meet(*thin, within), None),
+            Room::Rect(r) | Room::Thin(r) => (meet(*r, within), meet(*r, within), None),
+            Room::Area(area, hull) => {
+                // A thin line is cut farther out: the corner where an edge of the clip ends then
+                // lies farther than `eps` from the end of the line and cuts it. The box found is
+                // asked for the hull itself: farther out, one as wide as the clip would not hold
+                // a line across it.
+                let (wide, near) = if off > 0.0 {
+                    (grow(*hull, 4.0 * eps), *hull)
+                } else {
+                    (grow(*hull, eps), grow(*hull, eps))
+                };
+                (meet(wide, within), meet(near, within), Some(area))
+            }
         };
-        if !closed(b) || self.found.known(meet(own, b)) {
+        let near = meet(own, near);
+        if !closed(meet(own, b)) || closed(near) && self.found.known(near) {
             return Ok(());
         }
         let point = own[0] == own[2] && own[1] == own[3];
@@ -407,11 +425,12 @@ impl Run<'_, '_> {
                 .sum();
             let charge = cost::edge_test(segments, cost::vertices(area));
             self.geo.work.charge(charge)?;
-            let eps = self.geo.eps;
-            parts = parts
-                .iter()
-                .flat_map(|part| cut::in_area(part, area, eps).0)
-                .collect();
+            let mut inside = Vec::new();
+            for part in &parts {
+                let (work, meter) = (&mut self.geo.work, &mut self.geo.meter);
+                inside.extend(cut::in_area(part, area, eps, work, meter)?.0);
+            }
+            parts = inside;
         }
         for part in parts {
             if let Some(b) = cut::box_of(&part)
@@ -459,7 +478,7 @@ impl Run<'_, '_> {
         }
         if lines {
             for segment in flat {
-                self.line(&segment, self.lines, &room)?;
+                self.line(&segment, 0.0, self.lines, &room)?;
             }
         }
         Ok(())
@@ -478,14 +497,7 @@ impl Run<'_, '_> {
         let Some(outline) = outlines.get(glyph.outline as usize) else {
             return Ok(None);
         };
-        let own = self.boxes.entry(glyph.outline).or_insert_with(|| {
-            let mut own = store::control_box(&outline.segs);
-            for p in &outline.points {
-                join(&mut own, [p[0], p[1], p[0], p[1]]);
-            }
-            own
-        });
-        let Some(own) = *own else {
+        let Some(own) = outline.own_box() else {
             return Ok(None);
         };
         let b = grow(
@@ -524,7 +536,7 @@ impl Run<'_, '_> {
             self.region
         };
         for hair in &made.hairs {
-            self.line(hair, within, &room)?;
+            self.line(hair, made.off, within, &room)?;
         }
         Ok(())
     }
@@ -655,7 +667,6 @@ impl PageGeometry {
             lines: meet(region::bounded(query.lines), region),
             rooms: HashMap::new(),
             chains: HashMap::new(),
-            boxes: HashMap::new(),
             colours: &self.colours,
             white: &mut *query.white,
             asked: vec![None; self.colours.len()],

@@ -35,13 +35,13 @@ pub fn clip(
     clip_with(old, path, rule, Coverage::AnyPart, flatness, frame, limits)
 }
 
-/// What [`clip`] of `path` (an 'any part' clip) reads beside its old area, without building it,
-/// and the work of its counting (the plan's points as edges, as the build counts them). `None`
-/// where the build is needed for an answer: a path without subpaths (the old area stays, or a
-/// point's empty rectangle), or a plan over the `edges` limit (the build refuses where its path
-/// touches the old area). Otherwise the pixels that the box of the source path touches (§4.2 item
-/// 1, with the control points of curves), rounded outward by 'any part of a pixel', a pixel
-/// touching the box at an edge included: the area the build makes lies in it.
+/// What a clip by `path` ([`Coverage::AnyPart`] and [`Coverage::Touched`]) reads beside its old
+/// area, without building it, and the work of its counting (the plan's points as edges, as the
+/// build counts them). `None` where the build is needed for an answer: a path without subpaths (the
+/// old area stays, or a point's empty rectangle), or a plan over the `edges` limit (the build
+/// refuses where its path touches the old area). Otherwise the pixels that the box of the source
+/// path touches (§4.2 item 1, with the control points of curves), rounded outward by 'any part of a
+/// pixel', a pixel touching the box at an edge included: the area the build makes lies in it.
 pub fn clip_bound(
     path: &Path,
     flatness: f64,
@@ -135,7 +135,7 @@ impl Shape {
     /// box is then the old one.
     pub fn covers(&self, outer: &PixelRect) -> Option<Work> {
         let rect = rectangle(&self.outline)?;
-        let around = self.coverage == Coverage::AnyPart
+        let around = by_vertices(self.coverage)
             && rect.x0 < outer.x0
             && rect.y0 < outer.y0
             && rect.x1 > outer.x1
@@ -194,6 +194,12 @@ impl Shape {
     }
 }
 
+/// The rules under which a rectangle is a clip by its vertices (§5.2): it has an area, so they are
+/// one there.
+fn by_vertices(coverage: Coverage) -> bool {
+    matches!(coverage, Coverage::AnyPart | Coverage::Touched)
+}
+
 /// The part of [`clip_with`] before the fill of §5.3. Of `old` it reads the kind and the outer box.
 pub fn start(
     old: &Area,
@@ -225,7 +231,7 @@ pub fn start(
     // The §5.3 set of a path that does not touch the old clip (§4.2 item 2) is empty — before the
     // edge limit, point recording and flattening. The §5.2 rectangle is computed even then: its
     // corners stand in place of the empty rectangle.
-    let any_part = coverage == Coverage::AnyPart;
+    let any_part = by_vertices(coverage);
     let rect_case = any_part && matches!(old, Area::Rect(_)) && !path.is_curved();
     if !rect_case && !plan.source.is_some_and(|source| reaches(&source, old)) {
         return Ok(Start::Area(Area::Runs(Runs::default()), Work::default()));
@@ -235,7 +241,10 @@ pub fn start(
     check_need("work", plan.points, limits.work, &mut need.work)?;
     let points = plan.memory(path.subpaths_len());
     check_need("memory", points, limits.memory, &mut need.memory)?;
-    let outline = write(path, &plan, Method::Exact, flatness, frame)?;
+    let mut outline = write(path, &plan, Method::Exact, flatness, frame)?;
+    if coverage == Coverage::Touched {
+        outline.touch();
+    }
     if any_part
         && let Area::Rect(old_rect) = old
         && !path.is_curved()

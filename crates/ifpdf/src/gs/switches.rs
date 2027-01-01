@@ -573,8 +573,12 @@ const fn on(row: Row, devices: &'static [&'static str]) -> Row {
     Row { devices, ..row }
 }
 
+/// The banding switches on the CMYK and separation devices: [`BANDING_HINT`] without its clause
+/// of the anti-aliased preview.
+const BANDING_CMYK_HINT: &str = "memory: the pass budget of the streaming render, at least 256 MiB, -dBandBufferSpace before -dBufferSpace; a page whose output bitmap is at most -dMaxBitmap has no budget; the pixels do not depend on it";
+
 /// The banding switches on RGB and gray devices.
-const BANDING_HINT: &str = "memory: the pass budget of the streaming render, at least 256 MiB, -dBandBufferSpace before -dBufferSpace; a page whose output bitmap is at most -dMaxBitmap renders in one pass; the pixels do not depend on it, except that a page near a work limit may be drawn at a smaller k";
+const BANDING_HINT: &str = "memory: the pass budget of the streaming render, at least 256 MiB, -dBandBufferSpace before -dBufferSpace; a page whose output bitmap is at most -dMaxBitmap has no budget; the pixels do not depend on it, except that a page near a work limit may be drawn at a smaller k";
 
 /// JPEG devices: `-dJPEGQ` is the file quality on them.
 pub const JPEG_DEVICES: &[&str] = &["jpeg", "jpeggray", "jpegcmyk"];
@@ -611,6 +615,19 @@ pub const SIMULATED: &[&str] = &[
     "jpeggray",
     "tiffgray",
     "tiffscaled8",
+];
+
+/// The devices of one CMYK composite: a document in which a spot ink takes part in overprint is
+/// drawn there as in print, its spot inks added into the four channels.
+pub const COMPOSITES: &[&str] = &[
+    "tiff32nc",
+    "tiffscaled32",
+    "pamcmyk32",
+    "jpegcmyk",
+    "tiff64nc",
+    "tiffscaled4",
+    "inkcov",
+    "ink_cov",
 ];
 
 /// The error diffusion devices.
@@ -822,7 +839,7 @@ pub const ROWS: &[Row] = &[
         When::Whole,
         Supported,
         true,
-        "resolution; without -r: 72, inkcov and ink_cov 75, tiffscaled, tiffscaled4, tiffscaled8, tiffscaled24 and tiffscaled32 600",
+        "resolution; without -r: 72, inkcov and ink_cov 75, bbox 4000, tiffscaled, tiffscaled4, tiffscaled8, tiffscaled24 and tiffscaled32 600",
     ),
     all(
         &["r"],
@@ -1081,7 +1098,7 @@ pub const ROWS: &[Row] = &[
         When::Bool(false),
         Supported,
         true,
-        "screen mode: annotations drawn unless Hidden or NoView, a popup only when open; layers by /AS for the View event. With -dBlackText or -dBlackVector: refused if a selected page has an annotation print and screen draw differently or a Link without /AP, or /OCProperties /D has /AS",
+        "screen mode: annotations drawn unless Hidden or NoView, a popup only when open; layers by /AS for the View event. With -dBlackText or -dBlackVector: refused if a selected page has an annotation print and screen draw differently, or /OCProperties /D has /AS",
     ),
     all(
         &["NoUserUnit"],
@@ -1226,6 +1243,17 @@ pub const ROWS: &[Row] = &[
             "a file made for print is drawn as in print without the switch",
         ),
         SIMULATED,
+    ),
+    //
+    on(
+        all(
+            &["Overprint"],
+            When::Name("simulate"),
+            NoAction,
+            true,
+            "a document with overprint of a spot ink is drawn as in print without the switch",
+        ),
+        COMPOSITES,
     ),
     device(
         all(
@@ -1499,9 +1527,9 @@ pub const ROWS: &[Row] = &[
         true,
         "no time in TIFF (same input, same bytes)",
     ),
-    // The banding switches: the pass budget of the streaming render on RGB and gray devices; no
-    // action on CMYK, on `-dBandHeight` and on the device path of the screened 1-bit devices,
-    // whose default screen does not stream.
+    // The banding switches: the pass budget of the streaming render on the raster devices; no
+    // action on `-dBandHeight` and on the device path of the screened 1-bit devices, whose
+    // default screen does not stream.
     on(
         device(
             split(
@@ -1524,16 +1552,12 @@ pub const ROWS: &[Row] = &[
         &["pbmraw", "pngmono"],
     ),
     rgb_hint(
-        split(
-            all(
-                &["MaxBitmap", "BufferSpace", "BandBufferSpace"],
-                When::Any,
-                NoAction,
-                false,
-                "memory: the output does not depend on it",
-            ),
-            NoAction,
+        all(
+            &["MaxBitmap", "BufferSpace", "BandBufferSpace"],
+            When::Any,
             Supported,
+            false,
+            BANDING_CMYK_HINT,
         ),
         BANDING_HINT,
     ),
@@ -1846,6 +1870,17 @@ pub const OWN_ROWS: &[Row] = &[
         Supported,
     ),
     //
+    on(
+        all(
+            &["Proof"],
+            When::Bool(false),
+            Supported,
+            true,
+            "spot inks are drawn through their alternate colours, so what overprints them knocks them out; without the key a document with overprint of a spot ink is drawn as in print, its spot inks added into the four channels",
+        ),
+        COMPOSITES,
+    ),
+    //
     split(
         all(
             &["Proof"],
@@ -1900,6 +1935,14 @@ pub const MEMORY_HINT: &str = "memory limit of page rendering (4GiB, 512MiB); \
      by default 3/4 of physical memory, or of the cgroup memory limit on Linux when it is lower; \
      output does not depend on it";
 
+/// The meaning of `--limit=<name>=<count>`: the help and the class.
+pub const LIMIT_HINT: &str = "limit of page rendering that a refusal render.limit names: \
+     work, pixels, image_work or shade_pieces; the count is taken as given at every resolution, but \
+     with anti-aliasing a supersampled raster above 600 ppi raises work, pixels and shade_pieces as \
+     their defaults; \
+     may repeat, the last one of a name applies; for memory see --memory; \
+     output does not depend on it";
+
 /// The decision about a key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Decision {
@@ -1931,6 +1974,7 @@ pub fn classify(switch: &Switch, kind: Kind, device: &str) -> Decision {
         Form::Unknown => return decide(Ignored, "unknown switch"),
         Form::Repair => return decide(Supported, REPAIR_HINT),
         Form::Memory => return decide(Supported, MEMORY_HINT),
+        Form::Limit => return decide(Supported, LIMIT_HINT),
         _ => {}
     }
     let (rows, name) = match switch.name.strip_prefix(PREFIX) {

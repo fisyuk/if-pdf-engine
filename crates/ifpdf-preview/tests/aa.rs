@@ -309,7 +309,8 @@ fn census_memory_refusal_is_final() {
 /// an error.
 #[test]
 fn k_after_limit_in_run() {
-    // A fill of the whole page writes W_k·H_k samples: 160,000 at k = 4, 40,000 at 2, 10,000 at 1.
+    // A fill of the whole page writes W_k·H_k samples and counts 8 for the span of each row
+    // (`Limits::pixels`): H_k·(W_k + 8) is 163,200 at k = 4, 41,600 at 2, 10,800 at 1.
     let pdf = page("0 0 100 100", "0 0 0 1 k 0 0 100 100 re f\n", "");
     let with = |pixels: u64| {
         let mut o = aa_options(72);
@@ -319,16 +320,16 @@ fn k_after_limit_in_run() {
         };
         run(&pdf, &o)
     };
-    assert_eq!(with(160_000).unwrap().k, 4);
-    assert_eq!(with(159_999).unwrap().k, 2);
-    let p = with(39_999).unwrap();
+    assert_eq!(with(163_200).unwrap().k, 4);
+    assert_eq!(with(163_199).unwrap().k, 2);
+    let p = with(41_599).unwrap();
     assert_eq!((p.k, codes(&p).contains(&NO_AA)), (1, true));
     let text = no_aa_text(&p);
     for k in [4, 2] {
         assert!(text.contains(&format!("k = {k}: pixels: need ")), "{text}");
     }
-    assert_eq!(text.matches("limit 39999").count(), 2, "{text}");
-    match with(9_999) {
+    assert_eq!(text.matches("limit 41599").count(), 2, "{text}");
+    match with(10_799) {
         Err(Error::Limit { what: "pixels", .. }) => {}
         other => panic!("expected Limit pixels, got {:?}", other.map(|p| p.k)),
     }
@@ -399,9 +400,10 @@ fn max_k_bounds_k() {
 #[test]
 fn resolution_scales_with_k() {
     let pdf = page("0 0 100 100", "0 0 0 1 k 0 0 100 100 re f\n", "");
-    // A fill of the whole page writes W_k·H_k samples; W_k = H_k = trunc(100 · 1200 / 72 + ½).
+    // A fill of the whole page writes W_k·H_k samples and counts 8 for the span of each row
+    // (`Limits::pixels`); W_k = H_k = trunc(100 · 1200 / 72 + ½).
     let side = (100.0 * 1200.0 / 72.0 + 0.5_f64).trunc() as u64;
-    let need = side * side;
+    let need = side * (side + 8);
     let ratio = Limits::for_ppi(1200).pixels / Limits::for_ppi(300).pixels;
     let pixels = need.div_ceil(ratio);
     assert!(pixels < need, "the limit must bind before scaling");
@@ -509,6 +511,11 @@ fn zero_width_is_one_pixel_at_any_k() {
                 // One pixel, 91 or 51 long, all of it.
                 let got = high(&format!("/Sa gs 1 w {line}"), k);
                 assert!(got == high(&line, 1), "k {k}: 1 w {line}");
+                // And at k 1, where the raster is the picture.
+                for width in ["1", "2.5"] {
+                    let line = format!("/Sa gs {width} w {line}");
+                    assert!(high(&line, 1) == high(&line, k), "k {k}: {line}");
+                }
             }
         }
 

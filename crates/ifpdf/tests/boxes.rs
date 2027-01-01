@@ -278,6 +278,11 @@ fn side_zero_and_broken() {
         &["-q", "-sDEVICE=txtwrite", "-o", "out/o.txt", T, "thin.pdf"],
     );
     assert_eq!(code(&o), 0, "{}", stderr(&o));
+    // `nullpage` draws nothing and asks the same.
+    let o = run(&d, &["-q", "-sDEVICE=nullpage", T, "edge.pdf"]);
+    assert_eq!(code(&o), 1, "{}", stderr(&o));
+    let text = "Error: switch.unsupported: -dUseTrimBox: ";
+    assert!(stderr(&o).starts_with(text), "{}", stderr(&o));
 }
 
 /// CMYK raster: `tiffsep` — by precedence and on each page; `inkcov` — a line per
@@ -331,6 +336,34 @@ fn side_with_fixed_media() {
     assert_eq!(code(&o), 0, "{err}");
     assert!(err.contains(" is 0 × 50 pixels; "), "{err}");
     assert!(written(&d).is_empty(), "{:?}", written(&d));
+
+    // A box without area: `-dPDFFitPage` needs its size, `-dFIXEDMEDIA` alone does not.
+    //
+    let canvas = [
+        "-q",
+        "-r72",
+        "-dDEVICEWIDTHPOINTS=100",
+        "-dDEVICEHEIGHTPOINTS=50",
+        "-dFIXEDMEDIA",
+        T,
+    ];
+    for (device, fit, refused) in [
+        ("tiffsep", true, true),
+        ("txtwrite", true, true),
+        ("nullpage", true, true),
+        ("png16m", false, false),
+        ("nullpage", false, false),
+    ] {
+        let device = format!("-sDEVICE={device}");
+        let fit = ["-dPDFFitPage"].iter().filter(|_| fit);
+        let mut args = canvas.to_vec();
+        args.extend(fit.chain(&[&*device, "-o", "out/o%d", "edge.pdf"]));
+        let o = run(&d, &args);
+        let err = stderr(&o);
+        assert_eq!(code(&o), i32::from(refused), "{args:?}: {err}");
+        let text = "Error: switch.unsupported: -dUseTrimBox: ";
+        assert_eq!(err.starts_with(text), refused, "{args:?}: {err}");
+    }
 }
 
 /// `/MediaBox` of the pages of the `pdfwrite` output (W × H) and the remaining boxes.

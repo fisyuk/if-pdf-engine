@@ -104,10 +104,16 @@ pub struct Limits {
     /// The painted objects of a page, 2^22.
     pub objects: u32,
     /// The points a prepared page stores, 2^24: the control points of paths, clips and glyph
-    /// outlines, and the entries of the interned ink and optional content lists.
+    /// outlines, and the entries of the interned ink and optional content lists. An ink of a list
+    /// counts 1, and 1 more for each 16 bytes of its name. The name of an optional content group
+    /// counts 1 for each 16 bytes, once for the group; a dash array of eight numbers or more that a
+    /// stroke uses counts 1 for each eight, once for each time `d` sets it. In a count of its own, up
+    /// to the same number: the inks and the links to other cells that are read to unite the inks of
+    /// coloured pattern cells, and 1 for each cell read.
     pub points: u64,
     /// The points flattening makes for one [`PageGeometry::ink`] call or one hit of
-    /// [`PageGeometry::edges`], 2^25.
+    /// [`PageGeometry::edges`], 2^25, and the spans a clip cuts their lines into: each span of a
+    /// segment past its first counts 1.
     pub flattened: u64,
     /// What a page keeps under [`Options::marked`].
     pub marked: MarkedLimits,
@@ -276,14 +282,14 @@ pub enum PatternKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum OcEntry {
     /// An optional content group: its object (`[0, 0]` for a direct dictionary) and `/Name`.
-    Group { object: [u32; 2], name: String },
+    Group { object: [u32; 2], name: Arc<str> },
     /// An optional content membership dictionary: its object (`None` for a direct one) and the
     /// groups of its visibility expression (8.11.2.2), without one those of its `/OCGs`, as
     /// [`ifpdf_model::Layers::members`] names them (`[0, 0]` and an empty name for a direct
     /// dictionary).
     Membership {
         object: Option<[u32; 2]>,
-        groups: Vec<([u32; 2], String)>,
+        groups: Vec<([u32; 2], Arc<str>)>,
     },
 }
 
@@ -295,8 +301,8 @@ pub enum Error {
     Cancelled,
     /// `geometry.limit`: nothing of the answer is returned.
     Limit { what: String, need: u64, limit: u64 },
-    /// `geometry.options`: an option out of its range, or a layer of [`LayerChoice::States`] not
-    /// in the catalog `/OCGs`.
+    /// `geometry.options`: an option out of its range, or a layer of [`LayerChoice::States`] or
+    /// [`LayerChoice::Configuration`] not in the catalog `/OCGs`.
     Options(String),
     /// The code of the document model (`pdf.*`).
     Pdf(ifpdf_model::Error),
@@ -398,7 +404,9 @@ pub struct Apart {
 /// polygon operation (a normalisation, an intersection with the clip area, a union of glyphs or
 /// stroke pieces), the pairs of edges its crossing count tests and its crossings, its output
 /// vertices, the stroker's piece edges (a thin stroke's segments), the contour items of its marks,
-/// the edge test of a stroke as a path against a clip area, the points compared to find a ring left
+/// the edge test of a stroke as a path against a clip area, the sweep of a segment that a clip area
+/// cuts into more than eight spans (past the free part of [`Query::budget`]), the numbers of a dash
+/// array of eight or more, 1 for each eight at each use, the points compared to find a ring left
 /// whole among the object's own subpaths, and a bounds hit.
 ///
 /// Measured on 21 production pages (page 1 each) and on synthetic pages, by processor time, the
@@ -430,13 +438,25 @@ pub struct Query {
     /// The parts asked for; all of them by default. A part left out is not computed: it gives no
     /// [`Hit`] and no work, and changes no hit of the others.
     pub parts: Parts,
+    /// The objects asked for, by their numbers in [`PageGeometry::objects`] ([`Object::index`]);
+    /// `None`, the default: every object. The hits come in paint order, each object's once, whatever
+    /// the order and the repeats of the list. An object left out is not computed: it gives no
+    /// [`Hit`] and no work, and changes no hit of the others. An object of the list outside the
+    /// region gives no hit. A number the page does not have is [`Error::Options`], before any hit;
+    /// an empty list asks nothing and takes no work. A clip is computed once a query, at the first
+    /// object that needs it, so the work of the objects left can hold a clip that an object left out
+    /// would have paid for; no hit depends on that.
+    pub objects: Option<Vec<usize>>,
     /// The work, in the units of [`WORK_PER_MS`], within which the query runs or gives up
     /// ([`Answer::GaveUp`]). A charge is made before the work it pays for where its size is known
     /// (candidates, paths fed in, flattening steps, a polygon operation's input with its crossing
     /// count, bounds, edge tests); the stroker and the flattening of a hit stop at the budget left;
     /// outputs, stroke marks and the points compared to find unchanged subpaths are charged as they
     /// come, after. Stroke pieces that cross more often than they have edges are united in groups,
-    /// each an operation charged before it runs. A charge that would pass the budget is not made:
+    /// each an operation charged before it runs. The dash array of a stroke is charged before it is
+    /// read, by its length. A segment that a clip area cuts into more than eight spans is swept: the
+    /// sweep is charged before it runs, and the first 65 536 units of the sweeps of a query are
+    /// free: they are not in its work. A charge that would pass the budget is not made:
     /// the query gives up there, so its work never passes the budget, and a budget the query does
     /// not reach changes no hit, no edge and no work. `None`: no bound but the limits.
     /// [`DEFAULT_BUDGET`] by default.
@@ -458,6 +478,7 @@ impl Default for Query {
             tolerance: 0.1,
             strokes: StrokeAs::Outline,
             parts: Parts::default(),
+            objects: None,
             budget: Some(DEFAULT_BUDGET),
             cancel: ifpdf_host::Cancel::new(),
         }
@@ -634,7 +655,12 @@ pub struct TreeLimits {
     /// Bytes of one stream's decoded data, 16 MiB; over it the data is `None`, with a
     /// `geometry.stream` warning.
     pub stream: usize,
-    /// Bytes of decoded data of the call, 64 MiB.
+    /// Bytes of decoded data of the call, 64 MiB: the bytes that came out of each stream, and the
+    /// work of a decode that gave less: a large middle of a filter chain, a failure, a stream over
+    /// `stream`, one that ends in an image filter. The object that holds the `/XObject` dictionary of
+    /// a form counts too, once, if it has more than 1 024 items or its names and strings take more
+    /// than 64 KiB: 64 bytes for each item, and those of its names and strings. Past the bound the
+    /// forms it names are left out.
     pub data: usize,
     /// Walks of forms of the call, 1 024: each form walked, a form invoked again included.
     pub forms: usize,
@@ -834,8 +860,10 @@ impl PageGeometry {
     /// Walks `page` once: every object a print of the page paints, optional content that is off
     /// included (its [`Object::visible`] is `false`), the annotation appearances when
     /// `options.annotations`. Soft mask groups paint nothing; the paints of a tiling pattern cell
-    /// give the inks of the pattern, not objects. Broken content for which a render refuses the
-    /// page gives a `geometry.content` warning at its place, not an error.
+    /// give the inks of the pattern, not objects. Text in the rendering modes 3 and 7 is not
+    /// rendered (ISO 32000-2, 9.3.6) and gives no object, in a Type 3 font no more than in another:
+    /// its glyph procedures are not walked. Broken content for which a render refuses the page gives
+    /// a `geometry.content` warning at its place, not an error.
     ///
     /// Runs on the calling thread; the cost is close to one pass over the page content and the
     /// glyph outlines of its text.
@@ -882,8 +910,7 @@ impl PageGeometry {
     }
 
     /// [`PageGeometry::new`] with what [`PageGeometry::extent`] needs besides: the plain colours of
-    /// the paints are kept, and the glyph procedures of a Type 3 font shown in the text rendering
-    /// modes 3 and 7 give no object (ISO 32000-2, 9.3.6).
+    /// the paints are kept.
     #[doc(hidden)]
     pub fn for_extent(
         doc: &Document,
@@ -921,7 +948,8 @@ impl PageGeometry {
     /// its property list and the level below it: a form placed twice under one stack gives its
     /// objects the same levels. The stack is the content run's, one per page as gs keeps it: a
     /// form's `EMC` closes a level of its caller, and a level a stream leaves open stays open
-    /// after it. A level only the objects of a `Watermark` with `/FixedPrint` were painted under
+    /// after it, except that of a tiling pattern cell or of a `d1` glyph: it ends with its stream
+    /// (ISO 32000-2, 14.6.1). A level only the objects of a `Watermark` with `/FixedPrint` were painted under
     /// can stay with no object, as those objects are left out of [`objects`](Self::objects).
     pub fn marked(&self) -> &[Marked] {
         &self.marked

@@ -19,7 +19,8 @@ use ifpdf_model::{Category, Document, ObjId, Object, Resources};
 use crate::Limits;
 use crate::error::{Error, code};
 use crate::pass::{
-    Edit, Pass, Place, PosKey, ResDict, ResEntry, SetKey, decoded, place_of, same_profile,
+    Edit, Pass, Place, PosKey, ResDict, ResEntry, SetKey, Whole, Wholes, Written, decoded,
+    place_of, same_profile,
 };
 use crate::plan::Model;
 
@@ -766,13 +767,14 @@ impl<'d> Black<'d> {
         }
     }
 
-    /// A stencil inline image inside path construction: the new colour of a fill is written at
-    /// the start of the path, so the stencil would take it too; the run is refused, whether or
-    /// not a series is open and however the path ends.
-    fn stencil_in_path(&mut self, at: Span) {
+    /// A stencil or a form inside path construction: the new colour of a fill is written at the
+    /// start of the path, so the stencil, or what the form paints with its caller's colour, would
+    /// take it too; the run is refused, whether or not a series is open and however the path ends.
+    ///
+    fn painted_in_path(&mut self, at: Span) {
         if self.options.vector {
             self.out
-                .refuse("stencil inline image inside a path", place_of(&at));
+                .refuse("stencil or form inside a path", place_of(&at));
         }
     }
 
@@ -1002,8 +1004,8 @@ impl Black<'_> {
                 // Only a stencil mask is painted with the fill colour (T10); another image
                 // does not need the previous colour.
                 if image.masks.stencil {
-                    if image.inline() && self.frames.last().is_some_and(|f| f.path) {
-                        self.stencil_in_path(first);
+                    if self.frames.last().is_some_and(|f| f.path) {
+                        self.painted_in_path(first);
                     }
                     self.close(0, first.from);
                 }
@@ -1082,6 +1084,9 @@ impl Black<'_> {
         if op.name == b"Do"
             && let Some(form) = self.pending_form.take()
         {
+            if self.frames.last().is_some_and(|f| f.path) {
+                self.painted_in_path(op.span);
+            }
             let state = op.state;
             self.after_do = Some(Called {
                 form,
@@ -1242,10 +1247,12 @@ pub(crate) fn inserts(
     doc: &Document,
     out: &mut Collected,
     places: Option<&BTreeMap<SetKey, Place>>,
+    wholes: Option<&Wholes>,
 ) -> BTreeMap<PosKey, Vec<u8>> {
     let mut cache: BTreeMap<ObjId, Option<Vec<u8>>> = BTreeMap::new();
     let mut by: BTreeMap<(PosKey, u8), Vec<u8>> = BTreeMap::new();
     let mut conflicts: Vec<String> = Vec::new();
+    let mut devicen: Vec<String> = Vec::new();
     for ((at, slot), sets) in &out.sets {
         let mut values = sets.iter();
         match (values.next(), values.next()) {
@@ -1259,19 +1266,36 @@ pub(crate) fn inserts(
     for ((at, slot), restores) in &out.restores {
         let mut written: BTreeSet<Option<Vec<u8>>> = BTreeSet::new();
         for restore in restores {
-            written.insert(materialize(doc, restore, places, &mut cache));
+            // The name of a setting in DeviceN is in the resources of its own stream.
+            let elsewhere = |key: &SetKey| {
+                !same_stream(key.0.from.stream, at.0.stream)
+                    && (wholes.and_then(|wholes| wholes.get(key))).is_some_and(|whole| whole.named)
+            };
+            let named = match restore {
+                Restore::Copy(keys) => keys.last(),
+                Restore::Synth { from, .. } => from.as_ref(),
+            };
+            if named.is_some_and(elsewhere) {
+                devicen.push(format!("{:?} (restore)", at.0));
+                continue;
+            }
+            written.insert(materialize(doc, restore, places, wholes, &mut cache));
         }
         let mut values = written.into_iter();
         match (values.next(), values.next()) {
             (Some(Some(bytes)), None) => {
                 by.insert((*at, *slot), bytes);
             }
+            (None, _) => {}
             (Some(None), None) => conflicts.push(format!("{:?} (restore)", at.0)),
             _ => conflicts.push(format!("{:?}", at.0)),
         }
     }
     for place in conflicts {
         out.refuse("different black edits across calls", place);
+    }
+    for place in devicen {
+        out.refuse("overprint mode 1 with zero tone (DeviceN)", place);
     }
     let mut merged: BTreeMap<PosKey, Vec<u8>> = BTreeMap::new();
     for ((at, _), bytes) in by {
@@ -1311,27 +1335,33 @@ fn materialize(
     doc: &Document,
     restore: &Restore,
     places: Option<&BTreeMap<SetKey, Place>>,
+    wholes: Option<&Wholes>,
     cache: &mut BTreeMap<ObjId, Option<Vec<u8>>>,
 ) -> Option<Vec<u8>> {
-    let translated = |key: &SetKey, bytes: Vec<u8>| -> Option<Vec<u8>> {
+    // The text, and whether it sets the space too.
+    let translated = |key: &SetKey, bytes: Vec<u8>| -> Option<(Vec<u8>, bool)> {
         let Some(place) = places.and_then(|p| p.get(key)) else {
-            return Some(bytes);
+            return Some((bytes, false));
         };
-        let mut results = place.results().iter();
-        match (results.next(), results.next()) {
-            (Some(Some(Edit::Replace(new))), None) => Some(new.clone()),
-            (Some(Some(Edit::Insert(extra))), None) => Some([bytes, extra.clone()].concat()),
-            (Some(None), None) | (None, _) => Some(bytes),
-            _ => None,
-        }
+        Some(match place.written(key, wholes) {
+            Written::Whole(whole) => (whole.text.clone(), true),
+            Written::Edit(Edit::Replace(new)) => (new.clone(), false),
+            Written::Edit(Edit::Insert(extra)) => ([bytes, extra.clone()].concat(), false),
+            Written::Kept => (bytes, false),
+            Written::Several => return None,
+        })
     };
     match restore {
         Restore::Copy(spans) => {
             let mut out = Vec::new();
             for span in spans {
                 let bytes = span_bytes(doc, &span.0, cache)?;
+                let (text, whole) = translated(span, bytes)?;
+                if whole {
+                    out.clear();
+                }
                 out.push(b' ');
-                out.extend(translated(span, bytes)?);
+                out.extend(text);
             }
             out.push(b' ');
             Some(out)
@@ -1339,18 +1369,20 @@ fn materialize(
         Restore::Synth { from, numbers, op } => {
             // The initial colour of a bare `cs` of the caller: the colour that the conversion gives
             // it.
-            let edit = from
+            let written = from
                 .as_ref()
                 .filter(|_| !numbers.is_empty())
-                .and_then(|key| places?.get(key))
-                .and_then(|place| place.results().iter().next().cloned().flatten());
-            match edit {
-                Some(Edit::Replace(new)) => return Some([b" ".as_slice(), &new, b" "].concat()),
-                Some(Edit::Insert(extra)) => {
+                .and_then(|key| Some(places?.get(key)?.written(key, wholes)));
+            match written {
+                Some(
+                    Written::Whole(Whole { text: new, .. }) | Written::Edit(Edit::Replace(new)),
+                ) => return Some([b" ".as_slice(), new, b" "].concat()),
+                Some(Written::Edit(Edit::Insert(extra))) => {
                     let bytes = span_bytes(doc, &from.as_ref()?.0, cache)?;
-                    return converted_initial(&bytes, &extra);
+                    return converted_initial(&bytes, extra);
                 }
-                None => {}
+                Some(Written::Several) => return None,
+                Some(Written::Kept) | None => {}
             }
             let numbers = match from {
                 Some(span) if numbers.is_empty() => {
@@ -1359,10 +1391,10 @@ fn materialize(
                     let device = matches!(name, b"g" | b"rg" | b"k" | b"G" | b"RG" | b"K");
                     if places.is_some_and(|p| p.contains_key(span)) {
                         // With conversion: the caller's operator, as the conversion writes it.
-                        if !device {
+                        let (bytes, whole) = translated(span, bytes)?;
+                        if !device && !whole {
                             return None;
                         }
-                        let bytes = translated(span, bytes)?;
                         return Some([b" ".as_slice(), &bytes, b" "].concat());
                     }
                     let operands = bytes.get(..bytes.len().saturating_sub(name.len()))?;
@@ -1771,16 +1803,22 @@ impl<'d> Black<'d> {
                     let dict = record.inline.as_ref().and_then(|i| i.dict.as_ref());
                     let mask = dict.and_then(|d| d.get(b"IM").or_else(|| d.get(b"ImageMask")));
                     if path.is_some() && mask == Some(&Object::Bool(true)) {
-                        self.stencil_in_path(span);
+                        self.painted_in_path(span);
                     }
                     self.close(0, span.from);
                 }
                 b"Do" => {
-                    if let Some(form) = operand
-                        .and_then(|n| res(Category::XObject, n))
-                        .and_then(|v| v.id())
-                        .filter(|f| crate::lexical::is_form(doc, *f))
-                    {
+                    let found = operand.and_then(|n| res(Category::XObject, n));
+                    let form = (found.as_ref().and_then(|v| v.id()))
+                        .filter(|f| crate::lexical::is_form(doc, *f));
+                    let stencil = || {
+                        let mask = found.as_ref()?.dict()?.get(b"ImageMask")?;
+                        ifpdf_content::edit::resolve(doc, mask).ok().flatten()
+                    };
+                    if path.is_some() && (form.is_some() || stencil() == Some(Object::Bool(true))) {
+                        self.painted_in_path(span);
+                    }
+                    if let Some(form) = form {
                         called.insert(form);
                         self.walk(form, lex.clone(), resources, depth + 1, limits)?;
                     }

@@ -563,7 +563,9 @@ pub(crate) fn plan(
             keep.truncate(need);
         }
     }
-    if chosen.sycc && masked && !alpha.is_empty() {
+    // Whatever `/SMaskInData` says: gs draws Y, Cb and Cr as R, G and B without the key and with 1 and
+    // 2.
+    if chosen.sycc && !alpha.is_empty() {
         notes.by_standard(
             "JPX colr 18 (sYCC) beside an opacity channel: converted into sRGB (ISO 32000-2 7.4.9)",
         );
@@ -1028,9 +1030,12 @@ fn pixels(
 ) -> Result<Vec<u8>, Error> {
     // OpenJPEG warnings are class 2: gs is silent about them (TPsot==TNsot, 'misplaced 'cmap'
     // box'). G for JPX — only the M4 kinds from `plan`.
-    if decoded.warning_count > 0 {
-        let first = decoded.warnings.first().cloned().unwrap_or_default();
-        notes.warn(format!("JPX: JPEG 2000 decoder warning: {first}"));
+    for text in &decoded.warnings {
+        notes.warn(format!("JPX: JPEG 2000 decoder warning: {text}"));
+    }
+    let more = (decoded.warning_count).saturating_sub(decoded.warnings.len() as u64);
+    if more > 0 {
+        notes.warn(format!("JPX: JPEG 2000 decoder warning: {more} more"));
     }
     // The decoder's header, not the one of the opening: checked again before the allocations.
     // Its components are the planes, after `pclr` and `cdef`, as `keep` counts them.

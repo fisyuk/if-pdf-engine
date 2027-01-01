@@ -46,14 +46,14 @@ mod size;
 mod tiff;
 mod tiff_pages;
 
-pub use composite::{FULL, composite_row8};
+pub use composite::{FULL, composite_row8, composite_row16};
 pub use diffuse::{Diffuse, Diffusion};
 pub use downscale::{downscale_add, downscale_mean, downscale_side};
 pub use error::Error;
 pub use jpeg_gray::{JPEG_MAX_SIDE, jfif_density, jpeg_gray, jpeg_gray_with_icc};
 pub use onebit::{
-    OneBitCompression, onebit_strip, pbm, png_mono, png_mono_with_icc, tiff_bilevel,
-    tiff_bilevel_to, tiff_cmyk1, tiff_cmyk1_to,
+    OneBitCompression, OneBitRows, onebit_strip, pbm, png_mono, png_mono_with_icc, tiff_bilevel,
+    tiff_cmyk1,
 };
 pub use page::{FileContent, FileFormat, FileSpec, PageWriter, PlateSpec};
 pub use pam::pam_header;

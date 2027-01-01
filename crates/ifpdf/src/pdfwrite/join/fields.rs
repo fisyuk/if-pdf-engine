@@ -286,11 +286,27 @@ impl Source {
 
     /// The field above a widget or a field.
     pub fn parent(&self, id: ObjId) -> Option<ObjId> {
+        #[cfg(test)]
+        names::steps::add(1);
         self.nodes.get(&id).and_then(|node| node.parent)
     }
 
-    /// The fields of the input and which of them come along.
-    pub fn read(doc: &Document, pages: &Pages) -> Result<Source, Error> {
+    /// The fields `widgets` belong to, and they themselves.
+    pub fn chains(&self, widgets: &[ObjId]) -> BTreeSet<ObjId> {
+        let mut out = BTreeSet::new();
+        for widget in widgets {
+            let mut at = Some(*widget).filter(|id| self.nodes.contains_key(id));
+            while let Some(id) = at
+                && out.insert(id)
+            {
+                at = self.parent(id);
+            }
+        }
+        out
+    }
+
+    /// The fields of the input and which of them come along: none of the widgets `gone`.
+    pub fn read(doc: &Document, pages: &Pages, gone: &BTreeSet<ObjId>) -> Result<Source, Error> {
         let form = names::dict(doc, doc.catalog().get(b"AcroForm"));
         let mut out = Source {
             broken: form.is_err(),
@@ -371,7 +387,7 @@ impl Source {
         }
         let shown_ids: BTreeSet<ObjId> = shown.iter().map(|(id, _)| *id).collect();
         // Widgets of the pages left out; a page outside the selection that does not read has none.
-        let mut left = BTreeSet::new();
+        let mut left = gone.clone();
         if !out.nodes.is_empty() {
             for n in (1..=pages.all.len()).filter(|n| !pages.numbers.contains(n)) {
                 left.extend(on_page(doc, n, &mut arrays).unwrap_or_default());
@@ -777,13 +793,7 @@ impl Output {
         added: &mut Added,
     ) -> Result<(), Error> {
         if let Some((from, to)) = &given.first {
-            added.line(
-                "pdfwrite.join_fields",
-                format!(
-                    "fields renamed, their names are taken: {}, the first {from:?} to {to:?}",
-                    given.count
-                ),
-            );
+            added.line("pdfwrite.join_fields", renamed(given.count, from, to));
         }
         let own = match &source.form {
             Some(form) => defaults(doc, form)?,
@@ -1050,7 +1060,7 @@ impl Placed {
         let mut kids = self.kids(source);
         // The names of the copies of a page that stands more than once: one for each first part
         // and copy.
-        let mut again: BTreeMap<(String, usize), u32> = BTreeMap::new();
+        let mut again = Numbers::new();
         for ((id, k), slot) in self.copies.iter().zip(slots) {
             let (id, k) = (*id, *k);
             let dict = names::dict(doc, Some(&Object::Ref(id)))?.unwrap_or_default();
@@ -1062,16 +1072,7 @@ impl Placed {
             let title = match source.named.get(&id) {
                 Some(at) if k > 1 => {
                     let name = &source.titles[*at].text;
-                    let part = first_part(name);
-                    let n = match again.get(&(part.clone(), k)) {
-                        Some(n) => *n,
-                        None => {
-                            let n = output.free(&part, &given.own);
-                            output.taken.insert(format!("{part}_{n}"));
-                            again.insert((part, k), n);
-                            n
-                        }
-                    };
+                    let (_, n) = output.once_more(name, k, &given.own, &mut again);
                     Some(suffixed(name, n))
                 }
                 _ => None,
@@ -1190,6 +1191,134 @@ impl Placed {
         }
         Ok(())
     }
+}
+
+/// The numbers of the names of repeated fields, by the first part and the copy.
+type Numbers = BTreeMap<(String, usize), u32>;
+
+impl Output {
+    /// The first part of `name` and its number in the copy `k` of a page.
+    fn once_more(
+        &mut self,
+        name: &[u8],
+        k: usize,
+        own: &BTreeSet<String>,
+        numbers: &mut Numbers,
+    ) -> (String, u32) {
+        let part = first_part(name);
+        let key = (part, k);
+        let n = match numbers.get(&key) {
+            Some(n) => *n,
+            None => {
+                let n = self.free(&key.0, own);
+                self.taken.insert(format!("{}_{n}", key.0));
+                numbers.insert(key.clone(), n);
+                n
+            }
+        };
+        (key.0, n)
+    }
+}
+
+/// The fields of the pages that the output document takes again from itself.
+#[derive(Default)]
+pub(crate) struct Again {
+    numbers: Numbers,
+    /// The first pair of a rename and the count of fields renamed.
+    first: Option<(String, String)>,
+    count: usize,
+    /// A field is copied, not a widget without one alone.
+    pub copied: bool,
+}
+
+impl Again {
+    /// The line `pdfwrite.join_fields`.
+    pub fn line(&self) -> Option<String> {
+        let (from, to) = self.first.as_ref()?;
+        Some(renamed(self.count, from, to))
+    }
+
+    /// The copies of the fields `nodes`, one for each: what of their dictionaries is not as in the
+    /// original. `ids`: the copies by the originals, `k`: which copy of a page it is.
+    pub fn take(
+        &mut self,
+        source: &Source,
+        output: &mut Output,
+        nodes: &BTreeSet<ObjId>,
+        ids: &BTreeMap<ObjId, ObjId>,
+        k: usize,
+    ) -> BTreeMap<ObjId, FieldCopy> {
+        let own: BTreeSet<String> = source.titles.iter().map(|t| first_part(&t.text)).collect();
+        let roots: BTreeSet<ObjId> = source.roots.iter().copied().collect();
+        // One walk for all fields, not one for each.
+        let mut below: BTreeMap<ObjId, Vec<ObjId>> = BTreeMap::new();
+        for kid in nodes {
+            if let Some(parent) = source.parent(*kid) {
+                below.entry(parent).or_default().push(*kid);
+            }
+        }
+        let mut out = BTreeMap::new();
+        for id in source.order.iter().filter(|id| nodes.contains(id)) {
+            let title = source.named.get(id).map(|at| {
+                let name = &source.titles[*at].text;
+                let (part, n) = output.once_more(name, k, &own, &mut self.numbers);
+                self.count += 1;
+                self.first
+                    .get_or_insert_with(|| (part.clone(), format!("{part}_{n}")));
+                suffixed(name, n)
+            });
+            let root = roots.contains(id);
+            self.copied |= root || title.is_some();
+            if root && let Some(copy) = ids.get(id) {
+                output.fields.push(Object::Ref(*copy));
+                output.changed = true;
+            }
+            let copy = |id: &ObjId| ids.get(id).copied();
+            let kids = source.nodes.get(id).into_iter().flat_map(|node| &node.kids);
+            let mut kids: Vec<ObjId> = kids
+                .filter(|kid| nodes.contains(kid) && source.parent(**kid) == Some(*id))
+                .copied()
+                .collect();
+            let mut met = BTreeSet::new();
+            kids.retain(|kid| met.insert(*kid));
+            // One that its field does not list stands last.
+            let others = below.remove(id).unwrap_or_default();
+            kids.extend(others.into_iter().filter(|kid| !met.contains(kid)));
+            out.insert(
+                *id,
+                FieldCopy {
+                    title,
+                    parent: source.parent(*id).and_then(|parent| copy(&parent)),
+                    kids: kids.iter().filter_map(copy).map(Object::Ref).collect(),
+                },
+            );
+        }
+        out
+    }
+}
+
+/// What the copy of a field has of its own.
+pub(crate) struct FieldCopy {
+    title: Option<Vec<u8>>,
+    parent: Option<ObjId>,
+    kids: Vec<Object>,
+}
+
+impl FieldCopy {
+    /// The value of the entry `key` in the copy; `None`: it is as that of any other object.
+    pub fn entry(&self, key: &[u8]) -> Option<Option<Object>> {
+        match key {
+            b"T" => self.title.clone().map(|title| Some(Object::Str(title))),
+            b"Parent" => Some(self.parent.map(Object::Ref)),
+            b"Kids" => Some(Some(Object::Array(self.kids.clone()))),
+            _ => None,
+        }
+    }
+}
+
+/// The text of `pdfwrite.join_fields`.
+fn renamed(count: usize, from: &str, to: &str) -> String {
+    format!("fields renamed, their names are taken: {count}, the first {from:?} to {to:?}")
 }
 
 /// The keys of a field that are built anew.

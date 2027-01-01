@@ -8,8 +8,8 @@ use ifpdf_content::ColorSpace;
 use ifpdf_model::Value;
 
 use super::{
-    Converter, GrayWay, Input, Leaf, Prepared, Way, device_direct, leaf_from, mask_model,
-    mask_rgb_unlinked, same_space,
+    Converter, GrayWay, Input, Leaf, Prepared, Way, device_direct, entry_ranges, leaf_from,
+    leaf_ranges, mask_model, mask_rgb_unlinked, same_space,
 };
 use crate::Error;
 use crate::Target;
@@ -43,11 +43,54 @@ impl ShadeSpace {
         self.linearity
     }
 
-    /// The link input is a profile on Lab (the component ranges are [0, 100], [−128, 127], [−128,
-    /// 127], the dictionary `Range` does not apply).
-    pub fn lab_profile(&self) -> bool {
-        matches!(&self.prepared, Prepared::Leaf(leaf) if matches!(leaf.input, Input::LabProfile(_)))
+    /// The numbers go into the leaf itself (a link or a formula); else they are tints or an index,
+    /// which the converter clamps on its way to a leaf.
+    pub fn is_leaf(&self) -> bool {
+        matches!(self.prepared, Prepared::Leaf(_))
     }
+
+    /// The numbers are L*, a*, b*.
+    pub fn is_lab(&self) -> bool {
+        matches!(&self.prepared, Prepared::Leaf(leaf)
+            if matches!(leaf.input, Input::Lab(..) | Input::LabProfile(_)))
+    }
+
+    /// The clamp of the `n` numbers of a colour, that of a fill, by the prepared space and not by
+    /// the `/Range` in the dictionary. As [`super::IccRanges::clamp`]: a reversed pair turns each
+    /// value into one of its ends. A pair can pass the encoding of the space, [0, 1] or [−128,
+    /// 127] for a* and b*: that bound is a second stage, of the caller or the converter.
+    pub fn clamp(&self, n: usize) -> Vec<(f32, f32)> {
+        let first = match &self.prepared {
+            Prepared::Leaf(leaf) => return pairs(&leaf_ranges(leaf), n),
+            Prepared::Indexed(indexed) => &indexed.first[..],
+            Prepared::Direct(direct) => &direct.first,
+            Prepared::Alternate(alternate) => &alternate.first,
+            _ => &[],
+        };
+        // A Separation, DeviceN or Indexed `/Alternate` of a profile that is not used: its `/Range`
+        // as it is, so that the caller sees and notes what [0, 1] cuts off; a reversed pair does
+        // not clamp ([`super::clamped_first`]).
+        (pairs(first, n).into_iter())
+            .map(|(lo, hi)| if lo <= hi { (lo, hi) } else { UNIT })
+            .collect()
+    }
+
+    /// What the bytes 0 and 255 of an Indexed table over the space stand for, as
+    /// [`super::IccRanges::entry`], for `n` numbers.
+    pub fn entry(&self, n: usize) -> Vec<(f32, f32)> {
+        match &self.prepared {
+            Prepared::Leaf(leaf) => pairs(&entry_ranges(leaf), n),
+            _ => vec![UNIT; n],
+        }
+    }
+}
+
+const UNIT: (f32, f32) = (0.0, 1.0);
+
+/// `n` pairs: those of `ranges`, then [0, 1].
+fn pairs(ranges: &[(f32, f32)], n: usize) -> Vec<(f32, f32)> {
+    let rest = std::iter::repeat(UNIT);
+    ranges.iter().copied().chain(rest).take(n).collect()
 }
 
 /// X = T(f32(v·65535)): the product in f32, truncation toward zero into a signed 32-bit
@@ -133,7 +176,9 @@ fn group_linearity(
 ) -> Linearity {
     match prepared {
         Prepared::Leaf(leaf) => {
-            if same_space(&leaf_from(leaf), group) || device_direct(leaf, group, profiles) {
+            if leaf.replaced.is_none()
+                && (same_space(&leaf_from(leaf), group) || device_direct(leaf, group, profiles))
+            {
                 return Linearity::Always;
             }
             // Lab and ICC with a `Range` outside [0, 1] — the same check by the 32-bit X.
@@ -153,6 +198,8 @@ fn group_linearity(
 /// levels of the mask gray.
 fn mask_linearity(prepared: &Prepared) -> Linearity {
     match prepared {
+        // A default space goes by its own profile, a gray one too.
+        Prepared::Leaf(leaf) if leaf.replaced.is_some() => Linearity::Icc,
         Prepared::Leaf(leaf) => match mask_model(&leaf_from(leaf)) {
             crate::link::Model::Gray => Linearity::Always,
             _ => Linearity::Icc,
@@ -262,6 +309,24 @@ impl Converter<'_> {
         // colour. In a soft mask — the link of the service profile of the source into the service
         // gray of the mask, by the same path as the colour: one channel, 16 bits.
         //
+        let mask = match &self.target {
+            Target::MaskGray => Some(crate::link::Model::Gray),
+            Target::Process(group) if group.is_mask() => Some(group.model()),
+            _ => None,
+        };
+        // The colour of a default space goes by its own profile.
+        if let Some(model) = mask
+            && let Some(link) = self.replaced_link(leaf, model, intent)?
+        {
+            let mut out = [0u16; 4];
+            let (Some(input), Some(output)) = (
+                u.get(..leaf.channels().min(4)),
+                out.get_mut(..model.channels()),
+            ) else {
+                return Ok(None);
+            };
+            return Ok(link.apply(input, output).is_ok().then_some(out));
+        }
         if matches!(self.target, Target::MaskGray) {
             let model = mask_model(&leaf_from(leaf));
             if model == crate::link::Model::Gray {

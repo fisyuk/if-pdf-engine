@@ -1650,15 +1650,16 @@ fn rough_window_at_k1_alone() {
     )
     .unwrap();
     let page = doc.page(1).unwrap().unwrap();
+    const WINDOW: ifpdf_render::Window = ifpdf_render::Window {
+        x: 0,
+        y: 30,
+        width: 60,
+        height: 30,
+    };
     let picture = |rough: bool, window: bool, max_k: u8, pixels: Option<u64>| {
         let mut render = ifpdf_render::Options::new(72);
         render.rough_window = rough;
-        render.window = window.then_some(ifpdf_render::Window {
-            x: 0,
-            y: 30,
-            width: 60,
-            height: 30,
-        });
+        render.window = window.then_some(WINDOW);
         render.limits.pixels = pixels.unwrap_or(render.limits.pixels);
         let o = PreviewOptions {
             render,
@@ -1670,9 +1671,10 @@ fn rough_window_at_k1_alone() {
     const NOTE: &str = "/TR /Default";
     let (exact, rough) = (picture(false, true, 1, None), picture(true, true, 1, None));
     assert!(exact.1.contains(NOTE) && !rough.1.contains(NOTE));
-    // The pixels of the exact window at k 1, twice: k 4 and k 2 are refused (4 and 16 times them).
-    let page_pixels = {
+    // What the exact window takes at k 1: k 4 and k 2 take more of it and are refused.
+    let window_pixels = {
         let mut options = ifpdf_render::Options::new(72);
+        options.window = Some(WINDOW);
         options.bits = ifpdf_render::Bits::Eight;
         ifpdf_render::render(&doc, &page, &options)
             .unwrap()
@@ -1682,7 +1684,7 @@ fn rough_window_at_k1_alone() {
     for (what, window, max_k, pixels, k) in [
         ("k 2", true, 2, None, 2),
         ("k 4", true, 4, None, 4),
-        ("k 4 to 1", true, 4, Some(page_pixels), 1),
+        ("k 4 to 1", true, 4, Some(window_pixels), 1),
         ("no window", false, 1, None, 1),
     ] {
         let (exact, rough) = (

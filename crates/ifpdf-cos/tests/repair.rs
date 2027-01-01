@@ -164,12 +164,16 @@ fn header_without_version_digits() {
         ("a.4", "pdf.repair_header"),
         ("x", "pdf.repair_header"),
         ("", "pdf.repair_header"),
+        ("\x1b[3", "pdf.repair_header"),
     ] {
         let bytes = with(shape);
         let file = open(&bytes, by_default).unwrap_or_else(|error| panic!("{shape:?}: {error}"));
         assert_eq!(file.header(), one_zero, "{shape:?}");
         assert!(codes(&file).contains(code), "{shape:?}: {:?}", codes(&file));
         assert_eq!(values(&file), values(&read), "{shape:?}");
+        // The text is one line without the control characters of the file.
+        let control = |warning: &ifpdf_cos::Warning| warning.text.contains(char::is_control);
+        assert!(!file.warnings().iter().any(control), "{shape:?}");
         let stopped = open(&bytes, stop);
         if code == "pdf.header" {
             if let Err(error) = stopped {

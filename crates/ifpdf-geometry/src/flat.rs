@@ -15,15 +15,19 @@ pub(crate) const CAP: u64 = 1 << 20;
 const DEPTH: u32 = 48;
 /// The cancel flag is polled every this many points.
 const POLL: u64 = 4096;
+/// And every this many edges of an area read ([`Meter::read`]).
+const READ: u64 = 1 << 16;
 
 /// The count of the points a call makes, against its limit; the cancel flag is polled every
-/// 4 096 points.
+/// 4 096 points and every 65 536 edges of a clip area read.
 pub(crate) struct Meter {
     pub(crate) count: u64,
     limit: u64,
     what: &'static str,
     cancel: Cancel,
     poll: u64,
+    /// The edges read since the last poll for them.
+    read: u64,
 }
 
 impl Meter {
@@ -34,7 +38,21 @@ impl Meter {
             what,
             cancel,
             poll: 0,
+            read: 0,
         }
+    }
+
+    /// `edges` of an area are read, which counts nothing: `geometry.cancelled` once the flag is
+    /// set.
+    pub(crate) fn read(&mut self, edges: u64) -> Result<(), Error> {
+        self.read = self.read.saturating_add(edges);
+        if self.read >= READ {
+            self.read = 0;
+            if self.cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+        }
+        Ok(())
     }
 
     /// Starts the count again (one hit of `edges`).

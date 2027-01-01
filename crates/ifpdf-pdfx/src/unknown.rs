@@ -6,17 +6,14 @@ use ifpdf_model::{Batch, Document};
 
 use crate::{claims, facts, keep};
 
-/// The values of `GTS_PDFXVersion` that name no part of the set: XMP, then `/Info`, an equal value
-/// once. An unreadable carrier gives none.
+/// The values of `GTS_PDFXVersion` that name no part of the set: the first of the packet, beside
+/// its known values too, then `/Info`, an equal value once. An unreadable carrier gives none.
 pub fn unknown_claims(doc: &Document, limits: &Limits) -> Vec<String> {
-    let mut values: Vec<String> = [
-        facts::xmp_version(doc, limits),
-        facts::info_text(doc, b"GTS_PDFXVersion"),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|value| claims::part_of(value).is_none())
-    .collect();
+    let mut values: Vec<String> = facts::xmp_versions(doc, limits)
+        .into_iter()
+        .chain(facts::info_text(doc, b"GTS_PDFXVersion"))
+        .filter(|value| claims::part_of(value).is_none())
+        .collect();
     values.dedup();
     values
 }

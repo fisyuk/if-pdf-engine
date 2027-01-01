@@ -18,6 +18,7 @@ use crate::write::{Spool, Spools};
 
 use super::full::{self, Plan};
 use super::hint::{self, FileFacts, GroupFacts, PageFacts, ThumbFacts, Together};
+use super::renumber::{self, plain};
 use super::verify::{self, Expect, Kind};
 use super::{
     Expected, Layout, Output, SaveOptions, Saved, Summary, effective_version, file_id_of, first16,
@@ -471,30 +472,10 @@ impl Source<'_> {
         Ok(shown)
     }
 
-    /// The value with the numbers of the output; a reference to no object is `null` (7.3.10).
-    fn mapped(&self, value: &Object, numbers: &BTreeMap<u32, u32>) -> Result<Object, Error> {
-        Ok(match value {
-            Object::Ref(id) => self
-                .live(*id)
-                .and_then(|number| numbers.get(&number))
-                .map_or(Object::Null, |number| Object::Ref(ObjId::new(*number, 0))),
-            Object::Array(items) => Object::Array(
-                items
-                    .iter()
-                    .map(|item| self.mapped(item, numbers))
-                    .collect::<Result<_, _>>()?,
-            ),
-            Object::Dict(dict) => Object::Dict(self.mapped_dict(dict, numbers)?),
-            other => other.clone(),
-        })
-    }
-
-    fn mapped_dict(&self, dict: &Dict, numbers: &BTreeMap<u32, u32>) -> Result<Dict, Error> {
-        let mut pairs = Vec::with_capacity(dict.len());
-        for (key, value) in dict.iter() {
-            pairs.push((key.clone(), self.mapped(value, numbers)?));
-        }
-        Dict::from_pairs(pairs)
+    /// The number in the output of the object a reference names.
+    fn renumbered(&self, id: ObjId, numbers: &BTreeMap<u32, u32>) -> Option<ObjId> {
+        let number = self.live(id).and_then(|number| numbers.get(&number))?;
+        Some(ObjId::new(*number, 0))
     }
 
     /// Writes an object under its new number.
@@ -507,49 +488,15 @@ impl Source<'_> {
     ) -> Result<(), Stop> {
         let id = new_id(number, numbers)?;
         let parsed = self.read(number)?;
-        let expected = match &parsed.body {
-            Body::Object(object) => {
-                let value = self.mapped(object, numbers)?;
-                out.value(id, &value)?;
-                Expected::Object(plain(value, parsed.items))
-            }
-            Body::Stream(stream) => {
-                let edit = match self.store.changes.get(&number) {
-                    Some(Change::Value(value)) => value.data.as_ref(),
-                    _ => None,
-                };
-                let mut dict = self.mapped_dict(&stream.dict, numbers)?;
-                let data: &[u8] = match (edit, self.packed.get(&number)) {
-                    (Some(StreamData::Plain(_)), Some(packed)) => {
-                        dict.insert(Name::new("Filter"), Object::Name(Name::new("FlateDecode")));
-                        packed
-                    }
-                    (Some(StreamData::Plain(bytes)), None) => bytes,
-                    (Some(StreamData::Encoded(slice)), _) => slice,
-                    (None, _) => &stream.data,
-                };
-                let dict = with_length(&dict, data.len())?;
-                out.stream(id, &dict, data)?;
-                Expected::Stream {
-                    dict: Box::new(dict),
-                    length: data.len(),
-                }
-            }
-        };
+        let to = |id| self.renumbered(id, numbers);
+        let packed = self.packed.get(&number).map(Vec::as_slice);
+        let (_, expected) = renumber::write(out, self.store, (number, id), &parsed, packed, &to)?;
         if let Some(composed) = composed {
             composed.push((id, expected));
         }
         out.settle()?;
         Ok(())
     }
-}
-
-fn plain(object: Object, items: usize) -> Arc<Parsed> {
-    Arc::new(Parsed {
-        body: Body::Object(object),
-        warnings: Vec::new(),
-        items,
-    })
 }
 
 fn new_id(number: u32, numbers: &BTreeMap<u32, u32>) -> Result<ObjId, Error> {
@@ -1512,13 +1459,15 @@ fn linearized(
         .collect();
 
     // The first pass: lengths and the digest.
-    let mut measure = Output::of(store.limits.file_bytes, Some(&Nowhere))?;
+    let mut measure = Output::of(store.limits_given().file_bytes, Some(&Nowhere))?;
     for &number in &order.objects {
         lay.starts.push(measure.length());
         source.write(&mut measure, number, &numbers, None)?;
     }
     lay.starts.push(measure.length());
-    let mut head = source.mapped_dict(&trailer(store, count(size)?)?, &numbers)?;
+    let mut head = renumber::mapped_dict(&trailer(store, count(size)?)?, &|id| {
+        source.renumbered(id, &numbers)
+    })?;
     let mut digest = measure.digest();
     let mut without_id = Vec::new();
     crate::write::dict(&mut without_id, &head)?;
@@ -1593,7 +1542,7 @@ fn linearized(
     };
 
     // The second pass.
-    let mut out = Output::of(store.limits.file_bytes, spools)?;
+    let mut out = Output::of(store.limits_given().file_bytes, spools)?;
     let (bytes, _) = front.write(&positions)?;
     out.bytes.extend_from_slice(&bytes);
     out.settle()?;

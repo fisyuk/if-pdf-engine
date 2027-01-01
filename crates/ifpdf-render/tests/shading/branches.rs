@@ -388,14 +388,18 @@ fn l_r4() -> Vec<Case> {
         pdf.objects.push(s);
         pdf.bytes()
     };
-    // Type 4 by 'smooth colour'.
-    let mut four = exact("л-р4-тип4", page(t4), &[72]);
-    let mesh = Mesh::with_function(4, f);
-    four.expect = Expect::Smooth {
-        twin: page(crate::meshes::twin(&mesh, &tri)),
-        blank: crate::meshes::blank(),
+    // By 'smooth colour'.
+    let smooth = |name: &str, kind: u8, pdf: Vec<u8>, records: &[Record]| Case {
+        expect: Expect::Smooth {
+            twin: page(crate::meshes::twin(&Mesh::with_function(kind, f), records)),
+            blank: crate::meshes::blank(),
+        },
+        ..exact(name, pdf, &[72])
     };
-    vec![four, exact("л-р4-тип6", page(t6), &[72])]
+    vec![
+        smooth("л-р4-тип4", 4, page(t4), &tri),
+        smooth("л-р4-тип6", 6, page(t6), &patch),
+    ]
 }
 
 /// The `Order 3` path on a fill: Separation or DeviceN through the alternate DeviceCMYK (`/Non…`

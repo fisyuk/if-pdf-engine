@@ -9,6 +9,7 @@ use ifpdf_model::{
     AnnotationChoice, Document, LayerChoice, LayerChoiceError, ObjId, Object, Read, Warning,
 };
 
+use super::devices::Family;
 use super::parse::{Switch, Value};
 use super::plan::InputKeys;
 
@@ -46,7 +47,7 @@ pub fn interpreter<'d>(
     let (layers, warnings) = match doc.chosen_layers(&layers(keys)) {
         Ok(read) => read,
         Err(LayerChoiceError::Pdf(error)) => return Err(error),
-        // Only `LayerChoice::States` names layers.
+        // Only `LayerChoice::States` and `Configuration` name layers.
         Err(_) => (doc.layers()?, Vec::new()),
     };
     Ok(Read {
@@ -58,10 +59,9 @@ pub fn interpreter<'d>(
 /// `-dPrinted=false` beside a black step (`gs/black.rs`): the reason for refusal or `None` (R5; ISO
 /// 32000-2 §12.5.3, Table 167; measurement §3 A). The step edits the annotations a print draws and
 /// asks the layers of a print, so it is refused where the screen differs: an annotation without
-/// Hidden whose Print and NoView are both cleared or both set. A `/Link` without `/AP` is refused
-/// too, though print and screen both draw it with Print set (the refusals of this pair stay). None
-/// is counted if the input has `-dShowAnnots=false`. `/AS` in `/OCProperties /D` is always counted.
-///
+/// Hidden whose Print and NoView are both cleared or both set. The border of a `/Link` without `/AP`
+/// is no exception: with Print alone set both draw it alike. None is counted if the input has
+/// `-dShowAnnots=false`. `/AS` in `/OCProperties /D` is always counted.
 pub fn printed(
     doc: &Document,
     pages: &[u32],
@@ -82,7 +82,6 @@ pub fn printed(
         let annotations = page.map_err(model)?.annotations().map_err(model)?.value;
         for a in annotations {
             let (hidden, print, no_view) = (a.flags & 2 != 0, a.flags & 4 != 0, a.flags & 32 != 0);
-            let link = a.subtype.as_bytes() == b"Link" && a.appearance.is_none() && !no_view;
             if hidden {
                 continue;
             }
@@ -90,12 +89,6 @@ pub fn printed(
                 return Ok(Some(format!(
                     "page {number}: /{} annotation with /F {} is drawn differently on screen",
                     String::from_utf8_lossy(a.subtype.as_bytes()),
-                    a.flags
-                )));
-            }
-            if link {
-                return Ok(Some(format!(
-                    "page {number}: /Link annotation with /F {} has no /AP: not supported here",
                     a.flags
                 )));
             }
@@ -143,17 +136,30 @@ fn on(ranges: &[[u32; 2]], pages: &[u32]) -> Option<u32> {
 
 /// The file information of one input for the font and spot conditions: one full `ifpdf-info`
 /// pass. `exec::checks` computes it once per input and passes it to [`fonts`], [`spots`] and
-/// [`cid_type0`]. Annotations are read as written: the font of an appearance the engine draws
-/// itself is no font of the input, and `pdfwrite` draws nothing of a kept annotation. With
-/// `-dPrinted=false` the information is of what the input draws ([`annotations`], [`layers`]);
-/// without, the printed annotations count, under `-dShowAnnots=false` too.
-pub fn facts(doc: &Document, keys: &InputKeys) -> Result<ifpdf_info::Data, CliError> {
+/// [`cid_type0`].
+///
+/// The annotations are those the device draws, as it draws them. The raster devices, `bbox`, and
+/// `pdfwrite` with `-dPreserveAnnots=false` draw them into the page: the font of an appearance the
+/// engine makes itself counts, and with `-dShowAnnots=false` no annotation does. `pdfwrite`
+/// otherwise, `txtwrite` and `nullpage` draw no such appearance: the annotations are read as
+/// written, without that font, and the printed ones count, under `-dShowAnnots=false` too, but with
+/// `-dPrinted=false`, where those of [`annotations`] do.
+pub fn facts(
+    doc: &Document,
+    keys: &InputKeys,
+    family: Family,
+) -> Result<ifpdf_info::Data, CliError> {
+    let drawn = match family {
+        Family::Cmyk | Family::Rgb | Family::Gray | Family::Bbox => true,
+        Family::Pdfwrite => keys.flatten_annots,
+        Family::Text | Family::Null => false,
+    };
     let mut request = ifpdf_info::Request::default();
-    request.annotations_as_written = true;
-    if keys.screen {
+    request.annotations_as_written = !drawn;
+    if drawn || keys.screen {
         request.annotations = annotations(keys);
-        request.screen_layers = true;
     }
+    request.screen_layers = keys.screen;
     ifpdf_info::info_request(doc, &request, &ifpdf_host::Cancel::new())
         .map(|r| r.data)
         .map_err(|e| match e {
@@ -297,9 +303,14 @@ pub(crate) struct Budget {
 
 impl Budget {
     pub(crate) fn new() -> Self {
+        Self::of(PROFILE_BUDGET)
+    }
+
+    /// A budget of `bytes`.
+    pub(crate) fn of(bytes: usize) -> Self {
         Budget {
-            work: Work::new(PROFILE_BUDGET),
-            left: PROFILE_BUDGET,
+            work: Work::new(bytes),
+            left: bytes,
         }
     }
 }

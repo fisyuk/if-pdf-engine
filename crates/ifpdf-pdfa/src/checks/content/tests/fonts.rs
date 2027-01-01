@@ -2,6 +2,7 @@
 //! of budget `unchecked` (`Engine`).
 use super::*;
 use crate::checks::fonts::{self as judges, CMAP_BUDGET, PROGRAM_BUDGET};
+use crate::tally::testing as tally;
 
 const SANS: &[u8] = include_bytes!("../../../../../ifpdf-font/tests/fixtures/pdfetest-sans.ttf");
 const CIDCFF: &[u8] = include_bytes!("../../../../../ifpdf-font/tests/fixtures/cid-fdarray.cff");
@@ -46,6 +47,16 @@ impl Fonted {
 /// The pass of part `number` with the full budget, then the font judges with the step
 /// budget `budget` (`None`: what the pass left).
 fn judge_fonts(bytes: Vec<u8>, number: u8, budget: Option<u64>) -> Fonted {
+    judge_fonts_within(bytes, number, budget, None)
+}
+
+/// [`judge_fonts`] with the decompression budget `work` for the judges (`None`: what the pass left).
+fn judge_fonts_within(
+    bytes: Vec<u8>,
+    number: u8,
+    budget: Option<u64>,
+    work: Option<usize>,
+) -> Fonted {
     let doc = Document::open(Bytes::from(bytes), &ifpdf_model::Limits::default()).unwrap();
     let limits = Limits::default();
     let mut count = Count::default();
@@ -73,6 +84,9 @@ fn judge_fonts(bytes: Vec<u8>, number: u8, budget: Option<u64>) -> Fonted {
     assert!(pass.cut.is_empty(), "{:?}", pass.cut);
     if let Some(budget) = budget {
         cx.budget = budget;
+    }
+    if let Some(work) = work {
+        cx.work = Work::new(work);
     }
     let (budget, left) = (cx.budget, cx.work.left());
     let reads = judges::run(&mut cx, &pass);
@@ -182,8 +196,9 @@ fn code_sets_of_many_fonts_stay_small() {
     );
 }
 
-/// A Flate bomb in `FontFile2` (40 MiB of zeros): decoded within [`PROGRAM_BUDGET`], the
-/// rules of that font `unchecked` (`Engine`); the other font of the file is judged.
+/// A Flate bomb in `FontFile2` (40 MiB of zeros): the judges and `ifpdf_font` each decode it within
+/// [`PROGRAM_BUDGET`], and the check pays for both; the rules of that font are `unchecked`
+/// (`Engine`); the other font of the file is judged.
 #[test]
 fn program_bomb_leaves_its_font_unchecked() {
     let data = ifpdf_cos::testing::zlib(&vec![0u8; 40 << 20]);
@@ -198,7 +213,7 @@ fn program_bomb_leaves_its_font_unchecked() {
         ],
     );
     let judged = judge_fonts(bytes, 2, None);
-    assert!(judged.unpacked <= PROGRAM_BUDGET, "{}", judged.unpacked);
+    assert!(judged.unpacked <= 2 * PROGRAM_BUDGET, "{}", judged.unpacked);
     let unchecked = judged.engine_unchecked();
     assert!(!unchecked.is_empty());
     for (rule, reason) in &unchecked {
@@ -209,6 +224,41 @@ fn program_bomb_leaves_its_font_unchecked() {
     }
     // Helvetica is not embedded (ISO 19005-2, 6.2.11.4.1).
     assert_eq!(judged.found("6.2.11.4.1-1"), 1);
+}
+
+/// The programs of a file share what is left of the decompression budget: two that fit are judged
+/// and paid for, and of two that do not the second is `unchecked`, not decoded for nothing.
+#[test]
+fn programs_share_the_budget_of_the_check() {
+    let program = |id: u8| {
+        // Two programs, not one read once.
+        let mut data = SANS.to_vec();
+        data.push(id);
+        binary(
+            &format!("/Length1 {} /Filter /FlateDecode", data.len()),
+            &ifpdf_cos::testing::zlib(&data),
+        )
+    };
+    let bytes = font_file(
+        "/F1 5 0 R /F2 8 0 R",
+        "BT /F1 12 Tf (A) Tj /F2 12 Tf (A) Tj ET",
+        vec![
+            sans_font(6),
+            descriptor("PdfeTestSans", "/FontFile2 7 0 R"),
+            program(1),
+            sans_font(9),
+            descriptor("PdfeTestSans", "/FontFile2 10 0 R"),
+            program(2),
+        ],
+    );
+    let whole = judge_fonts(bytes.clone(), 2, None);
+    assert!(whole.engine_unchecked().is_empty());
+    // The judges read each program and `ifpdf_font` reads it again.
+    assert!(whole.unpacked >= 4 * SANS.len(), "{}", whole.unpacked);
+    let small = whole.unpacked * 5 / 8;
+    let judged = judge_fonts_within(bytes, 2, None, Some(small));
+    assert!(judged.unpacked <= small);
+    assert!(!judged.engine_unchecked().is_empty());
 }
 
 /// An sfnt with 65 535 table records (the most `numTables` holds), none of them read:
@@ -653,4 +703,254 @@ fn differences_bomb_is_exhausted() {
     assert!(judged.steps <= 100_000);
     let whole = judge_fonts(bytes, 2, None);
     assert!(whole.count.reasons.is_empty(), "{:?}", whole.count.reasons);
+}
+
+/// The font of a state the check box does not show is judged as the font of shown text, in every
+/// part.
+#[test]
+fn the_font_of_a_state_not_shown_is_judged() {
+    let font = "/Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+                /Encoding /WinAnsiEncoding >> >>";
+    let on = |text: &str| stream(&format!("{FORM} /Resources << {font} >>"), text);
+    for (number, rule) in [(1, "6.3.4-1"), (2, "6.2.11.4.1-1")] {
+        for (text, count) in [("BT /H 9 Tf (a) Tj ET", 1), ("BT /H 9 Tf ET", 0)] {
+            let judged = judge_fonts(super::buttons(&[""], "n", on(text), &[]), number, None);
+            assert_eq!(judged.found(rule), count, "part {number}: {text}");
+        }
+    }
+}
+
+/// Type0 fonts, `users` of them, with the same `/Encoding`, each shown once.
+fn composites(users: usize, encoding: &str, objects: Vec<Vec<u8>>) -> Vec<u8> {
+    let each = |text: &dyn Fn(usize) -> String| (0..users).map(text).collect::<String>();
+    let fonts = each(&|at| {
+        format!(
+            "/F{at} << /Type /Font /Subtype /Type0 /BaseFont /PdfeCid /Encoding {encoding} \
+             /DescendantFonts [5 0 R] >> "
+        )
+    });
+    let shows = each(&|at| format!("/F{at} 12 Tf <0001> Tj "));
+    let mut all = vec![
+        obj(&format!(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /PdfeCid {IDENTITY} \
+             /FontDescriptor 6 0 R /CIDToGIDMap /Identity >>"
+        )),
+        descriptor("PdfeCid", ""),
+    ];
+    all.extend(objects);
+    font_file(&fonts, &format!("BT {shows} ET"), all)
+}
+
+/// The names a CMap uses are looked up, not searched for, and once for all its fonts; the finding
+/// names the same one: that of the dictionary, else the first foreign one of the program.
+#[test]
+fn usecmap_names_are_looked_up() {
+    let program = |names: &[&str], dict: &str| {
+        let used: String = names
+            .iter()
+            .map(|name| format!("/{name} usecmap\n"))
+            .collect();
+        stream(&format!("/Type /CMap /CMapName /Own {dict}"), &used)
+    };
+    let named = |names: &[&str], dict: &str| {
+        let base = stream("/Type /CMap /CMapName /Base", "");
+        let bytes = composites(1, "7 0 R", vec![program(names, dict), base]);
+        let report = tally::check(bytes, &crate::parts::A2B, 1_000_000);
+        let texts = report.findings.iter().map(|finding| &*finding.text);
+        let texts = texts.filter_map(|text| text.split_once("the CMap uses /"));
+        let names = texts.filter_map(|(_, name)| name.split_once(','));
+        names.map(|(name, _)| name.to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(named(&["One", "GBK-EUC-H", "Two"], ""), ["One"]);
+    assert_eq!(named(&["GBK-EUC-H", "Two", "Three"], ""), ["Two"]);
+    assert_eq!(named(&["Two"], "/UseCMap /Dict"), ["Dict"]);
+    assert!(named(&["Base"], "/UseCMap 8 0 R").is_empty());
+    assert_eq!(named(&["Base", "Two"], "/UseCMap 8 0 R"), ["Two"]);
+    let many: Vec<String> = (0..2_000).map(|at| format!("N{at}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let bytes = composites(20, "7 0 R", vec![program(&many, "")]);
+    tally::check(bytes, &crate::parts::A2B, 1_000_000);
+    let steps = tally::of("usecmap");
+    assert!((1..=4_000).contains(&steps), "{steps} steps");
+}
+
+/// One predefined CMap under many fonts is parsed once.
+#[test]
+fn a_predefined_cmap_is_parsed_once() {
+    let bytes = composites(20, "/GBK-EUC-H", Vec::new());
+    tally::check(bytes, &crate::parts::A2B, 1_000_000);
+    assert_eq!(tally::of("cmaps"), 1);
+}
+
+/// A name of the file does not stand whole in a text of the report.
+#[test]
+fn long_names_are_cut() {
+    let long = "n".repeat(10_000);
+    let used = stream("/Type /CMap /CMapName /Own", &format!("/{long} usecmap\n"));
+    let space = format!("[/DeviceN [/{long}] /DeviceGray 5 0 R]");
+    let tint = obj("<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>");
+    let attached = vec![
+        obj("<< /Type /Filespec /F (a) /UF (a) /EF << /F 6 0 R >> >>"),
+        stream(&format!("/Type /EmbeddedFile /Subtype /{long}"), "a"),
+    ];
+    // A namespace URI has at most `XMP_NS_LEN` bytes.
+    let short = "n".repeat(1_000);
+    let property = tally::with_packet(&format!(
+        "<rdf:Description rdf:about=\"\" xmlns:ex=\"http://{short}\"><ex:{short}>x</ex:{short}>\
+         </rdf:Description>"
+    ));
+    let part = &crate::parts::A2B;
+    let cases = [
+        ("usecmap", composites(1, "7 0 R", vec![used]), part),
+        ("encoding", composites(1, &format!("/{long}"), vec![]), part),
+        (
+            "colourant",
+            color_page(
+                &format!("/ColorSpace << /D {space} >>"),
+                "/D cs 0 sc 0 0 1 1 re f",
+                &[tint],
+            ),
+            part,
+        ),
+        (
+            "/Subtype of a file",
+            one_page("n", &attached),
+            &crate::parts::A3B,
+        ),
+        ("property", ifpdf_cos::testing::document(&property), part),
+    ];
+    let mut whole = Vec::new();
+    for (name, bytes, part) in cases {
+        let report = tally::check(bytes, part, 1_000_000);
+        let findings = report.findings.iter().map(|finding| &finding.text);
+        let texts = findings.chain(report.unchecked.iter().map(|one| &one.reason));
+        let texts: Vec<_> = texts.filter(|text| text.contains("nnnnnnnn")).collect();
+        assert!(!texts.is_empty(), "{name}: no text has the name");
+        if texts.iter().any(|text| text.len() >= 1_000) {
+            whole.push(name);
+        }
+    }
+    let (_, converted) = tally::convert(&property, part, crate::Policy::Remove);
+    let notes = tally::notes(&converted, crate::convert::REMOVED);
+    let notes: Vec<_> = notes
+        .iter()
+        .filter(|text| text.contains("nnnnnnnn"))
+        .collect();
+    assert!(!notes.is_empty(), "removed property: no note has the name");
+    if notes.iter().any(|text| text.len() >= 1_000) {
+        whole.push("removed property");
+    }
+    // The report shows the first refusal of a page, which is another one: the pass itself is asked.
+    let looped = color_page(
+        &format!("/XObject << /{long} 5 0 R >>"),
+        &format!("/{long} Do"),
+        &[obj("5 0 R")],
+    );
+    let pass = run_pass(looped, 2);
+    let stops = pass
+        .lexis
+        .values()
+        .filter_map(|one| one.unresolved.as_ref());
+    let reasons: Vec<_> = stops.map(|stop| &stop.reason).collect();
+    assert!(!reasons.is_empty(), "resource: no refusal");
+    assert!(reasons.iter().all(|reason| reason.contains("nnnnnnnn")));
+    if reasons.iter().any(|reason| reason.len() >= 1_000) {
+        whole.push("resource");
+    }
+    assert!(whole.is_empty(), "{whole:?}");
+}
+
+/// The process colours many NChannel spaces share are read once, and paid for; each space is judged
+/// by its own.
+#[test]
+fn components_are_read_once() {
+    let tint = || obj("<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>");
+    let space = |name: &str, components: &str, more: &str| {
+        format!(
+            "[/DeviceN [/{name}] /DeviceGray 5 0 R << /Subtype /NChannel \
+             /Process << /ColorSpace /DeviceGray /Components {components} >> {more} >>]"
+        )
+    };
+    let missing = |spaces: &str, objects: &[Vec<u8>]| {
+        let uses = ["A", "B"].map(|name| format!("/{name} cs 0 sc 0 0 1 1 re f "));
+        let bytes = color_page(
+            &format!("/ColorSpace << {spaces} >>"),
+            &uses.concat(),
+            objects,
+        );
+        let report = tally::check(bytes, &crate::parts::A2B, 1_000_000);
+        let texts = report.findings.iter().map(|finding| &*finding.text);
+        let texts = texts.filter(|text| text.contains("is not in /Colorants"));
+        texts.map(str::to_owned).collect::<Vec<_>>()
+    };
+    // Two direct spaces with process colours of their own in one object.
+    let (own, other) = (space("X", "[/X]", ""), space("X", "[/Y]", ""));
+    for (a, b, found) in [
+        (&own, &own, 0),
+        (&own, &other, 1),
+        (&other, &own, 1),
+        (&other, &other, 1),
+    ] {
+        let found_here = missing(&format!("/A {a} /B {b}"), &[tint()]);
+        assert_eq!(found_here.is_empty(), found == 0, "{a} {b}: {found_here:?}");
+    }
+    // A direct one inside the attributes of an indirect one.
+    let inner = space("Y", "[/Y]", "");
+    let outer = space("X", "[/X]", &format!("/Colorants << /S {inner} >>"));
+    assert!(missing("/A 6 0 R /B 6 0 R", &[tint(), obj(&outer)]).is_empty());
+    let users = 300;
+    let names: String = (0..1_000).map(|at| format!("/P{at} ")).collect();
+    let mut objects = vec![tint(), obj(&format!("[{names}]"))];
+    objects.extend((0..users).map(|_| obj(&space("P999", "6 0 R", ""))));
+    let list: String = (0..users)
+        .map(|at| format!("/S{at} {} 0 R ", 7 + at))
+        .collect();
+    let uses: String = (0..users)
+        .map(|at| format!("/S{at} cs 0 sc 0 0 1 1 re f "))
+        .collect();
+    let bytes = color_page(&format!("/ColorSpace << {list} >>"), &uses, &objects);
+    tally::reset();
+    let judged = judge_color(bytes, 2, None);
+    assert_eq!(judged.found("6.2.4.4-1"), 0);
+    assert_eq!(tally::of("components"), 1_000);
+    assert!(judged.steps >= 1_000, "{} steps paid", judged.steps);
+}
+
+/// A long name in the process colours of many NChannel spaces is held once, and names of different
+/// text are paid for by their length.
+#[test]
+fn long_components_are_held_once() {
+    let tint = obj("<< /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>");
+    let (users, length) = (50, 100_000);
+    let mut over = Vec::new();
+    for (case, distinct, items, most) in [
+        ("one name", 1, 1_000_000, length + 1),
+        ("a name each", users, 50_000, 64 * 50_000),
+    ] {
+        let mut objects = vec![tint.clone()];
+        objects.extend((0..users).map(|at| {
+            let name = 6 + users + at % distinct;
+            obj(&format!(
+                "[/DeviceN [/X] /DeviceGray 5 0 R << /Subtype /NChannel /Process \
+                 << /ColorSpace /DeviceGray /Components [/X {name} 0 R {name} 0 R] >> >>]"
+            ))
+        }));
+        objects.extend((0..distinct).map(|at| obj(&format!("/{}{at:02}", "n".repeat(length - 2)))));
+        let list: String = (0..users)
+            .map(|at| format!("/S{at} {} 0 R ", 6 + at))
+            .collect();
+        let uses: String = (0..users)
+            .map(|at| format!("/S{at} cs 0 sc 0 0 1 1 re f "))
+            .collect();
+        let bytes = color_page(&format!("/ColorSpace << {list} >>"), &uses, &objects);
+        let report = tally::check(bytes, &crate::parts::A2B, items);
+        let held = tally::of("component bytes");
+        if !(length..=most).contains(&held) {
+            over.push(format!("{case}: {held} bytes"));
+        }
+        let texts = report.findings.iter().map(|finding| &*finding.text);
+        let texts = texts.filter(|text| text.contains("is not in /Colorants"));
+        assert_eq!(texts.count(), 0, "{case}");
+    }
+    assert!(over.is_empty(), "{over:?}");
 }

@@ -634,28 +634,35 @@ fn uncalled_left_out() {
             }
         }
         // An image that the pass did not get and another object refers to is read without the
-        // `/Default*` of its page.
-        let mut default = Pdf::new(apart);
-        default.page(
-            "",
-            "",
-            "/I1 5 0 R",
-            "/ColorSpace<</DefaultCMYK[/DeviceN[/A/B/C/D]/DeviceCMYK 6 0 R]>>",
-            &held_by("5 0 R"),
-        );
-        default.cmyk(5, 21, "");
-        let ends = "0 1 ".repeat(4);
-        let tint = format!("/FunctionType 4/Domain[{ends}]/Range[{ends}]");
-        default.add(6, stream(&tint, "{}"));
-        let error = run(&mut default.open(), &plan(Model::Rgb), &Limits::default())
-            .expect_err("an image under /DefaultCMYK");
-        assert!(
-            error.code == code::NOT_READY
-                && error.message.contains("unpainted image under /Default*")
-                && error.places == ["obj 5 0"],
-            "{error}: {:?}",
-            error.places
-        );
+        // `/Default*` of its page. A null space is an absent one (ISO 32000-2 7.3.7): that of the
+        // JPX data may be any.
+        let jpx = "/Type/XObject/Subtype/Image/Width 1/Height 1/Filter/JPXDecode/ColorSpace null";
+        for null in [false, true] {
+            let mut default = Pdf::new(apart);
+            default.page(
+                "",
+                "",
+                "/I1 5 0 R",
+                "/ColorSpace<</DefaultCMYK[/DeviceN[/A/B/C/D]/DeviceCMYK 6 0 R]>>",
+                &held_by("5 0 R"),
+            );
+            match null {
+                true => default.add(5, stream(jpx, "")),
+                false => default.cmyk(5, 21, ""),
+            };
+            let ends = "0 1 ".repeat(4);
+            let tint = format!("/FunctionType 4/Domain[{ends}]/Range[{ends}]");
+            default.add(6, stream(&tint, "{}"));
+            let error = run(&mut default.open(), &plan(Model::Rgb), &Limits::default())
+                .expect_err("an image under /DefaultCMYK");
+            assert!(
+                error.code == code::NOT_READY
+                    && error.message.contains("unpainted image under /Default*")
+                    && error.places == ["obj 5 0"],
+                "{null}: {error}: {:?}",
+                error.places
+            );
+        }
     }
 }
 

@@ -77,10 +77,11 @@ pub struct Options {
     /// The JPEG quality 1…100: the `Format::Jpeg` plates and the `CompositeFormat::Jpeg`
     /// composite; other formats do not read it.
     pub quality: u8,
-    /// The CMYK composite `<P><N>.tif` (TIFF 8 bits). At 16 bits it is only without plates and in
-    /// TIFF: the process plates of 16 bits interleaved, the value is ink (`tiff64nc`); a spot ink
-    /// on the page (not in `unavailable`) is `separate.ticket` by the census.
-    ///
+    /// The CMYK composite `<P><N>.tif` (TIFF 8 bits): every plate by the CMYK of its solid ink,
+    /// cut at 100 %. At 16 bits it is only without plates and in TIFF, by the same sums, the value
+    /// is ink (`tiff64nc`). An ink without a CMYK equivalent is left out. Without plate files the
+    /// inks are added at the resolution of the render, before `device_link` and `downscale`; with
+    /// them the composite is made of the finished plates.
     pub composite: bool,
     /// The beginning of the file names, 1…64 bytes.
     pub prefix: String,
@@ -103,8 +104,10 @@ pub struct Options {
     /// `bpc`; off by default.
     pub keep_black: ifpdf_render::KeepBlack,
     /// The inks that are not on the device (`ifpdf_render::Options::unavailable`): there is no
-    /// plate, and the ink is drawn through its alternate. Empty (the default) means the output is
-    /// unchanged.
+    /// plate, and the ink is drawn through its alternate, where an object that overprints it knocks
+    /// it out (ISO 32000-2, 8.6.7). An ink that is not named here overprints as in print, in a
+    /// composite without plate files too. Empty (the default) means the output is unchanged.
+    ///
     pub unavailable: Vec<Vec<u8>>,
     /// The colour conversion profiles: the default is the built-in ones, as for the render.
     ///
@@ -138,10 +141,11 @@ pub struct Options {
     ///
     pub keys: ifpdf_render::Keys,
     /// Device link profile (`-sDeviceLinkProfile`), a printer's option: the bytes of an ICC
-    /// profile of class `link`, CMYK → CMYK, else `separate.ticket`. The page renders as
-    /// without it; then every pixel of the process plates goes through the link (`link.rs`),
-    /// before the downscale; spot plates do not change, a pixel with no process ink stays
-    /// without ink. `None` (the default) — output as without it.
+    /// profile of class `link`, CMYK → CMYK, else `separate.ticket`. The page renders as without
+    /// it; then every pixel of the process plates goes through the link (`link.rs`), before the
+    /// downscale; spot plates do not change, a pixel with no process ink stays without ink. A
+    /// composite without plate files goes through it with its spot inks added. `None` (the
+    /// default) — output as without it.
     pub device_link: Option<std::sync::Arc<[u8]>>,
     /// 1-bit output: screened plates (`tiffsep1`) or the diffused composite (`tiffscaled4`),
     /// [`OneBit`]. 8-bit TIFF only. `None` (the default) — output as without it.

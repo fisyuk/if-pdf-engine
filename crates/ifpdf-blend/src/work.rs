@@ -63,7 +63,8 @@ pub struct Work {
     pub memory: u64,
     /// The largest live memory over the run, in bytes.
     pub peak: u64,
-    /// Work, in samples.
+    /// Work, in samples; a row made, closed or marked counts 64 more, a pixel under a non-separable
+    /// mode 32 ([`Work::spend_row`]).
     pub pixels: u64,
     /// Masks built.
     pub masks: u64,
@@ -195,7 +196,20 @@ impl Work {
         self.pixels = need;
         Ok(())
     }
+
+    /// [`Work::spend`] of one row, or of one mark: its `samples` and the price of reaching them,
+    /// which a narrow row hides: about 100 ns, where a sample takes 1 to 3.
+    pub fn spend_row(&mut self, samples: u64) -> Result<(), Error> {
+        self.spend(samples.saturating_add(ROW))
+    }
 }
+
+/// The samples that a row counts beside its own ([`Work::spend_row`]).
+const ROW: u64 = 64;
+
+/// The samples that a pixel counts beside its own under a mode of ISO 32000-2, 11.3.5.3, which
+/// needs all three components at once.
+pub(crate) const NON_SEPARABLE: u64 = 32;
 
 /// OS refusal of memory for `count` values of `T` — the `memory` limit, not a process abort;
 /// `limit` 0 — the limit was set by the OS, not by [`Work`].

@@ -9,6 +9,7 @@ use ifpdf_conform::{Cause, Limits, Place};
 use ifpdf_cos::{Body, Dict, Entry, File, ObjId, Object, SectionKind, Warning};
 
 use super::lex::{self, Scan, Top};
+use super::objects::no_value;
 use super::{Ctx, at, at_key};
 use crate::chain;
 
@@ -716,8 +717,26 @@ fn frame_stream(
             ),
         );
     }
-    for key in [&b"F"[..], b"FFilter", b"FDecodeParms"] {
-        if scan.top.iter().any(|(name, _)| name == key) {
+    // A key without a value is absent; a null in the body itself shows in the object alone, which is
+    // not that of an earlier revision.
+    let object = (!old).then(|| cx.doc.get(id).ok().flatten()).flatten();
+    let empty = |key: &[u8], value: &Top| match value {
+        Top::Ref(id) => no_value(cx.doc, &Object::Ref(*id)),
+        _ => object.as_deref().is_some_and(|object| match &object.body {
+            Body::Stream(stream) => matches!(stream.dict.get(key), Some(Object::Null)),
+            Body::Object(_) => false,
+        }),
+    };
+    let outside = [&b"F"[..], b"FFilter", b"FDecodeParms"];
+    let outside = outside.map(|key| {
+        let mut top = scan.top.iter();
+        (
+            key,
+            top.any(|(name, value)| name == key && !empty(key, value)),
+        )
+    });
+    for (key, set) in outside {
+        if set {
             cx.fail(
                 keys_rule,
                 at_key(Some(id), &String::from_utf8_lossy(key)),

@@ -7,6 +7,7 @@ mod common;
 use std::ffi::OsString;
 
 use common::{annot_pdf, dir, page_pdf, stream};
+use ifpdf::gs::devices::Family;
 use ifpdf::gs::output::{self, Output};
 use ifpdf::gs::parse::{self, Form, Input, Item, Switch, Value};
 use ifpdf::gs::plan::{self, InputKeys, Plan};
@@ -173,7 +174,7 @@ fn classes_by_row() {
         ("-dPDFSTOPONERROR", Cmyk, Supported),
         ("-dDeviceGrayToK=true", Cmyk, NoAction),
         ("-dTIFFDateTime=false", Cmyk, NoAction),
-        ("-dMaxBitmap=500000000", Cmyk, NoAction),
+        ("-dMaxBitmap=500000000", Cmyk, Supported),
         //
         //
         ("-sPAPERSIZE=a4", Cmyk, Supported),
@@ -569,8 +570,8 @@ fn printed_false() {
         ("printed too", square(4), "", false),
         ("printed only", square(36), "", true),
         ("no annotations", square(0), " -dShowAnnots=false", false),
-        // Drawn by both, refused all the same (D9).
-        ("a link without /AP", link, "", true),
+        // Drawn alike by both.
+        ("a link without /AP", link, "", false),
         (
             "/AS",
             layered("<< /Event /Print /OCGs [5 0 R] >>"),
@@ -615,7 +616,7 @@ fn font_switches() {
     );
     assert_eq!(
         cond::fonts(
-            &cond::facts(&doc(type3), &InputKeys::default()).expect("info"),
+            &cond::facts(&doc(type3), &InputKeys::default(), Family::Cmyk).expect("info"),
             &[1]
         ),
         None
@@ -623,7 +624,7 @@ fn font_switches() {
     let none = page_pdf("0 0 0 1 k 10 10 20 20 re f", "", "", "", &[]);
     assert_eq!(
         cond::fonts(
-            &cond::facts(&doc(none), &InputKeys::default()).expect("info"),
+            &cond::facts(&doc(none), &InputKeys::default(), Family::Cmyk).expect("info"),
             &[1]
         ),
         None
@@ -636,7 +637,7 @@ fn font_switches() {
         &["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned()],
     );
     let reason = cond::fonts(
-        &cond::facts(&doc(helvetica), &InputKeys::default()).expect("info"),
+        &cond::facts(&doc(helvetica), &InputKeys::default(), Family::Cmyk).expect("info"),
         &[1],
     )
     .expect("refusal");
@@ -1307,12 +1308,24 @@ fn late_colour_keys() {
         ("-dCompatibilityLevel=1.3", "-r72", true),
         ("-dPDFX=3 -dCompatibilityLevel=1.3", "-r72", true),
         ("-dPDFX=3", "-dRenderIntent=0", true),
+        // The keys of a kind of marks; a strategy refuses them, another value is none.
+        ("-dPDFX=3", "-dImageBlackPt=0", true),
+        ("-sColorConversionStrategy=RGB", "-dTextKPreserve=1", true),
+        ("-dPDFX=3", "-dTextKPreserve=3", false),
+        ("-dCompatibilityLevel=1.3", "-sVectorICCProfile=a.icc", true),
         // The way back to the built-in destination, behind the file.
         (
             "-sColorConversionStrategy=CMYK",
             "-dUsePDFX3Profile=false",
             true,
         ),
+        // It decides what the colours and the black keys are read by, too.
+        (
+            "-sColorConversionStrategy=RGB",
+            "-dUsePDFX3Profile=false",
+            true,
+        ),
+        ("-dBlackText", "-dUsePDFX3Profile=false", true),
         ("", "-dUsePDFX3Profile=false", false),
         ("", "-r72", false),
     ];

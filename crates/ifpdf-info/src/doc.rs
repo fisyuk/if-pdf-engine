@@ -16,6 +16,7 @@ use crate::data::{
     OrderEntry, ProcessingStepData, ProfileData, RefusalData, State, ValueKind,
 };
 use crate::read::{Found, Reader, VALUE};
+use crate::texts::{Kind, PRICE, Texts};
 use crate::{icc, text, xmp};
 
 /// Decompressed bytes of one output intent profile — at most this (R4, R10).
@@ -137,15 +138,16 @@ pub type Info = (BTreeMap<String, String>, BTreeMap<String, ValueKind>);
 
 /// Trailer `/Info`: key — by the name rule; string — as text, name — by the name rule; anything
 /// else — skipped with `info.value`. In the same loop — the kind of each value read: `null` and
-/// unread — without a kind; notes — as before.
-pub fn document_info(reader: &mut Reader<'_>, doc: &Document) -> Info {
+/// unread — without a kind; notes — as before. A value is paid before it is copied, and its key
+/// with it; one that does not fit is in neither map.
+pub fn document_info(reader: &mut Reader<'_>, doc: &Document, texts: &mut Texts) -> Info {
     let mut out = BTreeMap::new();
     let mut kinds = BTreeMap::new();
     let Some(dict) = doc.info() else {
         return (out, kinds);
     };
-    for (key, object) in dict.iter() {
-        let key = text::name(key.as_bytes());
+    for (name, object) in dict.iter() {
+        let key = text::name(name.as_bytes());
         let what = format!("/Info /{key}");
         let Some(found) = reader.found(object, &what) else {
             continue;
@@ -158,6 +160,14 @@ pub fn document_info(reader: &mut Reader<'_>, doc: &Document) -> Info {
             _ => Some(ValueKind::Other),
         };
         if let Some(kind) = kind {
+            let value = match found.object() {
+                Some(Object::Str(bytes)) => PRICE + bytes.len(),
+                Some(Object::Name(name)) => PRICE + name.as_bytes().len(),
+                _ => 0,
+            };
+            if !texts.take(Kind::Info, name.as_bytes().len().saturating_add(value)) {
+                continue;
+            }
             kinds.insert(key.clone(), kind);
         }
         let value = match found.object() {
@@ -225,14 +235,39 @@ pub fn xmp(reader: &mut Reader<'_>, doc: &Document) -> (bool, MetadataData, Opti
 }
 
 /// The output intents of the catalog ([`intents`]), with one note `info.limit` of those whose
-/// profile is past [`PROFILES`].
+/// profile is past [`PROFILES`], and one of those whose records are past the bytes of the call,
+/// [`crate::pages::PAGE_INTENT_BYTES`]: many references may name one intent with a long string.
+/// The list keeps the records before the cut, so a position still names the same intent.
 pub fn catalog_intents(
     reader: &mut Reader<'_>,
     set: &[OutputIntent],
     profiles: &mut Profiles,
     cancel: &Cancel,
 ) -> Vec<IntentData> {
-    let read = intents(reader, set, profiles, None, cancel);
+    let bytes = crate::pages::PAGE_INTENT_BYTES;
+    catalog_intents_within(reader, set, profiles, bytes, cancel)
+}
+
+/// [`catalog_intents`] with `bytes` for the records.
+fn catalog_intents_within(
+    reader: &mut Reader<'_>,
+    set: &[OutputIntent],
+    profiles: &mut Profiles,
+    mut bytes: usize,
+    cancel: &Cancel,
+) -> Vec<IntentData> {
+    let read = intents(reader, set, profiles, Some(&mut bytes), cancel);
+    if read.cut {
+        reader.note(
+            crate::pages::LIMIT,
+            format!(
+                "output intents: the limit of their records ({} MB) is reached: the last {} of {} are not listed",
+                crate::pages::PAGE_INTENT_BYTES >> 20,
+                set.len() - read.list.len(),
+                set.len()
+            ),
+        );
+    }
     let over = read.over;
     if over > 0 {
         reader.note(
@@ -442,6 +477,7 @@ pub fn layers(
     reader: &mut Reader<'_>,
     layers: &Layers<'_>,
     locked: &BTreeSet<usize>,
+    texts: &mut Texts,
 ) -> Vec<LayerData> {
     let state = |on: bool| if on { State::On } else { State::Off };
     let mut out = Vec::with_capacity(layers.groups().len());
@@ -465,7 +501,9 @@ pub fn layers(
                 let what = format!("layer /Name {} {}", ocg.num, ocg.r#gen);
                 let name = match reader.get(&value, b"Name", &what) {
                     Some(found) => match found.object() {
-                        Some(Object::Str(bytes)) => Some(text::text(bytes)),
+                        Some(Object::Str(bytes)) => texts
+                            .take(Kind::Layer, bytes.len())
+                            .then(|| text::text(bytes)),
                         _ => {
                             reader.note(VALUE, format!("{what}: not a string"));
                             None
@@ -473,7 +511,7 @@ pub fn layers(
                     },
                     None => None,
                 };
-                (name, processing_step(reader, &value, ocg))
+                (name, processing_step(reader, &value, ocg, texts))
             }
             Ok(None) => (None, None),
             Err(error) => {
@@ -489,6 +527,7 @@ pub fn layers(
             name,
             default: state(layers.is_on_default(ocg)),
             print: state(layers.is_on(ocg)),
+            print_set: layers.print_is_set(ocg),
             locked: locked.contains(&index),
             counts,
             processing_step,
@@ -507,6 +546,7 @@ fn processing_step(
     reader: &mut Reader<'_>,
     value: &Value,
     ocg: ObjId,
+    texts: &mut Texts,
 ) -> Option<ProcessingStepData> {
     let what = format!("layer /GTS_Metadata {} {}", ocg.num, ocg.r#gen);
     let metadata = reader.get(value, b"GTS_Metadata", &what)?;
@@ -522,7 +562,7 @@ fn processing_step(
     let at = format!("layer /GTS_ProcStepsGroup {} {}", ocg.num, ocg.r#gen);
     let group = match reader.get(&metadata, b"GTS_ProcStepsGroup", &at) {
         Some(found) => match found.object() {
-            Some(Object::Name(name)) => text::name(name.as_bytes()),
+            Some(Object::Name(name)) => texts.name(Kind::Step, name.as_bytes())?,
             Some(Object::Null) => {
                 reader.note(VALUE, required);
                 return None;
@@ -541,7 +581,7 @@ fn processing_step(
     let at = format!("layer /GTS_ProcStepsType {} {}", ocg.num, ocg.r#gen);
     let kind = reader
         .name(&metadata, b"GTS_ProcStepsType", &at)
-        .map(|name| text::name(&name));
+        .and_then(|name| texts.name(Kind::StepType, name.as_bytes()));
     Some(ProcessingStepData { group, kind })
 }
 
@@ -637,6 +677,7 @@ fn alternate_configs(
                 name: entry.config.name.as_deref().map(text::text),
                 order: order(entry.config.order),
                 rb_groups: entry.config.rb_groups,
+                intents: entry.intents.iter().map(|name| text::name(name)).collect(),
                 layers: entry
                     .states
                     .into_iter()
@@ -644,6 +685,8 @@ fn alternate_configs(
                     .map(|(index, layer)| AlternateLayer {
                         default: state(layer.default),
                         print: state(layer.print),
+                        print_set: layer.print_set,
+                        counts: layer.counts,
                         locked: locked.contains(&index),
                         unchanged: layer.unchanged,
                     })
@@ -731,5 +774,33 @@ mod tests {
             read.iter().all(|intent| intent.profile.is_none()),
             "{read:?}"
         );
+    }
+
+    /// The records of the catalog's intents have a bound of bytes. Three references to one
+    /// intent, room for two and a half: two records and one note of the third.
+    #[test]
+    fn catalog_intents_are_bounded() {
+        let intent = format!(
+            "<</Type /OutputIntent /S /GTS_PDFX /Info ({})>>",
+            "a".repeat(1000)
+        );
+        let doc = file(&[
+            b"<</Type /Catalog /Pages 2 0 R /OutputIntents [4 0 R 4 0 R 4 0 R]>>",
+            b"<</Type /Pages /Kids [3 0 R] /Count 1>>",
+            b"<</Type /Page /Parent 2 0 R /MediaBox [0 0 10 10]>>",
+            intent.as_bytes(),
+        ]);
+        let set = doc.output_intents().expect("output intents").value;
+        let cancel = Cancel::new();
+        let mut reader = Reader::new(&doc);
+        let mut read =
+            |bytes| catalog_intents_within(&mut reader, &set, &mut Profiles::new(), bytes, &cancel);
+        let one = weight(&read(usize::MAX)[0]);
+        assert_eq!(read(2 * one + one / 2).len(), 2);
+        let [(code, text)] = &reader.notes[..] else {
+            panic!("one note: {:?}", reader.notes);
+        };
+        assert_eq!(*code, crate::pages::LIMIT);
+        assert!(text.ends_with("the last 1 of 3 are not listed"), "{text}");
     }
 }

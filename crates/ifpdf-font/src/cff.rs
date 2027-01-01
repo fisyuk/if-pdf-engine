@@ -11,6 +11,13 @@
 //! stays: ISO 32000-2 9.9.1 ignores it, and FreeType draws no outline by it. Several fonts, CFF2
 //! outside OpenType and an offset into the header, Name, Top DICT, String or Global Subr INDEX —
 //! `Broken`.
+//!
+//! Of the Font DICTs the first 256 are read: an FD index is a `Card8`, the count of the INDEX a
+//! `Card16` (Technical Note 5176, section 19, Tables 27 and 29,
+//! https://adobe-type-tools.github.io/font-tech-notes/pdfs/5176.CFF.pdf), and FreeType takes no more. The
+//! DICTs of one program are held to [`DICT_BYTES`].
+
+use std::collections::BTreeMap;
 
 use crate::bytes::{be, byte, slice};
 use crate::program::{DEFAULT_MATRIX, Fault};
@@ -24,24 +31,35 @@ pub(crate) struct Index {
     pub items: Vec<(usize, usize)>,
 }
 
-/// INDEX with a check: `offSize` 1–4, offsets do not decrease, the end is within the program.
-pub(crate) fn read_index(data: &[u8], pos: usize) -> Result<Index, Fault> {
+/// The header of an INDEX with a check: `offSize` 1–4, the offsets are within the program. The count of
+/// the items and `offSize`; an empty INDEX has none.
+fn index_header(data: &[u8], pos: usize) -> Result<(usize, usize), Fault> {
     let count = be(data, pos, 2).ok_or(BAD_INDEX)?;
+    if count == 0 {
+        return Ok((0, 0));
+    }
+    let off_size = usize::from(byte(data, pos + 2).ok_or(BAD_INDEX)?);
+    if !(1..=4).contains(&off_size) {
+        return Err(Fault::Broken("CFF: INDEX offSize outside 1–4"));
+    }
+    let table_len = (count + 1).checked_mul(off_size).ok_or(BAD_INDEX)?;
+    if pos + 3 + table_len > data.len() {
+        return Err(BAD_INDEX);
+    }
+    Ok((count, off_size))
+}
+
+/// INDEX with a check: [`index_header`], offsets do not decrease, the end is within the program.
+pub(crate) fn read_index(data: &[u8], pos: usize) -> Result<Index, Fault> {
+    let (count, off_size) = index_header(data, pos)?;
     if count == 0 {
         return Ok(Index {
             end: pos + 2,
             items: Vec::new(),
         });
     }
-    let off_size = usize::from(byte(data, pos + 2).ok_or(BAD_INDEX)?);
-    if !(1..=4).contains(&off_size) {
-        return Err(Fault::Broken("CFF: INDEX offSize outside 1–4"));
-    }
     let table = pos + 3;
-    let table_len = (count + 1).checked_mul(off_size).ok_or(BAD_INDEX)?;
-    if table + table_len > data.len() {
-        return Err(BAD_INDEX);
-    }
+    let table_len = (count + 1) * off_size;
     let base = table + table_len - 1;
     let mut items = Vec::with_capacity(count);
     let mut prev = be(data, table, off_size).ok_or(BAD_INDEX)?;
@@ -101,8 +119,35 @@ fn real(data: &[u8], mut i: usize, end: usize) -> Result<(f64, usize), Fault> {
     }
 }
 
-/// Parsing a DICT in `data[start..end]`.
-pub(crate) fn parse_dict(data: &[u8], start: usize, end: usize) -> Result<Vec<Entry>, Fault> {
+/// The bytes of a kept operator and of a kept operand: the sizes of [`Entry`] and [`Operand`] on 64
+/// bits, fixed so that a program is refused on every platform or on none.
+const OPERATOR: usize = 48;
+const OPERAND: usize = 24;
+/// The bytes of the range of an INDEX item.
+const RANGE: usize = 16;
+
+/// The bytes that the Top DICT and the Font DICTs of a program take: the entries that are kept, the
+/// operands as they are written in the program (a real number has no longest form), the ranges of the
+/// Font DICTs, the DICTs that are written. The number is that of the entries of 257 DICTs of all 277
+/// operators (Technical Note 5176, section 4: the bytes 0–21, of which 12 opens a second one) with 48
+/// operands each: far over what a font without repeated operators has.
+pub(crate) const DICT_BYTES: usize = 257 * 277 * (OPERATOR + 48 * OPERAND);
+const DICT_LIMIT: Fault = Fault::Broken("CFF: limit of DICT bytes: 85426800");
+
+/// Take `bytes` from what is `left` of the program's sum ([`DICT_BYTES`]).
+fn take(left: &mut usize, bytes: usize) -> Result<(), Fault> {
+    *left = left.checked_sub(bytes).ok_or(DICT_LIMIT)?;
+    Ok(())
+}
+
+/// Parsing a DICT in `data[start..end]`; the entries, and the bytes of the operands, are paid from
+/// `left` before they are kept.
+pub(crate) fn parse_dict(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    left: &mut usize,
+) -> Result<Vec<Entry>, Fault> {
     if end > data.len() || start > end {
         return Err(BAD_DICT);
     }
@@ -121,6 +166,7 @@ pub(crate) fn parse_dict(data: &[u8], start: usize, end: usize) -> Result<Vec<En
         let begin = i;
         let value = match b0 {
             0..=11 | 13..=21 => {
+                take(left, OPERATOR)?;
                 out.push(Entry {
                     op: u16::from(b0),
                     operands: std::mem::take(&mut operands),
@@ -131,6 +177,7 @@ pub(crate) fn parse_dict(data: &[u8], start: usize, end: usize) -> Result<Vec<En
             }
             12 => {
                 let b1 = at(i + 1)?;
+                take(left, OPERATOR)?;
                 out.push(Entry {
                     op: 1200 + u16::from(b1),
                     operands: std::mem::take(&mut operands),
@@ -170,13 +217,14 @@ pub(crate) fn parse_dict(data: &[u8], start: usize, end: usize) -> Result<Vec<En
             }
             _ => return Err(BAD_DICT),
         };
+        if operands.len() >= 48 {
+            return Err(BAD_DICT);
+        }
+        take(left, OPERAND + (i - begin))?;
         operands.push(Operand {
             value,
             raw: (begin, i),
         });
-        if operands.len() > 48 {
-            return Err(BAD_DICT);
-        }
     }
     Ok(out)
 }
@@ -304,7 +352,7 @@ fn copy(out: &mut Vec<u8>, data: &[u8], range: (usize, usize)) -> Result<(), Fau
 }
 
 /// The dictionary anew: the shifted offsets are 5 bytes plus `delta`; `FDArray` — `fd_array`; the
-/// FontMatrix and the operator (12, 24) MultipleMaster are removed if `top` (the Top DICT).
+/// FontMatrix is removed, and in the Top DICT (`top`) the operator (12, 24) MultipleMaster too.
 ///
 /// gs 10.08 draws a CFF whose Top DICT holds (12, 24) as the same program without it, under
 /// `/Type1` and `/MMType1`, and FreeType does not open it with the operator.
@@ -320,7 +368,8 @@ fn rewrite(
     let mut out = Vec::new();
     for e in entries {
         match e.op {
-            FONT_MATRIX | MULTIPLE_MASTER if top => continue,
+            FONT_MATRIX => continue,
+            MULTIPLE_MASTER if top => continue,
             FD_ARRAY => out.extend_from_slice(&int5(fd_array)?),
             PRIVATE => {
                 let (_, offset) = private(e)?;
@@ -357,8 +406,13 @@ pub(crate) struct Parsed {
     pub entries: Vec<Entry>,
 }
 
-/// Header, Name, Top DICT, String and Global Subr INDEX.
+/// [`parse_within`] with the whole sum of a program.
 pub(crate) fn parse(data: &[u8]) -> Result<Parsed, Fault> {
+    parse_within(data, &mut { DICT_BYTES })
+}
+
+/// Header, Name, Top DICT, String and Global Subr INDEX; the entries are paid from `left`.
+fn parse_within(data: &[u8], left: &mut usize) -> Result<Parsed, Fault> {
     if data.len() < 4 {
         return Err(Fault::Broken("CFF: header is shorter than 4 bytes"));
     }
@@ -386,7 +440,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Parsed, Fault> {
     };
     let strings = read_index(data, top.end)?;
     let gsubrs = read_index(data, strings.end)?;
-    let entries = parse_dict(data, top_start, top_end)?;
+    let entries = parse_dict(data, top_start, top_end, left)?;
     Ok(Parsed {
         name,
         top,
@@ -411,12 +465,20 @@ pub(crate) struct Normalized {
     pub bytes: Vec<u8>,
     pub matrix: [f64; 6],
     pub cid: bool,
-    /// The width matrices `/W` of a CIDFontType0; `None` — the FDSelect is not readable.
-    ///
+    /// The matrices of the glyphs: their shapes and the widths `/W` of a CIDFontType0; `None`
+    /// — the FDSelect is not readable.
     pub widths: Option<CidMatrices>,
     /// The advance scales of a CID-keyed CFF with a FontMatrix in an FD.
     pub advances: Option<FdAdvances>,
+    /// [`FD_MATRIX_CLAUSE`] where gs loses glyphs that the standard draws.
+    pub clause: Option<&'static str>,
 }
+
+/// The clause of a Font DICT without a FontMatrix after one with it, none in the Top DICT: its
+/// glyphs are drawn at the default of the operator, where gs draws none of them; in the other
+/// order of the FDs gs takes the default too.
+pub(crate) const FD_MATRIX_CLAUSE: &str = "FontMatrix absent in a Font DICT of a CID-keyed CFF: \
+     the default 0.001 0 0 0.001 0 0 (Adobe Technical Note 5176, Table 9)";
 
 /// The advance of a CID-keyed CFF with a FontMatrix in an FD: units × 1000 × the length of the
 /// first row of M, M = FD × top dictionary as in [`CidMatrices`] (no top matrix: M = FD), in `f64`.
@@ -519,13 +581,17 @@ fn fd_advances(
     })
 }
 
-/// The width matrices `/W` of CIDFontType0: for a glyph gs carries the width back through M⁻¹ and
+/// The matrices of the glyphs of a CFF, by CID: gs draws a glyph of a CID-keyed font by the product
+/// of the FontMatrix of its FD and that of the top dictionary, and the program for FreeType has
+/// neither ([`normalize`]).
+///
+/// The same M serves the widths `/W` of CIDFontType0: gs carries the width back through M⁻¹ and
 /// forward through the glyph matrix M × S, M = f32(FD × top dictionary), the linear part (xx, xy,
 /// yx, yy) in `f32`, FD by the glyph's FDSelect. The FontMatrix of the top dictionary is [0.001 0 0
 /// 0.001] by default, that of an FD is the identity; if the top one is absent and the FD has one,
 /// it is FD × 1000 (each element f32(1000·x)). Without ROS there is one M = the program's
-/// FontMatrix. The gs quirk 'the FontMatrix flag is not reset between FDs' (§25.2, by the code, not
-/// measured) is not repeated: an open item.
+/// FontMatrix. gs loses the glyphs of an FD without a matrix after one with it where the top one is
+/// absent; that is not repeated ([`FD_MATRIX_CLAUSE`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CidMatrices {
     /// M by FD; when all FDs have the same M, one entry.
@@ -604,7 +670,7 @@ fn fd_select(data: &[u8], at: usize, glyphs: usize, fds: usize) -> Option<Vec<u8
     }
 }
 
-/// The width matrices `/W` (see [`CidMatrices`]).
+/// The matrices of the glyphs (see [`CidMatrices`]).
 fn cid_matrices(
     data: &[u8],
     entries: &[Entry],
@@ -653,10 +719,9 @@ fn cid_matrices(
         .zip(fds.iter().skip(1))
         .filter_map(|(&cid, &fd)| Some((u16::try_from(cid).ok()?, fd)))
         .collect();
-    // A repeated CID in the charset (a broken charset): here the smallest FD stays, while FreeType
-    // draws the glyph of the last GID with this CID (`src/cff/cffload.c:863` of 2.15.0) — the width
-    // and the glyph may take different FDs (a note, not an edit).
-    by_cid.sort_unstable();
+    // A CID twice in the charset (no standard allows it): FreeType draws the glyph of the lowest GID
+    // (`src/cff/cffload.c` 2.15.0). The sort is stable, so the FD of that glyph stays.
+    by_cid.sort_by_key(|&(cid, _)| cid);
     by_cid.dedup_by_key(|&mut (cid, _)| cid);
     Some(CidMatrices {
         matrices,
@@ -665,10 +730,59 @@ fn cid_matrices(
     })
 }
 
-/// A bare CFF with an identity FontMatrix in the Top DICT and without the operator (12, 24); the
-/// bounds are checked.
+/// The Font DICTs that a program can have: an FD index is one byte.
+const FONT_DICTS: usize = 256;
+
+/// The first [`FONT_DICTS`] Font DICTs of the arrays at `offsets`, in their order. An INDEX that several
+/// operators name is read once, its items are paid from `left`. Every offset is given to `check` before
+/// it is read, and every DICT after. Past the last DICT an INDEX is not read, only its header checked.
+fn font_dicts(
+    data: &[u8],
+    offsets: impl Iterator<Item = Result<usize, Fault>>,
+    left: &mut usize,
+    check: impl Fn(usize) -> Result<(), Fault>,
+    check_dict: impl Fn(&[Entry]) -> Result<(), Fault>,
+) -> Result<Vec<Vec<Entry>>, Fault> {
+    let mut dicts: Vec<Vec<Entry>> = Vec::new();
+    let mut arrays: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    for offset in offsets {
+        let offset = offset?;
+        check(offset)?;
+        let (count, _) = index_header(data, offset)?;
+        if dicts.len() >= FONT_DICTS {
+            continue;
+        }
+        let items = match arrays.entry(offset) {
+            std::collections::btree_map::Entry::Occupied(known) => known.into_mut(),
+            std::collections::btree_map::Entry::Vacant(new) => {
+                // Those read, and those kept.
+                take(left, RANGE * (count + count.min(FONT_DICTS)))?;
+                let mut items = read_index(data, offset)?.items;
+                items.truncate(FONT_DICTS);
+                items.shrink_to_fit();
+                new.insert(items)
+            }
+        };
+        for &(s, t) in items.iter().take(FONT_DICTS - dicts.len()) {
+            let dict = parse_dict(data, s, t, left)?;
+            check_dict(&dict)?;
+            dicts.push(dict);
+        }
+    }
+    Ok(dicts)
+}
+
+/// A bare CFF with an identity FontMatrix in the Top DICT, none in the Font DICTs and without the
+/// operator (12, 24); the bounds are checked. The matrices of the glyphs are in
+/// [`Normalized::matrix`] and [`Normalized::widths`]: FreeType applies one of an FD at one unit per
+/// em, so it rounds the outline.
 pub(crate) fn normalize(data: &[u8]) -> Result<Normalized, Fault> {
-    let p = parse(data)?;
+    normalize_within(data, DICT_BYTES)
+}
+
+/// [`normalize`] with `left` bytes for the DICTs ([`DICT_BYTES`]).
+pub(crate) fn normalize_within(data: &[u8], mut left: usize) -> Result<Normalized, Fault> {
+    let p = parse_within(data, &mut left)?;
     let entries = &p.entries;
     let matrix = match matrix_of(entries) {
         None => DEFAULT_MATRIX,
@@ -677,32 +791,39 @@ pub(crate) fn normalize(data: &[u8]) -> Result<Normalized, Fault> {
     };
     let cid = entries.iter().any(|e| e.op == ROS);
 
-    let mut fd_dicts: Vec<Vec<Entry>> = Vec::new();
     let mut has_charstrings = false;
     let mut has_fd_array = false;
     let mut glyphs = 0;
+    // The glyphs by the offset of a CharStrings INDEX: the last operator counts, each is checked.
+    let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
     for e in entries {
         if shifts(e)? {
             check_offset(single(e)?, p.header_end, data.len())?;
         }
         match e.op {
             CHARSTRINGS => {
-                glyphs = read_index(data, single(e)?)?.items.len();
+                let at = single(e)?;
+                glyphs = match counts.get(&at) {
+                    Some(&known) => known,
+                    None => {
+                        let count = read_index(data, at)?.items.len();
+                        counts.insert(at, count);
+                        count
+                    }
+                };
                 has_charstrings = true;
             }
-            FD_ARRAY => {
-                let at = single(e)?;
-                check_offset(at, p.header_end, data.len())?;
-                for &(s, t) in &read_index(data, at)?.items {
-                    let dict = parse_dict(data, s, t)?;
-                    check_private(&dict, p.header_end, data.len())?;
-                    fd_dicts.push(dict);
-                }
-                has_fd_array = true;
-            }
+            FD_ARRAY => has_fd_array = true,
             _ => {}
         }
     }
+    let fd_dicts = font_dicts(
+        data,
+        entries.iter().filter(|e| e.op == FD_ARRAY).map(single),
+        &mut left,
+        |at| check_offset(at, p.header_end, data.len()),
+        |dict| check_private(dict, p.header_end, data.len()),
+    )?;
     if !has_charstrings {
         return Err(Fault::Broken("CFF: no CharStrings"));
     }
@@ -726,13 +847,15 @@ pub(crate) fn normalize(data: &[u8]) -> Result<Normalized, Fault> {
     if has_fd_array {
         let mut items = Vec::with_capacity(fd_dicts.len());
         for dict in &fd_dicts {
-            items.push(rewrite(data, dict, delta, 0, false)?);
+            let written = rewrite(data, dict, delta, 0, false)?;
+            take(&mut left, written.len())?;
+            items.push(written);
         }
         out.extend_from_slice(&build_index(&items));
     }
     let widths = cid_matrices(data, entries, &fd_dicts, glyphs);
     let advances = fd_advances(data, entries, &fd_dicts, glyphs);
-    let matrix = match fd_scaled(entries, &fd_dicts)? {
+    let matrix = match fd_scaled(entries, &fd_dicts) {
         true => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         false => matrix,
     };
@@ -742,31 +865,37 @@ pub(crate) fn normalize(data: &[u8]) -> Result<Normalized, Fault> {
         cid,
         widths,
         advances,
+        clause: fd_clause(entries, &fd_dicts),
     })
 }
 
-/// The top dictionary of a CID-keyed CFF without a FontMatrix, with a FontMatrix in the FD: gs
-/// takes the FD × 1000 with the top one [0.001 …] by default, M = FD. FreeType applies the FD
-/// FontMatrix after the identity one of the top dictionary (normalization), so for the glyph matrix
-/// the FontMatrix of the program is the identity; otherwise the glyph is 10⁻³ of what is needed.
-/// `true` — so; a FontMatrix in some of the FDs — `GsOnly`: gs handles an FD without it by a quirk
-/// of §25.2 (not measured), FreeType — as the identity.
-///
-fn fd_scaled(entries: &[Entry], fd_dicts: &[Vec<Entry>]) -> Result<bool, Fault> {
+/// The Font DICTs of a CID-keyed CFF whose top dictionary has no FontMatrix: which of them have
+/// one; empty for any other program.
+fn fd_only(entries: &[Entry], fd_dicts: &[Vec<Entry>]) -> Vec<bool> {
     if matrix_of(entries).is_some() || !entries.iter().any(|e| e.op == ROS) {
-        return Ok(false);
+        return Vec::new();
     }
-    let with = fd_dicts
+    fd_dicts
         .iter()
-        .filter(|fd| matches!(matrix_of(fd), Some(Some(_))))
-        .count();
-    match with {
-        0 => Ok(false),
-        n if n == fd_dicts.len() => Ok(true),
-        _ => Err(Fault::GsOnly(
-            "FontMatrix in some FDs without a top dictionary FontMatrix",
-        )),
-    }
+        .map(|fd| matches!(matrix_of(fd), Some(Some(_))))
+        .collect()
+}
+
+/// Whether every FD has a FontMatrix and the top dictionary none: the FontMatrix of the program is
+/// then the identity, M = FD, otherwise that of the top dictionary or its default. The glyphs take
+/// theirs by [`CidMatrices`].
+fn fd_scaled(entries: &[Entry], fd_dicts: &[Vec<Entry>]) -> bool {
+    let fds = fd_only(entries, fd_dicts);
+    !fds.is_empty() && fds.iter().all(|&own| own)
+}
+
+/// [`FD_MATRIX_CLAUSE`] for an FD without a matrix after one with it.
+fn fd_clause(entries: &[Entry], fd_dicts: &[Vec<Entry>]) -> Option<&'static str> {
+    fd_only(entries, fd_dicts)
+        .iter()
+        .skip_while(|&&own| !own)
+        .any(|&own| !own)
+        .then_some(FD_MATRIX_CLAUSE)
 }
 
 /// The FontMatrix of the top dictionary and the FDs: whether there is a ROS, the top one, per FD
@@ -779,17 +908,14 @@ pub(crate) type Matrices = (
 );
 
 pub(crate) fn font_matrices(data: &[u8]) -> Result<Matrices, Fault> {
-    let p = parse(data)?;
-    let mut fds = Vec::new();
-    if let Some(e) = p.entries.iter().find(|e| e.op == FD_ARRAY) {
-        for &(s, t) in &read_index(data, single(e)?)?.items {
-            fds.push(matrix_of(&parse_dict(data, s, t)?));
-        }
-    }
+    let mut left = DICT_BYTES;
+    let p = parse_within(data, &mut left)?;
+    let first = p.entries.iter().find(|e| e.op == FD_ARRAY).map(single);
+    let fds = font_dicts(data, first.into_iter(), &mut left, |_| Ok(()), |_| Ok(()))?;
     Ok((
         p.entries.iter().any(|e| e.op == ROS),
         matrix_of(&p.entries),
-        fds,
+        fds.iter().map(|fd| matrix_of(fd)).collect(),
     ))
 }
 
@@ -818,7 +944,7 @@ pub(crate) fn names(data: &[u8]) -> Result<Vec<Vec<u8>>, Fault> {
     }
     if let Some(fd) = p.entries.iter().find(|e| e.op == FD_ARRAY) {
         for &(s, t) in &read_index(data, single(fd)?)?.items {
-            for e in parse_dict(data, s, t)? {
+            for e in parse_dict(data, s, t, &mut { DICT_BYTES })? {
                 if e.op == CID_FONT_NAME
                     && let Some(name) = string(data, &p, single(&e)?)
                 {
@@ -844,6 +970,17 @@ pub(crate) fn cids(data: &[u8]) -> Result<Vec<u32>, Fault> {
         .ok_or(BAD_DICT)?;
     let glyphs = read_index(data, single(cs)?)?.items.len();
     charset_cids(data, &p.entries, glyphs)
+}
+
+/// The CIDs of the charset of a CID-keyed CFF that FreeType can load, ascending.
+pub(crate) fn sorted_cids(data: &[u8]) -> Result<std::sync::Arc<[u16]>, Fault> {
+    let mut list: Vec<u16> = cids(data)?
+        .into_iter()
+        .filter_map(|cid| u16::try_from(cid).ok())
+        .collect();
+    list.sort_unstable();
+    list.dedup();
+    Ok(list.into())
 }
 
 /// The CIDs of glyphs 1… by the charset (formats 0–2) of the Top DICT `entries`.
@@ -981,9 +1118,9 @@ mod widths_tests {
     }
 
     /// The glyph matrix of a CID-keyed CFF: without a FontMatrix in the top dictionary and with a
-    /// FontMatrix in every FD — the identity (M = FD, §25.2); present in the top one, absent in all
-    /// FDs or no ROS — the FontMatrix of the program; a FontMatrix in some of the FDs — `GsOnly`.
-    ///
+    /// FontMatrix in every FD — the identity (M = FD, §25.2); present in the top one, absent in some
+    /// FDs or no ROS — the FontMatrix of the program. An FD without a matrix after one with it has
+    /// the clause.
     #[test]
     fn fd_scaled_by_rule() {
         let ros = entry(ROS, &[391.0, 392.0, 0.0]);
@@ -994,23 +1131,62 @@ mod widths_tests {
                 .iter()
                 .map(|m| m.map(diag).into_iter().collect())
                 .collect();
-            fd_scaled(&entries, &fds)
+            (
+                fd_scaled(&entries, &fds),
+                fd_clause(&entries, &fds).is_some(),
+            )
         };
-        assert_eq!(with(None, &[Some(0.001)]), Ok(true));
-        assert_eq!(with(None, &[Some(0.001), Some(0.0005)]), Ok(true));
-        assert_eq!(with(Some(1.0), &[Some(0.001)]), Ok(false));
-        assert_eq!(with(None, &[None, None]), Ok(false));
-        assert_eq!(with(None, &[]), Ok(false));
-        assert!(matches!(
-            with(None, &[Some(0.001), None]),
-            Err(Fault::GsOnly(_))
-        ));
-        assert!(matches!(
-            with(None, &[None, Some(0.001)]),
-            Err(Fault::GsOnly(_))
-        ));
+        assert_eq!(with(None, &[Some(0.001)]), (true, false));
+        assert_eq!(with(None, &[Some(0.001), Some(0.0005)]), (true, false));
+        assert_eq!(with(Some(1.0), &[Some(0.001)]), (false, false));
+        assert_eq!(with(Some(1.0), &[Some(0.001), None]), (false, false));
+        assert_eq!(with(None, &[None, None]), (false, false));
+        assert_eq!(with(None, &[]), (false, false));
+        assert_eq!(with(None, &[Some(0.001), None]), (false, true));
+        assert_eq!(with(None, &[None, Some(0.001)]), (false, false));
         // Without a ROS the FDs do not count.
-        assert_eq!(fd_scaled(&[], &[vec![diag(0.001)]]), Ok(false));
+        assert!(!fd_scaled(&[], &[vec![diag(0.001)]]));
+    }
+
+    /// The order of the product FD × top (a skew in the FD under unequal scales at the top); the FD
+    /// without a matrix at the default, whatever its place; a CID twice in the charset has the FD
+    /// of its lowest GID, not the lowest FD.
+    #[test]
+    fn matrix_of_a_glyph() {
+        // The charset of format 0 at 3: CID 5, 6, 5 at GID 1, 2, 3; the FDSelect of format 0 at 9:
+        // FD 0, 1, 0, 0.
+        let data = [0, 0, 0, 0, 0, 5, 0, 6, 0, 5, 0, 0, 1, 0, 0];
+        let of = |top: Option<[f64; 6]>, fds: [Option<[f64; 6]>; 2]| {
+            let mut entries = vec![
+                entry(ROS, &[391.0, 392.0, 0.0]),
+                entry(CHARSET, &[3.0]),
+                entry(FD_SELECT, &[10.0]),
+            ];
+            entries.extend(top.map(|m| entry(FONT_MATRIX, &m)));
+            let fds = fds.map(|m| m.iter().map(|m| entry(FONT_MATRIX, m)).collect());
+            let w = cid_matrices(&data, &entries, &fds, 4).unwrap();
+            [5, 6].map(|cid| w.of_cid(cid).unwrap())
+        };
+        let near = |got: [f32; 4], want: [f64; 4]| {
+            for (g, w) in got.into_iter().zip(want) {
+                assert!((f64::from(g) - w).abs() < 1e-9, "{got:?}, {want:?}");
+            }
+        };
+        let skew = [1.0, 0.0, 0.5, 1.0, 0.0, 0.0];
+        let top = [0.002, 0.0, 0.0, 0.001, 0.0, 0.0];
+        let [first, second] = of(Some(top), [None, Some(skew)]);
+        // GID 1 of CID 5 is of FD 1, GID 3 of FD 0.
+        near(first, [0.002, 0.0, 0.001, 0.001]);
+        near(second, [0.002, 0.0, 0.0, 0.001]);
+        let small = [0.0006, 0.0, 0.0, 0.0006, 0.0, 0.0];
+        for (fds, want) in [
+            ([Some(small), None], [0.001, 0.0006]),
+            ([None, Some(small)], [0.0006, 0.001]),
+        ] {
+            let [first, second] = of(None, fds);
+            near(first, [want[0], 0.0, 0.0, want[0]]);
+            near(second, [want[1], 0.0, 0.0, want[1]]);
+        }
     }
 
     /// FDSelect of formats 3 and 0 and charset of format 2: the FD of a glyph — by CID (CID ≠ GID);

@@ -23,6 +23,14 @@ pub mod code {
     /// A note of the `/SMask` reading the render shares: a warning with the render's text,
     /// placed at the mask.
     pub const CONTENT: &str = "pdf.content";
+    /// The standard is read as Ghostscript reads it.
+    pub const GS_READING: &str = "pdf.gs_reading";
+    /// The data of an image violate the standard: written as Ghostscript draws them.
+    pub const GS_REPAIR: &str = "pdf.gs_repair";
+    /// The same where Ghostscript gives no message.
+    pub const IMAGE: &str = "pdf.image";
+    /// The standard is followed where Ghostscript differs.
+    pub const BY_STANDARD: &str = "pdf.by_standard";
     /// The colour key of an inline image (T16, P2).
     pub const COLOR_KEY: &str = "transform.color_key";
     /// A `BlackPaint` threshold is not a finite number.

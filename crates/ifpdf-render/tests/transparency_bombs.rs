@@ -37,6 +37,14 @@ fn opts(ppi: u32) -> Options {
     o
 }
 
+/// [`opts`] for the pages of a million objects: they check that the count is the same in two runs
+/// and that the peak holds, for which `pixels` of 2^33 do as well as the default.
+fn million(ppi: u32) -> Options {
+    let mut o = opts(ppi);
+    o.limits.pixels = 1 << 33;
+    o
+}
+
 /// The multiplier and the reserve of the peak formula (initial).
 const K: u64 = 3;
 const C: u64 = 16 << 20;
@@ -277,8 +285,8 @@ fn million_group_calls_hit_pixels() {
     )];
     let content = "/F Do\n".repeat(1_000_000);
     let bytes = file(A4, &content, "/XObject << /F 5 0 R >>", objects);
-    let a = run(&bytes, &opts(72));
-    let b = run(&bytes, &opts(72));
+    let a = run(&bytes, &million(72));
+    let b = run(&bytes, &million(72));
     assert_eq!(limit(&a).0, "pixels");
     assert_eq!(a.spent, b.spent);
     check_peak("million_group_calls_hit_pixels", &a, true);
@@ -300,8 +308,8 @@ fn million_fill_strokes_hit_pixels() {
          /S /Luminosity /G 5 0 R >> >> >>",
         vec![mask_group()],
     );
-    let a = run(&bytes, &opts(72));
-    let b = run(&bytes, &opts(72));
+    let a = run(&bytes, &million(72));
+    let b = run(&bytes, &million(72));
     assert_eq!(limit(&a).0, "pixels");
     assert_eq!(a.spent, b.spent);
     check_peak("million_fill_strokes_hit_pixels", &a, true);
@@ -392,8 +400,8 @@ fn million_smask_images_hit_pixels() {
     );
     let content = "q 595 0 0 842 0 0 cm /Im Do Q\n".repeat(1_000_000);
     let bytes = file(A4, &content, "/XObject << /Im 5 0 R >>", vec![image, smask]);
-    let a = run(&bytes, &opts(72));
-    let b = run(&bytes, &opts(72));
+    let a = run(&bytes, &million(72));
+    let b = run(&bytes, &million(72));
     assert_eq!(limit(&a).0, "pixels");
     assert_eq!(a.spent, b.spent);
     check_peak("million_smask_images_hit_pixels", &a, true);
@@ -962,7 +970,7 @@ fn million_masked_fills_hit_pixels() {
     );
     let run = run(
         &file(A4, &content, &mask_resources(5), vec![mask_group()]),
-        &opts(72),
+        &million(72),
     );
     assert_eq!(limit(&run).0, "pixels");
     check_peak("million_masked_fills_hit_pixels", &run, true);

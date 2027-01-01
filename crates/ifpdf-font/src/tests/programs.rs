@@ -10,6 +10,11 @@ use crate::{sfnt, type1};
 
 const CFF_FIXTURES: [&str; 3] = ["cff-nomatrix.cff", "type1c-2048.cff", "cid-fdarray.cff"];
 
+/// A DICT parsed with the whole sum of a program.
+fn dict(data: &[u8], start: usize, end: usize) -> Result<Vec<cff::Entry>, Fault> {
+    parse_dict(data, start, end, &mut { cff::DICT_BYTES })
+}
+
 /// Top DICT entries: operator → operand values.
 fn top(data: &[u8]) -> Vec<(u16, Vec<f64>)> {
     let p = cff::parse(data).unwrap();
@@ -70,8 +75,8 @@ fn check_normalized(orig: &[u8]) {
                 );
                 assert_eq!(o.items.len(), w.items.len());
                 for (&(s0, t0), &(s1, t1)) in o.items.iter().zip(&w.items) {
-                    let d0 = parse_dict(orig, s0, t0).unwrap();
-                    let d1 = parse_dict(&n.bytes, s1, t1).unwrap();
+                    let d0 = dict(orig, s0, t0).unwrap();
+                    let d1 = dict(&n.bytes, s1, t1).unwrap();
                     for (e0, e1) in d0.iter().zip(&d1) {
                         assert_eq!(e0.op, e1.op);
                         let v0: Vec<f64> = e0.operands.iter().map(|o| o.value).collect();
@@ -567,4 +572,208 @@ fn strip_bitmap_strikes_rejects_overlapping_table_amplification() {
     amp.extend_from_slice(&payload);
     // `amp.len()` = 12 + 80 + 32 = 124; 4 kept tables * 32 = 128 > 124 -> must return None.
     assert!(sfnt::strip_bitmap_strikes(&amp).is_none());
+}
+
+/// A CID-keyed CFF with `.notdef` and a box as CID 1, drawn by a local subroutine: it needs the
+/// Private of its Font DICT, number 0. `arrays`: the operators FDArray, all of one INDEX of `fds` Font
+/// DICTs; `entry` goes to the Top DICT and `font_entry(n)` to Font DICT `n`.
+fn keyed_cff(
+    fds: usize,
+    arrays: usize,
+    entry: &[u8],
+    font_entry: &dyn Fn(usize) -> Vec<u8>,
+) -> Vec<u8> {
+    let int = |v: usize| {
+        let b = (v as i32).to_be_bytes();
+        [29, b[0], b[1], b[2], b[3]]
+    };
+    let short = |v: i16| {
+        let b = v.to_be_bytes();
+        [28, b[0], b[1]]
+    };
+    let top = |[charset, select, chars, array]: [usize; 4]| {
+        let mut out = [int(391), int(392), int(0)].concat();
+        out.extend([12, 30]);
+        for (at, op) in [(charset, &[15][..]), (select, &[12, 37]), (chars, &[17])] {
+            out.extend(int(at));
+            out.extend(op);
+        }
+        for _ in 0..arrays {
+            out.extend(int(array));
+            out.extend([12, 36]);
+        }
+        out.extend(entry);
+        out
+    };
+    let mut out = vec![1, 0, 4, 4];
+    out.extend(build_index(&[b"T".to_vec()]));
+    let strings = [
+        build_index(&[b"Adobe".to_vec(), b"Identity".to_vec()]),
+        build_index(&[]),
+    ]
+    .concat();
+    let at = out.len() + build_index(&[top([0; 4])]).len() + strings.len();
+    let mut path = Vec::new();
+    for (v, op) in [(600, &[6][..]), (600, &[7]), (-600, &[6, 14])] {
+        path.extend(short(v));
+        path.extend(op);
+    }
+    let box_ = [&short(100)[..], &short(100), &[21], &path].concat();
+    let mut body = vec![0, 0, 1, 0, 0, 0];
+    let chars = at + body.len();
+    body.extend(build_index(&[vec![14], [&short(-107)[..], &[10]].concat()]));
+    // Subrs, at the end of the Private.
+    let private = at + body.len();
+    body.extend(int(6));
+    body.push(19);
+    body.extend(build_index(&[box_]));
+    let dicts: Vec<Vec<u8>> = (0..fds)
+        .map(|n| [&int(6)[..], &int(private), &[18], &font_entry(n)].concat())
+        .collect();
+    let array = at + body.len();
+    body.extend(build_index(&dicts));
+    out.extend(build_index(&[top([at, at + 3, chars, array])]));
+    out.extend(strings);
+    out.extend(body);
+    out
+}
+
+/// The Font DICTs of a program that `normalize` wrote, each by the operand of its operator (12, 3).
+fn font_marks(data: &[u8]) -> Vec<f64> {
+    let array = value(&top(data), 1236).unwrap()[0] as usize;
+    let items = read_index(data, array).unwrap().items;
+    let dicts = items.iter().map(|&(s, t)| dict(data, s, t).unwrap());
+    dicts
+        .map(|dict| dict.iter().find(|e| e.op == 1203).unwrap().operands[0].value)
+        .collect()
+}
+
+/// Whether CID 1 of the program that `normalize` wrote has an outline in FreeType.
+fn draws(data: &[u8]) -> bool {
+    outlines(data)
+        .1
+        .get(1)
+        .is_some_and(|glyph| !glyph.is_empty())
+}
+
+/// A mark of a Font DICT: `n` as UnderlinePosition.
+fn mark(n: usize) -> Vec<u8> {
+    let b = (n as i16).to_be_bytes();
+    vec![28, b[0], b[1], 12, 3]
+}
+
+/// An FD index is one byte (Technical Note 5176, section 19), so the Font DICTs past the 256th are
+/// not read: a fault in one refuses nothing, and FreeType, which takes no more, draws the glyph of
+/// Font DICT 0.
+#[test]
+fn font_dicts_past_the_256th_are_left_out() {
+    let broken = |n: usize| if n == 256 { vec![255] } else { mark(n) };
+    let made = cff::normalize(&keyed_cff(257, 1, &[], &broken))
+        .unwrap()
+        .bytes;
+    let expected: Vec<f64> = (0..256).map(f64::from).collect();
+    assert_eq!(font_marks(&made), expected);
+    assert!(draws(&made), "the glyph of Font DICT 0");
+}
+
+/// Three operators name one array, and the first 256 Font DICTs in their order are written.
+#[test]
+fn the_font_dicts_of_a_repeated_array_are_cut_too() {
+    let made = cff::normalize(&keyed_cff(100, 3, &[], &mark))
+        .unwrap()
+        .bytes;
+    let expected: Vec<f64> = (0..256).map(|n| f64::from(n % 100)).collect();
+    assert_eq!(font_marks(&made), expected);
+    assert!(draws(&made));
+}
+
+/// A harmless operator repeated 80,000 times refuses nothing: gs draws such a program (measure
+/// `s467_fd`, `top80000`).
+#[test]
+fn a_repeated_operator_is_no_fault() {
+    let made = cff::normalize(&keyed_cff(1, 1, &mark(1).repeat(80_000), &mark)).unwrap();
+    assert!(draws(&made.bytes));
+}
+
+/// The sum of DICT bytes is that of the program, exact, and counts operators (48), operands (24 and
+/// their bytes in the program), the ranges of the Font DICTs and the Font DICTs written.
+#[test]
+fn the_dicts_of_a_program_have_one_sum() {
+    // The Top DICT: ROS, charset, FDSelect, CharStrings, FDArray and the entry given; a Font DICT:
+    // Private and the entry given.
+    let top = 6 * 48 + 8 * 24 + 7 * 5 + 3;
+    let font = 2 * 48 + 3 * 24 + 2 * 5 + 3;
+    // Read and kept, 16 bytes each; the bytes of a Font DICT are the same after the shift.
+    let ranges = 2 * (2 * 16);
+    let written = 2 * (2 * 5 + 1 + 3 + 2);
+    let sum = top + 2 * font + ranges + written;
+    let fault = Some(Fault::Broken("CFF: limit of DICT bytes: 85426800"));
+    let program = |more: &[u8]| {
+        let entry = |n: usize| [more.repeat(usize::from(n == 1)), mark(n)].concat();
+        keyed_cff(2, 1, &mark(1), &entry)
+    };
+    let within = |data: &[u8]| cff::normalize_within(data, sum).err();
+    assert_eq!(within(&program(&[])), None);
+    // One operand more, and one operator more, in the last DICT.
+    assert_eq!(within(&program(&[139])), fault);
+    assert_eq!(within(&program(&[13])), fault);
+}
+
+/// A real number has no longest form, and each Font DICT copies it: its bytes are paid for where
+/// they are read, and where they are written.
+#[test]
+fn a_long_real_number_is_paid_for_in_each_font_dict() {
+    const REAL: usize = 10_000;
+    const DICTS: usize = 256;
+    let real = |_: usize| {
+        let mut out = vec![30];
+        out.resize(REAL - 1, 0x11);
+        out.extend([0x1F, 12, 3]);
+        out
+    };
+    let data = keyed_cff(1, DICTS, &[], &real);
+    let within = |sum: usize| cff::normalize_within(&data, sum).err();
+    let fault = Some(Fault::Broken("CFF: limit of DICT bytes: 85426800"));
+    let bytes = DICTS * REAL;
+    assert_eq!(within(bytes), fault, "read");
+    assert_eq!(within(bytes + bytes / 2), fault, "written");
+    assert_eq!(within(2 * bytes + bytes / 2), None);
+}
+
+/// The items of an array of Font DICTs are paid for where they are read; after the last Font DICT
+/// an array is not read, only its place and its header are checked.
+#[test]
+fn an_array_past_the_last_font_dict_is_not_read() {
+    // `count` operators FDArray, each with an INDEX of its own, `index`, at the end of the program.
+    let program = |fds: usize, count: usize, index: &[u8]| {
+        let entry = |at: usize| -> Vec<u8> {
+            let place = |n: usize| ((at + n * index.len()) as i32).to_be_bytes();
+            let one = |n: usize| [&[29][..], &place(n), &[12, 36]].concat();
+            (0..count).flat_map(one).collect()
+        };
+        let at = keyed_cff(fds, 1, &entry(0), &mark).len();
+        let data = keyed_cff(fds, 1, &entry(at), &mark);
+        [data, index.repeat(count)].concat()
+    };
+    // Two items, the offsets 1, 9, 1: a fault for who reads them.
+    let decreasing = [0, 2, 1, 1, 9, 1];
+    let made = cff::normalize(&program(256, 3, &decreasing)).unwrap();
+    let expected: Vec<f64> = (0..256).map(f64::from).collect();
+    assert_eq!(font_marks(&made.bytes), expected);
+    let refusal = |data: &[u8]| cff::normalize(data).err();
+    assert_eq!(
+        refusal(&program(255, 1, &decreasing)),
+        Some(Fault::Broken("CFF: INDEX offsets decrease"))
+    );
+    assert_eq!(
+        refusal(&program(256, 1, &[0, 2, 5, 1, 9, 1])),
+        Some(Fault::Broken("CFF: INDEX offSize outside 1–4"))
+    );
+    // 65,535 empty items: each is read, 256 of them are kept.
+    let empty = [&[255, 255, 1][..], &[1; 65_536]].concat();
+    let data = program(1, 1, &empty);
+    let items = 16 * 65_535;
+    let fault = Some(Fault::Broken("CFF: limit of DICT bytes: 85426800"));
+    assert_eq!(cff::normalize_within(&data, items).err(), fault);
+    assert_eq!(cff::normalize_within(&data, items + 8_192).err(), None);
 }

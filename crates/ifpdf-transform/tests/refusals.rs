@@ -572,9 +572,39 @@ fn uncalled_streams_refuse_what_they_cannot_translate() {
             "image",
         ),
     ];
-    for (name, content, resources, extra, kind) in cases {
+    // Spaces that `/DefaultCMYK` maps; an ICC-based CMYK is one by the switch.
+    let under_default = |name, space: &str| -> UncalledCase<'_> {
+        (
+            name,
+            b"/CS0 cs 0 0 1 1 re f",
+            format!("/ColorSpace << /DefaultCMYK [/ICCBased 6 0 R] /CS0 {space} >>"),
+            stream("/N 4", &profile(PSO)),
+            "uncalled stream under /Default*",
+        )
+    };
+    let mut over = plan();
+    over.colors.as_mut().expect("colors").override_embedded = true;
+    let mapped = [
+        (
+            under_default("CalCMYK", "[/CalCMYK << /WhitePoint [0.9505 1 1.089] >>]"),
+            plan(),
+        ),
+        (
+            under_default(
+                "Indexed over DeviceCMYK",
+                "[/Indexed /DeviceCMYK 0 <00000000>]",
+            ),
+            plan(),
+        ),
+        (
+            under_default("ICC-based CMYK by the switch", "[/ICCBased 6 0 R]"),
+            over,
+        ),
+    ];
+    let cases = cases.into_iter().map(|case| (case, plan())).chain(mapped);
+    for ((name, content, resources, extra, kind), plan) in cases {
         let doc = one("", &down(5), FILL, vec![form(&resources, content), extra]);
-        refused(name, doc, &plan(), code::NOT_READY, kind, "obj 5 0");
+        refused(name, doc, &plan, code::NOT_READY, kind, "obj 5 0");
     }
 }
 
@@ -735,15 +765,15 @@ const K1_PAGE1_PLAIN: &[u8] = b"/CS0 cs 1 0 0 sc 0 0 1 1 re f";
 const K1_PAGE2: &[u8] = b"/CS0 cs 0 1 0 sc 0 0 1 1 re f";
 
 /// Objects 7–10 of K1: the shared resource dictionary 7, its RGB ICCBased space 8 (profile 9)
-/// and the DeviceN 10 whose `/Process` is space 8 (T1).
+/// and the DeviceN 10 over it, whose `/Process` has no `/ColorSpace` (T1).
 fn k1_rest() -> Vec<Vec<u8>> {
     vec![
         b"<< /ColorSpace << /CS0 8 0 R /DN0 10 0 R >> >>".to_vec(),
         b"[/ICCBased 9 0 R]".to_vec(),
         stream("/N 3", &profile("ifpdf-color/profiles/sRGB.icc")),
         format!(
-            "[/DeviceN [/Spot] 8 0 R {RGB_FN} << /Subtype /NChannel /Process << /ColorSpace \
-             8 0 R /Components [/Red /Green /Blue] >> >>]"
+            "[/DeviceN [/Spot] 8 0 R {RGB_FN} << /Subtype /NChannel /Process << /Components \
+             [/Red /Green /Blue] >> >>]"
         )
         .into_bytes(),
     ]
@@ -835,8 +865,8 @@ fn kept_form_keeps_caller_of_inherited_color() {
                 b"0.9 0.1 0.1 sc 0 5 5 5 re f /DN0 cs 1 sc 5 0 5 5 re f",
             ),
             format!(
-                "[/DeviceN [/Spot] 7 0 R {RGB_FN} << /Subtype /NChannel /Process << /ColorSpace \
-                 7 0 R /Components [/Red /Green /Blue] >> >>]"
+                "[/DeviceN [/Spot] 7 0 R {RGB_FN} << /Subtype /NChannel /Process << /Components \
+                 [/Red /Green /Blue] >> >>]"
             )
             .into_bytes(),
             b"[/ICCBased 8 0 R]".to_vec(),
@@ -997,7 +1027,7 @@ fn repeats_share_the_work_limit() {
                 stream("/N 3", &profile("ifpdf-color/profiles/sRGB.icc")),
                 format!(
                     "[/DeviceN [/Spot] 5 0 R {RGB_FN} << /Subtype /NChannel /Process << \
-                     /ColorSpace 5 0 R /Components [/Red /Green /Blue] >> >>]"
+                     /Components [/Red /Green /Blue] >> >>]"
                 )
                 .into_bytes(),
                 form(

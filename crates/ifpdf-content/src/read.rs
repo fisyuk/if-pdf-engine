@@ -3,6 +3,7 @@
 use ifpdf_model::{Chain, Error, ErrorKind, Name, ObjId, Object, Value};
 
 use crate::IccHeader;
+use crate::color::ink_name;
 use crate::colorants::Follow;
 
 /// Dereferencing through the run memory.
@@ -22,6 +23,19 @@ pub(crate) trait Reads {
     ///
     fn profile_header(&mut self, _profile: &Value) -> IccHeader {
         IccHeader::Unknown
+    }
+
+    /// The ink of the written colorant name `written` ([`ink_name`]). A reader that keeps the inks
+    /// of the names it met ([`crate::memo::InkNames`]) gives one copy for one name object, however
+    /// many spaces name it. By default made here.
+    fn ink(&mut self, written: &Name) -> Result<Name, Error> {
+        Ok(ink_name(written))
+    }
+
+    /// The parse goes through `elements` elements of a list again ([`crate::space`]): the work of a
+    /// run takes them. By default nothing counts them.
+    fn walked(&mut self, _elements: usize) -> Result<(), Error> {
+        Ok(())
     }
 
     /// The number of components of the data colour space of an ICCBased profile stream (ICC.1:2022
@@ -86,6 +100,10 @@ impl Follow for Bridge<'_, '_> {
 
     fn end(&mut self, id: ObjId) -> Result<Option<Value>, Error> {
         end(self.0, id)
+    }
+
+    fn ink(&mut self, name: &Name, _reference: Option<ObjId>) -> Result<Name, Error> {
+        self.0.ink(name)
     }
 }
 

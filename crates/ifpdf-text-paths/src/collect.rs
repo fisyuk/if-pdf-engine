@@ -1,5 +1,7 @@
 //! The pass and the collection: one interpreter run per page; the places of the text operators,
 //! the glyph matrices M = Trm × CTM⁻¹, the executed streams, the P1 refusals.
+use std::borrow::Cow;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -9,12 +11,14 @@ use ifpdf_content::{
     Sink, Span, StreamRef,
 };
 use ifpdf_font::{Fonts, Format, Outline, Refusal};
-use ifpdf_model::{Body, Category, Dict, Document, ObjId, Object};
+use ifpdf_model::{Body, Category, Dict, Document, Name, ObjId, Object, Rect, Value};
 
+use crate::seen::{Seen, seen};
+use crate::write::{StateFont, extent, numbers, state_font};
 use crate::{Error, Invisible, Place, Report, TextPaths, Unembedded, codes};
 
-/// A path drawing operator: a fill (modes 0, 4), a stroke (1, 5; 2, 6 at det(M) = 0 or a glyph of
-/// points alone), a fill and a stroke (2, 6; T4).
+/// A path drawing operator: a fill (modes 0, 4), a stroke (1, 5; 2, 6 for a glyph of points alone), a
+/// fill and a stroke (2, 6; T4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Op {
     Fill,
@@ -44,9 +48,10 @@ pub(crate) enum Piece {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Shape {
     pub form: u32,
-    /// `op` or `OP` is true at the call or set by the glyph itself: a plain Type 3 form may not
-    /// give way to its group form there (`near_sites`, `commit`).
-    pub over: bool,
+    /// The plain Type 3 form differs from its group form at this call, by overprint (`op` or `OP` true
+    /// at the call or set by the glyph) or by the transparency of the glyph itself: it may not give
+    /// way to the group form there (`near_sites`, `commit`).
+    pub differs: bool,
     /// The operator that gives the stroke of a `d1` glyph the fill colour of the show (Table 111).
     pub stroke: Option<Arc<Vec<u8>>>,
     /// M.
@@ -79,9 +84,8 @@ pub(crate) enum Form {
     Glyph(Arc<Outline>),
     Stroke(Stroke),
     Type3(Type3Form),
-    /// A transparency group of a place, its content in [`Piece::Group`]: the largest over the calls
-    /// of w/2 · max(miter limit, √2), the `/BBox` margin of a path in it.
-    Group(f64),
+    /// A transparency group of a place, its content in [`Piece::Group`].
+    Group,
 }
 
 /// The shape key: of a glyph `Outline::key`; of a stroke also L in 10 digits (the digit limit of
@@ -105,11 +109,12 @@ pub(crate) enum T3Key {
 }
 
 /// A lexical pass over a `CharProcs` stream: the `d1` box (normalized; `None` is `d0`) and the
-/// stream ranges that are not written into the shape (the first operator, item 7).
+/// stream ranges that are not written into the shape (the first operator, item 7), each with the
+/// bytes in its place, none for most.
 #[derive(Clone, Debug)]
 pub(crate) struct Lex {
     pub d1: Option<[f64; 4]>,
-    pub cut: Vec<(u64, u64)>,
+    pub cut: Vec<(u64, u64, Vec<u8>)>,
 }
 
 /// A Type 3 glyph shape.
@@ -122,7 +127,7 @@ pub(crate) struct Type3Form {
     /// The `/Resources` of the font: a reference, a direct dictionary (one new object per font) or
     /// none.
     pub resources: Option<Object>,
-    pub lex: Lex,
+    pub lex: Arc<Lex>,
     /// A stroke is among the paints of a `d1` glyph: its `/BBox` holds the drawing box too.
     pub strokes: bool,
     /// The form has a `/Group`.
@@ -141,6 +146,12 @@ pub(crate) struct Facts {
     /// A `gs` sets `ca`, `CA`, `BM`, `SMask` or `AIS`; one sets `op` or `OP`, whatever the value.
     pub own: bool,
     pub own_op: bool,
+    /// What the glyph itself draws is transparent by Annex Q (ISO 32000-2), at any depth, but for
+    /// the group of a mask: a paint in an opaque show, a form with a transparency `/Group`, an image
+    /// with a soft mask.
+    pub soft: bool,
+    /// At any depth a paint has `op` or `OP` true in a call whose show has neither.
+    pub own_over: bool,
 }
 
 /// What was collected over the document.
@@ -159,6 +170,8 @@ pub(crate) struct Collected {
     pub pages: BTreeMap<ObjId, BTreeSet<usize>>,
     pub memory: usize,
     pub segments: usize,
+    /// What is visible of the glyphs, once asked for; the inner `None`: it cannot be told.
+    pub seen: Option<Option<Seen>>,
     /// `CharProcs` streams that drew in at least one call of modes 0, 1, 2, 4, 5, 6.
     pub t3_drew: BTreeSet<ObjId>,
     /// Drawing box of a `CharProcs` stream in glyph space over all calls of these modes (the `d0`
@@ -166,12 +179,21 @@ pub(crate) struct Collected {
     pub t3_ext: BTreeMap<ObjId, [f64; 4]>,
     /// What the calls of a `CharProcs` stream paint.
     pub t3_facts: BTreeMap<ObjId, Facts>,
+    /// Fonts that the `/Font` of an ExtGState has set (ISO 32000-2, Table 57).
+    pub gs_fonts: BTreeSet<StateFont>,
+    /// Type 3 fonts with a warning [`codes::KNOCKOUT`].
+    pub t3_told: BTreeSet<T3Key>,
     /// Comparisons of glyph boxes over the document ([`BOX_PAIRS_ALL`]).
     pub pairs: usize,
-    /// Comparisons of pieces of the variants of a place ([`COMPARED`]).
+    /// Comparisons of pieces of the variants of a place, and the segments and points of the outlines
+    /// shown inside a Type 3 glyph, at each show ([`COMPARED`]).
     pub compared: usize,
+    /// Values read for the line keys of a `gs` after `d1` ([`RESOLVED`]).
+    pub resolved: usize,
     /// Lexical pass over (font, `CharProcs` stream).
-    pub t3_lex: BTreeMap<(T3Key, ObjId), Lex>,
+    pub t3_lex: BTreeMap<(T3Key, ObjId), Arc<Lex>>,
+    /// Forms that a `d1` glyph calls: what stands against the call ([`d1_form`]).
+    pub t3_inner: BTreeMap<ObjId, Option<String>>,
     /// Type 3 font dictionaries whose shows were translated: their `/Resources` follow R7.
     pub type3_fonts: BTreeSet<ObjId>,
 }
@@ -191,13 +213,16 @@ pub(crate) struct Pass<'d, 'l, 'c> {
     /// Glyphs in `draws`.
     drawn: usize,
     outlines: HashMap<(usize, u32), Option<Arc<Outline>>>,
+    /// Whether a glyph of a clip without an outline is one under a FontMatrix without an inverse.
+    flat: HashMap<(usize, u32), bool>,
     /// Whether the stream has its own `/Resources`; if not (form, cell, appearance without them), a
     /// path in place instead of `Do` (T3).
     own: BTreeMap<ObjId, bool>,
     /// Open text object: the condition R12, T17, clip.
     text: Option<TextObject>,
     xobject: Option<ObjId>,
-    extgstate: Option<ObjId>,
+    /// The ExtGState that a `gs` has found.
+    extgstate: Option<Value>,
     substituted: BTreeSet<usize>,
     pub objects: Vec<(ObjId, u64, u64)>,
     open: Option<(ObjId, u64)>,
@@ -210,22 +235,103 @@ pub(crate) struct Pass<'d, 'l, 'c> {
     held_below: usize,
     /// Name of the last found font (`Tf`): the key of a direct Type 3 dictionary.
     font_name: Vec<u8>,
-    /// Entry into a Type 3 glyph after the draw of a show: the glyph CTM⁻¹ and the `CharProcs`
-    /// stream.
-    pending: Option<(Option<[f64; 6]>, Option<ObjId>)>,
+    /// Names of the Type 3 fonts that a `Tf` has set, the last one of each, for messages.
+    t3_names: BTreeMap<ObjId, Vec<u8>>,
+    /// Entry into a Type 3 glyph after the draw of a show.
+    pending: Option<Call>,
     /// Open Type 3 glyph calls.
     glyph_calls: Vec<Call>,
 }
 
 /// Type 3 glyph call: CTM⁻¹ at entry, `CharProcs` stream, show mode.
-struct Call {
+#[derive(Default)]
+pub(crate) struct Call {
     inverse: Option<[f64; 6]>,
-    proc: Option<ObjId>,
-    render: u8,
-    facts: Facts,
+    pub proc: Option<ObjId>,
+    pub render: u8,
+    /// The show is opaque; `op` or `OP` is true in it.
+    pub opaque: bool,
+    over: bool,
+    pub facts: Facts,
     /// Open regions whose paints are not those of the glyph: a cell, a mask, a form with a
     /// `/Group`, and what they enter.
     quiet: usize,
+    /// Of these the group of a mask and what it enters: nothing there is an element of the page.
+    mask: usize,
+    /// Of these the cell of a tiling pattern and what it enters: it shows inside the path it fills.
+    cell: usize,
+}
+
+impl Call {
+    /// Whether what is drawn now is of the page.
+    fn draws(&self) -> bool {
+        self.mask == 0 && !matches!(self.render, 3 | 7)
+    }
+
+    /// The call of the last glyph of a show in the state `st`; `None` for another font. The
+    /// interpreter ends a batch at each glyph of a Type 3 font.
+    pub(crate) fn shown(
+        st: &GState<'_>,
+        font: &Font,
+        glyphs: &[ifpdf_content::Glyph],
+    ) -> Option<Self> {
+        let (t, g) = (font.type3.as_ref()?, glyphs.last()?);
+        let (fill, stroke) = see(st);
+        Some(Call {
+            inverse: g.matrix.and_then(|trm| invert(&mul(&t.matrix, &trm.exact))),
+            proc: t.procs.get(&g.code).and_then(|v| v.id()),
+            opaque: !(fill || stroke),
+            over: st.overprint.fill || st.overprint.stroke,
+            ..Call::default()
+        })
+    }
+
+    /// Whether a paint of the glyph is one of [`Facts::soft`].
+    pub(crate) fn soft(&self, doc: &Document, paint: &Paint<'_>) -> bool {
+        let (fill, stroke) = see(paint.state);
+        self.draws()
+            && sides(paint) != (false, false)
+            && (self.opaque && (fill || stroke)
+                || matches!(&paint.kind, PaintKind::Image(i) if soft_image(doc, i)))
+    }
+
+    /// The glyph enters the region `scope`, no glyph. `true`: a form with a transparency `/Group`
+    /// that it draws, one of [`Facts::soft`].
+    pub(crate) fn enter(&mut self, scope: &Scope<'_>) -> bool {
+        let group = matches!(scope, Scope::Form { group: Some(g), .. } if g.transparency);
+        let soft = group && self.draws();
+        if self.mask > 0 || matches!(scope, Scope::SoftMask { .. }) {
+            self.mask += 1;
+        }
+        if self.cell > 0 || matches!(scope, Scope::Pattern { .. }) {
+            self.cell += 1;
+        }
+        if self.quiet > 0
+            || group
+            || matches!(scope, Scope::Pattern { .. } | Scope::SoftMask { .. })
+        {
+            if self.quiet == 0 && group && !matches!(self.render, 3 | 7) {
+                self.facts.paints = self.facts.paints.saturating_add(1);
+            }
+            self.quiet += 1;
+        }
+        soft
+    }
+
+    /// The end of the region.
+    pub(crate) fn leave(&mut self) {
+        self.quiet = self.quiet.saturating_sub(1);
+        self.mask = self.mask.saturating_sub(1);
+        self.cell = self.cell.saturating_sub(1);
+    }
+
+    /// A glyph shown inside a glyph is drawn by both.
+    pub(crate) fn include(&mut self, inner: &Facts) {
+        if self.draws() {
+            self.facts.soft |= inner.soft;
+            self.facts.own_over |= inner.own_over;
+        }
+    }
 }
 
 /// Stream state for the time of a nested region (`Sink::enter`).
@@ -245,6 +351,8 @@ struct Draw {
     span: Option<Span>,
     ctm: [f64; 6],
     inverse: Option<[f64; 6]>,
+    /// `Tm`, its linear part as in the file ([`flat`]).
+    tm: [f64; 6],
     /// Pattern of the fill colour.
     fill_pattern: bool,
     /// Pattern of the stroke colour: `Some(tiling)`.
@@ -278,13 +386,12 @@ enum Ink {
 }
 
 /// What the draws of a show give: the pieces, the largest CTM modulus, and for a group that would
-/// hold it the reason it cannot be one, the margin of its paths and the glyphs counted so far.
+/// hold it the reason it cannot be one and the glyphs counted so far.
 #[derive(Default)]
 struct Show {
     pieces: Vec<Piece>,
     ctm: f64,
     why: Option<&'static str>,
-    reach: f64,
     number: usize,
 }
 
@@ -318,12 +425,14 @@ struct TextObject {
     /// Segments with an opaque show under `op` or `OP`.
     over: Vec<usize>,
     waiting: Vec<Waiting>,
-    /// Pieces in `waiting`, each show two more.
+    /// Bytes of `waiting` ([`weight`]), each show two pieces more.
     waits: usize,
     mode: u8,
     shown: bool,
     clip: Vec<ClipGlyph>,
     clip_degenerate: u64,
+    /// A clip glyph under a FontMatrix without an inverse: alone it clips everything.
+    clip_flat: bool,
 }
 
 impl TextObject {
@@ -331,7 +440,7 @@ impl TextObject {
     fn held(&self) -> usize {
         RECORD
             .saturating_mul(self.clip.len())
-            .saturating_add(PIECE.saturating_mul(self.waits))
+            .saturating_add(self.waits)
     }
 }
 
@@ -341,9 +450,21 @@ impl TextObject {
 const BOX_PAIRS: usize = 1 << 24;
 const BOX_PAIRS_ALL: usize = 1 << 30;
 
-/// Comparisons of pieces between the variants of a place, over the document; beyond that,
-/// `transform.limit`.
+/// Comparisons of pieces between the variants of a place and steps along the outlines that text inside
+/// a Type 3 glyph shows ([`Pass::build`]), over the document; beyond that, `transform.limit`.
 pub(crate) const COMPARED: usize = 1 << 31;
+
+/// Values read for the line keys of the `gs` after `d1`, over the document: every dash of a `/D` is
+/// one, once for each name of its ExtGState in a pass over a glyph; beyond that, `transform.limit`.
+const RESOLVED: usize = 1 << 24;
+
+/// Where the clip of an `sh` has no path: a box beyond any page, in device space.
+const FAR: Rect = Rect {
+    left: -1e7,
+    bottom: -1e7,
+    right: 1e7,
+    top: 1e7,
+};
 
 /// The box of a glyph whose extent is not known.
 const EVERYWHERE: [f64; 4] = [
@@ -362,6 +483,19 @@ const BOTH: &str = "a fill and a stroke in one operator with op and OP true";
 const PIECE: usize = 72;
 const _: () = assert!(std::mem::size_of::<Piece>() <= PIECE);
 
+/// Bytes of collection memory of `pieces`: a clip holds a piece for each outline, a group its own and
+/// itself, bytes are counted beside their piece.
+fn weight(pieces: &[Piece]) -> usize {
+    pieces.iter().fold(0usize, |n, p| {
+        n.saturating_add(match p {
+            Piece::Clip(v) => PIECE.saturating_mul(v.len().max(1)),
+            Piece::Group(_, v) => PIECE.saturating_mul(v.len().saturating_add(1)),
+            Piece::Bytes(b) => PIECE.saturating_add(b.len()),
+            _ => PIECE,
+        })
+    })
+}
+
 /// Glyphs and clip outlines are in the estimate of collection memory per item.
 const RECORD: usize = std::mem::size_of::<ifpdf_content::Glyph>();
 
@@ -375,6 +509,65 @@ fn see(st: &GState<'_>) -> (bool, bool) {
         common || st.alpha.fill.clamp(0.0, 1.0) != 1.0,
         common || st.alpha.stroke.clamp(0.0, 1.0) != 1.0,
     )
+}
+
+/// Whether a paint fills and whether it strokes.
+fn sides(paint: &Paint<'_>) -> (bool, bool) {
+    match &paint.kind {
+        PaintKind::Path { fill, stroke, .. } => (fill.is_some(), *stroke),
+        PaintKind::Text { .. } => {
+            let mode = paint.state.text.render;
+            (matches!(mode, 0 | 2 | 4 | 6), matches!(mode, 1 | 2 | 5 | 6))
+        }
+        PaintKind::Image(_) | PaintKind::Shading { .. } => (true, false),
+    }
+}
+
+/// What `f` reads in the ExtGState `v`, a dictionary or a reference to one.
+fn state_dict<R>(doc: &Document, v: &Value, f: impl FnOnce(&Dict) -> R) -> Option<R> {
+    let Some(Object::Ref(id)) = v.object() else {
+        return v.dict().map(f);
+    };
+    let Ok(ifpdf_model::Chain::End(end)) = doc.follow(*id) else {
+        return None;
+    };
+    match &doc.get(end).ok()??.body {
+        Body::Object(Object::Dict(d)) => Some(f(d)),
+        _ => None,
+    }
+}
+
+/// The font in the `/Font` of an ExtGState as it is written.
+fn font_item(doc: &Document, state: &Dict) -> Option<Object> {
+    match ifpdf_content::edit::resolve(doc, state.get(b"Font")?).ok()?? {
+        Object::Array(a) => a.first().cloned(),
+        _ => None,
+    }
+}
+
+/// An image with an `/SMask` stream or, of a JPX, `/SMaskInData` above 0 (ISO 32000-2 Table 87, Q.4),
+/// read as `ifpdf-flatten` reads it.
+fn soft_image(doc: &Document, image: &ifpdf_content::Image) -> bool {
+    let ifpdf_content::Src::Value(value) = &image.dict else {
+        return false;
+    };
+    let Some(dict) = value.dict().filter(|_| image.masks.soft) else {
+        return false;
+    };
+    let stream = |id: ObjId| {
+        matches!(doc.follow(id), Ok(ifpdf_model::Chain::End(end))
+            if matches!(doc.get(end), Ok(Some(p)) if matches!(p.body, Body::Stream(_))))
+    };
+    dict.get(b"SMask")
+        .and_then(Object::as_ref_id)
+        .is_some_and(stream)
+        || image.filters.last().map(Name::as_bytes) == Some(b"JPXDecode")
+            && dict
+                .get(b"SMaskInData")
+                .and_then(|v| ifpdf_content::edit::resolve(doc, v).ok()?)
+                .as_ref()
+                .and_then(number)
+                .is_some_and(|v| v > 0.0)
 }
 
 /// Pair check: the true mode is 2 or 6 and the draws are in modes 0 and 1 (tiling-pattern fill):
@@ -521,28 +714,174 @@ fn ink(st: &GState<'_>) -> Ink {
     Ink::Set(Arc::new(out))
 }
 
-/// What `gs` after `d1` does (8.6.8, Table 111 ignore the keys of colour and of transparency):
-/// `Ok(false)` it stays, `Ok(true)` it is cut like a colour operator, `Err` is the key that refuses
-/// it.
-fn d1_state(dict: &Dict) -> Result<bool, String> {
-    let (mut kept, mut cut) = (None, None);
-    for (k, _) in dict.iter() {
+/// Why a `gs` after `d1` is not written: the key that refuses it, or a limit.
+enum Refused {
+    Key(String),
+    Limit(Error),
+}
+
+/// The operators written for a `gs` after `d1`. Their bytes are held against the limit before they
+/// are made: a number takes its lexeme from the source, and one long real may stand behind every
+/// dash of a `/D`.
+struct Line<'a> {
+    doc: &'a Document,
+    bytes: Vec<u8>,
+    /// What `Limits::memory` has left for them.
+    left: usize,
+    /// `Limits::memory`.
+    limit: usize,
+    /// [`Collected::resolved`].
+    resolved: &'a mut usize,
+}
+
+impl Line<'_> {
+    fn put(&mut self, bytes: &[u8]) -> Result<(), Refused> {
+        if bytes.len() > self.left.saturating_sub(self.bytes.len()) {
+            return Err(Refused::Limit(Error::limit("memory", self.limit as u64)));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn resolve(&mut self, o: &Object) -> Result<Option<Object>, Refused> {
+        *self.resolved = self.resolved.saturating_add(1);
+        if *self.resolved > RESOLVED {
+            return Err(Refused::Limit(Error::limit("resolves", RESOLVED as u64)));
+        }
+        ifpdf_content::edit::resolve(self.doc, o).map_err(|e| Refused::Key(e.to_string()))
+    }
+
+    /// The operator of a line key of an ExtGState (Table 57), the numbers as in the source. A value
+    /// out of the range of ISO 32000-2, where the key and the operator may part, is refused.
+    fn operator(&mut self, key: &str, value: &Object) -> Result<(), Refused> {
+        let wrong = || Refused::Key(format!("/{key} of a value that no operator repeats"));
+        let within = |v: &Object, low: f64, high: f64| {
+            number(v)
+                .filter(|n| (low..=high).contains(n))
+                .ok_or_else(wrong)
+        };
+        let (low, high, operator) = match (key, value) {
+            ("LW", _) => (0.0, f64::MAX, " w\n"),
+            ("LC", Object::Int(_)) => (0.0, 2.0, " J\n"),
+            ("LJ", Object::Int(_)) => (0.0, 2.0, " j\n"),
+            ("ML", _) => (1.0, f64::MAX, " M\n"),
+            ("FL", _) => (0.0, 100.0, " i\n"),
+            ("D", Object::Array(pair)) => {
+                let [dashes, phase] = pair.as_slice() else {
+                    return Err(wrong());
+                };
+                let Some(Object::Array(dashes)) = self.item(dashes, wrong)? else {
+                    return Err(wrong());
+                };
+                self.put(b"[")?;
+                let mut long = dashes.is_empty();
+                for (i, dash) in dashes.iter().enumerate() {
+                    let dash = self.item(dash, wrong)?.ok_or_else(wrong)?;
+                    long |= within(&dash, 0.0, f64::MAX)? > 0.0;
+                    if i > 0 {
+                        self.put(b" ")?;
+                    }
+                    self.put(&lexeme(&dash).ok_or_else(wrong)?)?;
+                }
+                if !long {
+                    return Err(wrong());
+                }
+                self.put(b"] ")?;
+                let phase = self.item(phase, wrong)?.ok_or_else(wrong)?;
+                within(&phase, 0.0, f64::MAX)?;
+                self.put(&lexeme(&phase).ok_or_else(wrong)?)?;
+                return self.put(b" d\n");
+            }
+            _ => return Err(wrong()),
+        };
+        within(value, low, high)?;
+        self.put(&lexeme(value).ok_or_else(wrong)?)?;
+        self.put(operator.as_bytes())
+    }
+
+    /// [`Line::resolve`] inside the value of a key: what cannot be read is a wrong value of the key.
+    fn item(&mut self, o: &Object, wrong: impl Fn() -> Refused) -> Result<Option<Object>, Refused> {
+        self.resolve(o).map_err(|e| match e {
+            Refused::Key(_) => wrong(),
+            limit => limit,
+        })
+    }
+}
+
+/// What is written for a `gs` after `d1` (8.6.8, Table 111 ignore the keys of colour and of
+/// transparency): `None` it stays as it is, else the operators of its line keys (none: it is cut like
+/// a colour operator), put into the empty `out`.
+fn d1_state(dict: &Dict, mut out: Line<'_>) -> Result<Option<Vec<u8>>, Refused> {
+    let (mut line, mut cut) = (Vec::new(), None);
+    for (k, v) in dict.iter() {
         match k.as_bytes() {
             b"Type" => {}
-            b"LW" | b"LC" | b"LJ" | b"ML" | b"D" | b"FL" | b"SM" | b"SA" => kept = Some(k),
+            b"LW" | b"LC" | b"LJ" | b"ML" | b"D" | b"FL" | b"SM" | b"SA" => line.push((k, v)),
             b"BM" | b"CA" | b"ca" | b"SMask" | b"AIS" | b"TK" | b"TR" | b"TR2" | b"HT" | b"BG"
             | b"BG2" | b"UCR" | b"UCR2" | b"UseBlackPtComp" => cut = Some(k),
-            other => return Err(format!("/{}", String::from_utf8_lossy(other))),
+            other => {
+                return Err(Refused::Key(format!("/{}", String::from_utf8_lossy(other))));
+            }
         }
     }
-    match (kept, cut) {
-        (Some(a), Some(b)) => Err(format!(
-            "/{} beside /{}",
-            String::from_utf8_lossy(a.as_bytes()),
-            String::from_utf8_lossy(b.as_bytes())
-        )),
-        (_, cut) => Ok(cut.is_some()),
+    let Some(cut) = cut else {
+        return Ok(None);
+    };
+    for (k, v) in line {
+        let name = String::from_utf8_lossy(k.as_bytes());
+        if name == "SA" {
+            let cut = String::from_utf8_lossy(cut.as_bytes());
+            return Err(Refused::Key(format!(
+                "/SA beside /{cut}: no operator sets it"
+            )));
+        }
+        // `sh` is ignored here, so `SM` has nothing to act on.
+        if name == "SM" {
+            continue;
+        }
+        // `None` is an absent key.
+        if let Some(value) = out.resolve(v)? {
+            out.operator(&name, &value)?;
+        }
     }
+    Ok(Some(out.bytes))
+}
+
+/// A resource category in a pass over a glyph: its dictionary and each name in it are read once.
+#[derive(Default)]
+struct Named {
+    category: OnceCell<Option<Dict>>,
+    /// The bytes that stand in place of the operator with the name; `None`: it stays. A name that
+    /// refuses the glyph ends the pass.
+    names: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+}
+
+/// What stands against `Do` of the form `form` after `d1`: an operator that names a resource or
+/// sets a colour, or a transparency group. A form without them paints with the colour and the line
+/// of the call whatever stands around it, so it is called as it is.
+fn d1_form(doc: &Document, form: ObjId, dict: &Dict) -> Result<Option<String>, ifpdf_model::Error> {
+    use ifpdf_content::edit::{resolve, resolve_dict};
+    if let Some(group) = dict.get(b"Group")
+        && let Some(group) = resolve_dict(doc, group)?
+        && let Some(kind) = group.get(b"S")
+        && resolve(doc, kind)?.as_ref().and_then(Object::as_name) == Some(b"Transparency")
+    {
+        return Ok(Some("/Group".into()));
+    }
+    let mut why = None;
+    each_operator(doc, OpTarget::Stream(form), &mut |o| {
+        let against = match o.name.as_slice() {
+            b"CS" | b"cs" | b"SC" | b"SCN" | b"sc" | b"scn" | b"G" | b"g" | b"RG" | b"rg"
+            | b"K" | b"k" | b"ri" | b"sh" | b"gs" | b"Do" | b"BT" | b"Tf" => true,
+            b"BI" => !inline_flag(&o, b"IM") && !inline_flag(&o, b"ImageMask"),
+            _ => false,
+        };
+        if against {
+            why = Some(String::from_utf8_lossy(&o.name).into_owned());
+        }
+        !against
+    })?;
+    Ok(why)
 }
 
 pub(crate) fn mul(a: &[f64; 6], b: &[f64; 6]) -> [f64; 6] {
@@ -568,10 +907,10 @@ fn font_kind(fonts: &mut Fonts<'_, '_>, font: &Arc<Font>) -> String {
 }
 
 /// Bytes of a number operand as in the source.
-pub(crate) fn lexeme(o: &Object) -> Option<Vec<u8>> {
+fn lexeme(o: &Object) -> Option<Cow<'_, [u8]>> {
     match o {
-        Object::Int(i) => Some(i.to_string().into_bytes()),
-        Object::Real(r) => Some(r.lexeme().to_vec()),
+        Object::Int(i) => Some(Cow::Owned(i.to_string().into_bytes())),
+        Object::Real(r) => Some(Cow::Borrowed(r.lexeme())),
         _ => None,
     }
 }
@@ -585,12 +924,12 @@ fn negated(o: &Object) -> Option<Vec<u8>> {
     Some(match l.split_first() {
         Some((b'-', rest)) => rest.to_vec(),
         Some((b'+', rest)) => [b"-".as_slice(), rest].concat(),
-        _ => [b"-".as_slice(), &l].concat(),
+        _ => [b"-".as_slice(), &*l].concat(),
     })
 }
 
 /// Number of an operand.
-fn number(o: &Object) -> Option<f64> {
+pub(crate) fn number(o: &Object) -> Option<f64> {
     match o {
         Object::Int(i) => Some(*i as f64),
         Object::Real(r) => Some(r.value()),
@@ -622,6 +961,14 @@ fn invert(m: &[f64; 6]) -> Option<[f64; 6]> {
     ])
 }
 
+/// Whether the glyph matrix `m` under the text matrix `tm` has no inverse: such a glyph draws nothing
+/// (ISO 32000-2, 8.3.4, NOTE 3, leaves it open; gs draws none). `m` alone has gone through the page
+/// matrix and back, so a `Tm` of rank 1 can leave a determinant that is not 0.
+fn flat(m: &[f64; 6], tm: &[f64; 6]) -> bool {
+    let det = |m: &[f64; 6]| m[0] * m[3] - m[1] * m[2];
+    det(m) == 0.0 || det(tm) == 0.0
+}
+
 /// Box `b` after matrix `m`.
 pub(crate) fn boxed(b: [f64; 4], m: &[f64; 6]) -> [f64; 4] {
     let pts = [[b[0], b[1]], [b[0], b[3]], [b[2], b[1]], [b[2], b[3]]]
@@ -636,6 +983,10 @@ pub(crate) fn boxed(b: [f64; 4], m: &[f64; 6]) -> [f64; 4] {
         r = [r[0].min(x), r[1].min(y), r[2].max(x), r[3].max(y)];
     }
     r
+}
+
+fn grown(b: [f64; 4], pad: f64) -> [f64; 4] {
+    [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]
 }
 
 fn union(a: Option<[f64; 4]>, b: [f64; 4]) -> [f64; 4] {
@@ -724,6 +1075,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             draws: Vec::new(),
             drawn: 0,
             outlines: HashMap::new(),
+            flat: HashMap::new(),
             own: BTreeMap::new(),
             text: None,
             xobject: None,
@@ -734,6 +1086,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             callers: Vec::new(),
             held_below: 0,
             font_name: Vec::new(),
+            t3_names: BTreeMap::new(),
             pending: None,
             glyph_calls: Vec::new(),
         }
@@ -785,16 +1138,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             return Err(Error::limit("comparisons", COMPARED as u64));
         }
         if !known {
-            // Weight of a piece: a clip holds one per glyph outline, the rest one each (decision 3
-            // of the second stop of P2); the check is before the place is saved.
-            let weight = site.pieces.iter().fold(1usize, |n, p| {
-                n.saturating_add(match p {
-                    Piece::Clip(v) => v.len().max(1),
-                    Piece::Group(_, v) => v.len().saturating_add(1),
-                    _ => 1,
-                })
-            });
-            self.out.memory = self.out.memory.saturating_add(PIECE.saturating_mul(weight));
+            // The check is before the place is saved.
+            let weight = weight(&site.pieces).saturating_add(PIECE);
+            self.out.memory = self.out.memory.saturating_add(weight);
             if self.out.memory > self.limits.memory {
                 return Err(Error::limit("memory", self.limits.memory as u64));
             }
@@ -872,6 +1218,24 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         Ok(o)
     }
 
+    /// The glyph of `code` has no outline for its FontMatrix alone (`Fonts::flat_outline`).
+    fn flat_outline(&mut self, font: &Arc<Font>, code: u32) -> Result<bool, Error> {
+        if self.outline(font, code)?.is_some() {
+            return Ok(false);
+        }
+        let key = (Arc::as_ptr(font) as *const () as usize, code);
+        if let Some(known) = self.flat.get(&key) {
+            return Ok(*known);
+        }
+        let flat = match self.fonts.flat_outline(font, code) {
+            Ok(flat) => flat,
+            Err(Refusal::Limit { what, limit }) => return Err(Error::limit(what, limit)),
+            Err(r) => return Err(Error::new(codes::FONT, r.to_string())),
+        };
+        self.flat.insert(key, flat);
+        Ok(flat)
+    }
+
     /// Count of the glyphs of a show by font kind and mode.
     fn tally(&mut self, font: &Arc<Font>, mode: u8, n: u64) {
         let kind = font_kind(&mut self.fonts, font);
@@ -906,10 +1270,11 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
 
     /// Lexical pass over the `CharProcs` stream `proc` of font `font`: the first operator, names
     /// without `/Resources`, `sh` without `/BBox` in `d0`, what is cut out and the refusals of
-    /// `d1`, text, `BI` with a resource name. Records one by one (`each_operator`): memory does
-    /// not grow with the number of operators, and `PIECE` per pass and per each cut piece goes
-    /// into `Limits::memory` on the way. `d0` or `d1` not first is a refusal (table 110); `Tf` is
-    /// a refusal of item 8, like `BT`.
+    /// `d1`, text, `BI` with a resource name. Records one by one (`each_operator`): memory does not
+    /// grow with the number of operators; `PIECE` per pass, per each name read ([`Named`]) and per
+    /// each cut piece, with the bytes of the name and of what is written, goes into
+    /// `Limits::memory` on the way. `d0` or `d1` not first is a refusal (table 110); `Tf` is a
+    /// refusal of item 8, like `BT`.
     ///
     fn lex(&mut self, font: &Font, proc: ObjId) -> Result<Lex, Error> {
         let doc = self.doc;
@@ -917,13 +1282,21 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         let limit = self.limits.memory;
         let res_obj = font.value.dict().and_then(|d| d.get(b"Resources"));
         let res = res_obj.and_then(|r| crate::write::get_dict(doc, r));
-        let lookup = |cat: &[u8], o: &OpRecord| {
-            let name = o.operands.first().and_then(Object::as_name)?;
-            res.as_ref()
-                .and_then(|r| r.get(cat))
-                .and_then(|c| crate::write::get_dict(doc, c))
-                .and_then(|c| c.get(name).and_then(|x| crate::write::get_dict(doc, x)))
+        let entry = |read: &Named, cat: &[u8], name: &[u8]| {
+            let category = || crate::write::get_dict(doc, res.as_ref()?.get(cat)?);
+            match read.category.get_or_init(category).as_ref()?.get(name)? {
+                Object::Ref(id) => match doc.follow(*id) {
+                    Ok(ifpdf_model::Chain::End(end)) => Some(Object::Ref(end)),
+                    _ => None,
+                },
+                found => Some(found.clone()),
+            }
         };
+        let lookup = |read: &Named, cat: &[u8], name: &[u8]| {
+            crate::write::get_dict(doc, &entry(read, cat, name)?)
+        };
+        let (mut states, mut xobjects, mut shadings) =
+            (Named::default(), Named::default(), Named::default());
         let at = |o: Option<&OpRecord>, why: &str| {
             Error::at(
                 codes::NOT_READY,
@@ -938,18 +1311,25 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         };
         // `None` means the first operator has not come yet; `Some(None)` is `d0`.
         let mut d1: Option<Option<[f64; 4]>> = None;
-        let mut cut: Vec<(u64, u64)> = Vec::new();
-        let mut memory = self.out.memory.saturating_add(PIECE);
-        let mut piece = |cut: &mut Vec<(u64, u64)>, span: (u64, u64)| {
-            cut.push(span);
-            memory = memory.saturating_add(PIECE);
-            if memory > limit {
+        let mut cut: Vec<(u64, u64, Vec<u8>)> = Vec::new();
+        let memory = Cell::new(self.out.memory.saturating_add(PIECE));
+        let mut resolved = self.out.resolved;
+        let mut inner = std::mem::take(&mut self.out.t3_inner);
+        let charge = |bytes: usize| {
+            memory.set(memory.get().saturating_add(PIECE).saturating_add(bytes));
+            if memory.get() > limit {
                 return Err(Error::limit("memory", limit as u64));
             }
             Ok(())
         };
+        let keep = |read: &mut Named, name: &[u8], instead: Option<Vec<u8>>| {
+            charge(name.len() + instead.as_ref().map_or(0, Vec::len))?;
+            read.names.insert(name.to_vec(), instead);
+            Ok(())
+        };
         let mut step = |o: &OpRecord| -> Result<(), Error> {
             let n = o.name.as_slice();
+            let name = o.operands.first().and_then(Object::as_name);
             let span = (o.span.from.offset, o.span.to.offset);
             let Some(frame) = d1 else {
                 d1 = Some(match n {
@@ -968,7 +1348,8 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                         ));
                     }
                 });
-                return piece(&mut cut, span);
+                cut.push((span.0, span.1, Vec::new()));
+                return charge(0);
             };
             if matches!(n, b"d0" | b"d1") {
                 return Err(at(
@@ -1010,42 +1391,102 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             if frame.is_some() {
                 match n {
                     b"gs" => {
-                        let state = lookup(b"ExtGState", o)
-                            .map_or(Err("a name not in /Resources".into()), |d| d1_state(&d));
-                        match state {
-                            Ok(false) => {}
-                            Ok(true) => piece(&mut cut, span)?,
-                            Err(why) => {
-                                return Err(at(
-                                    Some(o),
-                                    &format!("d1: operator gs with {why} (§8.6.8)"),
-                                ));
-                            }
+                        let refuse = |why: String| {
+                            at(Some(o), &format!("d1: operator gs with {why} (§8.6.8)"))
+                        };
+                        let absent = || refuse("a name not in /Resources".into());
+                        let name = name.ok_or_else(absent)?;
+                        if !states.names.contains_key(name) {
+                            let state = lookup(&states, b"ExtGState", name).ok_or_else(absent)?;
+                            let out = Line {
+                                doc,
+                                bytes: Vec::new(),
+                                left: limit.saturating_sub(memory.get().saturating_add(PIECE)),
+                                limit,
+                                resolved: &mut resolved,
+                            };
+                            let line = d1_state(&state, out).map_err(|e| match e {
+                                Refused::Limit(e) => e,
+                                Refused::Key(why) => refuse(why),
+                            })?;
+                            keep(&mut states, name, line)?;
+                        }
+                        if let Some(Some(line)) = states.names.get(name) {
+                            charge(line.len())?;
+                            cut.push((span.0, span.1, line.clone()));
                         }
                     }
                     b"CS" | b"cs" | b"SC" | b"SCN" | b"sc" | b"scn" | b"G" | b"g" | b"RG"
                     | b"rg" | b"K" | b"k" | b"ri" | b"sh" => {
-                        piece(&mut cut, span)?;
+                        cut.push((span.0, span.1, Vec::new()));
+                        charge(0)?;
                     }
                     b"BI" if !inline_flag(o, b"IM") && !inline_flag(o, b"ImageMask") => {
-                        piece(&mut cut, span)?;
+                        cut.push((span.0, span.1, Vec::new()));
+                        charge(0)?;
                     }
-                    b"Do" => match lookup(b"XObject", o) {
-                        Some(x) if x.get(b"Subtype").and_then(Object::as_name) == Some(b"Form") => {
-                            return Err(at(Some(o), "d1: Do of a form"));
+                    b"Do" => {
+                        if let Some(name) = name
+                            && !xobjects.names.contains_key(name)
+                        {
+                            let x = lookup(&xobjects, b"XObject", name);
+                            let is = |x: &Dict, kind: &[u8]| {
+                                x.get(b"Subtype").and_then(Object::as_name) == Some(kind)
+                            };
+                            let stays = match &x {
+                                Some(x) if is(x, b"Form") => {
+                                    let Some(Object::Ref(id)) = entry(&xobjects, b"XObject", name)
+                                    else {
+                                        return Err(at(
+                                            Some(o),
+                                            "d1: Do of a form that is no object",
+                                        ));
+                                    };
+                                    let why = match inner.entry(id) {
+                                        std::collections::btree_map::Entry::Occupied(e) => {
+                                            e.into_mut()
+                                        }
+                                        std::collections::btree_map::Entry::Vacant(e) => {
+                                            charge(0)?;
+                                            e.insert(
+                                                d1_form(doc, id, x)
+                                                    .map_err(|e| Error::model(&e))?,
+                                            )
+                                        }
+                                    };
+                                    if let Some(why) = why {
+                                        return Err(at(
+                                            Some(o),
+                                            &format!("d1: Do of a form with {why}"),
+                                        ));
+                                    }
+                                    true
+                                }
+                                Some(x) => matches!(x.get(b"ImageMask"), Some(Object::Bool(true))),
+                                None => false,
+                            };
+                            keep(&mut xobjects, name, (!stays).then(Vec::new))?;
                         }
-                        Some(x) if matches!(x.get(b"ImageMask"), Some(Object::Bool(true))) => {}
-                        _ => {
-                            piece(&mut cut, span)?;
+                        let stays =
+                            name.is_some_and(|n| matches!(xobjects.names.get(n), Some(None)));
+                        if !stays {
+                            cut.push((span.0, span.1, Vec::new()));
+                            charge(0)?;
                         }
-                    },
+                    }
                     _ => {}
                 }
-            } else if n == b"sh" && lookup(b"Shading", o).is_none_or(|d| !d.contains_key(b"BBox")) {
-                return Err(at(
-                    Some(o),
-                    "d0: sh without the shading /BBox: the form bounding box cannot be found",
-                ));
+            } else if n == b"sh" && name.is_none_or(|name| !shadings.names.contains_key(name)) {
+                let boxed = |name: &&[u8]| {
+                    lookup(&shadings, b"Shading", name).is_some_and(|d| d.contains_key(b"BBox"))
+                };
+                let Some(name) = name.filter(boxed) else {
+                    return Err(at(
+                        Some(o),
+                        "d0: sh without the shading /BBox: the form bounding box cannot be found",
+                    ));
+                };
+                keep(&mut shadings, name, None)?;
             }
             Ok(())
         };
@@ -1067,13 +1508,16 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 "first operator is not d0 and not d1 (Table 110: 'as its first operator')",
             ));
         };
-        self.out.memory = memory;
+        self.out.memory = memory.get();
+        self.out.resolved = resolved;
+        self.out.t3_inner = inner;
         Ok(Lex { d1, cut })
     }
 
-    /// Drawing inside a Type 3 glyph: the 'draws' flag and the box in glyph space: a path by its
-    /// anchor points with the stroke margin w/2·max(miter limit, √2), an image is the unit square,
-    /// `sh` is the `/BBox` of the shading.
+    /// Drawing inside a Type 3 glyph: the 'draws' flag and what widens the box ([`Pass::widen`]): a
+    /// path by its anchor points with the stroke margin w/2·max(miter limit, √2), an image is the unit
+    /// square, `sh` is the `/BBox` of the shading, without one the box of the clip. The box of text
+    /// comes from [`Pass::build`].
     fn glyph_paint(&mut self, paint: &Paint<'_>) {
         let Some(call) = self.glyph_calls.last_mut() else {
             return;
@@ -1082,23 +1526,26 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             return;
         }
         let st = paint.state;
-        let (paints, fills, strokes) = match &paint.kind {
-            PaintKind::Path { fill, stroke, .. } => (1, fill.is_some(), *stroke),
-            PaintKind::Text { glyphs, .. } => (
-                u32::try_from(glyphs.len()).unwrap_or(u32::MAX),
-                matches!(st.text.render, 0 | 2 | 4 | 6),
-                matches!(st.text.render, 1 | 2 | 5 | 6),
-            ),
-            PaintKind::Image(_) | PaintKind::Shading { .. } => (1, true, false),
+        let (fills, strokes) = sides(paint);
+        let paints = match &paint.kind {
+            PaintKind::Text { glyphs, .. } => u32::try_from(glyphs.len()).unwrap_or(u32::MAX),
+            _ => 1,
         };
         if !fills && !strokes {
             return;
         }
+        call.facts.soft |= call.soft(self.doc, paint);
+        call.facts.own_over |=
+            call.draws() && !call.over && (st.overprint.fill || st.overprint.stroke);
         if call.quiet == 0 {
             call.facts.paints = call.facts.paints.saturating_add(paints);
             call.facts.strokes |= strokes;
             call.facts.both |= fills && strokes;
         }
+        if let Some(proc) = call.proc {
+            self.out.t3_drew.insert(proc);
+        }
+        let mut ctm = st.ctm.exact;
         let user = match &paint.kind {
             PaintKind::Path { path, stroke, .. } => {
                 let mut b: Option<[f64; 4]> = None;
@@ -1118,31 +1565,42 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 } else {
                     0.0
                 };
-                b.map(|b| [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad])
+                b.map(|b| grown(b, pad))
             }
             PaintKind::Image(_) => Some([0.0, 0.0, 1.0, 1.0]),
             PaintKind::Shading { shading, .. } => {
-                shading.dict().and_then(|d| match d.get(b"BBox") {
-                    Some(Object::Array(a)) => {
-                        let v: Vec<f64> = a.iter().filter_map(number).collect();
-                        match *v.as_slice() {
-                            [x0, y0, x1, y1] => {
-                                Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
-                            }
-                            _ => None,
-                        }
+                let own = shading.dict().and_then(|d| numbers(self.doc, d, b"BBox"));
+                match own {
+                    Some([x0, y0, x1, y1]) => {
+                        Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
                     }
-                    _ => None,
-                })
+                    None => {
+                        ctm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+                        st.clip_box(FAR).map(|c| [c.left, c.bottom, c.right, c.top])
+                    }
+                }
             }
+            // `build` has the outlines.
             PaintKind::Text { .. } => None,
         };
-        let Some(proc) = call.proc else {
-            return;
-        };
-        self.out.t3_drew.insert(proc);
-        if let (Some(u), Some(inv)) = (user, call.inverse) {
-            let e = boxed(u, &mul(&st.ctm.exact, &inv));
+        if let Some(user) = user {
+            self.widen(user, &ctm);
+        }
+    }
+
+    /// The box `user` under `ctm`, drawn now, widens the drawing box of every open glyph call: what a
+    /// nested glyph draws, the outer one draws too. Up to a call that does not draw it on the page, or
+    /// draws it in the cell of a pattern, whose path has a box of its own. A box that is not finite
+    /// widens nothing.
+    fn widen(&mut self, user: [f64; 4], ctm: &[f64; 6]) {
+        for call in self.glyph_calls.iter().rev() {
+            if !call.draws() || call.cell > 0 {
+                break;
+            }
+            let (Some(proc), Some(inverse)) = (call.proc, call.inverse) else {
+                continue;
+            };
+            let e = boxed(user, &mul(ctm, &inverse));
             if e.iter().all(|v| v.is_finite()) {
                 let old = self.out.t3_ext.get(&proc).copied();
                 self.out.t3_ext.insert(proc, union(old, e));
@@ -1203,12 +1661,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                         continue;
                     }
                     let lex = self.lex(font, proc)?;
-                    self.out.t3_lex.insert((key.clone(), proc), lex);
+                    self.out.t3_lex.insert((key.clone(), proc), Arc::new(lex));
                 }
-                self.pending = glyphs.last().map(|g| {
-                    let inverse = g.matrix.and_then(|trm| invert(&mul(&t.matrix, &trm.exact)));
-                    (inverse, t.procs.get(&g.code).and_then(|v| v.id()))
-                });
+                self.pending = Call::shown(st, font, glyphs);
                 Some((key, ink(st)))
             }
             _ => None,
@@ -1220,6 +1675,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             span,
             ctm: st.ctm.exact,
             inverse: st.ctm.inverse(),
+            tm: st.text.matrix.exact,
             fill_pattern: st.fill.pattern.is_some(),
             stroke_pattern: st.stroke.pattern.as_ref().map(|p| p.tiling),
             own,
@@ -1380,13 +1836,26 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 ));
             };
             let m = mul(&trm.exact, &inv);
-            // A degenerate glyph matrix with an invertible CTM (a degenerate `Tm`; a show at `0 Tf`
-            // and `0 Tz` is skipped by the interpreter with a repair): fill and clip are dropped, a
-            // `cm` with a degenerate matrix is not written; stroke is a path in place: the squeezed
-            // outline has length, `S` draws it.
-            let degenerate = m[0] * m[3] - m[1] * m[2] == 0.0;
-            if degenerate && !stroke && !clip {
-                self.report.degenerate += 1;
+            if clip
+                && self.flat_outline(font, g.code)?
+                && let Some(t) = self.text.as_mut()
+            {
+                t.clip_flat = true;
+            }
+            // With an invertible CTM (a show at `0 Tf` and `0 Tz` is skipped by the interpreter with a
+            // repair). For a clip the glyph would give only outlines (§9.3.6, 'if any'): one without
+            // them is not counted.
+            if flat(&m, &d.tm) {
+                if !clip {
+                    self.report.degenerate += 1;
+                } else if let Some(o) = self.outline(font, g.code)?
+                    && !o.segments.is_empty()
+                {
+                    self.report.degenerate += 1;
+                    if let Some(t) = self.text.as_mut() {
+                        t.clip_degenerate += 1;
+                    }
+                }
                 continue;
             }
             let Some(outline) = self.outline(font, g.code)? else {
@@ -1396,8 +1865,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             let points = !outline.points.is_empty();
             // Fill and stroke of a glyph are one group with knockout (§11.7.4.4): a separate `S` of
             // the points would lie as a second object, so such a glyph is a group of its own.
-            let grouped =
-                !degenerate && matches!(mode, 2 | 6) && points && (d.see_fill || d.see_stroke);
+            let grouped = matches!(mode, 2 | 6) && points && (d.see_fill || d.see_stroke);
             if grouped && let Some(why) = why {
                 return Err(Error::at(
                     codes::NOT_READY,
@@ -1405,17 +1873,20 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                     place(),
                 ));
             }
-            // A degenerate stroke is drawn: it is in R12 on a par with the rest; the fill of a
-            // degenerate glyph is dropped, its colourant does not lay down.
-            let draws = if degenerate {
-                stroke && (segments || points)
-            } else {
-                (fill && segments) || (stroke && (segments || points))
-            };
+            let draws = (fill && segments) || (stroke && (segments || points));
+            if draws && !self.glyph_calls.is_empty() {
+                // The walk is at every show: a file may change the matrix at each.
+                let spent = &mut self.out.compared;
+                *spent = spent.saturating_add(outline.segments.len() + outline.points.len());
+                if *spent > COMPARED {
+                    return Err(Error::limit("comparisons", COMPARED as u64));
+                }
+                let b = extent(&outline, &mul(&outline.matrix, &m));
+                self.widen(grown(b, if stroke { reach } else { 0.0 }), &ctm);
+            }
             if draws && let Some(t) = self.text.as_mut() {
-                t.transparent |= if degenerate { d.see_stroke } else { see };
+                t.transparent |= see;
                 show.why = show.why.or(why);
-                show.reach = show.reach.max(reach);
                 if t.tk || d.tk {
                     let dm = mul(&outline.matrix, &trm.exact);
                     let b = outline.bbox;
@@ -1435,22 +1906,6 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                         opaque_over,
                     )?;
                 }
-            }
-            if degenerate {
-                // For a clip the glyph would give only outlines (§9.3.6, 'if any'): a glyph without
-                // them is not counted among the degenerate clip glyphs, in any mode 4–7.
-                if clip && segments {
-                    self.report.degenerate += 1;
-                    if let Some(t) = self.text.as_mut() {
-                        t.clip_degenerate += 1;
-                    }
-                }
-                if draws {
-                    self.report.in_place += 1;
-                    let om = mul(&outline.matrix, &m);
-                    show.pieces.push(Piece::Path(outline, om, Op::Stroke));
-                }
-                continue;
             }
             if clip
                 && segments
@@ -1510,7 +1965,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             let piece = if op == Op::Fill {
                 Piece::Form(Shape {
                     form: small(index)?,
-                    over: false,
+                    differs: false,
                     stroke: None,
                     m,
                 })
@@ -1520,21 +1975,12 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             show.pieces.push(match span {
                 Some(span) if grouped => {
                     let key = FormKey::Group(span.from.stream.id(), span.from.offset, show.number);
-                    Piece::Group(self.group(key, reach)?, vec![piece])
+                    Piece::Group(self.form(key, || Form::Group)?, vec![piece])
                 }
                 _ => piece,
             });
         }
         Ok(())
-    }
-
-    /// The form of a group by its key, its margin `reach` over the calls.
-    fn group(&mut self, key: FormKey, reach: f64) -> Result<usize, Error> {
-        let index = self.form(key, || Form::Group(0.0))?;
-        if let Some(Form::Group(r)) = self.out.forms.get_mut(index) {
-            *r = r.max(reach);
-        }
-        Ok(index)
     }
 
     /// The shows of an object under `TK` and transparency, at its `ET`: the shows of a segment whose
@@ -1569,13 +2015,12 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             while let Some(next) = shows.next_if(|w| w.segment == segment) {
                 run.push(next);
             }
-            let (mut ctm, mut reach) = (0.0f64, 0.0f64);
+            let mut ctm = 0.0f64;
             for w in &run {
                 if let Some(why) = w.show.why {
                     return Err(refuse(why));
                 }
                 ctm = ctm.max(w.show.ctm);
-                reach = reach.max(w.show.reach);
             }
             let mut inner = Vec::new();
             let mut head = None;
@@ -1599,7 +2044,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 let key = FormKey::Group(w.span.from.stream.id(), w.span.from.offset, 0);
                 w.show
                     .pieces
-                    .push(Piece::Group(self.group(key, reach)?, inner));
+                    .push(Piece::Group(self.form(key, || Form::Group)?, inner));
                 w.show.ctm = ctm;
             }
             for w in run {
@@ -1680,7 +2125,6 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         // A Type 3 show ignores `Tr`: its glyphs fill and stroke by themselves.
         let transparent = d.see_fill || d.see_stroke;
         if let Some(tx) = self.text.as_mut() {
-            tx.transparent |= transparent;
             tx.tk |= d.tk;
         }
         let boxed_glyphs = self.text.as_ref().is_some_and(|t| t.tk);
@@ -1711,13 +2155,16 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 continue;
             }
             let m = mul(&trm.exact, &inv);
-            if m[0] * m[3] - m[1] * m[2] == 0.0 {
+            if flat(&m, &d.tm) {
                 self.report.degenerate += 1;
                 continue;
             }
             let Some(lex) = self.out.t3_lex.get(&(key.clone(), proc)).cloned() else {
                 continue;
             };
+            if let Some(tx) = self.text.as_mut() {
+                tx.transparent |= transparent;
+            }
             let Some(matrix) = matrix.clone() else {
                 return Err(refuse("no /FontMatrix"));
             };
@@ -1753,8 +2200,24 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             } else {
                 None
             };
-            let group = transparent && (facts.paints > 1 || d1 && facts.strokes && d.uneven);
-            if group && let Some(why) = why {
+            // At `TK` false the glyph is one object in an opaque show too (9.3.8). Where it is
+            // transparent itself, so is the page without the group. What of it a layer hides needs
+            // none: the visible paints are opaque, one by one they give the knockout result (11.4.6).
+            // For overprint alone a group would bring transparency into an output that may hold none:
+            // a warning.
+            let several = !d1 && facts.paints > 1;
+            let soft = several && facts.soft && !self.seen_opaque(proc);
+            let alone = several && !d.tk && !transparent;
+            let group = transparent && (facts.paints > 1 || d1 && facts.strokes && d.uneven)
+                || alone && soft;
+            if alone && !soft && (d.over != [false, false] || facts.own_over) {
+                self.tell_knockout(key, font);
+            }
+            // An opaque show gives the group no alpha of its own: no reason stands against it.
+            if transparent
+                && group
+                && let Some(why) = why
+            {
                 return Err(refuse_glyph(&format!("d0: under transparency: {why}")));
             }
             show.why = show
@@ -1790,12 +2253,65 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             }
             show.pieces.push(Piece::Form(Shape {
                 form: small(index)?,
-                over: over != [false, false],
+                differs: over != [false, false] || soft,
                 stroke,
                 m,
             }));
         }
         Ok(())
+    }
+
+    /// Whether in print the glyph is seen, and nothing transparent of it ([`crate::seen`]): asked only
+    /// of a document with layers.
+    fn seen_opaque(&mut self, proc: ObjId) -> bool {
+        let (doc, limits) = (self.doc, self.limits);
+        doc.catalog().contains_key(b"OCProperties")
+            && self
+                .out
+                .seen
+                .get_or_insert_with(|| seen(doc, crate::options(limits)))
+                .as_ref()
+                .is_some_and(|s| s.opaque(proc))
+    }
+
+    /// A font that a `gs` has set; the bytes kept for one without an object are in `Limits::memory`.
+    fn keep_state_font(&mut self, font: StateFont) -> Result<(), Error> {
+        let bytes = match &font {
+            StateFont::Object(_) => 0,
+            StateFont::Direct(bytes) => bytes.len(),
+        };
+        if self.out.gs_fonts.insert(font) {
+            self.out.memory = self.out.memory.saturating_add(bytes);
+            if self.out.memory > self.limits.memory {
+                return Err(Error::limit("memory", self.limits.memory as u64));
+            }
+        }
+        Ok(())
+    }
+
+    /// The warning [`codes::KNOCKOUT`], one for a font over the document.
+    fn tell_knockout(&mut self, key: &T3Key, font: &Font) {
+        if !self.out.t3_told.insert(key.clone()) {
+            return;
+        }
+        let name = match key {
+            T3Key::Object(id) => self.t3_names.get(id),
+            T3Key::Direct(_, name) => Some(name),
+        };
+        let name = match (name, font.value.id()) {
+            (Some(name), _) => format!("/{}", String::from_utf8_lossy(name)),
+            (None, Some(id)) => format!("{} {} R", id.num, id.r#gen),
+            (None, None) => "font".into(),
+        };
+        self.report.warnings.push(ifpdf_model::Warning {
+            code: codes::KNOCKOUT,
+            text: format!(
+                "Type 3 {name}: at /TK false the paints of a d0 glyph are written one by one; \
+                 where they overlap under overprint the output can differ (ISO 32000-2, 9.3.8)"
+            ),
+            object: font.value.id(),
+            offset: None,
+        });
     }
 
     /// T17: a change of `Tr` 4–7 → 0–3 inside `BT` without a shown glyph is, for the interpreter
@@ -1821,8 +2337,10 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
     }
 
     /// Clip in the place of `ET`: the outlines of the glyphs of modes 4–7 as one path, `W n`. No
-    /// outlines or a degenerate CTM(ET) gives nothing; all clip glyphs degenerate is a refusal
-    /// (T18); CTM(ET) ≠ the glyph CTM is a refusal.
+    /// outlines or a degenerate CTM(ET) gives nothing; all clip glyphs degenerate is a refusal (T18);
+    /// CTM(ET) ≠ the glyph CTM is a refusal. Glyphs under a FontMatrix without an inverse add nothing
+    /// to the path; with no other it is an empty rectangle, which clips everything.
+    ///
     fn clip(&mut self, op: &Operator<'_>, t: TextObject) -> Result<(Vec<Piece>, f64), Error> {
         if t.clip.is_empty() {
             if t.clip_degenerate > 0 {
@@ -1831,6 +2349,10 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                     "all clipping glyphs have a degenerate matrix",
                     self.place(&op.span, op.name),
                 ));
+            }
+            if t.clip_flat {
+                self.report.clips += 1;
+                return Ok((vec![Piece::Bytes(b"0 0 0 0 re W n\n".to_vec())], 0.0));
             }
             return Ok((Vec::new(), 0.0));
         }
@@ -1876,6 +2398,16 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             t.mode = op.state.text.render;
         }
         result?;
+        if op.name == b"Tf"
+            && let Some(font) = &op.state.text.font
+            && font.type3.is_some()
+            && let (Some(id), Some(name)) = (
+                font.value.id(),
+                op.operands.first().and_then(Object::as_name),
+            )
+        {
+            self.t3_names.insert(id, name.to_vec());
+        }
         match op.name {
             b"BT" => {
                 self.end_object();
@@ -1894,6 +2426,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                     shown: false,
                     clip: Vec::new(),
                     clip_degenerate: 0,
+                    clip_flat: false,
                 });
                 self.site(op.span, Vec::new(), 0.0)?;
             }
@@ -1941,7 +2474,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                         ));
                     };
                     show.pieces.push(Piece::Bytes(
-                        [aw, b" Tw ".to_vec(), ac, b" Tc\n".to_vec()].concat(),
+                        [&*aw, b" Tw ".as_slice(), &*ac, b" Tc\n".as_slice()].concat(),
                     ));
                 }
                 let draws = std::mem::take(&mut self.draws);
@@ -1967,7 +2500,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 let (see_fill, see_stroke) = see(op.state);
                 match self.text.as_mut() {
                     Some(t) if t.tk && (see_fill || see_stroke) => {
-                        t.waits = t.waits.saturating_add(show.pieces.len() + 2);
+                        t.waits = t
+                            .waits
+                            .saturating_add(weight(&show.pieces).saturating_add(2 * PIECE));
                         t.waiting.push(Waiting {
                             span: op.span,
                             segment: t.segment,
@@ -1979,16 +2514,32 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 }
             }
             b"gs" => {
-                if let Some(id) = self.extgstate
-                    && let Ok(Some(p)) = self.doc.get(id)
-                    && let Body::Object(Object::Dict(d)) = &p.body
-                    && d.contains_key(b"Font")
-                {
-                    return Err(Error::at(
-                        codes::NOT_READY,
-                        "/Font in ExtGState",
-                        self.place(&op.span, op.name),
-                    ));
+                if let (Some(state), Some(font)) = (self.extgstate.take(), &op.state.text.font) {
+                    let doc = self.doc;
+                    let set = state_dict(doc, &state, |d| (state_font(doc, d), font_item(doc, d)));
+                    match (set, font.value.id()) {
+                        (Some((Some(set), _)), Some(id)) if set == StateFont::Object(id) => {
+                            self.keep_state_font(set)?;
+                        }
+                        // The form of a Type 3 glyph is named by the object of its font.
+                        (Some((_, Some(Object::Dict(d)))), None)
+                            if font.type3.is_some() && Some(&d) == font.value.dict() =>
+                        {
+                            return Err(Error::at(
+                                codes::NOT_READY,
+                                "/Font of an ExtGState: a Type 3 font that is no reference \
+                                 (ISO 32000-2, Table 57)",
+                                self.place(&op.span, op.name),
+                            ));
+                        }
+                        (Some((Some(set), _)), None)
+                            if font.value.dict().and_then(StateFont::direct).as_ref()
+                                == Some(&set) =>
+                        {
+                            self.keep_state_font(set)?;
+                        }
+                        _ => {}
+                    }
                 }
             }
             _ => {}
@@ -2027,25 +2578,11 @@ impl Sink for Pass<'_, '_, '_> {
 
     fn enter(&mut self, scope: &Scope<'_>) -> Flow {
         if let Scope::Glyph { render, .. } = scope {
-            let (inverse, proc) = self.pending.take().unwrap_or((None, None));
-            self.glyph_calls.push(Call {
-                inverse,
-                proc,
-                render: *render,
-                facts: Facts::default(),
-                quiet: 0,
-            });
+            let mut call = self.pending.take().unwrap_or_default();
+            call.render = *render;
+            self.glyph_calls.push(call);
         } else if let Some(call) = self.glyph_calls.last_mut() {
-            let group = matches!(scope, Scope::Form { group: Some(g), .. } if g.transparency);
-            if call.quiet > 0
-                || group
-                || matches!(scope, Scope::Pattern { .. } | Scope::SoftMask { .. })
-            {
-                if call.quiet == 0 && group && !matches!(call.render, 3 | 7) {
-                    call.facts.paints = call.facts.paints.saturating_add(1);
-                }
-                call.quiet += 1;
-            }
+            call.facts.soft |= call.enter(scope);
         }
         self.held_below = self.held_below.saturating_add(self.held());
         self.callers.push(Caller {
@@ -2059,18 +2596,23 @@ impl Sink for Pass<'_, '_, '_> {
 
     fn leave(&mut self, scope: &Scope<'_>) {
         if matches!(scope, Scope::Glyph { .. }) {
-            if let Some(call) = self.glyph_calls.pop()
-                && let Some(proc) = call.proc
-            {
-                let (all, one) = (self.out.t3_facts.entry(proc).or_default(), call.facts);
-                all.paints = all.paints.max(one.paints);
-                all.strokes |= one.strokes;
-                all.both |= one.both;
-                all.own |= one.own;
-                all.own_op |= one.own_op;
+            if let Some(Call { proc, facts, .. }) = self.glyph_calls.pop() {
+                if let Some(proc) = proc {
+                    let all = self.out.t3_facts.entry(proc).or_default();
+                    all.paints = all.paints.max(facts.paints);
+                    all.strokes |= facts.strokes;
+                    all.both |= facts.both;
+                    all.own |= facts.own;
+                    all.own_op |= facts.own_op;
+                    all.soft |= facts.soft;
+                    all.own_over |= facts.own_over;
+                }
+                if let Some(outer) = self.glyph_calls.last_mut() {
+                    outer.include(&facts);
+                }
             }
         } else if let Some(call) = self.glyph_calls.last_mut() {
-            call.quiet = call.quiet.saturating_sub(1);
+            call.leave();
         }
         self.end_object();
         if let Some(c) = self.callers.pop() {
@@ -2089,13 +2631,8 @@ impl Sink for Pass<'_, '_, '_> {
             && call.quiet == 0
             && let Some((v, _)) = l.found
         {
-            let dict = match v.object() {
-                Some(r @ Object::Ref(_)) => crate::write::get_dict(self.doc, r),
-                _ => v.dict().cloned(),
-            };
             let has = |keys: &[&[u8]]| {
-                dict.as_ref()
-                    .is_some_and(|d| keys.iter().any(|k| d.contains_key(k)))
+                state_dict(self.doc, v, |d| keys.iter().any(|k| d.contains_key(k))).unwrap_or(false)
             };
             call.facts.own |= has(&[b"ca", b"CA", b"BM", b"SMask", b"AIS"]);
             call.facts.own_op |= has(&[b"op", b"OP"]);
@@ -2106,7 +2643,7 @@ impl Sink for Pass<'_, '_, '_> {
         });
         match l.category {
             Category::XObject => self.xobject = found,
-            Category::ExtGState => self.extgstate = found,
+            Category::ExtGState => self.extgstate = l.found.map(|(v, _)| v.clone()),
             Category::Font => self.font_name = l.name.to_vec(),
             _ => {}
         }
@@ -2142,7 +2679,90 @@ impl Sink for Pass<'_, '_, '_> {
 
 #[cfg(test)]
 mod tests {
-    use super::pairs;
+    use ifpdf_model::{Bytes, Document};
+
+    use super::{COMPARED, Collected, Pass, pairs};
+    use crate::{Error, Limits, Report, TextPaths, Unembedded, codes};
+
+    /// The conversion of a page with one Type 3 glyph whose form draws `form`, /F its font,
+    /// with `compared` steps spent before.
+    fn collected(form: &str, compared: usize) -> (Option<Error>, Collected) {
+        let stream = |keys: &str, data: &str| {
+            let length = data.len();
+            format!("<< {keys} /Length {length} >>\nstream\n{data}\nendstream")
+        };
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+             /Resources << /Font << /T 5 0 R >> >> >>"
+                .to_owned(),
+            stream("", "BT /T 40 Tf 10 100 Td (a) Tj ET"),
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FirstChar 97 /LastChar 97 \
+             /FontMatrix [0.001 0 0 0.001 0 0] /Widths [1000] /CharProcs << /a 6 0 R >> \
+             /Encoding << /Type /Encoding /Differences [97 /a] >> \
+             /Resources << /XObject << /X 7 0 R >> >> >>"
+                .to_owned(),
+            stream("", "1000 0 d0 /X Do"),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 1000 1000] \
+                 /Resources << /Font << /F 8 0 R >> >>",
+                form,
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+        ];
+        let mut file = "%PDF-1.7\n".to_owned();
+        let mut table = "xref\n0 9\n0000000000 65535 f \n".to_owned();
+        for (i, object) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", file.len());
+            file += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+        }
+        let xref = file.len();
+        file += &format!("{table}trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        let doc = Document::open(Bytes::from(file.into_bytes()), &Default::default()).unwrap();
+        let (limits, mut report) = (Limits::default(), Report::default());
+        let mut out = Collected {
+            compared,
+            ..Collected::default()
+        };
+        let plan = TextPaths {
+            unembedded: Some(Unembedded::Substitute),
+            ..TextPaths::default()
+        };
+        let library = ifpdf_font::Library::new(&limits.fonts.freetype).unwrap();
+        let fonts = ifpdf_font::Fonts::new(&doc, &library, &limits.fonts).unwrap();
+        let mut pass = Pass::new(&doc, fonts, &plan, &limits, 1, &mut out, &mut report);
+        let page = doc.page(1).unwrap().unwrap();
+        let options = crate::options(&limits);
+        ifpdf_content::Interpreter::with_layers(&doc, doc.layers_ignored(), options)
+            .run(&page, &mut pass)
+            .unwrap();
+        let error = pass.error.take();
+        (error, out)
+    }
+
+    /// The box of a glyph shown inside a Type 3 glyph takes a walk along its outline at each show, here
+    /// each under a matrix of its own: every step is in the budget of the document. The budget ends
+    /// inside a show, not after it.
+    #[test]
+    fn outlines_shown_in_a_glyph_are_counted_at_each_show() {
+        let shows = 8;
+        let form: String = (1..=shows)
+            .map(|i| format!("BT /F {i}00 Tf (A) Tj ET "))
+            .collect();
+        let (error, out) = collected(&form, 0);
+        assert_eq!(error, None);
+        assert!(out.segments > 0 && !out.t3_ext.is_empty());
+        let steps = shows * out.segments;
+        assert_eq!(out.compared, steps);
+        assert_eq!(collected(&form, COMPARED - steps).0, None);
+        let one = "BT /F 100 Tf (AAAAAAAA) Tj ET";
+        let (error, out) = collected(one, COMPARED + 1 - out.segments);
+        assert_eq!(out.compared, COMPARED + 1, "the first glyph is the last");
+        let error = error.unwrap();
+        assert_eq!(error.code, codes::LIMIT, "{error}");
+        assert!(error.text.contains("comparisons"), "{error}");
+    }
 
     /// Pair check: a stroke repeating the fill is one record; not repeating it, a fill without a
     /// stroke, another mode is a refusal.

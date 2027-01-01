@@ -84,9 +84,27 @@ pub fn plates(bytes: &[u8]) -> Vec<Vec<(String, Vec<u8>)>> {
 /// Plates with inks that are not on the device (the reference of the replacement).
 ///
 pub fn plates_device(bytes: &[u8], unavailable: &[&str]) -> Vec<Vec<(String, Vec<u8>)>> {
+    plates_by(bytes, unavailable, None)
+}
+
+/// [`plates_device`] of the printing condition `profile`, DeviceCMYK and the output; the built-in one
+/// by default.
+pub fn plates_by(
+    bytes: &[u8],
+    unavailable: &[&str],
+    profile: Option<&[u8]>,
+) -> Vec<Vec<(String, Vec<u8>)>> {
     let doc = open(bytes);
     let mut options = Options::new(72);
     options.draft = true;
+    if let Some(profile) = profile {
+        options.profiles = ifpdf_render::Profiles::new(
+            ifpdf_color::builtin_gray_profile().into(),
+            ifpdf_color::builtin_rgb_profile().into(),
+            profile.into(),
+            profile.into(),
+        );
+    }
     options.unavailable = unavailable
         .iter()
         .map(|name| name.as_bytes().to_vec())

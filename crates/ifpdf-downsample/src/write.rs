@@ -87,11 +87,13 @@ fn live_id(store: &Store, n: u32) -> Option<ObjId> {
     }
 }
 
-/// Write the changes and free the unreachable; without changes the document is not touched.
+/// Write the changes and free the unreachable (`keep_unreachable`: only what the input reached);
+/// without changes the document is not touched.
 pub(crate) fn write(
     doc: &mut Document,
     changes: Vec<Change>,
     inline: Option<Batch>,
+    keep_unreachable: bool,
     limit: usize,
     report: &mut Report,
 ) -> Result<(), Error> {
@@ -151,7 +153,8 @@ pub(crate) fn write(
         let input_nums: BTreeSet<u32> = input.iter().map(|id| id.num).collect();
         let mut free = Vec::new();
         for n in candidates {
-            if reached_nums.contains(&n) {
+            let was_reached = input_nums.contains(&n);
+            if reached_nums.contains(&n) || (keep_unreachable && !was_reached) {
                 continue;
             }
             let Some(id) = changed.get(&n).copied().or_else(|| live_id(store, n)) else {
@@ -166,7 +169,7 @@ pub(crate) fn write(
             {
                 continue;
             }
-            free.push((id, input_nums.contains(&n)));
+            free.push((id, was_reached));
         }
         for (id, was_reached) in free {
             edit.batch().free(id)?;

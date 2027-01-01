@@ -1,5 +1,7 @@
 //! The full `Classic` write on small files; the synthetics by §7.5 are in `tests/save_*.rs`.
 //!
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::error::{ErrorKind, Limits};
 use crate::file::File;
@@ -233,5 +235,118 @@ fn broken_object_stream_saves_kept_members_and_refuses_a_reference_to_a_lost_one
             output.index().entries.get(&number),
             None | Some(crate::Entry::Free { .. })
         ));
+    }
+}
+
+/// The numbers of an output that has more gaps than objects follow one another: every reference
+/// names the object it named, with generation 0, one to no object is `null`, the data of a stream
+/// are the source ones.
+#[test]
+fn dense_numbers_name_the_same_objects() {
+    let mut builder = Builder::new("1.5");
+    let data = b"0 0 1 rg";
+    let stream = [&b"<< /Length 47 0 R >>\nstream\n"[..], data, b"\nendstream"].concat();
+    let rows = [
+        (0, Row::Free(65535)),
+        (
+            10,
+            Row::At(
+                builder.obj(
+                    10,
+                    0,
+                    b"<< /Type /Catalog /Pages 20 3 R /Info [25 0 R 20 0 R] >>",
+                ),
+                0,
+            ),
+        ),
+        (
+            20,
+            Row::At(
+                builder.obj(20, 3, b"<< /Type /Pages /Count 1 /Kids [30 0 R] >>"),
+                3,
+            ),
+        ),
+        (
+            30,
+            Row::At(
+                builder.obj(
+                    30,
+                    0,
+                    b"<< /Type /Page /Parent 20 3 R /MediaBox [0 0 9 9] /Resources << >> \
+                      /Contents 40 0 R /Own 45 0 R >>",
+                ),
+                0,
+            ),
+        ),
+        (40, Row::At(builder.obj(40, 0, &stream), 0)),
+        (45, Row::Packed(50, 0)),
+        (47, Row::At(builder.obj(47, 0, b"8"), 0)),
+        (
+            50,
+            Row::At(
+                builder.obj(50, 0, &object_stream(&[(45, b"<< /Page 30 0 R >>")])),
+                0,
+            ),
+        ),
+    ];
+    let mut all: BTreeMap<u32, Row> = (0..51).map(|number| (number, Row::Free(0))).collect();
+    all.extend(rows);
+    let rows: Vec<(u32, Row)> = all.into_iter().collect();
+    let at = builder.stream(51, &rows, "/Size 52 /Root 10 0 R", true);
+    builder.startxref(at);
+    let store = Store::from_file(open(&builder.0));
+    for layout in [Layout::Classic, Layout::Compact] {
+        let options = SaveOptions {
+            layout,
+            strip_unreachable: true,
+            dense: true,
+            ..SaveOptions::default()
+        };
+        let saved = store.save(&options).unwrap();
+        let output = File::open(saved.bytes.clone(), &Limits::default()).unwrap();
+        let live = output.index().entries.values();
+        let gaps = live.filter(|entry| matches!(entry, crate::file::Entry::Free { .. }));
+        assert!(
+            gaps.count() <= 1,
+            "{layout:?}: the head of the free list alone"
+        );
+        let dict = |id: &Object| {
+            let id = id.as_ref_id().unwrap();
+            assert_eq!(id.r#gen, 0);
+            match output.get(id).unwrap().unwrap().body.clone() {
+                Body::Object(Object::Dict(dict)) => dict,
+                Body::Stream(stream) => {
+                    assert_eq!(&*stream.data, data);
+                    stream.dict
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        let catalog = dict(&Object::Ref(output.root()));
+        let none = Object::Array(vec![Object::Null, Object::Null]);
+        assert_eq!(catalog.get(b"Info"), Some(&none), "{layout:?}");
+        let pages = dict(catalog.get(b"Pages").unwrap());
+        let Some(Object::Array(kids)) = pages.get(b"Kids") else {
+            panic!("{pages:?}");
+        };
+        let page = dict(&kids[0]);
+        assert_eq!(page.get(b"Parent"), catalog.get(b"Pages"), "{layout:?}");
+        let own = dict(page.get(b"Own").unwrap());
+        assert_eq!(own.get(b"Page"), Some(&kids[0]), "{layout:?}");
+        dict(page.get(b"Contents").unwrap());
+    }
+    // Few gaps: the bytes of a save without the field.
+    let store = Store::from_file(open(&simple()));
+    for layout in [Layout::Classic, Layout::Compact] {
+        let save = |dense| {
+            let options = SaveOptions {
+                layout,
+                dense,
+                strip_unreachable: true,
+                ..SaveOptions::default()
+            };
+            store.save(&options).unwrap().bytes
+        };
+        assert_eq!(save(true), save(false), "{layout:?}");
     }
 }

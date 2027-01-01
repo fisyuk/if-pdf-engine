@@ -14,6 +14,8 @@
 //! - `own_plate_does_not_wait_for_the_alternate` — an ink with its own plate is painted on it as
 //!   with a DeviceCMYK alternate (ISO 32000-2 §8.6.6.4: the alternate is not used); only its
 //!   equivalent is lost, with a `pdf.content` note; an ink without a plate still refuses.
+//! - `entry_of_a_lab_base_goes_into_its_ranges` — an Indexed entry over a Lab `/Alternate` and over
+//!   a Lab space with reversed pairs.
 //!
 //! Catches: an ICCBased Lab alternate or base refused, or read in [0, 1] or in a `/Range` that
 //! does not match the profile, or such a `/Range` read silently; a page refused for an alternate
@@ -22,7 +24,7 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::cells::{Cell, equivalents_of, options};
+use common::cells::{Cell, cell_of, equivalents_of, options};
 use common::{file, stream};
 use ifpdf_color::{Equivalent, Painted, Profiles, Reading};
 
@@ -268,6 +270,45 @@ fn range_is_the_profile_range() {
             assert_eq!(has_note(&cell, NOTE), note, "{keys}");
         }
     }
+}
+
+/// The bytes of an Indexed table go into the ranges of the base (ISO 32000-2 8.6.6.3): over the Lab
+/// `/Alternate` of a profile that does not open into the `/Range` of the ICCBased space, L* too, so
+/// the byte 153 of [0 50] is the fill of L* 30; over a Lab space with a white point other than D50
+/// and reversed pairs into the encoding, as over the same space with the encoding as its `/Range`.
+#[test]
+fn entry_of_a_lab_base_goes_into_its_ranges() {
+    let lab =
+        |white: &str, range: &str| format!("[/Lab << /WhitePoint [{white}] /Range [{range}] >>]");
+    let (d50, d65) = ("0.9642 1 0.8249", "0.9505 1 1.089");
+    let encoding = "-128 127 -128 127";
+    let resources = format!(
+        "<< /ColorSpace << /A [/ICCBased 10 0 R] /X [/Indexed [/ICCBased 10 0 R] 0 <99805A>] \
+         /R [/Indexed {} 1 <99008099FF80>] /E [/Indexed {} 1 <99008099FF80>] >> >>",
+        lab(d65, "20 -20 30 -30"),
+        lab(d65, encoding),
+    );
+    let alternate = format!(
+        "/N 3 /Range [0 50 {encoding}] /Alternate {}",
+        lab(d50, encoding)
+    );
+    let objects = BTreeMap::from([(10, stream(&alternate, b"not a profile"))]);
+    let f = "0 0 1 1 re f";
+    let content = format!(
+        "/A cs 30 0 -38 scn {f} /X cs 0 scn {f} /R cs 0 scn {f} /R cs 1 scn {f} /E cs 0 scn {f} \
+         /E cs 1 scn {f}"
+    );
+    let options = options(Profiles::builtin(), false, Reading::Gs);
+    let bytes = file(content.as_bytes(), &resources, &objects);
+    let cell = cell_of(bytes, &options).expect("cell");
+    let [fill, entry, r0, r1, e0, e1] = &values(&cell)[..] else {
+        panic!("{:?}", cell.painted);
+    };
+    // Within a quarter of a level of 255: the two paths round apart.
+    let near = |a: &[u16], b: &[u16]| a.iter().zip(b).all(|(&a, &b)| a.abs_diff(b) <= 64);
+    assert!(near(fill, entry), "{fill:?} and {entry:?}");
+    assert_eq!((r0, r1), (e0, e1));
+    assert_ne!(e0, e1);
 }
 
 /// The page of `Spot` with its own plate and `/S` not on the device, both with the alternate

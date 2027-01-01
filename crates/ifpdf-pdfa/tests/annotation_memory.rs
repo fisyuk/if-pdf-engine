@@ -229,3 +229,132 @@ fn what_direct_values_share_is_not_copied_for_each() {
     }
     assert!(copied.is_empty(), "{copied:#?}");
 }
+
+/// The walks over the entries without a value copy nothing that many of them share: a long name
+/// above references that loop, a category of states that many resources name.
+#[test]
+fn what_entries_without_a_value_share_is_not_copied_for_each() {
+    let long = "n".repeat(100_000);
+    let states = each(2_000, &|at| format!("/t{at} << /LW 1 >> "));
+    let looped = |values, name: &str| {
+        let items = "5 0 R ".repeat(values);
+        let held = format!("<< /{name} [{items}] >>");
+        page("", b"n", vec![b"5 0 R".to_vec(), held.into_bytes()])
+    };
+    let category = |values, states: &str| {
+        let mut objects = vec![format!("<< /G << /TR 9999 0 R >> {states} >>").into_bytes()];
+        objects.extend((0..values).map(|_| b"<< /ExtGState 5 0 R >>".to_vec()));
+        page("", b"n", objects)
+    };
+    type Case<'c> = (&'c str, &'c dyn Fn(usize, &str) -> Vec<u8>, [&'c str; 2]);
+    let cases: [Case<'_>; 2] = [
+        ("references that loop", &looped, ["n", &long]),
+        ("users of a category", &category, ["", &states]),
+    ];
+    let mut copied = Vec::new();
+    for (name, input, texts) in cases {
+        let [few, many] = added(&plan, input, texts);
+        if many >= 2 * few {
+            copied.push(format!("{name}: {few} bytes for 2, {many} for 200"));
+        }
+    }
+    assert!(copied.is_empty(), "{copied:#?}");
+}
+
+/// A dictionary of many keys that loop is built anew once, not once for each key: the bytes asked
+/// for grow with the keys, not with their square.
+#[test]
+fn a_dictionary_of_references_that_loop_is_built_once() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let [few, many] = [1_000, 8_000].map(|keys| {
+        let held = format!("<< {} >>", each(keys, &|at| format!("/k{at} 5 0 R ")));
+        let input = page("", b"n", vec![b"5 0 R".to_vec(), held.into_bytes()]);
+        let before = ASKED.load(Ordering::Relaxed);
+        plan(&input);
+        ASKED.load(Ordering::Relaxed) - before
+    });
+    assert!(
+        many <= 12 * few,
+        "{few} bytes for 1,000 keys, {many} for 8,000"
+    );
+}
+
+/// A place where a name, a number or a dictionary is read costs the same whatever the reference
+/// leads to. One row for each reader: the check of an optional content group, the list of the
+/// content streams, the filters of an LZW stream, the output intents, the blend mode of an array.
+#[test]
+fn values_are_not_copied() {
+    let zeros = "0 ".repeat(10_000);
+    let nulls = "null ".repeat(10_000);
+    let shared = |text: &str| format!("[{text}]").into_bytes();
+    let objects = |users, text: &str, one: &dyn Fn() -> Vec<u8>| {
+        let mut objects = vec![shared(text)];
+        objects.extend((0..users).map(|_| one()));
+        objects
+    };
+    let refs = |users| each(users, &|at| format!("{} 0 R ", 6 + at));
+    let named = |users| each(users, &|at| format!("/n{at} {} 0 R ", 6 + at));
+    let xobjects = |users, text: &str| {
+        let extras = objects(users, text, &|| {
+            stream("/Type /XObject /Subtype 5 0 R", b"")
+        });
+        let used = each(users, &|at| format!("/n{at} Do "));
+        let resources = format!("/XObject << {} >>", named(users));
+        page(&resources, used.as_bytes(), extras)
+    };
+    let patterns = |users, text: &str| {
+        let extras = objects(users, text, &|| b"<< /PatternType 5 0 R >>".to_vec());
+        let used = each(users, &|at| format!("/n{at} scn 1 1 1 1 re f "));
+        let resources = format!("/Pattern << {} >>", named(users));
+        page(&resources, format!("/Pattern cs {used}").as_bytes(), extras)
+    };
+    let groups = |users, text: &str| {
+        let extras = objects(users, text, &|| b"<< /Type /OCG /Name 5 0 R >>".to_vec());
+        let list = refs(users);
+        let catalog = format!("/OCProperties << /OCGs [{list}] /D << /Name (d) /Order [] >> >>");
+        common::content::catalogued(&catalog, "", "/Resources << >>", b"n", extras)
+    };
+    let filters = |users, text: &str| {
+        let mut extras = objects(users, "", &|| stream("/Filter 5 0 R", b"\x80\x0b\x60"));
+        extras[0] = format!("[/LZWDecode {text}]").into_bytes();
+        let streams = format!("/Resources << >> /Streams [{}]", refs(users));
+        common::content::file("", &streams, b"n", extras)
+    };
+    let intents = |users, text: &str| {
+        let mut extras = vec![format!("<< /S /GTS_X /Held [{text}] >>").into_bytes()];
+        extras.extend((0..2).map(|_| stream("/N 3", b"profile")));
+        let intent = |at| format!("<< /S /GTS_PDFX /DestOutputProfile {at} 0 R >>");
+        let list = format!("{} {} {}", intent(6), intent(7), "5 0 R ".repeat(users));
+        let catalog = format!("/OutputIntents [{list}]");
+        common::content::catalogued(&catalog, "", "/Resources << >>", b"n", extras)
+    };
+    let modes = |users, text: &str| {
+        let state = format!("/BM [{} /Normal]", "5 0 R ".repeat(users));
+        let resources = format!("/ExtGState << /G << {state} >> >>");
+        page(&resources, b"/G gs 1 1 1 1 re f", vec![shared(text)])
+    };
+    type Case<'c> = (
+        &'c str,
+        &'c dyn Fn(&[u8]),
+        &'c dyn Fn(usize, &str) -> Vec<u8>,
+        &'c str,
+    );
+    let cases: [Case<'_>; 8] = [
+        ("/Subtype, the list", &check, &xobjects, &zeros),
+        ("/PatternType, the list", &check, &patterns, &zeros),
+        ("/PatternType, the shadings", &plan, &patterns, &zeros),
+        ("/Name of a group", &check, &groups, &zeros),
+        ("/Filter", &plan, &filters, &nulls),
+        ("/OutputIntents", &plan, &intents, &zeros),
+        ("/BM, the check", &check, &modes, &zeros),
+        ("/BM, the plan", &plan, &modes, &zeros),
+    ];
+    let mut copied = Vec::new();
+    for (name, run, input, text) in cases {
+        let [few, many] = added(run, input, ["", text]);
+        if many >= 2 * few {
+            copied.push(format!("{name}: {few} bytes for 2, {many} for 200"));
+        }
+    }
+    assert!(copied.is_empty(), "{copied:#?}");
+}

@@ -80,7 +80,12 @@ fn proved(
     }
     // 9.
     match dev.converter.as_mut() {
-        Some(converter) => Ok(converter.shade_quiet(&space, state.overprint.fill)?),
+        Some(converter) => {
+            let marked = pattern.default_for_mask();
+            Ok(converter.with_default_mark(marked, |converter| {
+                converter.shade_quiet(&space, state.overprint.fill)
+            })?)
+        }
         None => Ok(false),
     }
 }

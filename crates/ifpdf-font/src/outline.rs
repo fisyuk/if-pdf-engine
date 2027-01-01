@@ -180,29 +180,56 @@ fn points_bbox(points: &[[f64; 2]]) -> Option<[f64; 4]> {
 /// render's (`char_tm` from `Program::matrix`). TrueType — 1/upem × `Program::matrix` (for a
 /// substitution, the `fit` adjustment). Type 1 and CFF — `Program::matrix`: at ppem = upem FreeType
 /// returns charstring units without the FontMatrix (measurement of `t1-matrix.pfb`: the skew part
-/// is not visible in the outline), so it is applied here once (`t1-skew`).
-fn text_matrix(program: &Program, upem: u16) -> [f64; 6] {
-    let m = program.matrix;
-    match program.format {
+/// is not visible in the outline), so it is applied here once (`t1-skew`), for a CID-keyed CFF by
+/// the FD of the glyph (`Program::glyph_matrix`, `None` with it).
+fn text_matrix(program: &Program, gid: u32, upem: u16) -> Result<Option<[f64; 6]>, Refusal> {
+    let Some(m) = program.glyph_matrix(gid)? else {
+        return Ok(None);
+    };
+    Ok(Some(match program.format {
         Format::TrueType => {
             let k = 1.0 / f64::from(upem.max(1));
             [m[0] * k, m[1] * k, m[2] * k, m[3] * k, m[4], m[5]]
         }
         Format::Type1 | Format::Cff => m,
-    }
+    }))
+}
+
+/// What [`Fonts::outline`] finds for a code.
+enum Found {
+    /// No glyph, or an empty one.
+    Nothing,
+    /// A glyph with an outline, under a FontMatrix without an inverse.
+    Flat,
+    Outline(Box<Outline>),
 }
 
 impl Fonts<'_, '_> {
     /// The outline of the glyph of code `code` for writing to a file; `None` means there is no
-    /// glyph or it is empty. A font without outlines (bitmap glyphs) is `Refusal::Later`.
-    ///
+    /// glyph, it is empty or it has no area: a glyph of a CID-keyed CFF whose FontMatrix has no
+    /// inverse, which `glyph` and `charpath` refuse ([`Fonts::flat_outline`]). A font without
+    /// outlines (bitmap glyphs) is `Refusal::Later`.
     pub fn outline(&mut self, font: &Arc<Font>, code: u32) -> Result<Option<Outline>, Refusal> {
+        Ok(match self.found(font, code)? {
+            Found::Outline(outline) => Some(*outline),
+            Found::Nothing | Found::Flat => None,
+        })
+    }
+
+    /// Whether [`Fonts::outline`] gives `None` for the FontMatrix alone: the glyph has an outline, but
+    /// no area. As a clip it lets nothing through, where a glyph without an outline does not clip
+    /// (ISO 32000-2, 9.3.6).
+    pub fn flat_outline(&mut self, font: &Arc<Font>, code: u32) -> Result<bool, Refusal> {
+        Ok(matches!(self.found(font, code)?, Found::Flat))
+    }
+
+    fn found(&mut self, font: &Arc<Font>, code: u32) -> Result<Found, Refusal> {
         self.count_load()?;
         let program = self.program(font)?;
         let key = key_of(font);
         let pick = self.pick(font, code)?;
         if !pick.draw {
-            return Ok(None);
+            return Ok(Found::Nothing);
         }
         let source = match program.substitute {
             Some(file) => OutlineSource::Substitute {
@@ -238,7 +265,7 @@ impl Fonts<'_, '_> {
         let Some(_loaded) =
             glyph::load(&mut slot.face, pick.gid, flags, &mut state.untricked, None)?
         else {
-            return Ok(None);
+            return Ok(Found::Nothing);
         };
         let raw = slot
             .face
@@ -246,10 +273,12 @@ impl Fonts<'_, '_> {
             .map_err(|_| Refusal::Later("glyph without an outline (bitmap font)".into()))?;
         let (segments, points) = convert(&raw);
         let Some(bbox) = control_bbox(&segments).or_else(|| points_bbox(&points)) else {
-            return Ok(None);
+            return Ok(Found::Nothing);
         };
-        let matrix = text_matrix(&program, upem);
-        Ok(Some(Outline {
+        let Some(matrix) = text_matrix(&program, pick.gid, upem)? else {
+            return Ok(Found::Flat);
+        };
+        Ok(Found::Outline(Box::new(Outline {
             key: OutlineKey {
                 source,
                 gid: pick.gid,
@@ -259,7 +288,7 @@ impl Fonts<'_, '_> {
             points,
             bbox,
             matrix,
-        }))
+        })))
     }
 
     /// The font face is recognized as tricky by FreeType (`FT_FACE_FLAG_TRICKY`).

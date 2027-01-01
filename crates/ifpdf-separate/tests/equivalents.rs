@@ -220,6 +220,25 @@ fn failing_equivalent_keeps_the_plates() {
     let (w, h) = (rendered.plates.width, rendered.plates.height);
     let want = tiff_composite(w, h, &inks, PPI, TiffCompression::Lzw, u64::MAX).unwrap();
     assert_eq!(output(&normal, "p1.tif").bytes, want);
+    // The 1-bit composite leaves the ink out too: white in its place.
+    let white = two_spots(
+        "/DeviceCMYK 5 0 R",
+        "0 0 0 0 k 2 2 4 4 re f",
+        vec![broken()],
+    );
+    let diffused = [&pdf, &white].map(|pdf| {
+        let options = sep::Options {
+            ppi: PPI,
+            plates: false,
+            onebit: Some(sep::OneBit::Composite {
+                compression: sep::OneBitCompression::None,
+                feature: false,
+            }),
+            ..Default::default()
+        };
+        output(&run(&engine, options, pdf), "p1.tif").bytes.clone()
+    });
+    assert_eq!(diffused[0], diffused[1]);
     let Samples::U8(bad) = &planes[5].samples else {
         unreachable!()
     };

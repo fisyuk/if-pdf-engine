@@ -22,7 +22,7 @@
 //! dictionaries) per document. The 'by presence' judgements of one document share one limit and
 //! skip the places already passed by a clean traversal ([`Walker::known`]): a common clean subtree
 //! is traversed once. An object by reference is not copied: only what is needed is taken from it.
-//! The work bound is 3 × `Limits::walk` (the field documentation).
+//! The work bound is that of the field `Limits::walk`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -133,7 +133,7 @@ pub(crate) fn navigate<'p>(parsed: &'p Parsed, path: &[Step]) -> Option<Target<'
 }
 
 impl<'p> Target<'p> {
-    fn dict(&self) -> Option<&'p Dict> {
+    pub(crate) fn dict(&self) -> Option<&'p Dict> {
         match self {
             Target::Object(object) => object.as_dict(),
             Target::Stream(dict) => Some(dict),
@@ -507,9 +507,32 @@ pub(crate) fn appearance_streams(
     Ok((out, viewed))
 }
 
+/// Takes `count` of `left`, the remainder of the elements the searches for places of direct
+/// dictionaries may view per document (common to all of them).
+fn take(left: &mut usize, count: usize) -> Result<(), Error> {
+    *left = left.checked_sub(count).ok_or_else(|| {
+        Error::new(
+            LIMIT,
+            "search for the place of a direct dictionary: items per document limit",
+        )
+    })?;
+    Ok(())
+}
+
+/// Whether two dictionaries are equal; those of one length take it of `left` before they are
+/// compared.
+pub(crate) fn same(dict: &Dict, target: &Dict, left: &mut usize) -> Result<bool, Error> {
+    if dict.len() != target.len() {
+        return Ok(false);
+    }
+    take(left, target.len())?;
+    Ok(dict == target)
+}
+
 /// The path to direct dictionary `target` inside object `holder` (a search by equality, the first
 /// in order): the place of a direct dictionary of a page or of resources when the model does not
-/// name it. `left` — the remainder of the viewing elements per document (common to all searches).
+/// name it. `left` — the remainder of the viewing elements per document (common to all searches);
+/// the elements of a value take of it before they are listed.
 pub(crate) fn locate(
     doc: &Document,
     holder: ObjId,
@@ -530,25 +553,24 @@ pub(crate) fn locate(
     };
     let mut stack: Vec<(Vec<Step>, &Object)> = Vec::new();
     match &parsed.body {
-        Body::Object(object) => stack.push((Vec::new(), object)),
+        Body::Object(object) => {
+            take(left, 1)?;
+            stack.push((Vec::new(), object));
+        }
         Body::Stream(stream) => {
+            take(left, stream.dict.len())?;
             for (name, value) in stream.dict.iter() {
                 stack.push((vec![Step::Key(name.as_bytes().to_vec())], value));
             }
         }
     }
     while let Some((path, object)) = stack.pop() {
-        *left = left.checked_sub(1).ok_or_else(|| {
-            Error::new(
-                LIMIT,
-                "search for the place of a direct dictionary: items per document limit",
-            )
-        })?;
         match object {
             Object::Dict(dict) => {
-                if dict == target {
+                if same(dict, target, left)? {
                     return Ok(path);
                 }
+                take(left, dict.len())?;
                 for (name, value) in dict.iter().collect::<Vec<_>>().into_iter().rev() {
                     let mut next = path.clone();
                     next.push(Step::Key(name.as_bytes().to_vec()));
@@ -556,6 +578,7 @@ pub(crate) fn locate(
                 }
             }
             Object::Array(items) => {
+                take(left, items.len())?;
                 for (index, value) in items.iter().enumerate().rev() {
                     let mut next = path.clone();
                     next.push(Step::Index(index));
@@ -617,5 +640,46 @@ fn apply_object(object: &mut Object, path: &[Step], change: &Change) -> bool {
             None => false,
         },
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ifpdf_model::{Bytes, Limits};
+
+    use super::*;
+
+    /// A comparison costs what it reads: dictionaries as long as the one searched for, different in
+    /// the last key alone, take their lengths. Catches: a comparison that costs 1.
+    #[test]
+    fn a_comparison_takes_the_length_of_the_dictionary() {
+        const KEYS: usize = 50;
+        const NEAR: usize = 20;
+        let dict = |last: usize| {
+            let keys: String = (1..KEYS).map(|key| format!("/K{key:02} 0 ")).collect();
+            format!("<< {keys} /Last {last} >>")
+        };
+        let near: String = (1..=NEAR).map(dict).collect();
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 0 /Kids [] >>".to_vec(),
+            format!("[{near} {}]", dict(0)).into_bytes(),
+        ];
+        let file = ifpdf_cos::testing::document(&objects);
+        let doc = Document::open(Bytes::from(file), &Limits::default()).expect("opens");
+        let holder = ObjId::new(3, 0);
+        let parsed = doc.get(holder).expect("read").expect("an object");
+        let Some(Target::Object(Object::Dict(target))) = navigate(&parsed, &[Step::Index(NEAR)])
+        else {
+            panic!("the last item is a dictionary");
+        };
+        let mut left = 1 << 20;
+        let path = locate(&doc, holder, target, &mut left).expect("found");
+        assert_eq!(path, [Step::Index(NEAR)]);
+        // The array and its items, then each comparison and the entries of those passed.
+        assert_eq!(
+            (1 << 20) - left,
+            1 + (NEAR + 1) + (NEAR + 1) * KEYS + NEAR * KEYS
+        );
     }
 }

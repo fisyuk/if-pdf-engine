@@ -715,7 +715,7 @@ fn xmp_attributes_behind_comment_within_eq() {
         "xmp_attributes_behind_comment_within_eq",
         text.as_bytes(),
         false,
-        "в начальном теге",
+        "in a start tag",
     );
 }
 
@@ -730,7 +730,7 @@ fn xmp_long_namespace_uri_within_eq() {
         "xmp_long_namespace_uri_within_eq",
         xmp_packet("", &attrs, &body).as_bytes(),
         true,
-        "объявление",
+        "namespace declaration",
     );
 }
 
@@ -1132,4 +1132,69 @@ fn device_cs_15m() {
     let bytes = build(&objects, "");
     let (report, _) = timed("15·10⁶ /DeviceRGB cs", &bytes);
     assert!(report.data.pages[0].error.is_none());
+}
+
+/// 20 pages on one array of 1,000 items, `/Annots` or `/Contents`: the pages after the bound of
+/// the items are not read.
+#[test]
+fn arrays_that_pages_share_are_counted() {
+    for (key, item) in [
+        (
+            "/Contents 4 0 R /Annots",
+            "<</Type /Annot /Subtype /Text /Rect [0 0 1 1]>>",
+        ),
+        ("/Contents", "<</Length 0>>\nstream\n\nendstream"),
+    ] {
+        let mut objects = shared_pages(20, "<<>>", stream("", b""));
+        objects.insert(5, format!("[{}]", "6 0 R ".repeat(1_000)).into_bytes());
+        objects.insert(6, item.as_bytes().to_vec());
+        for at in 1_000..1_020 {
+            let page = format!("<</Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] {key} 5 0 R>>");
+            objects.insert(at, page.into_bytes());
+        }
+        let doc = Document::open(Bytes::from(build(&objects, "")), &file_limits()).expect("open");
+        let mut limits = Limits::default();
+        limits.ceiling.items = 5_000;
+        let report = info(&doc, &limits).expect("info");
+        assert_eq!(report.data.unread, [[6, 20]], "{key}: {:?}", report.notes);
+        assert!(report.notes.iter().any(|note| note.code == "info.limit"));
+    }
+}
+
+/// 200 images over one DeviceN of 400 names of 1,000 bytes: the names of 165 fit in the 64 MiB
+/// of texts, 400 × 1,016 bytes each.
+#[test]
+fn the_names_of_images_are_bounded() {
+    let names: String = (0..400).map(|at| format!("/{at:0>1000} ")).collect();
+    let listed: String = (0..200)
+        .map(|at| format!("/I{at} {} 0 R ", 2_000 + at))
+        .collect();
+    let content: String = (0..200).map(|at| format!("/I{at} Do ")).collect();
+    let resources = format!("<</XObject <<{listed}>>>>");
+    let mut objects = shared_pages(1, &resources, stream("", content.as_bytes()));
+    objects.insert(
+        5,
+        format!("[/DeviceN [{names}] /DeviceGray 6 0 R]").into_bytes(),
+    );
+    objects.insert(6, b"<</FunctionType 2 /Domain [0 1] /N 1>>".to_vec());
+    let keys = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8";
+    let image = stream(&format!("{keys} /ColorSpace 5 0 R"), &[0; 400]);
+    for at in 0..200 {
+        objects.insert(2_000 + at, image.clone());
+    }
+    let doc = Document::open(Bytes::from(build(&objects, "")), &file_limits()).expect("open");
+    let report = info(&doc, &Limits::default()).expect("info");
+    let named = |image: &&ifpdf_info::ImageData| {
+        (image.space.as_ref()).is_some_and(|space| !space.colorants.is_empty())
+    };
+    assert_eq!(report.data.images.len(), 200);
+    assert_eq!(report.data.images.iter().filter(named).count(), 165);
+    let notes: Vec<_> = (report.notes.iter())
+        .filter(|note| note.text.starts_with("texts of the report"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{:?}", report.notes);
+    assert!(
+        notes[0].text.contains("the colorants of 35 images"),
+        "{notes:?}"
+    );
 }

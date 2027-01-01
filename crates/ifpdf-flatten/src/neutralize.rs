@@ -8,19 +8,22 @@
 //! place, removal of annotations, then the raster of the flattened pages; on refusal the document
 //! stays as before.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ifpdf_content::edit::annots::{self as content_annots, Unlink};
+use ifpdf_content::edit::{category_key, scan_buffer};
 use ifpdf_model::{
-    Annotation, Body, Dict, Document, ErrorKind, Name, ObjId, Object, Page, PageEdit, Put,
+    Annotation, Body, Category, Dict, Document, ErrorKind, Name, ObjId, Object, Page, PageEdit,
+    Put, Resources,
 };
 
-use crate::detect::{Detection, Detector, Reason};
+use crate::detect::{Detection, Detector, Reason, charge_annotations};
 use crate::error::{
-    ANNOTATION, ANNOTATION_DROPPED, ANNOTATION_VIEW, Error, FORM, INPUT, LAYERS, NEED_APPEARANCES,
-    NOT_READY, STRUCTURE, Warning,
+    ANNOTATION, ANNOTATION_DROPPED, ANNOTATION_VIEW, Error, FORM, INPUT, LAYERS, LIMIT,
+    NEED_APPEARANCES, NOT_READY, STRUCTURE, Warning,
 };
 use crate::raster::{self, Raster};
-use crate::read::{Held, held};
+use crate::read::{Held, held, readable};
 use crate::walk::{self, Change, Role, Step, Target, Walker, locate, navigate};
 use crate::{AnnotRef, Annotations, Flatten, Limits, PageReport, Report};
 
@@ -33,8 +36,9 @@ pub(crate) struct Plan {
     /// numbers. The write is one rewrite of `/Annots` per page.
     dropped: BTreeMap<u32, BTreeSet<usize>>,
     /// Rasters of the flattened pages in page order and the names of page resources that the
-    /// appearances of kept annotations take.
-    rasters: Vec<(Raster, BTreeSet<Vec<u8>>)>,
+    /// appearances of kept annotations take, with the place of those resources: the object that
+    /// holds the dictionary and the path in it.
+    rasters: Vec<(Raster, BTreeSet<Vec<u8>>, ResourcesAt)>,
     /// Links of the annotations painted into the raster at `Render` (P4, D7): fields of widgets,
     /// `/Popup` of parents of popups.
     unlink: Option<Unlink>,
@@ -44,21 +48,32 @@ pub(crate) struct Plan {
     spared: Option<Vec<AnnotRef>>,
 }
 
+/// Where the resources of a page lie; `None`: the page has none.
+type ResourcesAt = Option<(ObjId, Vec<Step>)>;
+
 /// Key edits alone, for a document without a page to flatten: as [`prepare`], but an annotation it
-/// removes stays and keeps its keys. The document does not change.
-pub(crate) fn keys_only(doc: &Document, limits: &Limits) -> Result<Plan, Error> {
-    let count =
-        u32::try_from(doc.page_count()).map_err(|_| Error::new(INPUT, "pages exceed u32"))?;
-    let mut detector = Detector::new(doc, limits, false)?;
-    let mut detections = Vec::with_capacity(doc.page_count());
-    for number in 0..count {
-        detections.push(detector.page(number)?);
+/// removes stays and keeps its keys. The document does not change. `detections`: one for each page.
+///
+pub(crate) fn keys_only(
+    doc: &Document,
+    detections: &[Detection],
+    limits: &Limits,
+) -> Result<Plan, Error> {
+    if detections.len() != doc.page_count() {
+        return Err(Error::new(
+            INPUT,
+            format!(
+                "{} detections for {} pages",
+                detections.len(),
+                doc.page_count()
+            ),
+        ));
     }
     let mut plan = Plan {
         spared: Some(Vec::new()),
         ..Plan::default()
     };
-    walk_document(doc, &detections, &BTreeSet::new(), false, limits, &mut plan)?;
+    walk_document(doc, detections, &BTreeSet::new(), false, limits, &mut plan)?;
     Ok(plan)
 }
 
@@ -67,6 +82,7 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
     let count =
         u32::try_from(doc.page_count()).map_err(|_| Error::new(INPUT, "pages exceed u32"))?;
     let render = flatten.annotations == Annotations::Render;
+    charge_annotations(doc, 0..count, limits)?;
     let mut detector = Detector::new(doc, limits, render)?;
     let mut detections = Vec::with_capacity(doc.page_count());
     let mut flat = Vec::new();
@@ -157,6 +173,7 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
     }
     // The raster of the pages to flatten: everything before the write (T12).
     let mut spent = 0u64;
+    let mut search = Search::new(limits);
     let mut flattened = BTreeSet::new();
     for (number, forced) in &flat {
         let page = page_of(doc, *number)?;
@@ -166,8 +183,8 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
         let raster = raster::render(doc, &page, *number, flatten, limits, spent)?;
         let bytes = raster.data.len() as u64;
         spent = spent.saturating_add(bytes);
-        let names =
-            carried(doc, &page, detection, render).map_err(|error| error.on_page(*number))?;
+        let names = carried(doc, &page, detection, render, &mut search)
+            .map_err(|error| error.on_page(*number))?;
         plan.report.pages.push(PageReport {
             page: *number,
             reasons: detection.content.clone(),
@@ -182,7 +199,13 @@ pub(crate) fn prepare(doc: &Document, flatten: &Flatten, limits: &Limits) -> Res
             rendered_popups: Vec::new(),
         });
         flattened.insert(*number);
-        plan.rasters.push((raster, names));
+        let resources = page.resources();
+        let path = resources.path().iter().map(|step| match step {
+            ifpdf_model::Step::Key(key) => Step::Key(key.name().as_bytes().to_vec()),
+            ifpdf_model::Step::Index(index) => Step::Index(*index),
+        });
+        let at = resources.holder().map(|holder| (holder, path.collect()));
+        plan.rasters.push((raster, names, at));
     }
 
     walk_document(doc, &detections, &flattened, render, limits, &mut plan)?;
@@ -207,17 +230,19 @@ fn walk_document(
     let mut arrays: BTreeMap<u32, (ObjId, Option<ObjId>)> = BTreeMap::new();
     acroform_root(doc, &mut walker)?;
     walker.run()?;
+    let naming: BTreeSet<u32> = plan
+        .rasters
+        .iter()
+        .filter(|(_, names, _)| !names.is_empty())
+        .map(|(raster, ..)| raster.page)
+        .collect();
     // Page roots — and the traversal at once: a refusal by limit or place carries the page
     // number; what was passed earlier is not traversed again (`seen`).
     for (number, detection) in (0u32..).zip(detections) {
         // The resources of a flattened page are no longer taken by the raster; they are traversed
         // only if the appearances of kept annotations take names from them (they are carried into a
         // new dictionary).
-        let walk_resources = !flattened.contains(&number)
-            || plan
-                .rasters
-                .iter()
-                .any(|(raster, names)| raster.page == number && !names.is_empty());
+        let walk_resources = !flattened.contains(&number) || naming.contains(&number);
         page_roots(
             doc,
             (number, walk_resources, flattened.contains(&number), render),
@@ -477,7 +502,7 @@ impl Plan {
     pub(crate) fn pages(&self) -> Vec<usize> {
         self.rasters
             .iter()
-            .map(|(raster, _)| raster.page as usize)
+            .map(|(raster, ..)| raster.page as usize)
             .collect()
     }
 
@@ -539,8 +564,8 @@ impl Plan {
         // The raster of flattened pages in page order: the alternate's function, the image, the
         // content, the page dictionary.
         let mut images = Vec::with_capacity(rasters.len());
-        for (mut raster, names) in rasters {
-            images.push(put_raster(edit, &mut raster, &names)?);
+        for (mut raster, names, at) in rasters {
+            images.push(put_raster(edit, &mut raster, &names, &at)?);
         }
         report.images = images;
         Ok(report)
@@ -549,11 +574,13 @@ impl Plan {
 
 /// Write a page raster: new objects, new content `q … cm /ImN Do Q` (T18), a new direct
 /// `/Resources` (the image and the carried-over appearance names of annotations), without `/Group`
-/// (T9); `/Rotate`, boxes, `/Annots` — as they were.
+/// (T9); `/Rotate`, boxes, `/Annots` — as they were. The resources of the page are read at `at`,
+/// where many pages can share them: only the entries it keeps are copied.
 fn put_raster(
     edit: &mut PageEdit<'_>,
     raster: &mut Raster,
     names: &BTreeSet<Vec<u8>>,
+    at: &ResourcesAt,
 ) -> Result<ObjId, ifpdf_model::Error> {
     let number = raster.page as usize + 1;
     let function = match raster.function() {
@@ -562,9 +589,20 @@ fn put_raster(
     };
     let space = raster.space(function);
     let mut resources = Dict::default();
-    if !names.is_empty() {
-        for (category, value) in edit.resources(number)?.iter() {
-            let Some(entries) = category_dict(edit, value)? else {
+    if !names.is_empty()
+        && let Some((holder, path)) = at
+    {
+        let source = edit.batch().get(*holder)?;
+        let Some(source) = source
+            .as_deref()
+            .and_then(|parsed| navigate(parsed, path))
+            .and_then(|place| place.dict())
+        else {
+            return Err(misplaced(*holder));
+        };
+        for (category, value) in source.iter() {
+            let found = category_dict(edit, value)?;
+            let Some(entries) = found.as_ref().and_then(Held::dict) else {
                 continue;
             };
             let kept: Vec<(Name, Object)> = entries
@@ -598,33 +636,45 @@ fn put_raster(
     Ok(image)
 }
 
-/// A resource category dictionary — direct or by reference; otherwise — `None`.
-fn category_dict(
+/// A resource category dictionary, direct or at the end of its references; a value of another
+/// kind, a missing object or a chain that loops — `None`.
+fn category_dict<'v>(
     edit: &mut PageEdit<'_>,
-    value: &Object,
-) -> Result<Option<Dict>, ifpdf_model::Error> {
-    match value {
-        Object::Dict(dict) => Ok(Some(dict.clone())),
-        Object::Ref(id) => Ok(match edit.batch().get(*id)?.as_deref().map(|p| &p.body) {
-            Some(Body::Object(Object::Dict(dict))) => Some(dict.clone()),
-            _ => None,
-        }),
-        _ => Ok(None),
+    value: &'v Object,
+) -> Result<Option<Held<'v>>, ifpdf_model::Error> {
+    let mut next = match value {
+        Object::Dict(_) => return Ok(Some(Held::Here(value))),
+        Object::Ref(id) => *id,
+        _ => return Ok(None),
+    };
+    let mut seen = BTreeSet::new();
+    while seen.insert(next) {
+        let Some(parsed) = edit.batch().get(next)? else {
+            return Ok(None);
+        };
+        next = match &parsed.body {
+            Body::Object(Object::Dict(_)) => return Ok(Some(Held::At(next, parsed))),
+            Body::Object(Object::Ref(id)) => *id,
+            _ => return Ok(None),
+        };
     }
+    Ok(None)
 }
 
-/// The names that the appearance streams of kept annotations of a page to flatten, without their
-/// own `/Resources`, take from the page resources: the operand names of their operators
-/// (`ifpdf_content::edit::operators`); a stream that is not read — `flatten.not_ready`.
+/// The names that the appearances of kept annotations of a page to flatten take from the page
+/// resources: the resource names of the operators of every stream they draw that has no
+/// `/Resources` of its own ([`Taken`]); a stream that is not read — `flatten.not_ready`.
+/// `search`: what the pages before left of the limits, and what they read.
 fn carried(
     doc: &Document,
     page: &Page<'_>,
     detection: &Detection,
     render: bool,
+    search: &mut Search,
 ) -> Result<BTreeSet<Vec<u8>>, Error> {
-    let mut names = BTreeSet::new();
     let annots = page.annotations()?.value;
     let removed = removal(&annots, detection, render);
+    let mut taken = Taken::new(doc, page.resources(), search);
     for (index, annotation) in annots.iter().enumerate() {
         if removed.contains_key(&index) {
             continue;
@@ -634,41 +684,370 @@ fn carried(
         };
         let (streams, _) = walk::appearance_streams(doc, ap)?;
         for id in streams {
-            let own = match doc.get(id)?.as_deref().map(|parsed| &parsed.body) {
-                Some(Body::Stream(stream)) => stream.dict.get(b"Resources").is_some(),
-                _ => true,
+            taken.queue.push((Drawn::Form, Object::Ref(id)));
+        }
+        taken.run(index)?;
+    }
+    Ok(taken.names)
+}
+
+/// How many times the bytes of one stream (`Limits::content`, `decoded`) the search for the names of
+/// kept appearances decodes per document: 1 GiB with the default limits. Each stream is read once, so
+/// a book of 5,000 pages with an appearance of its own on each stays under it up to 200 KB of
+/// operators a page.
+const DECODED_STREAMS: usize = 4;
+
+/// The search for the names of kept appearances over all flattened pages of a document: what is left
+/// of its limits, and the streams read so far.
+struct Search {
+    /// `Limits::walk`, for the message.
+    walk: usize,
+    /// Dictionary items and names.
+    left: usize,
+    /// Bytes of one decoded stream.
+    stream: usize,
+    /// Decoded bytes, the output of every filter of a chain.
+    decoded: usize,
+    read: BTreeMap<ObjId, Names>,
+}
+
+/// The names a stream looks up in the page resources, each once: category and name.
+struct Names {
+    names: BTreeSet<(&'static [u8], Vec<u8>)>,
+    /// The names of colour spaces of its inline images, each with the `/ColorSpace` entry of the
+    /// page the stream was read for: its components give the length of an image, and so the names
+    /// after it.
+    spaces: Vec<(Vec<u8>, Option<Entry>)>,
+}
+
+/// Which `/ColorSpace` entry of a page a name stands for, without its value, which can be large: two
+/// pages with the same one read a stream alike. An identity and not a digest: names kept for the
+/// wrong space would take a resource from the output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    /// A reference to the space.
+    Object(ObjId),
+    /// A direct value in the `/ColorSpace` object with this number.
+    InCategory(ObjId),
+    /// A direct value in a direct `/ColorSpace` of the resources at this place.
+    InResources(Arc<Place>),
+    /// A direct value of resources whose place is not known: never the same as another.
+    Unknown,
+}
+
+/// Where resources lie: the object and the whole way to them in it. One object can hold several,
+/// those of `/Pages` nodes written directly in one `/Kids`.
+type Place = (ObjId, Vec<ifpdf_model::Step>);
+
+impl Search {
+    fn new(limits: &Limits) -> Search {
+        let stream = limits.content.decoded;
+        Search {
+            walk: limits.walk,
+            left: limits.walk,
+            stream,
+            decoded: stream.saturating_mul(DECODED_STREAMS),
+            read: BTreeMap::new(),
+        }
+    }
+
+    /// The bytes of the stream `id`, taken from the limit of the document.
+    fn decode(&mut self, doc: &Document, id: ObjId) -> Result<Vec<u8>, ifpdf_model::Error> {
+        let mut bytes = Vec::new();
+        if let Some(value) = doc.value(id)?
+            && let Some(stream) = value.stream()
+        {
+            let most = self.stream.min(self.decoded);
+            let mut work = ifpdf_model::filter::Work::new(most);
+            doc.decode(stream, most, &mut work, |block| {
+                bytes.extend_from_slice(block)
+            })?;
+            // A stream without a filter takes nothing from `Work`.
+            let spent = most.saturating_sub(work.left()).max(bytes.len());
+            self.decoded = self.decoded.saturating_sub(spent);
+        }
+        Ok(bytes)
+    }
+}
+
+/// What an appearance draws by a name, as far as a content stream can lie behind it: the edges of
+/// [`Role`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Drawn {
+    /// An appearance stream.
+    Form,
+    /// An `/XObject` entry.
+    XObject,
+    Pattern,
+    Font,
+    /// A glyph of a Type 3 font without `/Resources`.
+    Glyph,
+    ExtGState,
+}
+
+/// The categories of a resource dictionary that lead to a content stream.
+const DRAWN: [(&[u8], Drawn); 4] = [
+    (b"XObject", Drawn::XObject),
+    (b"Pattern", Drawn::Pattern),
+    (b"Font", Drawn::Font),
+    (b"ExtGState", Drawn::ExtGState),
+];
+
+/// The names the streams of kept appearances look up in the page resources. A form, a tiling cell and
+/// the glyphs of a Type 3 font without `/Resources` take those of the page, from wherever they are
+/// drawn (ISO 32000-2, 7.8.3 and 9.6.4); a `/Resources` that is null, an undefined object or a loop of
+/// references is none (7.3.9, 7.3.10). No recursion: a queue, each object once.
+struct Taken<'a> {
+    doc: &'a Document,
+    page: &'a Resources<'a>,
+    /// Where `page` lies, one copy for all streams read with it; `None`: empty resources.
+    place: Option<Arc<Place>>,
+    /// The page's `/ColorSpace` entries already asked for, by name.
+    spaces: BTreeMap<Vec<u8>, Option<Entry>>,
+    names: BTreeSet<Vec<u8>>,
+    /// The page's own entries already followed: category and name.
+    asked: BTreeSet<(&'static [u8], Vec<u8>)>,
+    seen: BTreeSet<(ObjId, Drawn)>,
+    queue: Vec<(Drawn, Object)>,
+    search: &'a mut Search,
+}
+
+impl<'a> Taken<'a> {
+    fn new(doc: &'a Document, page: &'a Resources<'a>, search: &'a mut Search) -> Taken<'a> {
+        let place = page
+            .holder()
+            .map(|holder| Arc::new((holder, page.path().to_vec())));
+        Taken {
+            doc,
+            page,
+            place,
+            spaces: BTreeMap::new(),
+            names: BTreeSet::new(),
+            asked: BTreeSet::new(),
+            seen: BTreeSet::new(),
+            queue: Vec::new(),
+            search,
+        }
+    }
+
+    /// Follow everything in the queue; `index` is the annotation it comes from.
+    fn run(&mut self, index: usize) -> Result<(), Error> {
+        while let Some((kind, value)) = self.queue.pop() {
+            // An object that cannot be read draws nothing.
+            let Some(found) = readable(held(self.doc, Some(&value)))? else {
+                continue;
             };
-            if own {
+            if let Held::At(id, _) = &found
+                && !self.seen.insert((*id, kind))
+            {
                 continue;
             }
-            let records =
-                ifpdf_content::edit::operators(doc, ifpdf_content::edit::OpTarget::Stream(id))
-                    .map_err(|error| {
-                        let mut error = Error::new(
-                            NOT_READY,
-                            format!(
-                                "resource names of the appearance of annotation {index} cannot be determined: {}",
-                                error.message
-                            ),
-                        );
-                        error.object = Some(id);
-                        error
-                    })?;
-            for record in records {
-                let inline = record
-                    .inline
-                    .iter()
-                    .filter_map(|inline| inline.dict.as_ref())
-                    .flat_map(|dict| dict.iter().map(|(_, value)| value.clone()));
-                for value in record.operands.into_iter().chain(inline) {
-                    if let Object::Name(name) = value {
-                        names.insert(name.as_bytes().to_vec());
+            self.spend(1)?;
+            let stream = found.stream();
+            let Some(dict) = found.dict().or(stream.map(|(_, dict)| dict)) else {
+                continue;
+            };
+            let id = stream.map(|(id, _)| id);
+            match (kind, id) {
+                (Drawn::Glyph, Some(id)) => self.content(id, index)?,
+                (Drawn::Form, Some(id)) => self.scope(dict, id, index)?,
+                (Drawn::XObject, Some(id)) => {
+                    let subtype = readable(held(self.doc, dict.get(b"Subtype")))?;
+                    if matches!(subtype.as_ref().and_then(Held::name), Some(b"Form") | None) {
+                        self.scope(dict, id, index)?;
                     }
+                }
+                (Drawn::Pattern, _) => match (self.int(dict.get(b"PatternType"))?, id) {
+                    (Some(1), Some(id)) => self.scope(dict, id, index)?,
+                    (Some(2), _) => self.push(Drawn::ExtGState, dict.get(b"ExtGState")),
+                    _ => {}
+                },
+                (Drawn::Font, _) => {
+                    let subtype = readable(held(self.doc, dict.get(b"Subtype")))?;
+                    if subtype.as_ref().and_then(Held::name) == Some(b"Type3") && !self.own(dict)? {
+                        let glyphs = readable(held(self.doc, dict.get(b"CharProcs")))?;
+                        if let Some(glyphs) = glyphs.as_ref().and_then(Held::dict) {
+                            self.entries(Drawn::Glyph, glyphs)?;
+                        }
+                    }
+                }
+                (Drawn::ExtGState, _) => {
+                    // `/Font [font size]` (Table 57).
+                    let font = readable(held(self.doc, dict.get(b"Font")))?;
+                    if let Some(Object::Array(items)) = font.as_ref().and_then(Held::object) {
+                        self.push(Drawn::Font, items.first());
+                    }
+                }
+                (Drawn::Form | Drawn::XObject | Drawn::Glyph, None) => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn spend(&mut self, count: usize) -> Result<(), Error> {
+        self.search.left = self.search.left.checked_sub(count).ok_or_else(|| {
+            Error::new(
+                LIMIT,
+                format!(
+                    "resource names of kept appearances: more than {} dictionary items and names per document (Limits::walk)",
+                    self.search.walk
+                ),
+            )
+        })?;
+        Ok(())
+    }
+
+    fn int(&self, value: Option<&Object>) -> Result<Option<i64>, Error> {
+        let value = readable(held(self.doc, value))?;
+        Ok(value
+            .as_ref()
+            .and_then(Held::object)
+            .and_then(Object::as_int))
+    }
+
+    fn push(&mut self, kind: Drawn, value: Option<&Object>) {
+        if let Some(value @ (Object::Ref(_) | Object::Dict(_))) = value {
+            self.queue.push((kind, value.clone()));
+        }
+    }
+
+    fn entries(&mut self, kind: Drawn, entries: &Dict) -> Result<(), Error> {
+        self.spend(entries.len())?;
+        for (_, value) in entries.iter() {
+            self.push(kind, Some(value));
+        }
+        Ok(())
+    }
+
+    /// Whether `dict` has `/Resources` of its own; what they lead to goes into the queue.
+    fn own(&mut self, dict: &Dict) -> Result<bool, Error> {
+        let Some(own) = held(self.doc, dict.get(b"Resources"))? else {
+            return Ok(false);
+        };
+        if let Some(own) = own.dict() {
+            for (category, kind) in DRAWN {
+                let entries = readable(held(self.doc, own.get(category)))?;
+                if let Some(entries) = entries.as_ref().and_then(Held::dict) {
+                    self.entries(kind, entries)?;
                 }
             }
         }
+        Ok(true)
     }
-    Ok(names)
+
+    /// The stream `id` with the dictionary `dict`: its own resources, else its names.
+    fn scope(&mut self, dict: &Dict, id: ObjId, index: usize) -> Result<(), Error> {
+        if self.own(dict)? {
+            return Ok(());
+        }
+        self.content(id, index)
+    }
+
+    /// The names the stream `id` looks up in the page resources; it is read once per document, and
+    /// again only for a page where a colour space of its inline images is another entry.
+    fn content(&mut self, id: ObjId, index: usize) -> Result<(), Error> {
+        let known = match self.search.read.remove(&id) {
+            Some(known) if self.same_spaces(&known.spaces)? => known,
+            _ => self.read(id, index)?,
+        };
+        self.spend(known.names.len())?;
+        for (key, name) in &known.names {
+            if let Some((_, kind)) = DRAWN.iter().find(|(category, _)| category == key)
+                && self.asked.insert((*key, name.clone()))
+            {
+                let entries = readable(held(self.doc, self.page.dict().get(key)))?;
+                let entries = entries.as_ref().and_then(Held::dict);
+                self.push(*kind, entries.and_then(|entries| entries.get(name)));
+            }
+            self.names.insert(name.clone());
+        }
+        self.search.read.insert(id, known);
+        Ok(())
+    }
+
+    /// The scanner takes the components of a named colour space of an inline image from the page
+    /// resources, whatever the stream says of its own.
+    fn read(&mut self, id: ObjId, index: usize) -> Result<Names, Error> {
+        let refused = |code, message: &str| {
+            let mut error = Error::new(
+                code,
+                format!(
+                    "resource names of the appearance of annotation {index} cannot be determined: {message}"
+                ),
+            );
+            error.object = Some(id);
+            error
+        };
+        let bytes = self.search.decode(self.doc, id).map_err(|error| {
+            if error.kind == ErrorKind::Limit {
+                let message = format!(
+                    "{}; the limit is {} bytes per stream and {DECODED_STREAMS} times that per document",
+                    error.message, self.search.stream
+                );
+                refused(LIMIT, &message)
+            } else {
+                refused(NOT_READY, &error.message)
+            }
+        })?;
+        let scan = scan_buffer(self.doc, &bytes, self.page.dict());
+        if scan.broken {
+            return Err(refused(NOT_READY, "the stream ends with a truncated token"));
+        }
+        let mut names = BTreeSet::new();
+        let mut inline = BTreeSet::new();
+        for used in &scan.names {
+            let name = used.name.as_bytes().to_vec();
+            // The name of an inline image's space alone stands at `BI`; the scan asks the page for
+            // no other.
+            let from = usize::try_from(used.span.from.offset).ok();
+            if used.category == Category::ColorSpace
+                && from
+                    .and_then(|from| bytes.get(from..))
+                    .is_some_and(|rest| rest.starts_with(b"BI"))
+            {
+                inline.insert(name.clone());
+            }
+            names.insert((category_key(used.category), name));
+        }
+        let mut spaces = Vec::with_capacity(inline.len());
+        for name in inline {
+            let entry = self.entry(&name)?;
+            spaces.push((name, entry));
+        }
+        Ok(Names { names, spaces })
+    }
+
+    /// Whether the names of `spaces` stand on this page for the entries given with them.
+    fn same_spaces(&mut self, spaces: &[(Vec<u8>, Option<Entry>)]) -> Result<bool, Error> {
+        for (name, known) in spaces {
+            let entry = self.entry(name)?;
+            if entry != *known || entry == Some(Entry::Unknown) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The page's `/ColorSpace` entry `name`, looked up once per page.
+    fn entry(&mut self, name: &[u8]) -> Result<Option<Entry>, Error> {
+        if let Some(entry) = self.spaces.get(name) {
+            return Ok(entry.clone());
+        }
+        let category = readable(held(self.doc, self.page.dict().get(b"ColorSpace")))?;
+        let entry = category.as_ref().and_then(|category| {
+            let value = category.dict()?.get(name)?;
+            Some(match (value, category) {
+                (Object::Ref(id), _) => Entry::Object(*id),
+                (_, Held::At(id, _)) => Entry::InCategory(*id),
+                (_, Held::Here(_)) => {
+                    let place = self.place.clone();
+                    place.map_or(Entry::Unknown, Entry::InResources)
+                }
+            })
+        });
+        self.spaces.insert(name.to_vec(), entry.clone());
+        Ok(entry)
+    }
 }
 
 fn misplaced(holder: ObjId) -> ifpdf_model::Error {
@@ -1001,7 +1380,7 @@ fn place(
     if let Some(parsed) = doc.get(holder)? {
         for path in candidates {
             if let Some(Target::Object(Object::Dict(dict))) = navigate(&parsed, path)
-                && dict == target
+                && walk::same(dict, target, places.left)?
             {
                 found = Some(path.clone());
                 break;
@@ -1144,5 +1523,58 @@ fn label(reason: &Reason) -> String {
     match object {
         Some(id) => format!("{} {} {}", reason.kind(), id.num, id.r#gen),
         None => reason.kind().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ifpdf_cos::testing::{flat, stream_object};
+    use ifpdf_model::Bytes;
+
+    use super::*;
+
+    /// Many small streams that name one direct colour space of the page. What is remembered of
+    /// them is as large for a space of 768 bytes as for one of 3: no copy of it.
+    #[test]
+    fn remembered_streams_keep_no_copy_of_a_colour_space() {
+        const STREAMS: u32 = 8;
+        let kept = |hival: usize| {
+            let table = "00".repeat(3 * (hival + 1));
+            let mut objects = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                format!(
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources \
+                     << /ColorSpace << /C [/Indexed /DeviceRGB {hival} <{table}>] >> >> >>"
+                )
+                .into_bytes(),
+            ];
+            objects.extend((0..STREAMS).map(|_| {
+                stream_object(
+                    b"BI /W 1 /H 1 /BPC 8 /CS /C ID a EI",
+                    "/Type /XObject /Subtype /Form /BBox [0 0 1 1]",
+                )
+            }));
+            let numbered: Vec<(u32, u16, &[u8])> = (1..)
+                .zip(&objects)
+                .map(|(number, body)| (number, 0, body.as_slice()))
+                .collect();
+            let bytes = Bytes::from(flat("1.7", &numbered));
+            let doc = Document::open(bytes, &ifpdf_model::Limits::default()).expect("opens");
+            let page = doc.page(1).expect("page").expect("readable");
+            let mut search = Search::new(&Limits::for_ppi(72));
+            let mut taken = Taken::new(&doc, page.resources(), &mut search);
+            for number in 4..4 + STREAMS {
+                taken.content(ObjId::new(number, 0), 0).expect("read");
+            }
+            assert!(search.read.values().all(|known| known.spaces.len() == 1));
+            assert_eq!(search.read.len(), STREAMS as usize);
+            // The text of what is remembered grows with every byte that is kept.
+            let texts = search.read.values();
+            texts
+                .map(|known| format!("{:?}", known.spaces).len())
+                .sum::<usize>()
+        };
+        assert_eq!(kept(255), kept(0));
     }
 }

@@ -127,8 +127,10 @@ features! {
     OptionalContent = "optional_content", "R11 layers";
     XObjectOc = "xobject_oc", "R11 layers";
     // The own drawing of gs (a `Link` border with an appearance without `/BS`, a `Popup` window,
-    // an appearance without `/AP`), `/FixedPrint`, PDF 2.0 `/CA`, `/ca`, `/BM` and `NoRotate` on
-    // a rotated page are 'R11+', outside the task.
+    // an appearance without `/AP`), `/FixedPrint`, PDF 2.0 `/CA`, `/ca`, `/BM` and `NoRotate` on a
+    // rotated page are 'R11+', outside the task.
+    //
+    //
     AnnotationSynth = "annotation_synth", "R11+";
     AnnotationFixedPrint = "annotation_fixed_print", "R11+";
     AnnotationOpacity = "annotation_opacity", "R11+";
@@ -175,10 +177,11 @@ features! {
     //
     TextType0CMapRefused = "text_type0_cmap_refused", "font not drawn";
     // What composes the page beside `blend_mode`, where gs finds no sign: the transparency an
-    // appearance paints, and an alpha or a soft mask of an ExtGState entry after one that refers
-    // to an undefined object. Before `Transfer`, as `tests/s129.rs` holds.
+    // appearance paints, and an alpha, a soft mask, an image with `/SMask` or an isolated or
+    // knockout group anywhere else in the content. Before `Transfer`, as `tests/s129.rs` holds.
+    //
     AnnotationComposes = "annotation_composes", "R10";
-    StateAfterMissing = "state_after_missing", "R10";
+    ContentComposes = "content_composes", "R10";
     // `/TR`, `/TR2` as a function or an array change the gs plates; the transfer model is not
     // measured.
     //

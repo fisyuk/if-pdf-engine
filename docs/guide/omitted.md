@@ -55,7 +55,7 @@ warning texts say. A viewer keys its own texts on the id.
 |---|---|
 | `operands` | The operator's operands are missing or of the wrong type. |
 | `unparsed` | An operand of the operator does not parse. |
-| `misplaced` | The operator stands where the content syntax does not allow it: a show outside a text object, an object inside path construction, a path segment without a current point. |
+| `misplaced` | The operator stands where the content syntax does not allow it: a show outside a text object, a path segment without a current point. |
 | `font` | The text has no usable font. |
 | `font_missing` | The non-embedded font is missing from the environment. |
 | `resource_missing` | A named resource is not in the resources in scope. |
@@ -78,7 +78,7 @@ warning texts say. A viewer keys its own texts on the id.
 | `unmodelled` | The standard allows the object; the engine does not draw its kind yet. |
 | `limit` | A limit of the engine leaves the object out. |
 | `stream_data` | A content stream's data does not decode in full; the rest of its content is not drawn. |
-| `truncated` | The content stream ends early: inside an operand, an operator, a path or an inline image; what followed is lost. |
+| `truncated` | The content stream ends early: inside an operand, an operator, a path or an inline image, or its compressed data ends before its last block; what followed is lost. |
 | `pattern` | The tiling pattern cannot run its cell: no object number, a zero step, or a bounding box or matrix that is not numbers. |
 
 ## Which records mean a loss
@@ -92,22 +92,24 @@ for every other reason. It holds for the records of the list and for the counts 
 
 A content stream that ends early gives a record of kind `Stream` (`InlineImage` where it ends inside
 one), left out in part, at the place where the operand, the operator or the path is left; a stream
-that leaves both operands and an open path gives two. An inline image without a filter, and without
+that leaves both operands and an open path gives two. Compressed data without its last block gives
+its record at every entry of the stream: at the start of the page, at each `Do`, at the paint of a
+cell or a glyph; cut inside an operand too, such a stream gives two. Data shorter than the 2-byte
+header of the compressed format holds nothing that could be cut: no record. An inline image without a filter, and without
 an `/L` or `/Length` that holds, whose `EI` comes before the end of its W·H bytes is `image_data`:
 the operators after the `EI` are read as its samples and are lost. A limit: where the samples are all
 there, hold the letters `EI` between white-space by chance and no `EI` follows them, the record is
 given though nothing is lost.
 
-Hidden optional content gives no record, with one exception. In the page's own content stream, what is
-missing after an early end, or what such an inline image takes for samples, may have held the `EMC` of
-the hidden section and visible content after it: these two give their records there too. A limit: a
-visible form that is cut inside a hidden section of its own gives none.
+Hidden optional content gives no record, with one exception. In a hidden section that the content
+stream itself opened, what is missing after an early end, or what such an inline image takes for
+samples, may have held the `EMC` of the section and visible content after it: these two give their
+records there too. A form that is cut inside a hidden section of the stream that calls it gives none.
 
 Two losses leave no record. A stream cut exactly between two operators, or inside an operator so that
 another operator is left (`sc` of `scn`), looks like a whole one, and an operator cut at the end of a
-`/Contents` part that is not the last one is only an unknown operator; where the compressed data ends
-before the last block, the warning `pdf.flate_truncated` says so, but it is given for whole content
-too (an empty form whose data has no byte). And an image whose data are short but whose end is found
+`/Contents` part that is not the last one is only an unknown operator; only where the compressed data
+ends before the last block is the cut seen. And an image whose data are short but whose end is found
 is painted, with its missing samples completed: it has a record of
 [the set of repairs](repaired.md), reason `image_data`. Where such an image is inline and has no
 filter, the file report gives its page `info.content_lost`.
@@ -150,7 +152,7 @@ the window does not arise there either. A path, a clip and a text built in the r
 do the same: a note or a count of pixels painted twice or of parts that overlap comes from
 those rows alone, and of a stroke cut to the window from its columns too. A shading that fills a path is not evaluated where the path has no pixel in those
 rows, so its notes (an axis whose corners lie outside the fixed range, say) do not arise. A type
-1 (function-based) shading and a mesh shading of types 4 and 5 are painted in the window alone, so
+1 (function-based) shading and a mesh shading (types 4 to 7) are painted in the window alone, so
 a failure of their function or tint transform at a pixel outside the window gives no note and no
 repair; what the reading of the mesh data meets (a broken stream, say) is noted in every window.
 A count of

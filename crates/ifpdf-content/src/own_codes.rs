@@ -234,7 +234,8 @@ const BASE_LINE: usize = 16;
 
 /// The `/ToUnicode` of `font` inverted, once per stream and run (D13): the work and the memory are
 /// spent while the map grows. The bases of its `/UseCMap` count, their warnings are the text
-/// path's; a base that many maps share is parsed for each, which is work too.
+/// path's; a base that many maps share is parsed for each, which is work too, and one that does
+/// not decode is decoded once ([`Memo::decode`] keeps the failure).
 fn inverse(
     memo: &mut Memo<'_>,
     kept: &mut Kept,
@@ -383,7 +384,7 @@ mod tests {
         ));
         let limits = ifpdf_model::Limits::default();
         let doc = Document::open(Bytes::from(pdf.into_bytes()), &limits).unwrap();
-        let mut memo = Memo::new(&doc, crate::Limits::default(), IccRead::Off);
+        let mut memo = Memo::new(&doc, crate::Limits::default(), IccRead::Off, Arc::default());
         let value = doc.value(ObjId::new(3, 0)).unwrap().unwrap();
         let place = Place::Entry(ObjId::new(3, 0), Name::new("F"));
         let font = crate::font::load(&mut memo, value, place, false).unwrap();

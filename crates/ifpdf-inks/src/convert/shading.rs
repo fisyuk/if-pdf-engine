@@ -11,22 +11,16 @@ use std::rc::Rc;
 use ifpdf_color::function::Function;
 use ifpdf_model::{Body, Dict, Name, ObjId, Object};
 
-use super::{Conv, Converter, Error, ImageSpace, OverprintZero, Part};
+use super::{Conv, Converter, Error, Found, ImageSpace, OverprintZero, Part};
 use crate::function::{self, FSpec, Fail, GSpec, MixPart, Shape};
 use crate::walk::Step;
 
 /// A shading for interpreter events: an object or a direct dictionary record.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ShadingKey {
     Id(ObjId),
-    Direct(Vec<u8>),
-}
-
-/// The key of a direct dictionary is its record.
-pub(crate) fn direct_key(object: &Object) -> Option<ShadingKey> {
-    let mut out = Vec::new();
-    ifpdf_cos::write::object(&mut out, object).ok()?;
-    Some(ShadingKey::Direct(out))
+    /// The number of the record ([`super::Tally`]).
+    Direct(u32),
 }
 
 /// A shading with a converted space before the overprint decision.
@@ -37,17 +31,19 @@ pub(crate) struct ShadingTr {
     /// The output is DeviceCMYK (overprint is decided by the interpreter).
     pub(crate) cmyk: bool,
     indexed: bool,
-    space: Object,
+    space: Rc<Object>,
     ranges: Vec<(f32, f32)>,
     /// The clamp of the conversion ([`super::Out::clamp`]): the `/Range` of a composed program.
     clamp: Option<Vec<(f32, f32)>>,
+    /// The values go through the colour step ([`super::Out::step`]), which no program holds.
+    step: bool,
     domain: [f32; 2],
     conv: Rc<Conv>,
     /// The `/Function` record of a shading (a reference or a direct value): the composition key.
     f_key: Vec<u8>,
     f: FSpec,
     fns: Vec<Rc<Function>>,
-    g: Option<GSpec>,
+    g: Option<Rc<GSpec>>,
     /// A mesh without `/Function` (Separation): the record g.
     mesh_g: Option<Object>,
     background: Option<Vec<f32>>,
@@ -241,7 +237,7 @@ fn quantize(value: f32, (lo, hi): (f32, f32)) -> u16 {
 impl Converter<'_> {
     /// Kind of a function by the file record (memo by object; nodes — up to 2^20, nesting — by
     /// `function_depth`).
-    fn shape(&mut self, object: &Object, depth: usize) -> Result<Rc<Shape>, Error> {
+    pub(super) fn shape(&mut self, object: &Object, depth: usize) -> Result<Rc<Shape>, Error> {
         self.shape_of(object, None, depth)
     }
 
@@ -291,16 +287,16 @@ impl Converter<'_> {
             Some(alternates) if mapped => &alternates.functions,
             _ => self.doc,
         };
-        let kind = |dict: &Dict| {
-            let found = dict.get(b"FunctionType").map(|o| super::deref(doc, o));
-            found.transpose()
+        let kind = |steps: &mut super::Steps, dict: &Dict| {
+            let found = dict.get(b"FunctionType");
+            found.map(|o| steps.scalar(doc, mapped, o)).transpose()
         };
         let dict = match id {
             Some(id) => match doc.get(id)? {
                 Some(parsed) => match &parsed.body {
                     Body::Object(Object::Dict(dict)) => dict.clone(),
                     Body::Stream(stream) => {
-                        if matches!(kind(&stream.dict)?, Some(Object::Int(4))) {
+                        if matches!(kind(&mut self.steps, &stream.dict)?, Some(Found::Int(4))) {
                             let mut data = Vec::new();
                             doc.decode(
                                 stream,
@@ -323,23 +319,16 @@ impl Converter<'_> {
             },
         };
         let steps = &mut self.steps;
-        let mut nums = |key: &[u8]| -> Result<Option<Vec<f32>>, Error> {
-            Ok(
-                match dict.get(key).map(|o| super::deref(doc, o)).transpose()? {
-                    Some(Object::Array(list)) => Some(super::numbers(doc, mapped, steps, &list)?),
-                    _ => None,
-                },
-            )
-        };
-        let domain = nums(b"Domain")?.unwrap_or_else(|| vec![0.0, 1.0]);
-        let range = nums(b"Range")?;
+        let domain = steps.list(doc, mapped, dict.get(b"Domain"))?;
+        let domain = domain.unwrap_or_else(|| [0.0, 1.0].into());
+        let range = steps.list(doc, mapped, dict.get(b"Range"))?;
         let pair = [
             domain.first().copied().unwrap_or(0.0),
             domain.get(1).copied().unwrap_or(1.0),
         ];
         // `/Range` — 2 × outputs (Table 38), outputs not more than `OUTPUTS`: the length of the
         // unfolding path is bounded by the number of outputs.
-        let check_range = |range: Option<&Vec<f32>>, outputs: Option<usize>| match range {
+        let check_range = |range: Option<&Rc<[f32]>>, outputs: Option<usize>| match range {
             Some(range) if range.is_empty() || range.len() % 2 != 0 => {
                 Err(malformed("invalid /Range"))
             }
@@ -352,10 +341,12 @@ impl Converter<'_> {
             )),
             _ => Ok(()),
         };
-        let shape = match kind(&dict)? {
-            Some(Object::Int(0)) => Shape::Sampled { domain: pair },
-            Some(Object::Int(2)) => {
-                let c0 = nums(b"C0")?.unwrap_or_else(|| vec![0.0]);
+        let kind = kind(steps, &dict)?;
+        let mut nums = |key: &[u8]| steps.list(doc, mapped, dict.get(key));
+        let shape = match kind {
+            Some(Found::Int(0)) => Shape::Sampled { domain: pair },
+            Some(Found::Int(2)) => {
+                let c0 = nums(b"C0")?.unwrap_or_else(|| [0.0].into());
                 if c0.len() > function::OUTPUTS {
                     return Err(Error::new(
                         "pdf.limit",
@@ -363,25 +354,22 @@ impl Converter<'_> {
                     ));
                 }
                 check_range(range.as_ref(), Some(c0.len()))?;
+                let c1 = nums(b"C1")?.map_or_else(|| vec![1.0], |c1| c1.to_vec());
+                let n = dict.get(b"N").map(|n| steps.scalar(doc, mapped, n));
                 Shape::Exp {
                     domain: pair,
-                    range,
-                    c0,
-                    c1: nums(b"C1")?.unwrap_or_else(|| vec![1.0]),
-                    n: match dict.get(b"N") {
-                        Some(n) => super::number(&super::deref(doc, n)?),
-                        None => 1.0,
-                    },
+                    range: range.map(|range| range.to_vec()),
+                    c0: c0.to_vec(),
+                    c1,
+                    n: n.transpose()?.map_or(1.0, Found::number),
                 }
             }
-            Some(Object::Int(3)) => {
-                let bounds = nums(b"Bounds")?.unwrap_or_default();
-                let encode = nums(b"Encode")?.unwrap_or_default();
-                let list = match dict
-                    .get(b"Functions")
-                    .map(|o| super::deref(doc, o))
-                    .transpose()?
-                {
+            Some(Found::Int(3)) => {
+                let bounds = nums(b"Bounds")?.map_or_else(Vec::new, |bounds| bounds.to_vec());
+                let encode = nums(b"Encode")?.map_or_else(Vec::new, |encode| encode.to_vec());
+                let list = dict.get(b"Functions").map(|o| super::deref(doc, o));
+                let list = list.transpose()?;
+                let list = match list.as_deref() {
                     Some(Object::Array(list)) => list,
                     _ => return Err(malformed("type 3 without /Functions")),
                 };
@@ -389,13 +377,14 @@ impl Converter<'_> {
                     return Err(malformed("type 3 with an empty /Functions"));
                 }
                 let mut parts = Vec::with_capacity(list.len());
-                for item in &list {
+                for item in list {
                     parts.push(self.shape_in(item, mapped, depth + 1)?);
                 }
                 check_range(range.as_ref(), parts.first().and_then(|p| p.outputs()))?;
+                let range = range.map(|range| range.to_vec());
                 Shape::stitch(pair, range, parts, bounds, encode)
             }
-            Some(Object::Int(4)) => {
+            Some(Found::Int(4)) => {
                 let tokens = function::tokens(&program.unwrap_or_default());
                 let body = match tokens.as_slice() {
                     [first, body @ .., last] if first == b"{" && last == b"}" => body.to_vec(),
@@ -403,8 +392,8 @@ impl Converter<'_> {
                 };
                 check_range(range.as_ref(), None)?;
                 Shape::Calc {
-                    domain,
-                    range: range.unwrap_or_default(),
+                    domain: domain.to_vec(),
+                    range: range.map_or_else(Vec::new, |range| range.to_vec()),
                     body,
                 }
             }
@@ -418,25 +407,33 @@ impl Converter<'_> {
         Ok(shape)
     }
 
-    pub(super) fn g_spec(&mut self, conv: &Conv) -> Result<GSpec, Error> {
-        match conv {
-            Conv::Tint { tint, g, .. } => Ok(GSpec::Tint(self.shape_of(tint, *g, 0)?)),
+    /// The record of the tint transform of `conv`, one for a conversion.
+    pub(super) fn g_spec(&mut self, conv: &Conv) -> Result<Rc<GSpec>, Error> {
+        if let Some(known) = self.specs.get(&conv.key()) {
+            return Ok(Rc::clone(known));
+        }
+        let spec = match conv {
+            Conv::Tint { tint, g, .. } => GSpec::Tint(self.shape_of(tint, *g, 0)?),
             Conv::Mix { parts, .. } => {
                 let mut out = Vec::with_capacity(parts.len());
                 for part in parts {
                     out.push(match part {
                         Part::Process(k) => MixPart::Process(*k),
-                        Part::Spot(_, tint) => {
+                        Part::Spot(_, tint, _) => {
                             let g = self.mapped_colorant(tint)?;
                             MixPart::Spot(self.shape_of(tint, g, 0)?)
                         }
                         Part::Skip => MixPart::Skip,
                     });
                 }
-                Ok(GSpec::Mix(out))
+                GSpec::Mix(out)
             }
-            _ => Ok(GSpec::Mix(Vec::new())),
-        }
+            // They have no number of their own.
+            _ => return Ok(Rc::new(GSpec::Mix(Vec::new()))),
+        };
+        let spec = Rc::new(spec);
+        self.specs.insert(conv.key(), Rc::clone(&spec));
+        Ok(spec)
     }
 
     /// A shading by the place `(holder, path)` with the dictionary `dict`; `None` — not converted.
@@ -460,23 +457,25 @@ impl Converter<'_> {
             .get(b"ShadingType")
             .map(|o| self.deref(o))
             .transpose()?
+            .as_deref()
         {
-            Some(Object::Int(kind)) if (1..=7).contains(&kind) => kind,
+            Some(Object::Int(kind)) if (1..=7).contains(kind) => *kind,
             _ => return Err(unsupported(holder, "shading type")),
         };
         if kind == 1 {
             return Err(unsupported(holder, "type 1 (a function of two inputs)"));
         }
-        let function = dict.get(b"Function").cloned();
+        let function = dict.get(b"Function");
         let mut tr = ShadingTr {
             key,
             holder,
             path,
             cmyk: false,
             indexed: false,
-            space: object.clone(),
+            space: Rc::clone(&object),
             ranges: Vec::new(),
             clamp: None,
+            step: false,
             domain: [0.0, 1.0],
             conv: Rc::clone(&conv),
             f_key: Vec::new(),
@@ -489,14 +488,14 @@ impl Converter<'_> {
         };
         match &*conv {
             Conv::Pattern(_) => return Err(unsupported(holder, "Pattern space")),
-            Conv::Indexed(wrap) => {
+            Conv::Indexed { mask: wrap, .. } => {
                 if function.is_some() || kind < 4 {
                     return Err(unsupported(holder, "Indexed with /Function"));
                 }
                 tr.indexed = true;
                 tr.wrap = *wrap;
                 tr.cmyk = matches!(
-                    &object,
+                    &*object,
                     Object::Array(items) if matches!(items.get(1), Some(Object::Name(n)) if n.as_bytes() == b"DeviceCMYK")
                 );
                 return Ok(Some(tr));
@@ -504,24 +503,39 @@ impl Converter<'_> {
             _ => {}
         }
         let out = self.out_of(&conv);
-        let base = self.base(&out)?;
+        let base = self.base_of(&conv)?;
         tr.ranges = base.clip_ranges();
         tr.cmyk = base.cmyk;
         tr.space = out.space.clone();
         tr.clamp = out.clamp;
+        // A clamp in a mix is before its sum, where a program has no place for it either.
+        let outs = conv.outs();
+        tr.step = outs.iter().any(|out| out.step.is_some())
+            || matches!(&*conv, super::Conv::Mix { .. }) && !outs.is_empty();
         tr.g = Some(self.g_spec(&conv)?);
         match function {
             Some(object) => {
-                ifpdf_cos::write::object(&mut tr.f_key, &object)
-                    .map_err(|e| Error::new("inks.malformed", e.message))?;
-                let resolved = self.deref(&object)?;
-                let list = match &resolved {
-                    Object::Array(list) => list.clone(),
-                    _ => vec![object.clone()],
+                let resolved = self.deref(object)?;
+                let list = match &*resolved {
+                    Object::Array(list) => list.as_slice(),
+                    _ => std::slice::from_ref(object),
                 };
+                if list.len() > conv.inputs() {
+                    return Err(Error::new(
+                        "inks.malformed",
+                        format!(
+                            "{} functions of a shading over {} colour components (ISO 32000-2, Tables 79 to 83)",
+                            list.len(),
+                            conv.inputs()
+                        ),
+                    )
+                    .at(holder));
+                }
+                ifpdf_cos::write::object(&mut tr.f_key, object)
+                    .map_err(|e| Error::new("inks.malformed", e.message))?;
                 let mut shapes = Vec::with_capacity(list.len());
-                for item in &list {
-                    tr.fns.push(self.shared_function(item)?);
+                for item in list {
+                    tr.fns.push(self.function(item, None)?);
                     shapes.push(self.shape(item, 0)?);
                 }
                 // The domain of the new function is the t of the shading: `/Domain` for types
@@ -532,14 +546,28 @@ impl Converter<'_> {
                     _ => None,
                 };
                 let own = match kind {
-                    2 | 3 => match dict.get(b"Domain").map(|o| self.deref(o)).transpose()? {
-                        Some(Object::Array(list)) => pair(&self.list(&list)?).or(Some([0.0, 1.0])),
+                    2 | 3 => match dict
+                        .get(b"Domain")
+                        .map(|o| self.deref(o))
+                        .transpose()?
+                        .as_deref()
+                    {
+                        Some(Object::Array(list)) => {
+                            pair(&self.list(super::first(list, 2))?).or(Some([0.0, 1.0]))
+                        }
                         _ => Some([0.0, 1.0]),
                     },
-                    _ => match dict.get(b"Decode").map(|o| self.deref(o)).transpose()? {
-                        Some(Object::Array(list)) => {
-                            pair(self.list(&list)?.get(4..).unwrap_or_default())
-                        }
+                    _ => match dict
+                        .get(b"Decode")
+                        .map(|o| self.deref(o))
+                        .transpose()?
+                        .as_deref()
+                    {
+                        Some(Object::Array(list)) => pair(
+                            self.list(super::first(list, 6))?
+                                .get(4..)
+                                .unwrap_or_default(),
+                        ),
                         _ => None,
                     },
                 };
@@ -577,7 +605,7 @@ impl Converter<'_> {
                 tr.domain = own
                     .or_else(|| shapes.first().map(|s| s.domain()))
                     .unwrap_or([0.0, 1.0]);
-                tr.f = match (&resolved, shapes.len()) {
+                tr.f = match (&*resolved, shapes.len()) {
                     (Object::Array(_), _) => FSpec::Array(shapes),
                     (_, 1) => FSpec::Single(shapes.remove(0)),
                     _ => return Err(unsupported(holder, "/Function")),
@@ -587,9 +615,10 @@ impl Converter<'_> {
                 let Conv::Tint { tint, .. } = &*conv else {
                     return Err(unsupported(holder, "NChannel mesh without /Function"));
                 };
-                // Under a clamp the tint function as it stands is not enough.
-                tr.mesh_g = tr.clamp.is_none().then(|| tint.clone());
-                tr.domain = match &tr.g {
+                // Under a clamp or a colour step the tint function as it stands is not enough.
+                let whole = tr.clamp.is_none() && !tr.step;
+                tr.mesh_g = whole.then(|| tint.clone());
+                tr.domain = match tr.g.as_deref() {
                     Some(GSpec::Tint(g)) => g.domain(),
                     _ => [0.0, 1.0],
                 };
@@ -601,10 +630,13 @@ impl Converter<'_> {
                 return Err(Error::new("inks.malformed", "shading without /Function").at(holder));
             }
         }
-        if let Some(Object::Array(list)) =
-            dict.get(b"Background").map(|o| self.deref(o)).transpose()?
+        if let Some(Object::Array(list)) = dict
+            .get(b"Background")
+            .map(|o| self.deref(o))
+            .transpose()?
+            .as_deref()
         {
-            let inputs = self.list(&list)?;
+            let inputs = self.list(super::first(list, conv.inputs()))?;
             tr.background = Some(self.values.get(&conv, &inputs)?);
         }
         Ok(Some(tr))
@@ -784,14 +816,15 @@ impl Converter<'_> {
             None => {
                 // A reversed pair of the clamp cannot be a `/Range`: the samples have it in them.
                 let mut clamp = tr.clamp.iter().flatten();
-                let composed = match clamp.any(|(lo, hi)| lo > hi) {
+                let composed = match tr.step || clamp.any(|(lo, hi)| lo > hi) {
                     true => Err(Fail::Sample),
-                    false => function::compose(&tr.f, g, tr.domain),
+                    false => function::compose(&tr.f, g, tr.domain, &mut self.kept.budget),
                 };
                 let result = match composed {
                     Ok(body) => Ok(body),
                     Err(Fail::Sample) => Err(self.sample(tr)?),
                     Err(Fail::Limit(why)) => return Err(limit(tr.holder, why)),
+                    Err(Fail::Budget(error)) => return Err(error),
                 };
                 let made = Rc::new(Composed { result });
                 self.composed.insert(key.clone(), Rc::clone(&made));
@@ -881,6 +914,7 @@ impl Converter<'_> {
                                 let why = match fail {
                                     Fail::Limit(why) => why,
                                     Fail::Sample => "the type 4 composition program is not written",
+                                    Fail::Budget(error) => return error,
                                 };
                                 limit(tr.holder, why)
                             })?;

@@ -4,12 +4,13 @@
 //! A false `zero` hides an ink that prints: where a rule does not prove a value, the fact is
 //! "unknown".
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ifpdf_content::{
-    BlackPoint, Color, ColorSpace, GState, Group, Operator, PROCESS_NAMES, Paint, PaintKind, Scope,
-    Src, no_ink, process,
+    BlackPoint, Color, ColorSpace, GState, Operator, PROCESS_NAMES, Paint, PaintKind, Scope, Src,
+    no_ink, process,
 };
 use ifpdf_model::filter::Work;
 use ifpdf_model::{Document, Name, ObjId, Object, Resolve, Step, Value};
@@ -17,7 +18,7 @@ use ifpdf_model::{Document, Name, ObjId, Object, Resolve, Step, Value};
 use crate::data::{InkKind, InkValue, LayerValue, LayerValues, Pages};
 use crate::layered::LAYER_ITEMS;
 use crate::pages::push;
-use crate::screen::unmarked;
+use crate::place::{Around, BLACK, Compare, Leaf, Place, Tracker, leaf, unmarked};
 use crate::sink::{Intent, sides};
 use crate::text;
 use crate::{Extent, White};
@@ -26,24 +27,6 @@ use crate::{Extent, White};
 const ZERO: u8 = 1;
 const UNKNOWN: u8 = 2;
 const ABOVE: u8 = 4;
-
-/// Black in [`PROCESS_NAMES`].
-const BLACK: usize = 3;
-
-/// The blend modes that keep white: over them a zero stays a zero (D3.1; ISO 32000-2, 11.7.4.2).
-const KEEP_WHITE: [&[u8]; 11] = [
-    b"Normal",
-    b"Compatible",
-    b"Multiply",
-    b"Screen",
-    b"Overlay",
-    b"Darken",
-    b"Lighten",
-    b"ColorDodge",
-    b"ColorBurn",
-    b"HardLight",
-    b"SoftLight",
-];
 
 /// More components than this: a DeviceN the plates get through its alternate (D2).
 const DEVICEN: usize = 31;
@@ -54,16 +37,16 @@ const STROKE: u32 = 31;
 const OUTSIDE: u128 = 1 << 62;
 const INSIDE: u128 = 1 << 63;
 const NOT_GRAY: u128 = 1 << 64;
-const MODE_AROUND: u128 = 1 << 65;
-const MODE_OWN: u128 = 1 << 66;
+/// The first of the four bits of the modes ([`Around::modes`]).
+const MODES: u32 = 65;
 
 /// The four process inks of a colour drawn through its alternate: no component of its own.
 const ALTERNATE: usize = usize::MAX;
-const ALTERNATE_FILL: u32 = 67;
+const ALTERNATE_FILL: u32 = 69;
 
 /// The state has a rendering intent, or a `/UseBlackPtComp`, that is not the initial one (gate G1).
-const INTENT: u128 = 1 << 69;
-const BLACK_POINT: u128 = 1 << 70;
+const INTENT: u128 = 1 << 71;
+const BLACK_POINT: u128 = 1 << 72;
 
 /// The spaces whose white is asked in a call, at most: each can cost a colour link.
 const WHITES: usize = 64;
@@ -74,12 +57,13 @@ const TABLE_BYTES: usize = 1 << 20;
 /// The names gone through in a call of the wide spaces that a run does not share.
 const UNSHARED: usize = 1 << 20;
 
-/// The names of the spaces kept in a run by address, at most ([`names_held`]): some 128 MiB. The run
-/// itself releases a space it replaces, so its own bound does not count what is kept here.
-const HELD: usize = 1 << 20;
+/// The names of the spaces kept in a run by address, at most ([`names_held`]): some 128 MiB; those
+/// the ink lists keep are counted apart ([`crate::place::Held`]). The run itself releases a space it
+/// replaces, so its own bound does not count what is kept here.
+pub(crate) const HELD: usize = 1 << 20;
 
 /// The bytes of a name that count as one more name against [`HELD`] and [`LAYER_ITEMS`].
-const NAME_BYTES: usize = 64;
+pub(crate) const NAME_BYTES: usize = 64;
 
 /// A white is asked where no key on the way to its dictionary is longer: the way is compared at
 /// each painting in it.
@@ -162,53 +146,99 @@ impl Source<'_> {
 #[derive(Clone, Copy, Debug)]
 enum Ink<'s> {
     Process(usize),
-    Spot(&'s [u8]),
+    Spot(&'s Name),
     All,
 }
-
-/// Where a painting stands among the converting groups around it: the outermost one decides.
-///
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-enum Place {
-    Outside,
-    Gray,
-    Other,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Around {
-    place: Place,
-    /// A mode of D3.1 of the outermost converting group or of a group around it.
-    mode: bool,
-}
-
-const TOP: Around = Around {
-    place: Place::Outside,
-    mode: false,
-};
 
 /// The facts of the inks of a page, or of the paintings of a page under one set of layers.
 #[derive(Debug, Default)]
 struct Marks {
     process: [u8; 4],
     all: u8,
-    spots: BTreeMap<Vec<u8>, u8>,
+    /// By the numbers of [`Names`].
+    spots: BTreeMap<usize, u8>,
+}
+
+/// The spot names met on a page, a number for each distinct one: a painting finds its name by
+/// the address of the shared bytes, however long the name is.
+struct Names {
+    numbers: BTreeMap<Name, usize>,
+    /// The names in the order of their numbers.
+    names: Vec<Name>,
+    /// The name objects met, by the address of their bytes, each held, so that the address stays
+    /// its own.
+    met: BTreeMap<usize, (Name, usize)>,
+    /// What `met` can still hold, by [`units`]: each inline image can bring a name object of its
+    /// own. Past it a new name object is found by its bytes each time.
+    room: usize,
+    /// The names found by their bytes.
+    #[cfg(test)]
+    compared: usize,
+}
+
+impl Default for Names {
+    fn default() -> Names {
+        Names {
+            numbers: BTreeMap::new(),
+            names: Vec::new(),
+            met: BTreeMap::new(),
+            room: HELD,
+            #[cfg(test)]
+            compared: 0,
+        }
+    }
+}
+
+impl Names {
+    fn number(&mut self, name: &Name) -> usize {
+        let address = name.as_bytes().as_ptr() as usize;
+        if let Some(&(_, number)) = self.met.get(&address) {
+            return number;
+        }
+        #[cfg(test)]
+        {
+            self.compared += 1;
+        }
+        let number = match self.numbers.get(name) {
+            Some(&number) => number,
+            None => {
+                let number = self.names.len();
+                self.numbers.insert(name.clone(), number);
+                self.names.push(name.clone());
+                number
+            }
+        };
+        if let Some(room) = self.room.checked_sub(units(name.as_bytes())) {
+            self.room = room;
+            self.met.insert(address, (name.clone(), number));
+        }
+        number
+    }
+
+    /// The numbers of those of the names `these` that the page met.
+    fn among(&self, these: &[&[u8]]) -> BTreeSet<usize> {
+        let these: BTreeSet<&[u8]> = these.iter().copied().collect();
+        (self.numbers.iter())
+            .filter(|(name, _)| these.contains(name.as_bytes()))
+            .map(|(_, &number)| number)
+            .collect()
+    }
 }
 
 impl Marks {
     /// Joins the facts of a painting; the spot inks new here, as [`name_units`] counts them.
-    fn join(&mut self, found: &Found<'_>) -> usize {
+    fn join(&mut self, found: &Found<'_>, names: &mut Names) -> usize {
         for (held, fact) in self.process.iter_mut().zip(found.process) {
             *held |= fact;
         }
         self.all |= found.all;
         let mut new = 0;
         for &(name, fact) in &found.spots {
-            match self.spots.get_mut(name) {
-                Some(held) => *held |= fact,
-                None => {
-                    self.spots.insert(name.to_vec(), fact);
-                    new += units(name);
+            match self.spots.entry(names.number(name)) {
+                Entry::Occupied(mut held) => *held.get_mut() |= fact,
+                Entry::Vacant(entry) => {
+                    entry.insert(fact);
+                    new += units(name.as_bytes());
                 }
             }
         }
@@ -227,12 +257,8 @@ impl Marks {
 
     /// D3.3: a spot ink without a plate is drawn through its alternate. The search goes by the
     /// inks marked, which the page counts: a page has one `dropped` for all its sets of layers.
-    fn dropped(&mut self, dropped: &BTreeSet<&[u8]>) {
-        if self
-            .spots
-            .keys()
-            .any(|name| dropped.contains(name.as_slice()))
-        {
+    fn dropped(&mut self, dropped: &BTreeSet<usize>) {
+        if self.spots.keys().any(|number| dropped.contains(number)) {
             for held in &mut self.process {
                 *held |= UNKNOWN;
             }
@@ -240,7 +266,7 @@ impl Marks {
     }
 
     /// The inks marked, each with its one fact.
-    fn facts(self) -> impl Iterator<Item = ((InkKind, Vec<u8>), u8)> {
+    fn facts(self, names: &Names) -> impl Iterator<Item = ((InkKind, Vec<u8>), u8)> {
         let process = PROCESS_NAMES
             .iter()
             .zip(self.process)
@@ -249,7 +275,8 @@ impl Marks {
         let spots = self
             .spots
             .into_iter()
-            .map(|(name, bits)| ((InkKind::Spot, name), bits));
+            .filter_map(|(number, bits)| Some((names.names.get(number)?, bits)))
+            .map(|(name, bits)| ((InkKind::Spot, name.as_bytes().to_vec()), bits));
         process
             .chain(all)
             .chain(spots)
@@ -262,7 +289,7 @@ impl Marks {
 struct Found<'s> {
     process: [u8; 4],
     all: u8,
-    spots: Vec<(&'s [u8], u8)>,
+    spots: Vec<(&'s Name, u8)>,
     /// Some component goes to an ink here, not in the cell of a pattern.
     any: bool,
 }
@@ -282,7 +309,7 @@ impl<'s> Found<'s> {
     }
 
     /// The process inks by the place of the painting (D3.2) and by its mode (D3.1).
-    fn place(&mut self, around: Around, own: bool) {
+    fn place(&mut self, around: Around, mode: u8) {
         if self.any {
             match around.place {
                 Place::Outside => {}
@@ -297,8 +324,8 @@ impl<'s> Found<'s> {
                 Place::Other => self.process = [UNKNOWN; 4],
             }
         }
-        if around.mode || (own && around.place == Place::Outside) {
-            for held in &mut self.process {
+        for (plane, held) in self.process.iter_mut().enumerate() {
+            if mode & (1 << plane) != 0 {
                 *held |= UNKNOWN;
             }
         }
@@ -346,7 +373,7 @@ struct Layers {
 }
 
 impl Layers {
-    fn end_page(&mut self, number: u32, dropped: &BTreeSet<&[u8]>) {
+    fn end_page(&mut self, number: u32, dropped: &BTreeSet<usize>, names: &Names) {
         self.held = 0;
         let mut sets: BTreeMap<Vec<usize>, Marks> = BTreeMap::new();
         for (groups, marks) in std::mem::take(&mut self.page).into_values() {
@@ -362,13 +389,13 @@ impl Layers {
             marks.dropped(dropped);
             let new = 1 + set.len();
             let inks = match self.sets.entry(set) {
-                std::collections::btree_map::Entry::Vacant(entry) => {
+                Entry::Vacant(entry) => {
                     self.items = self.items.saturating_add(new);
                     entry.insert(BTreeMap::new())
                 }
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Occupied(entry) => entry.into_mut(),
             };
-            for (key, bits) in marks.facts() {
+            for (key, bits) in marks.facts(names) {
                 let (known, name) = (inks.len(), units(&key.1));
                 let lists = inks.entry(key).or_default();
                 let pages = lists.list(bits);
@@ -420,14 +447,14 @@ struct Spot {
     /// The address of the groups of [`Layers::page`]; 0 without them.
     context: usize,
     place: Place,
-    mode: bool,
+    mode: u8,
 }
 
 /// A wide DeviceN of a run.
 struct Wide {
     /// The space that holds the names.
     _space: Arc<ColorSpace>,
-    sets: Option<u8>,
+    sets: Option<Sets>,
     told: BTreeSet<Spot>,
 }
 
@@ -458,14 +485,18 @@ struct Caches {
 }
 
 impl Caches {
-    /// [`sets`], for a wide space once in a run; `None`: a space that is not shared in the run.
-    fn sets(&mut self, space: &ColorSpace, hold: Option<&Arc<ColorSpace>>) -> u8 {
-        match (wide(space), hold) {
+    /// The process inks a painting in `space` at `around` marks without overprint, those of its own
+    /// components beside what the place gives; the names of a wide space are gone through once in a
+    /// run. `None`: a space that is not shared in the run.
+    fn sets(&mut self, space: &ColorSpace, hold: Option<&Arc<ColorSpace>>, around: Around) -> u8 {
+        let none = (0, Leaf::Nothing);
+        let (own, leaf) = match (wide(space), hold) {
             (Some(names), Some(hold)) => (self.wide(names, hold))
-                .map_or(0, |held| *held.sets.get_or_insert_with(|| sets(space))),
-            (Some(names), None) if !self.unshared(names) => 0,
+                .map_or(none, |held| *held.sets.get_or_insert_with(|| sets(space))),
+            (Some(names), None) if !self.unshared(names) => none,
             _ => sets(space),
-        }
+        };
+        own | around.marks(leaf, 0).process
     }
 
     /// Whether there is room to go through the names of a wide space that the run does not share:
@@ -536,13 +567,12 @@ pub struct Values {
     /// The run prints the page: its visible paintings are the facts of the page.
     printed: bool,
     marks: Marks,
+    /// The spot names of the page, in both its runs.
+    names: Names,
     /// The process inks the content sets (D6), as bits in [`PROCESS_NAMES`] order.
     set: u8,
-    around: Around,
-    /// [`Values::around`] outside each open region.
-    outer: Vec<Around>,
-    /// The next region is the appearance stream of an annotation.
-    appearance: bool,
+    /// Where a painting stands by the output profile.
+    place: Tracker,
 }
 
 /// `Data::ink_values` but for its `hidden_spots`.
@@ -586,16 +616,16 @@ impl Values {
             page: 0,
             printed: true,
             marks: Marks::default(),
+            names: Names::default(),
             set: 0,
-            around: TOP,
-            outer: Vec::new(),
-            appearance: false,
+            place: Tracker::new(Compare::Output),
         }
     }
 
     pub fn start_page(&mut self, number: u32) {
         self.page = number;
         self.marks = Marks::default();
+        self.names = Names::default();
         self.set = 0;
         self.caches.direct.clear();
         self.caches.lost = false;
@@ -609,9 +639,7 @@ impl Values {
 
     fn run(&mut self, printed: bool) {
         self.printed = printed;
-        self.around = TOP;
-        self.outer.clear();
-        self.appearance = false;
+        self.place = Tracker::new(Compare::Output);
         // Their keys are addresses of what a run shares.
         self.caches.tables.clear();
         self.caches.wide.clear();
@@ -636,9 +664,10 @@ impl Values {
             push(&mut self.missing, number);
             return;
         }
-        let dropped = &dropped.iter().copied().collect();
+        let names = std::mem::take(&mut self.names);
+        let dropped = &names.among(dropped);
         marks.dropped(dropped);
-        for (key, bits) in marks.facts() {
+        for (key, bits) in marks.facts(&names) {
             push(self.inks.entry(key).or_default().0.list(bits), number);
         }
         for (plane, name) in PROCESS_NAMES.iter().enumerate() {
@@ -648,7 +677,7 @@ impl Values {
             }
         }
         if let Some(layers) = self.layers.as_mut().filter(|layers| !layers.limited) {
-            layers.end_page(number, dropped);
+            layers.end_page(number, dropped, &names);
         }
     }
 
@@ -713,7 +742,7 @@ impl Values {
         }
     }
 
-    /// The operator set a colour: the inks of its space (D6).
+    /// The operator set a colour: the inks of its space, where it stands too (D6).
     pub fn operator(&mut self, op: &Operator<'_>) {
         let color = match op.name {
             b"k" | b"cs" | b"sc" | b"scn" | b"g" | b"rg" => &op.state.fill,
@@ -721,20 +750,17 @@ impl Values {
             _ => return,
         };
         if color.set_by == Some(op.span) {
-            self.set |= color_sets(&mut self.caches, color);
+            self.set |= color_sets(&mut self.caches, color, self.place.around());
         }
     }
 
     /// A region starts.
     pub fn enter(&mut self, doc: &Document, intent: &mut Intent, scope: &Scope<'_>) {
-        self.outer.push(self.around);
-        self.around = self.inside(doc, intent, scope);
-        self.appearance = matches!(scope, Scope::Annotation { .. });
+        self.place.enter(doc, Some(intent), scope);
     }
 
     pub fn leave(&mut self) {
-        self.around = self.outer.pop().unwrap_or(TOP);
-        self.appearance = false;
+        self.place.leave();
     }
 
     fn look<'x>(&'x mut self, doc: &'x Document, intent: &'x mut Intent, reader: For) -> Look<'x> {
@@ -746,32 +772,6 @@ impl Values {
             extent: self.extent,
             white: self.white.as_ref(),
         }
-    }
-
-    /// The place of the paintings directly in `scope`, the region's own group counted.
-    fn inside(&mut self, doc: &Document, intent: &mut Intent, scope: &Scope<'_>) -> Around {
-        let mut around = self.around;
-        // Inside a converting group no group and no mode says more.
-        if around.place != Place::Outside {
-            return around;
-        }
-        let group = match scope {
-            Scope::Page { group } => *group,
-            Scope::Form { group, caller, .. } => {
-                let group = group.filter(|group| group.transparency);
-                // The group is composed with the caller's mode. An appearance stream takes the
-                // annotation's `/BM` whether or not it is a group.
-                if group.is_some() || self.appearance {
-                    around.mode |= breaks_white(&caller.blend);
-                }
-                group.filter(|group| group.isolated)
-            }
-            _ => None,
-        };
-        if let Some(group) = group {
-            around.place = self.look(doc, intent, For::Word).group(group);
-        }
-        around
     }
 
     /// The word of a state the region `scope` inherits (D7): a bit for each cause of ink that
@@ -786,19 +786,14 @@ impl Values {
         if matches!(scope, Scope::SoftMask { .. }) {
             return 0;
         }
-        let around = self.inside(doc, intent, scope);
+        let around = self.place.inside(doc, Some(&mut *intent), scope);
         let outside = around.place == Place::Outside;
         let mut word = match around.place {
             Place::Outside => OUTSIDE,
             Place::Gray => INSIDE,
             Place::Other => INSIDE | NOT_GRAY,
         };
-        if around.mode {
-            word |= MODE_AROUND;
-        }
-        if outside && breaks_white(&state.blend) {
-            word |= MODE_OWN;
-        }
+        word |= around.modes(state) << MODES;
         // A region can set one of the two back and inherit the other.
         if outside && self.white.is_some() {
             if !intent_initial(state) {
@@ -824,38 +819,33 @@ impl Values {
         word
     }
 
-    /// A painting outside soft masks; `hidden`: in a glyph shown in a mode that draws nothing;
-    /// `cmyk`: no group around with a `/CS` that is not CMYK, the answer `painted` takes too.
-    pub fn paint(
-        &mut self,
-        doc: &Document,
-        intent: &mut Intent,
-        paint: &Paint<'_>,
-        hidden: bool,
-        cmyk: bool,
-    ) {
+    /// A painting outside soft masks; `hidden`: in a glyph shown in a mode that draws nothing.
+    pub fn paint(&mut self, doc: &Document, intent: &mut Intent, paint: &Paint<'_>, hidden: bool) {
         let state = paint.state;
+        let around = self.place.around();
         let (fill, stroke) = sides(paint);
         let mut painted = fill || stroke;
         if fill {
-            self.set |= color_sets(&mut self.caches, &state.fill);
+            self.set |= color_sets(&mut self.caches, &state.fill, around);
         }
         if stroke {
-            self.set |= color_sets(&mut self.caches, &state.stroke);
+            self.set |= color_sets(&mut self.caches, &state.stroke, around);
         }
         match &paint.kind {
             PaintKind::Image(image) if !image.masks.stencil => {
                 self.set |= (image.space.as_ref()).map_or(0, |space| {
-                    let hold = (!image.inline()).then_some(space);
-                    self.caches.sets(space, hold)
+                    self.caches.sets(space, image.held_space(), around)
                 });
                 painted = true;
             }
             PaintKind::Shading { space, .. } => {
-                self.set |= self.caches.sets(space, None);
+                self.set |= self.caches.sets(space, None, around);
                 painted = true;
             }
             _ => {}
+        }
+        if painted {
+            self.set |= around.mode(state);
         }
         if hidden || !painted {
             return;
@@ -868,7 +858,6 @@ impl Values {
         if !visible && groups.is_none() {
             return;
         }
-        let around = self.around;
         let overprint = &state.overprint;
         let mut found = Found::default();
         let initial = intent_initial(state) && black_point_initial(state);
@@ -877,9 +866,9 @@ impl Values {
             visible,
             context: groups.map_or(0, |groups| Arc::as_ptr(groups).cast::<ObjId>() as usize),
             place: around.place,
-            // As [`Found::place`] takes the two.
-            mode: around.mode || (around.place == Place::Outside && breaks_white(&state.blend)),
+            mode: around.mode(state),
         };
+        let outside = around.place == Place::Outside;
         let mut look = self.look(doc, intent, For::Paint(spot));
         for (color, flag, used) in [
             (&state.fill, overprint.fill, fill),
@@ -888,7 +877,7 @@ impl Values {
             if used {
                 // The components overprint mode 1 leaves out, by the output profile (D2).
                 let equal = flag && overprint.mode == 1 && look.native(&color.space);
-                let skip = unmarked(color, flag, overprint.mode, cmyk, equal);
+                let skip = unmarked(color, flag, overprint.mode, outside, equal);
                 look.color(color, false, skip, initial, &mut |_, ink, fact| {
                     found.add(ink, fact)
                 });
@@ -898,8 +887,7 @@ impl Values {
         match &paint.kind {
             PaintKind::Image(image) if !image.masks.stencil => match &image.space {
                 Some(space) => {
-                    let hold = (!image.inline()).then_some(space);
-                    look.parts(space, hold, Source::Unknown, &mut add);
+                    look.parts(space, image.held_space(), Source::Unknown, &mut add);
                 }
                 // A JPEG 2000 image whose colour could not be read.
                 None => (0..PROCESS_NAMES.len()).for_each(|i| add(i, Ink::Process(i), UNKNOWN)),
@@ -910,9 +898,9 @@ impl Values {
             }
             _ => {}
         }
-        found.place(around, breaks_white(&state.blend));
+        found.place(around, around.mode(state));
         if visible {
-            self.marks.join(&found);
+            self.marks.join(&found, &mut self.names);
         }
         if let (Some(groups), Some(layers)) = (groups, self.layers.as_mut()) {
             let context = Arc::as_ptr(groups).cast::<ObjId>() as usize;
@@ -921,7 +909,7 @@ impl Values {
                 (groups.clone(), Marks::default())
             });
             // Gone through once more is work too, also where a wide space names no new ink.
-            layers.held += marks.join(&found).max(self.caches.walked);
+            layers.held += marks.join(&found, &mut self.names).max(self.caches.walked);
             if layers.held > LAYER_ITEMS {
                 layers.limit();
             }
@@ -930,44 +918,8 @@ impl Values {
 }
 
 impl Look<'_> {
-    /// The place inside a group that is not in a converting one.
-    fn group(&mut self, group: &Group) -> Place {
-        let Some(space) = group.space.as_deref().or(group.color_space.as_deref()) else {
-            // A `/CS` that gives no space converts: "not known" is safe there.
-            let given = [&b"CS"[..], b"ColorSpace"].iter().any(|key| {
-                group.value.key(key).is_some_and(|found| {
-                    !matches!(
-                        self.resolve(found).as_ref().map(Value::object),
-                        Some(Some(Object::Null)) | None
-                    )
-                })
-            });
-            return if given { Place::Other } else { Place::Outside };
-        };
-        match space {
-            ColorSpace::DeviceCMYK | ColorSpace::CalCMYK(_) => Place::Outside,
-            ColorSpace::DeviceGray => Place::Gray,
-            space if self.output(space).is_some() => Place::Outside,
-            _ => Place::Other,
-        }
-    }
-
-    /// The value behind the references, its reading charged; one whose reference is broken, or that
-    /// there is no room to read, stays that reference: it is there, and not usable.
     fn resolve(&mut self, value: Value) -> Option<Value> {
-        if !matches!(value.object(), Some(Object::Ref(_))) {
-            return Some(value);
-        }
-        let (kept, doc) = (value.clone(), self.doc);
-        let read = self.intent.spend(|work| {
-            let found = Resolve::resolve(&mut &*doc, value);
-            pay(work, found.as_ref().ok().and_then(Option::as_ref))?;
-            Some(found)
-        });
-        match read {
-            Some(Ok(found)) => found,
-            _ => Some(kept),
-        }
+        resolve(self.doc, self.intent, value)
     }
 
     /// Reads the objects behind the references in `object`, down to `depth` levels in it, for the
@@ -1019,17 +971,7 @@ impl Look<'_> {
 
     /// The profile of an ICCBased space of four components in the caller's output profile.
     fn output(&mut self, space: &ColorSpace) -> Option<Value> {
-        let ColorSpace::IccBased {
-            n: 4,
-            p: None,
-            profile: Src::Value(profile),
-            ..
-        } = space
-        else {
-            return None;
-        };
-        let id = profile.id()?;
-        (self.intent.output_equal(self.doc, id)).then(|| profile.clone())
+        crate::place::output(self.doc, self.intent, space)
     }
 
     /// The components reach the plates as those of DeviceCMYK: the output profile, and a `/Range`
@@ -1234,14 +1176,13 @@ impl Look<'_> {
             }
         }
         for (index, name) in names.iter().enumerate().take(told) {
-            let name = name.as_bytes();
             let ink = match space.process_plane(index) {
                 Some(plane) => Ink::Process(plane),
-                None if no_ink(name) => {
+                None if no_ink(name.as_bytes()) => {
                     alternate |= space.cut_name(index);
                     continue;
                 }
-                None if process(name) => continue,
+                None if process(name.as_bytes()) => continue,
                 None => Ink::Spot(name),
             };
             out(index, ink, source.fact(index, false));
@@ -1482,19 +1423,26 @@ fn black_point_initial(state: &GState<'_>) -> bool {
     matches!(state.black_point, BlackPoint::Default)
 }
 
-/// The mode is not one that keeps white: a zero under it can put ink on the process plates (D3.1).
-/// An array counts by all its names; what is no name, or no mode known, is none that keeps white.
-fn breaks_white(mode: &Object) -> bool {
-    let keeps =
-        |mode: &Object| matches!(mode, Object::Name(name) if KEEP_WHITE.contains(&name.as_bytes()));
-    match mode {
-        Object::Array(modes) => modes.is_empty() || !modes.iter().all(keeps),
-        mode => !keeps(mode),
+/// The value behind the references, its reading charged; one whose reference is broken, or that
+/// there is no room to read, stays that reference: it is there, and not usable.
+pub(crate) fn resolve(doc: &Document, intent: &mut Intent, value: Value) -> Option<Value> {
+    if !matches!(value.object(), Some(Object::Ref(_))) {
+        return Some(value);
+    }
+    let kept = value.clone();
+    let read = intent.spend(|work| {
+        let found = Resolve::resolve(&mut &*doc, value);
+        pay(work, found.as_ref().ok().and_then(Option::as_ref))?;
+        Some(found)
+    });
+    match read {
+        Some(Ok(found)) => found,
+        _ => Some(kept),
     }
 }
 
 /// The process inks a painting in the current colour would mark without overprint (D6).
-fn color_sets(caches: &mut Caches, color: &Color<'_>) -> u8 {
+fn color_sets(caches: &mut Caches, color: &Color<'_>, around: Around) -> u8 {
     let space = match &color.pattern {
         Some(pattern) => match &pattern.shading {
             Some((space, _)) => space,
@@ -1503,7 +1451,7 @@ fn color_sets(caches: &mut Caches, color: &Color<'_>) -> u8 {
         },
         None => &color.space,
     };
-    caches.sets(space, Some(space))
+    caches.sets(space, Some(space), around)
 }
 
 /// The pages of both lists.
@@ -1544,9 +1492,10 @@ fn wide(space: &ColorSpace) -> Option<&[Name]> {
 }
 
 /// The names `space` keeps in memory, those of its attributes and of the spaces in it too, and 8 for
-/// each space itself. A name counts once more for each [`NAME_BYTES`] of its length: one cut at byte 0
-/// is a copy of its own in every space that is parsed.
-fn names_held(space: &ColorSpace) -> usize {
+/// each space itself. A name counts once more for each [`NAME_BYTES`] of its length, in every space
+/// that names it: the spaces of one run share the bytes of a name object, those of two runs do not
+/// where byte 0 cuts it.
+pub(crate) fn names_held(space: &ColorSpace) -> usize {
     8 + match space {
         ColorSpace::DeviceN {
             names,
@@ -1573,30 +1522,33 @@ fn names_held(space: &ColorSpace) -> usize {
 }
 
 /// The names of a list as [`HELD`] counts them.
-fn name_units(names: &[Name]) -> usize {
+pub(crate) fn name_units(names: &[Name]) -> usize {
     (names.iter()).fold(0, |sum: usize, name| {
         sum.saturating_add(units(name.as_bytes()))
     })
 }
 
 /// A name by its length, as [`NAME_BYTES`] counts it.
-fn units(name: &[u8]) -> usize {
+pub(crate) fn units(name: &[u8]) -> usize {
     1 + name.len() / NAME_BYTES
 }
 
-/// The process inks a painting in `space` would mark without overprint, as bits in
-/// [`PROCESS_NAMES`] order.
-fn sets(space: &ColorSpace) -> u8 {
-    match space {
-        ColorSpace::DeviceGray => 1 << BLACK,
-        ColorSpace::Indexed { base, .. } | ColorSpace::Pattern { base: Some(base) } => sets(base),
-        ColorSpace::Pattern { base: None } => 0,
-        ColorSpace::Separation { .. } => space.process_plane(0).map_or(0, |plane| 1 << plane),
-        ColorSpace::DeviceN { names, .. } => (0..names.len())
+/// The process inks of the components of a space, as bits in [`PROCESS_NAMES`] order, and its leaf
+/// kind.
+type Sets = (u8, Leaf);
+
+fn sets(space: &ColorSpace) -> Sets {
+    let leaf = leaf(space);
+    let own = match crate::place::past(space) {
+        space @ ColorSpace::Separation { .. } => {
+            space.process_plane(0).map_or(0, |plane| 1 << plane)
+        }
+        space @ ColorSpace::DeviceN { names, .. } => (0..names.len())
             .filter_map(|index| space.process_plane(index))
             .fold(0, |bits, plane| bits | 1 << plane),
-        _ => 0b1111,
-    }
+        _ => crate::place::own(leaf),
+    };
+    (own, leaf)
 }
 
 #[cfg(test)]
@@ -1738,16 +1690,47 @@ mod tests {
     /// Its item 7: a name that each set of layers holds anew counts by its length.
     #[test]
     fn layers_count_the_bytes_of_a_name() {
-        let name = vec![b'n'; 10 * NAME_BYTES];
+        let name = Name::new(vec![b'n'; 10 * NAME_BYTES]);
         let mut found = Found::default();
         found.add(Ink::Spot(&name), ZERO);
         let mut marks = Marks::default();
-        assert_eq!([marks.join(&found), marks.join(&found)], [11, 0]);
+        let mut names = Names::default();
+        let new = [(); 2].map(|()| marks.join(&found, &mut names));
+        assert_eq!(new, [11, 0]);
         let values = Values::new(None, None, Some(&[]));
         let mut layers = values.layers.expect("asked");
         layers.page.insert(0, (Arc::from([]), marks));
-        layers.end_page(1, &BTreeSet::new());
+        layers.end_page(1, &BTreeSet::new(), &names);
         // The set, the ink and its page range.
         assert_eq!(layers.items, 1 + 11 + 1);
+    }
+
+    /// A hundred paintings compare the bytes of a name once for each name object, two objects
+    /// of one name are one ink, and past the bound of the names held the answers are the
+    /// same.
+    #[test]
+    fn a_painting_compares_no_name() {
+        let bytes = vec![b'n'; 10 * NAME_BYTES];
+        let objects = [Name::new(bytes.clone()), Name::new(bytes.clone())];
+        for (room, compared) in [(HELD, 2), (0, 200)] {
+            let mut names = Names {
+                room,
+                ..Names::default()
+            };
+            let mut marks = Marks::default();
+            let mut new = 0;
+            for name in &objects {
+                for _ in 0..100 {
+                    let mut found = Found::default();
+                    found.add(Ink::Spot(name), ZERO);
+                    new += marks.join(&found, &mut names);
+                }
+            }
+            assert_eq!(new, 11, "the units of the ink, once");
+            assert_eq!(names.compared, compared, "room for {room}");
+            assert_eq!(names.among(&[&b"m"[..], &bytes]).len(), 1);
+            let facts: Vec<_> = marks.facts(&names).collect();
+            assert_eq!(facts, [((InkKind::Spot, bytes.clone()), ZERO)]);
+        }
     }
 }

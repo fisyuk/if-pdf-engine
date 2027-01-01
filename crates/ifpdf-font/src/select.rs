@@ -27,6 +27,8 @@ pub(crate) const SYMBOLIC_NAMES: [&[u8]; 4] =
 /// TrueType).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Pick {
+    /// The glyph as FreeType loads it: for a CID-keyed CFF a CID of its charset. 0 for a CID that
+    /// the program does not have.
     pub gid: u32,
     pub draw: bool,
 }
@@ -86,7 +88,12 @@ pub(crate) enum Selector {
     CidTrueType {
         map: Option<Arc<[u8]>>,
     },
-    CidCff,
+    /// A CFF or Type 1 program of a CIDFontType0. `cids` — the CIDs of the charset beside CID 0,
+    /// ascending, where the program is CID-keyed; without them the CID is the GID (ISO 32000-2
+    /// 9.7.4.2).
+    CidCff {
+        cids: Option<Arc<[u16]>>,
+    },
     /// A non-embedded CID font — PDFE CJK Sans (gs's rule by measurement): the code's
     /// `/ToUnicode` → the CID Unicode lists by the descendant's ROS ([`crate::cidtable`]) →
     /// GID = CID.
@@ -106,7 +113,8 @@ pub(crate) struct Hint {
 
 /// The standard's clause for a CID without a glyph in the CIDFont (R2): the standard — the glyph of
 /// the code's notdef entry, otherwise CID 0; gs draws glyph 0, and even with notdef-CID 0 not the
-/// way it draws its own glyph of CID 0 (the edge differs by a pixel at 72–300 ppi).
+/// way it draws its own glyph of CID 0 (the edge differs by a pixel at 72–300 ppi). In a
+/// CIDFontType0 gs draws the glyph of CID 0, so the clause is given for another notdef glyph alone.
 ///
 pub(crate) const CID_NOTDEF_CLAUSE: &str = "CID without a glyph in the CIDFont is the notdef entry of the code, otherwise CID 0 (ISO 32000-1 §9.7.6.3)";
 
@@ -164,6 +172,8 @@ impl Selector {
     /// `gs` — gs's reading rules where the standard's rule differs: the gs choice is needed only to
     /// learn where the glyph by the standard is not the gs one (`pdf.by_standard`).
     ///
+    ///
+    /// `cids` — the CIDs of a CID-keyed CFF ([`Selector::CidCff`]).
     pub(crate) fn new(
         info: &Info,
         face: &mut Face<'_>,
@@ -171,6 +181,7 @@ impl Selector {
         cff2: bool,
         cmaps: Option<&[(u16, u16)]>,
         gs: bool,
+        cids: Option<Arc<[u16]>>,
     ) -> Selector {
         if let Some(cid) = &info.cid {
             if info.program.is_none() {
@@ -184,7 +195,7 @@ impl Selector {
                     map: cid.cid_to_gid.clone(),
                 }
             } else {
-                Selector::CidCff
+                Selector::CidCff { cids }
             };
         }
         let maps: Vec<(u16, u16)> = face
@@ -358,7 +369,10 @@ impl Selector {
                         })
                         .sum::<usize>()
             }
-            Selector::CidTrueType { .. } | Selector::CidCff | Selector::CidSubst { .. } => 0,
+            Selector::CidCff { cids } => cids
+                .as_ref()
+                .map_or(0, |cids| std::mem::size_of_val(&cids[..])),
+            Selector::CidTrueType { .. } | Selector::CidSubst { .. } => 0,
         }
     }
 
@@ -457,10 +471,25 @@ impl Selector {
                 }
                 Pick { gid, draw: true }
             }
-            Selector::CidCff => Pick {
-                gid: code,
-                draw: true,
-            },
+            Selector::CidCff { cids } => {
+                let n = face.num_glyphs();
+                let has = |cid: u32| match cids {
+                    Some(cids) => {
+                        cid == 0
+                            || u16::try_from(cid).is_ok_and(|cid| cids.binary_search(&cid).is_ok())
+                    }
+                    None => cid < n,
+                };
+                if !has(code) {
+                    // As above (§9.7.6.3); gs draws the glyph of CID 0.
+                    let gid = hint.notdef.filter(|&cid| has(cid)).unwrap_or(0);
+                    return Ok((Pick { gid, draw: true }, gid != 0));
+                }
+                Pick {
+                    gid: code,
+                    draw: true,
+                }
+            }
             Selector::CidSubst { lists, tounicode } => {
                 let n = face.num_glyphs();
                 let told = match (hint.raw, tounicode) {

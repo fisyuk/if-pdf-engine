@@ -147,7 +147,7 @@ pub fn drop_unknown_claim(batch: &mut Batch<'_>) -> Result<(), Error> {
 }
 
 /// Remove the claim: the `pdfaid` properties (`part`, `conformance`, `amd`, `corr`) are deleted in
-/// place (`ifpdf_xmp::remove`, the other bytes of the packet — as they were), the `/Metadata`
+/// place (`ifpdf_xmp::edit`, the other bytes of the packet — as they were), the `/Metadata`
 /// stream is laid down anew without `/Filter` (`StreamData::Encoded`). No properties — nothing
 /// changes.
 pub(crate) fn drop_pdfaid(batch: &mut Batch<'_>, _claim: &Claim) -> Result<(), Error> {
@@ -180,12 +180,23 @@ fn remove(batch: &mut Batch<'_>) -> Result<(), Error> {
     if doomed.is_empty() {
         return Ok(());
     }
-    // From the end: a deletion does not shift the places of the properties that lie earlier.
-    doomed.sort_by_key(|property| std::cmp::Reverse(property.whole.start));
-    for property in doomed {
-        bytes = ifpdf_xmp::remove(&bytes, &packet, property)
-            .map_err(|failure| Error::new(XMP, format!("XMP: {}", failure.message)).at(id))?;
-    }
+    // One inside another leaves with it.
+    doomed.sort_by_key(|property| (property.whole.start, std::cmp::Reverse(property.whole.end)));
+    let mut end = 0;
+    doomed.retain(|property| {
+        let apart = property.whole.start >= end;
+        if apart {
+            end = property.whole.end;
+        }
+        apart
+    });
+    let changes: Vec<_> = doomed
+        .into_iter()
+        .map(|property| (property, None))
+        .collect();
+    crate::tally::add("packets", 1);
+    bytes = ifpdf_xmp::edit(&bytes, &packet, &changes, &[])
+        .map_err(|failure| Error::new(XMP, format!("XMP: {}", failure.message)).at(id))?;
     let mut dict = stream.dict.clone();
     for key in [&b"Filter"[..], b"DecodeParms", b"DL", b"Length"] {
         dict.remove(key);
@@ -199,4 +210,47 @@ fn remove(batch: &mut Batch<'_>) -> Result<(), Error> {
         },
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tally::testing::{of, open, packet, reset, with_packet};
+
+    /// The packet of `description` without the claim and the packets copied for it.
+    fn dropped(description: &str) -> (String, usize) {
+        let mut doc = open(&with_packet(description));
+        reset();
+        crate::convert::batch(&mut doc, super::drop_unknown_claim).expect("drops");
+        let copies = of("packets");
+        let (_, stream) = super::metadata_stream(&doc).expect("a packet");
+        let bytes = super::packet_bytes(doc.store(), &stream).expect("plain");
+        (String::from_utf8(bytes).expect("UTF-8"), copies)
+    }
+
+    fn described(content: &str) -> String {
+        format!(
+            "<rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" \
+             xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">{content}\
+             <xmp:CreatorTool>t</xmp:CreatorTool></rdf:Description>"
+        )
+    }
+
+    /// The properties of the claim leave in one pass over the packet, every other byte stays.
+    #[test]
+    fn claims_leave_in_one_pass() {
+        let claims = "<pdfaid:part>2</pdfaid:part>".repeat(300);
+        let (left, copies) = dropped(&described(&claims));
+        assert_eq!(left, packet(&described("")));
+        assert_eq!(copies, 1);
+    }
+
+    /// A property of the claim inside another one leaves with it. Catches places that no longer fit
+    /// once the inner one is gone.
+    #[test]
+    fn a_claim_inside_a_claim_leaves_with_it() {
+        let inner = "<rdf:RDF><rdf:Description rdf:about=\"\"><pdfaid:conformance>B\
+                     </pdfaid:conformance></rdf:Description></rdf:RDF>";
+        let (left, _) = dropped(&described(&format!("<pdfaid:part>{inner}</pdfaid:part>")));
+        assert_eq!(left, packet(&described("")));
+    }
 }

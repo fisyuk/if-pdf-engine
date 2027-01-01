@@ -57,23 +57,20 @@ impl Form {
 
 /// The font dictionary after embedding (without `/FontDescriptor` and `/ToUnicode` — the write sets
 /// them): `TrueType` or `Type1` by the program, `BaseFont`, no `/Encoding` (the program's own one
-/// counts, ISO 32000-2, Table 109), `/Widths` by T3.
-pub(crate) fn font(source: &Dict, base: &[u8], form: &Form, widths: Option<&[f64; 256]>) -> Dict {
+/// counts, ISO 32000-2, Table 109), `/Widths` by T3: with `widths` the place of the array that the
+/// write puts in. `d` is a copy of the source.
+pub(crate) fn font(mut d: Dict, base: &[u8], form: &Form, widths: bool) -> Dict {
     let subtype: &[u8] = match form {
         Form::TrueType => b"TrueType",
         Form::Type1 { .. } => b"Type1",
     };
-    let mut d = source.clone();
     d.insert(Name::new(b"Subtype".to_vec()), name(subtype));
     d.insert(Name::new(b"BaseFont".to_vec()), name(base));
     d.remove(b"Encoding");
-    if let Some(widths) = widths {
+    if widths {
         d.insert(Name::new(b"FirstChar".to_vec()), Object::Int(0));
         d.insert(Name::new(b"LastChar".to_vec()), Object::Int(255));
-        d.insert(
-            Name::new(b"Widths".to_vec()),
-            Object::Array(widths.iter().map(|w| number(*w)).collect()),
-        );
+        d.insert(Name::new(b"Widths".to_vec()), Object::Null);
     }
     d
 }
@@ -83,13 +80,13 @@ pub(crate) fn flags(old: i64) -> i64 {
     (old | 4) & !32
 }
 
-/// The descriptor: an edit of `source` (in place or a copy) or a new one (`source` — `None`).
+/// The descriptor: an edit of `source`, a copy of the one there (in place or a new object), or a new one (`source` — `None`).
 /// `flags` — the previous `/Flags` (the value by reference, the integer part of a fraction); none —
 /// by the name of the substitution file (T7). The keys of programs are removed, the one of `form` is
 /// set by the write. In a Type 1 `/CharSet` has a meaning: the input's one goes, a subset gets its
 /// own (19005-1 §6.3.5, 19005-2 §6.2.11.4.2), a whole program none.
 pub(crate) fn descriptor(
-    source: Option<&Dict>,
+    source: Option<Dict>,
     flags_in: Option<i64>,
     base: &[u8],
     facts: &Facts,
@@ -97,7 +94,7 @@ pub(crate) fn descriptor(
     form: &Form,
 ) -> Dict {
     let scale = 1000.0 / f64::from(facts.upem);
-    let mut d = source.cloned().unwrap_or_default();
+    let mut d = source.unwrap_or_default();
     let put_missing = |d: &mut Dict, key: &[u8], value: Object| {
         if !d.contains_key(key) {
             d.insert(Name::new(key.to_vec()), value);
@@ -207,17 +204,17 @@ pub(crate) fn to_unicode_n(len: u8, spaces: &[(u64, u64)], map: &BTreeMap<u64, u
 }
 
 /// Type0 after embedding (T13): `BaseFont` — the same as the descendant's (§9.7.6); `/Encoding`
-/// (CMap) — as it was; `DescendantFonts` and `ToUnicode` are set by the write.
-pub(crate) fn type0(source: &Dict, base: &[u8]) -> Dict {
-    let mut d = source.clone();
+/// (CMap) — as it was; `DescendantFonts` and `ToUnicode` are set by the write. `d` is a copy of the
+/// source.
+pub(crate) fn type0(mut d: Dict, base: &[u8]) -> Dict {
     d.insert(Name::new(b"BaseFont".to_vec()), name(base));
     d
 }
 
 /// CIDFont after embedding (T13): `CIDFontType2`, `BaseFont`; `/W`, `/DW`, `/W2`, `/DW2`,
-/// `CIDSystemInfo` — as they were; `FontDescriptor` and `CIDToGIDMap` are set by the write.
-pub(crate) fn cid_font(source: &Dict, base: &[u8]) -> Dict {
-    let mut d = source.clone();
+/// `CIDSystemInfo` — as they were; `FontDescriptor` and `CIDToGIDMap` are set by the write. `d` is a
+/// copy of the source.
+pub(crate) fn cid_font(mut d: Dict, base: &[u8]) -> Dict {
     d.insert(Name::new(b"Subtype".to_vec()), name(b"CIDFontType2"));
     d.insert(Name::new(b"BaseFont".to_vec()), name(base));
     d.remove(b"CIDToGIDMap");

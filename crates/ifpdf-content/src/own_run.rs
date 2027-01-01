@@ -321,6 +321,8 @@ fn set_color(run: &mut Run<'_, '_>, color: OwnColor, fill: bool) -> Result<(), E
         set.components = components;
     }
     set.gs_differs = selected.differs;
+    set.default_in_mask = selected.default_in_mask;
+    set.default_outside = selected.default_outside;
     if let Some(info) = &color.pattern
         && let Some((pattern, differs)) = run.pattern_ref(info, b"scn", 0)?
     {

@@ -106,6 +106,40 @@ pub(super) fn inflate_with(
     }
 }
 
+/// [`super::coded_end`] of FlateDecode: `work` pays the bytes read and those inflated. The end is
+/// after the last block and after as many of the next four bytes as match the checksum: a missing,
+/// cut or wrong one does not move it into what follows.
+pub(super) fn coded_end(data: &[u8], work: &mut usize) -> Option<usize> {
+    let (header, body) = data.split_first_chunk::<2>()?;
+    let [cmf, flg] = *header;
+    if !valid_header(cmf, flg) {
+        return None;
+    }
+    let mut decoder = Decompress::new(false);
+    let mut buffer = [0; 8192];
+    let mut adler = Adler::default();
+    loop {
+        let (read, written) = (decoder.total_in(), decoder.total_out());
+        let input = body.get(read as usize..)?;
+        let input = input.get(..(*work).min(input.len())).unwrap_or(input);
+        let result = decoder.decompress(input, &mut buffer, FlushDecompress::None);
+        let count = (decoder.total_out() - written) as usize;
+        let spent = (decoder.total_in() - read) as usize + count;
+        *work = work.saturating_sub(spent);
+        let status = result.ok()?;
+        adler.update(buffer.get(..count)?);
+        if status == Status::StreamEnd {
+            let end = header.len() + decoder.total_in() as usize;
+            let sum = adler.value().to_be_bytes();
+            let rest = data.get(end..)?.iter();
+            return Some(end + rest.zip(sum).take_while(|(byte, sum)| *byte == sum).count());
+        }
+        if spent == 0 {
+            return None;
+        }
+    }
+}
+
 /// Method 8 (deflate) and a window of at most 32 KiB (RFC 1950, §2.2).
 /// Whether `error` of [`inflate_with`] over `data` is a data error after a valid zlib
 /// header: the message is that of a bad header too, which records no fault.

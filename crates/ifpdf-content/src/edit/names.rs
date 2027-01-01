@@ -500,7 +500,18 @@ pub(crate) struct Found {
     dicts: Vec<usize>,
     /// The result of its key, if the page takes the borrowed names of it.
     borrowed: Option<usize>,
+    /// The names of its content, if several pages of the call have it: the place in
+    /// `Taken::results`.
+    content: Option<usize>,
     own: Names,
+}
+
+/// A scanner pass over the content of a page. The names of a content that several pages of the call
+/// have are a kept set: `names` is its place in `Taken::results`, and the scan has none.
+#[derive(Clone)]
+pub(crate) struct Pass {
+    pub(crate) scan: Rc<Scan>,
+    names: Option<usize>,
 }
 
 /// The union of the taken names of the pages `pages` (numbers from 1). A number out of range is
@@ -508,22 +519,6 @@ pub(crate) struct Found {
 /// page, the stream cache and the bound of what the call keeps (`Limits::held`) per call.
 pub fn taken_names(doc: &Document, pages: &[usize]) -> Result<BTreeSet<(Category, Name)>, Error> {
     Taken::new(doc, pages, true)?.union(pages)
-}
-
-/// A scanner pass over the page content: what the edit needs: the end and isolation classes; the
-/// names are without repeats and without places (`unknown` is empty).
-fn compact(scan: &Scan) -> Scan {
-    let mut seen = BTreeSet::new();
-    Scan {
-        names: scan
-            .names
-            .iter()
-            .filter(|used| seen.insert((used.category, used.name.clone())))
-            .cloned()
-            .collect(),
-        unknown: Vec::new(),
-        ..scan.clone()
-    }
 }
 
 /// The walk of the taken names of the pages of one call (`taken_names`, the isolation plan). The
@@ -548,14 +543,15 @@ pub(crate) struct Taken<'d> {
     steps: Rc<Steps>,
     cache: BTreeMap<(ObjId, Option<ObjId>), Variants<'d>>,
     /// The sets of parts that stand with several pages of the call, and their passes.
-    shared: BTreeMap<Vec<ObjId>, Vec<(Scan, Answers)>>,
+    shared: BTreeMap<Vec<ObjId>, Vec<(Pass, Answers)>>,
     /// The hashes of the dictionaries and of the keys that stand with several pages of the call.
     repeated: BTreeSet<u64>,
     /// The names of these dictionaries by the place in `dicts`.
     places: BTreeMap<(Category, Place), usize>,
     dicts: Vec<(Category, Arc<Names>)>,
     /// The results of these keys by the place in `results`: the names that the streams reached from
-    /// the dictionaries borrow, once a page without appearances was walked.
+    /// the dictionaries borrow, once a page without appearances was walked. In `results` are also
+    /// the names of each pass over a shared content ([`Pass`]).
     keys: BTreeMap<Key, usize>,
     results: Vec<Option<Arc<Names>>>,
     /// The names of several of `dicts` together, and those of a result in the categories asked for.
@@ -563,7 +559,8 @@ pub(crate) struct Taken<'d> {
     lent: BTreeMap<(usize, &'static [Category]), Forms>,
     /// The unions of two kept sets by their addresses: `lists` keeps each set for the call.
     joined: BTreeMap<(usize, usize), Forms>,
-    /// The names read from the dictionaries of the pages and put into the sets of several pages.
+    /// The names read from the dictionaries and the contents of the pages and put into the sets of
+    /// several pages.
     names: Count,
     repeat: Budget,
 }
@@ -660,33 +657,47 @@ impl<'d> Taken<'d> {
     /// A scanner pass over the content of the page `page` (the page frame); a shared set of parts
     /// comes from the cache of the call with the same answers. Unpacking is charged to the page
     /// budget `budget`.
-    pub(crate) fn content(&mut self, page: &Page<'d>, budget: &mut Budget) -> Result<Scan, Error> {
+    pub(crate) fn content(&mut self, page: &Page<'d>, budget: &mut Budget) -> Result<Pass, Error> {
         let doc = self.doc;
         let frame = Frame::page(page, &self.steps);
         let parts = parts_of(&page.contents()?.value);
         if let Some(variants) = self.shared.get(&parts) {
-            for (scan, answers) in variants {
+            for (pass, answers) in variants {
                 let same = same_answers(doc, &frame, answers);
                 self.steps.check()?;
                 if same {
-                    return Ok(scan.clone());
+                    return Ok(pass.clone());
                 }
             }
         }
         let content = page_content(doc, page, budget)?;
-        let (scan, answers) = scan_in(doc, &content, &frame, &self.limits);
+        let (mut scan, answers) = scan_in(doc, &content, &frame, &self.limits);
         self.steps.check()?;
-        if let Some(variants) = self.shared.get_mut(&parts) {
-            if !variants.is_empty() {
-                self.repeat.charge(content.bytes.len(), None)?;
-            }
-            let kept = compact(&scan);
-            let names = kept.names.iter().map(|used| &used.name);
-            let weight = pass_weight(names, &answers);
-            self.lists.held.charge(weight, page.id())?;
-            variants.push((kept, answers));
+        let Some(variants) = self.shared.get_mut(&parts) else {
+            return Ok(Pass {
+                scan: Rc::new(scan),
+                names: None,
+            });
+        };
+        if !variants.is_empty() {
+            self.repeat.charge(content.bytes.len(), None)?;
         }
-        Ok(scan)
+        // What the edit needs stays: the end and isolation classes, and the names without repeats
+        // and places.
+        scan.unknown = Vec::new();
+        let names = std::mem::take(&mut scan.names);
+        self.names.add(names.len());
+        let names = names.into_iter().map(|used| (used.category, used.name));
+        let names = self.lists.held.pairs(names.collect(), page.id())?;
+        let weight = pass_weight(std::iter::empty(), &answers);
+        self.lists.held.charge(weight, page.id())?;
+        let pass = Pass {
+            scan: Rc::new(scan),
+            names: Some(self.results.len()),
+        };
+        self.results.push(Some(names));
+        variants.push((pass.clone(), answers));
+        Ok(pass)
     }
 
     /// The union of the taken names of the pages `pages` ([`taken_names`]).
@@ -708,11 +719,12 @@ impl<'d> Taken<'d> {
                 let (_, names) = self.dicts.get(*at)?;
                 Some(((true, *at), Arc::clone(names)))
             });
-            let borrowed = found.borrowed.and_then(|at| {
+            let results = found.borrowed.into_iter().chain(found.content);
+            let results = results.filter_map(|at| {
                 let names = self.results.get(at)?.clone()?;
                 Some(((false, at), names))
             });
-            let sets: Vec<_> = dicts.chain(borrowed).collect();
+            let sets: Vec<_> = dicts.chain(results).collect();
             for (at, names) in sets {
                 if joined.insert(at) {
                     self.join(&mut taken, names.iter().cloned(), page.id())?;
@@ -767,12 +779,11 @@ impl<'d> Taken<'d> {
         of: &'static [Category],
         id: Option<ObjId>,
     ) -> Result<Forms, Error> {
-        let base = self.base(&found.dicts, of, id)?;
-        let lent = match found.borrowed {
-            Some(at) => self.lent(at, of, id)?,
-            None => Forms::default(),
-        };
-        let base = self.both(base, lent, id)?;
+        let mut base = self.base(&found.dicts, of, id)?;
+        for at in found.borrowed.into_iter().chain(found.content) {
+            let lent = self.lent(at, of, id)?;
+            base = self.both(base, lent, id)?;
+        }
         let added: BTreeSet<Name> = found
             .own
             .into_iter()
@@ -812,7 +823,7 @@ impl<'d> Taken<'d> {
         Ok(set)
     }
 
-    /// The borrowed names of the result `at` in the categories `of`.
+    /// The names of the result `at` in the categories `of`.
     fn lent(
         &mut self,
         at: usize,
@@ -897,20 +908,21 @@ impl<'d> Taken<'d> {
     pub(crate) fn page(
         &mut self,
         page: &Page<'d>,
-        known: Option<&Scan>,
+        known: Option<&Pass>,
         budget: &mut Budget,
     ) -> Result<Found, Error> {
         let mut own = Names::new();
         let (dicts, shared) = self.dictionaries(page, &mut own)?;
-        match known {
-            Some(scan) => {
-                own.extend(scan.names.iter().map(|u| (u.category, u.name.clone())));
-            }
+        let read;
+        let pass = match known {
+            Some(pass) => pass,
             None => {
-                let scan = self.content(page, budget)?;
-                own.extend(scan.names.into_iter().map(|u| (u.category, u.name)));
+                read = self.content(page, budget)?;
+                &read
             }
-        }
+        };
+        let names = pass.scan.names.iter();
+        own.extend(names.map(|used| (used.category, used.name.clone())));
         let looks = appearances(self.doc, page, &mut self.lists.held)?;
         // The order of the walk decides the frame of a stream reached both ways, so a page with
         // appearances is walked by itself.
@@ -926,6 +938,7 @@ impl<'d> Taken<'d> {
         Ok(Found {
             dicts,
             borrowed: whole,
+            content: pass.names,
             own,
         })
     }
@@ -1748,6 +1761,47 @@ mod tests {
                 assert!(twenty.0 < ten.0 + 200, "{label}: {} {}", ten.0, twenty.0);
             }
             assert_eq!(twenty.2, read(&file(20, false)).2, "{label}");
+        }
+    }
+
+    /// The names of a content that several pages have are put into sets once, not once a page, and
+    /// each page takes the names it takes alone, also beside pages with other contents.
+    ///
+    #[test]
+    fn the_names_of_a_shared_content_are_one_set() {
+        const NAMES: usize = 100;
+        let file = |pages: usize| {
+            let content = |from: usize| {
+                let paint = |k: usize| format!("/N{} Do /G{k} gs ", from + k);
+                stream("", &each(NAMES, paint))
+            };
+            let mut entries = vec!["/Contents 3 0 R".to_string(); pages];
+            // Two pages share another content, and one has its own.
+            entries.extend(["4 0 R", "4 0 R", "5 0 R"].map(|at| format!("/Contents {at}")));
+            document(&[content(0), content(200), content(400)], &entries)
+        };
+        let read = |doc: &Document, isolate: bool| {
+            let pages: Vec<usize> = (1..=doc.page_count()).collect();
+            let mut walk = Taken::new(doc, &pages, true).unwrap();
+            let plans = plans(&mut walk, &pages, isolate, true).unwrap();
+            for plan in plans {
+                let alone = Taken::new(doc, &[plan.page], true)
+                    .and_then(|mut walk| walk.avoid(plan.page, &[Category::XObject]));
+                assert_eq!(plan.taken, alone.unwrap(), "page {}", plan.page);
+                assert_eq!(plan.taken.len(), NAMES);
+            }
+            let read = walk.names.0.get();
+            let mut together = Names::new();
+            for page in &pages {
+                together.extend(union(doc, &[*page], usize::MAX).unwrap());
+            }
+            assert_eq!(union(doc, &pages, usize::MAX).unwrap(), together);
+            read
+        };
+        for isolate in [true, false] {
+            let three = read(&file(3), isolate);
+            assert!(three >= 2 * NAMES, "{three}");
+            assert_eq!(three, read(&file(30), isolate), "isolate: {isolate}");
         }
     }
 

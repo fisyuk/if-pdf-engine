@@ -439,3 +439,76 @@ fn marked_bounds() {
         "{cuts:?}"
     );
 }
+
+/// A level that a pattern cell or a `d1` glyph leaves open ends with its stream (ISO 32000-2,
+/// 14.6.1); that of a `d0` glyph stays open, and a level of the page that the cell closed stays
+/// closed.
+#[test]
+fn levels_left_open_by_cells_and_glyphs() {
+    let layer = "/Resources << /Properties << /L 5 0 R >> >>";
+    let cell = |content: &str| {
+        stream(
+            &format!(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] \
+                 /XStep 10 /YStep 10 {layer}"
+            ),
+            content.as_bytes(),
+        )
+    };
+    let resources = "/Properties << /L 5 0 R >> /Pattern << /P 6 0 R >> \
+         /Font << /F << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+         /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /b 6 0 R >> /Encoding << /Type /Encoding \
+         /Differences [98 /b] >> /FirstChar 98 /LastChar 98 /Widths [1000] \
+         /Resources << /Properties << /L 5 0 R >> >> >> >>";
+    let open = format!("/OC /L BDC {PATH}");
+    let glyph = |metrics: &str| stream("", format!("{metrics} {open}").as_bytes());
+    let fill = format!("/Pattern cs /P scn {PATH}");
+    let show = "BT /F 40 Tf 20 30 Td (b) Tj ET";
+    // The content, the cell or the glyph, the objects before the last one, whether it is hidden.
+    let cases = [
+        (
+            "a cell leaves it open",
+            fill.clone(),
+            cell(&open),
+            vec![true],
+            false,
+        ),
+        (
+            "a d1 glyph leaves it open",
+            show.to_owned(),
+            glyph("1000 0 0 0 1000 1000 d1"),
+            vec![false],
+            false,
+        ),
+        (
+            "a d0 glyph leaves it open",
+            show.to_owned(),
+            glyph("1000 0 d0"),
+            vec![false],
+            true,
+        ),
+        (
+            "a cell closes the page's",
+            format!("/OC /L BDC {fill}"),
+            cell(&format!("EMC {PATH}")),
+            vec![false],
+            false,
+        ),
+    ];
+    for (name, content, other, before, hidden) in cases {
+        let doc = page(
+            "/OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >>",
+            resources,
+            &format!("{content} 0 g {PATH}"),
+            vec![b"<< /Type /OCG /Name (L) >>".to_vec(), other],
+        );
+        let on = marked(&doc);
+        let visible: Vec<bool> = on.objects().iter().map(|object| object.visible).collect();
+        let last = on.objects().last().expect("the later object");
+        let wanted: Vec<bool> = before.into_iter().chain([!hidden]).collect();
+        assert_eq!(visible, wanted, "{name}");
+        assert_eq!(last.oc.len(), usize::from(hidden), "{name}: {:?}", last.oc);
+        let levels = if hidden { vec![tag("OC")] } else { Vec::new() };
+        assert_eq!(tags(&on, last.marked), levels, "{name}");
+    }
+}

@@ -1,15 +1,17 @@
 //! Inline images: the whole `BI … EI` as one span replacement in place of the stream (`Rewrite`
 //! with `Scope::Object`), keys — the abbreviations of Tables 91–92, a check of a false `EI` before
-//! writing, re-reading the `operators` of the stream after the transaction.
-use std::collections::BTreeMap;
+//! writing, re-reading the operators of the stream after the transaction.
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
-use ifpdf_content::edit::{OpTarget, Prepared, Rewrite, Scope, operators};
-use ifpdf_content::{Pos, Span};
+use ifpdf_content::Span;
+use ifpdf_content::edit::{OpRecord, OpTarget, Prepared, Rewrite, Scope, each_operator};
 use ifpdf_cos::lexer::{boundary, delimiter, whitespace};
 use ifpdf_image::encode::{Encoded, Shape};
 use ifpdf_model::{Dict, Document, Name, ObjId, Object};
 
-use crate::{Error, Place, Reason, Target, codes};
+use crate::shared::Again;
+use crate::{Error, Place, READ_AGAIN, Reason, Target, codes};
 
 /// The dictionary and the data length of an inline image in the input; document version 2.0 (`/L`,
 /// §8.9.7); why new data cannot be written back, if they cannot.
@@ -180,44 +182,104 @@ pub(crate) fn inline_bytes(dict: &Dict, data: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (out, tail)
 }
 
-/// A stream operator before writing: name, place, the tail of the inline image.
-type Record = (Vec<u8>, Pos, Option<Vec<u8>>);
-
-/// What is expected on re-reading one stream after the transaction.
-pub(crate) struct Check {
-    stream: ObjId,
-    page: Option<usize>,
-    before: Vec<Record>,
-    /// Replacements in a stream: the start of the span, the lengths before and after, the new tail.
-    edits: Vec<(u64, u64, u64, Vec<u8>, Target)>,
+/// The replacement of one image in the map of all: the lengths that all edits of the stream up to it
+/// add, itself included, without the spaces after them ([`glued`]), and its new tail.
+struct Edit {
+    shift: i64,
+    tail: Vec<u8>,
 }
 
-/// The prepared write of inline images: edits and stream checks.
+/// All edits of the document by the stream and the start of the span: a page reads parts that are
+/// recorded under another page too.
+type Edits = BTreeMap<(ObjId, u64), Edit>;
+
+/// What an edited stream is read under: the page (from 1) it is a part of, else itself.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Carrier {
+    Page(usize),
+    Stream(ObjId),
+}
+
+/// The operators of a carrier: how many, and a hash over every name and, for each `BI`, its stream,
+/// its place and its tail.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Sum {
+    count: u64,
+    hash: u64,
+}
+
+/// What re-reading one carrier after the transaction must find; a difference names `first`.
+pub(crate) struct Check {
+    carrier: Carrier,
+    first: Target,
+    expected: Sum,
+}
+
+/// The prepared write of inline images: edits, checks and the images that are written.
 pub(crate) struct Batch {
     pub prepared: Prepared,
     pub checks: Vec<Check>,
+    targets: Vec<Target>,
 }
 
-fn records(doc: &Document, stream: ObjId, page: Option<usize>) -> Result<Vec<Record>, String> {
-    let page_value;
-    let target = match page {
-        Some(n) => match doc.page(n) {
+impl Batch {
+    /// The images that are written.
+    pub fn targets(&self) -> impl Iterator<Item = Target> + '_ {
+        self.targets.iter().copied()
+    }
+}
+
+/// Reads the operators of `carrier` one by one, as they are to be once `edits` are written.
+fn read(doc: &Document, carrier: Carrier, edits: &Edits) -> Result<Sum, String> {
+    let page;
+    let target = match carrier {
+        Carrier::Page(n) => match doc.page(n) {
             Some(Ok(p)) => {
-                page_value = p;
-                OpTarget::Page(&page_value)
+                page = p;
+                OpTarget::Page(&page)
             }
             _ => return Err(format!("page {n} did not open")),
         },
-        None => OpTarget::Stream(stream),
+        Carrier::Stream(id) => OpTarget::Stream(id),
     };
-    let list = operators(doc, target).map_err(|e| e.to_string())?;
-    Ok(list
-        .into_iter()
-        .map(|r| (r.name, r.span.from, r.inline.map(|i| i.tail)))
-        .collect())
+    let (mut count, mut hash) = (0u64, DefaultHasher::new());
+    // The part that is read, the spaces that the write puts into it, the end of the last edited image.
+    let (mut part, mut spaces, mut end) = (None, 0i128, None);
+    each_operator(doc, target, &mut |record| {
+        count += 1;
+        record.name.hash(&mut hash);
+        if part != Some(record.span.from.stream) {
+            (part, spaces) = (Some(record.span.from.stream), 0);
+        }
+        if end.take() == Some(record.span.from) && glued(&record) {
+            spaces += 1;
+        }
+        if record.name.as_slice() == b"BI" {
+            let (stream, at) = (record.span.from.stream.id(), record.span.from.offset);
+            let before = edits.range((stream, 0)..(stream, at)).next_back();
+            let shift = before.map_or(0, |(_, edit)| edit.shift);
+            let old = record.inline.as_ref().map(|inline| &inline.tail);
+            let edit = edits.get(&(stream, at));
+            end = edit.map(|_| record.span.to);
+            let tail = edit.map(|edit| &edit.tail).or(old);
+            (stream, i128::from(at) + i128::from(shift) + spaces, tail).hash(&mut hash);
+        }
+        true
+    })
+    .map_err(|e| e.to_string())?;
+    let hash = hash.finish();
+    Ok(Sum { count, hash })
 }
 
-fn rewrite(changes: &[&InlineChange]) -> Rewrite {
+/// Whether `next`, which starts at the end of an edited image, is an operator glued to its `EI`
+/// (`EIQ`): the write puts a space between that name and the new bytes. A delimiter there
+/// (`EI/G0 gs`, `EI]`) gets none.
+fn glued(next: &OpRecord) -> bool {
+    let first = next.name.first();
+    next.operands.is_empty() && first.is_some_and(|b| !b"()<>[]{}/%".contains(b))
+}
+
+fn rewrite<'c>(changes: impl IntoIterator<Item = &'c InlineChange>) -> Rewrite {
     let mut rw = Rewrite::new();
     for c in changes {
         rw.replace(Scope::Object, c.span, c.bytes.clone());
@@ -225,129 +287,237 @@ fn rewrite(changes: &[&InlineChange]) -> Rewrite {
     rw
 }
 
-/// Before writing: the operators of the streams and the prepared edits. A stream that an edit does
-/// not accept or that is not readable — its inline images go to 'kept' (damaged).
+fn edits(streams: &BTreeMap<ObjId, Vec<InlineChange>>) -> Edits {
+    let mut out = Edits::new();
+    for (&stream, list) in streams {
+        let mut list: Vec<&InlineChange> = list.iter().collect();
+        list.sort_by_key(|c| c.span.from.offset);
+        let mut shift = 0;
+        for c in list {
+            shift += c.bytes.len() as i64 - (c.span.to.offset - c.span.from.offset) as i64;
+            let tail = c.tail.clone();
+            out.insert((stream, c.span.from.offset), Edit { shift, tail });
+        }
+    }
+    out
+}
+
+/// Before writing: the prepared edits and what re-reading must find. A stream that an edit does not
+/// accept, or one under a page or stream that is not readable: its inline images go to 'kept'
+/// (damaged). So do those under a page that takes more than is left of `again`, the bytes of
+/// content that may be read again.
 pub(crate) fn prepare(
     doc: &Document,
     changes: Vec<InlineChange>,
+    again: u64,
     kept: &mut Vec<(Target, Reason)>,
 ) -> Option<Batch> {
-    let mut by_stream: BTreeMap<ObjId, Vec<InlineChange>> = BTreeMap::new();
+    let mut streams: BTreeMap<ObjId, Vec<InlineChange>> = BTreeMap::new();
     for c in changes {
-        by_stream
-            .entry(c.span.from.stream.id())
-            .or_default()
-            .push(c);
+        streams.entry(c.span.from.stream.id()).or_default().push(c);
     }
-    let mut checks = Vec::new();
-    let mut good: Vec<InlineChange> = Vec::new();
-    for (stream, list) in by_stream {
+    let stream_edit = |text: &str| format!("stream edit: {text}");
+    let mut keep = |list: &[InlineChange], text: &str| {
+        let reason = Reason::Damaged(text.to_owned());
+        kept.extend(list.iter().map(|c| (c.target, reason.clone())));
+    };
+    // Each preparation looks through all pages, so only where all together do not go they are tried
+    // by the stream.
+    let mut prepared = rewrite(streams.values().flatten()).prepare(doc).ok();
+    if prepared.is_none() {
+        streams.retain(|_, list| match rewrite(&*list).prepare(doc) {
+            Ok(_) => true,
+            Err(e) => {
+                keep(list, &stream_edit(&e.to_string()));
+                false
+            }
+        });
+    }
+    let carrier = |stream: ObjId, list: &[InlineChange]| {
         let page = list.iter().find_map(|c| c.page);
-        let refs: Vec<&InlineChange> = list.iter().collect();
-        let fail = match records(doc, stream, page) {
-            Err(e) => Some(e),
-            Ok(before) => match rewrite(&refs).prepare(doc) {
-                Err(e) => Some(e.to_string()),
-                Ok(_) => {
-                    checks.push(Check {
-                        stream,
-                        page,
-                        before,
-                        edits: list
-                            .iter()
-                            .map(|c| {
-                                (
-                                    c.span.from.offset,
-                                    c.span.to.offset - c.span.from.offset,
-                                    c.bytes.len() as u64,
-                                    c.tail.clone(),
-                                    c.target,
-                                )
-                            })
-                            .collect(),
-                    });
-                    None
-                }
-            },
-        };
-        match fail {
-            Some(text) => kept.extend(
-                list.iter()
-                    .map(|c| (c.target, Reason::Damaged(format!("stream edit: {text}")))),
-            ),
-            None => good.extend(list),
-        }
+        page.map_or(Carrier::Stream(stream), Carrier::Page)
+    };
+    // Pages of different content can have one stream among their parts; each page is read whole.
+    let mut again = Again::new(again);
+    let carriers: BTreeSet<Carrier> = streams
+        .iter()
+        .map(|(id, list)| carrier(*id, list))
+        .collect();
+    let over = |one: &Carrier| matches!(one, Carrier::Page(n) if !again.take(doc, *n));
+    let over: BTreeSet<Carrier> = carriers.into_iter().filter(over).collect();
+    if !over.is_empty() {
+        streams.retain(|&stream, list| {
+            let goes = !over.contains(&carrier(stream, list));
+            if !goes {
+                keep(list, READ_AGAIN);
+            }
+            goes
+        });
+        prepared = None;
     }
-    if good.is_empty() {
+    // The expectations of a carrier hold the edits of others too, so where one cannot be read all
+    // are read once more without its edits. What was read is read again: the second time is the last.
+    let checks = loop {
+        let edits = edits(&streams);
+        let mut carriers: BTreeMap<Carrier, Target> = BTreeMap::new();
+        for (&stream, list) in &streams {
+            carriers
+                .entry(carrier(stream, list))
+                .or_insert(list[0].target);
+        }
+        let mut checks = Vec::new();
+        let mut failed: BTreeMap<Carrier, String> = BTreeMap::new();
+        for (carrier, first) in carriers {
+            match read(doc, carrier, &edits) {
+                Ok(expected) => checks.push(Check {
+                    carrier,
+                    first,
+                    expected,
+                }),
+                Err(text) => {
+                    failed.insert(carrier, text);
+                }
+            }
+        }
+        if failed.is_empty() {
+            break checks;
+        }
+        streams.retain(|&stream, list| match failed.get(&carrier(stream, list)) {
+            None => true,
+            Some(text) => {
+                keep(list, &stream_edit(text));
+                false
+            }
+        });
+        prepared = None;
+    };
+    let targets: Vec<Target> = streams.values().flatten().map(|c| c.target).collect();
+    if targets.is_empty() {
         return None;
     }
-    let refs: Vec<&InlineChange> = good.iter().collect();
-    let prepared = rewrite(&refs).prepare(doc).ok()?;
-    Some(Batch { prepared, checks })
+    let prepared = match prepared {
+        Some(prepared) => prepared,
+        None => match rewrite(streams.values().flatten()).prepare(doc) {
+            Ok(prepared) => prepared,
+            // Each stream goes alone; the new data of all together is over the limit.
+            Err(e) => {
+                for list in streams.values() {
+                    keep(list, &stream_edit(&e.to_string()));
+                }
+                return None;
+            }
+        },
+    };
+    Some(Batch {
+        prepared,
+        checks,
+        targets,
+    })
 }
 
-fn mismatch(target: Target, text: String) -> Error {
-    Error::at(codes::IMAGE_INLINE, text, Place::Image(target))
-}
-
-/// After the transaction: the operators and the places of `BI` — as expected, the data — the new
-/// bytes; a divergence — an error with code `transform.image_inline` (T10).
+/// After the transaction: the operators, the places of `BI` and the data are those expected; a
+/// divergence — an error with code `transform.image_inline` (T10).
 pub(crate) fn verify(doc: &Document, checks: &[Check]) -> Result<(), Error> {
+    let mismatch = |target, text| Error::at(codes::IMAGE_INLINE, text, Place::Image(target));
     for c in checks {
-        let first = c
-            .edits
-            .first()
-            .map(|e| e.4)
-            .unwrap_or(Target::Object(c.stream));
-        let after = records(doc, c.stream, c.page).map_err(|e| mismatch(first, e))?;
-        if after.len() != c.before.len() {
+        let after = read(doc, c.carrier, &Edits::new()).map_err(|e| mismatch(c.first, e))?;
+        if after != c.expected {
             return Err(mismatch(
-                first,
+                c.first,
                 format!(
-                    "operators after writing {}, before {}",
-                    after.len(),
-                    c.before.len()
+                    "the operators after the writing are not those expected: {} read, {} expected",
+                    after.count, c.expected.count
                 ),
             ));
         }
-        for ((name, pos, tail), (name2, pos2, tail2)) in c.before.iter().zip(&after) {
-            if name != name2 {
-                return Err(mismatch(
-                    first,
-                    format!("operator at place {}: a different name", pos.offset),
-                ));
-            }
-            if name.as_slice() != b"BI" {
-                continue;
-            }
-            let same = pos.stream.id() == c.stream;
-            let shift: i128 = c
-                .edits
-                .iter()
-                .filter(|e| same && e.0 < pos.offset)
-                .map(|e| i128::from(e.2) - i128::from(e.1))
-                .sum();
-            let edit = c.edits.iter().find(|e| same && e.0 == pos.offset);
-            let target = edit.map_or(first, |e| e.4);
-            if i128::from(pos2.offset) != i128::from(pos.offset) + shift
-                || pos2.stream != pos.stream
-            {
-                return Err(mismatch(
-                    target,
-                    "BI place after writing is different".into(),
-                ));
-            }
-            let want = match edit {
-                Some(e) => Some(&e.3),
-                None => tail.as_ref(),
-            };
-            if tail2.as_ref() != want {
-                return Err(mismatch(
-                    target,
-                    "inline data after writing are different".into(),
-                ));
-            }
-        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use ifpdf_content::edit::operators;
+
+    use super::*;
+    use crate::reads::tests::{document, document_of};
+
+    /// The change of the first inline image of page `number` to the text `new`.
+    fn first_image(doc: &Document, number: usize, new: &str) -> InlineChange {
+        let page = doc.page(number).expect("a page").expect("reads");
+        let list = operators(doc, OpTarget::Page(&page)).expect("operators");
+        let first = list.iter().find(|record| record.inline.is_some());
+        let span = first.expect("an image").span;
+        InlineChange {
+            target: Target::Inline {
+                stream: span.from.stream.id(),
+                offset: span.from.offset,
+            },
+            span,
+            page: Some(number),
+            bytes: new.as_bytes().to_vec(),
+            tail: new.as_bytes()[new.find("ID").expect("ID")..].to_vec(),
+        }
+    }
+
+    /// The check after the writing tells apart every way in which the operators can differ from the
+    /// expected ones; what is expected comes from the document before the writing. Catches: a hash
+    /// or a count that leaves one of them out; the shift of an edit lost for the image after it.
+    #[test]
+    fn a_wrong_writing_is_found() {
+        let image = |keys: &str, data: &str| format!("BI {keys} ID {data} EI");
+        let (one, two) = (image("/W 2 /H 1", "ab"), image("/W 3 /H 1", "abc"));
+        let new = image("/W 1 /H 1", "z");
+        let keys = "/BPC 8 /CS /G";
+        let [one, two, new] = [one, two, new].map(|text| text.replace("BI", &format!("BI {keys}")));
+        let page = |content: &str| document(&[("", content.as_bytes(), 0)], "/Contents 4 0 R");
+        let doc = page(&format!("q {one} Q q {two} Q n"));
+        let change = first_image(&doc, 1, &new);
+        let target = change.target;
+        let mut kept = Vec::new();
+        let batch = prepare(&doc, vec![change], 0, &mut kept).expect("a batch");
+        assert!(kept.is_empty(), "{kept:?}");
+        let check = |content: String| verify(&page(&content), &batch.checks);
+        check(format!("q {new} Q q {two} Q n")).expect("as expected");
+        for wrong in [
+            format!("q {new} Q q {two} Q f"),
+            format!("q {new} Q q  {two} Q n"),
+            format!("q {new} Q q {} Q n", two.replace("abc", "abd")),
+            format!("q {} Q q {two} Q n", new.replace(" z ", " y ")),
+            format!("q {new} Q q {two} Q"),
+        ] {
+            let error = check(wrong.clone()).expect_err(&wrong);
+            assert_eq!(error.code, codes::IMAGE_INLINE, "{wrong}");
+            assert_eq!(error.places, [Place::Image(target)]);
+        }
+    }
+
+    /// Three pages, each with its image in a part of its own beside one part for all. The first
+    /// reading of a stream is free, each further one takes its bytes; where they are spent, the
+    /// image of that page stays and says so, and the page is not read. Catches: the shared part read
+    /// for every page without a count; the parts of one page counted.
+    #[test]
+    fn a_part_that_pages_share_is_counted() {
+        let image = b"BI /BPC 8 /CS /G /W 2 /H 1 ID ab EI ";
+        let shared = "q Q ".repeat(50);
+        let own = ("", &image[..], 0);
+        let streams = [("", shared.as_bytes(), 1), own, own, own];
+        let pages = [5, 6, 7].map(|own| format!("/Contents [{own} 0 R 4 0 R]"));
+        let doc = document_of(&streams, &pages.each_ref().map(String::as_str));
+        let run = |again: u64| {
+            let new = "BI /BPC 8 /CS /G /W 1 /H 1 ID z EI";
+            let changes = (1..=3).map(|number| first_image(&doc, number, new));
+            let mut kept = Vec::new();
+            let batch = prepare(&doc, changes.collect(), again, &mut kept).expect("a batch");
+            let read: Vec<Carrier> = batch.checks.iter().map(|check| check.carrier).collect();
+            let pages = read.len();
+            assert!(read.into_iter().eq((1..=pages).map(Carrier::Page)));
+            assert_eq!(batch.targets().count(), pages);
+            (pages, kept)
+        };
+        let size = shared.len() as u64;
+        assert_eq!(run(2 * size), (3, Vec::new()));
+        let last = first_image(&doc, 3, "ID").target;
+        let told = Reason::Damaged(READ_AGAIN.to_owned());
+        assert_eq!(run(2 * size - 1), (2, vec![(last, told)]));
+    }
 }

@@ -2,6 +2,7 @@
 //! `info`, selections from the data.
 #![allow(dead_code)]
 
+pub mod painted;
 pub mod schema;
 pub mod values;
 

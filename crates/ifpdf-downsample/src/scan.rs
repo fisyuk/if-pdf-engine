@@ -13,14 +13,15 @@
 //! The order of interpreter events at `Do` (census, 'Part 2, step 0'): for a form the `Operator`
 //! `Do` comes before `enter`, `Lookup`s are possible between them; for an image `Paint` comes
 //! before the `Operator` `Do`. The `Do` of a form without a following `enter` — not executed.
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::RangeInclusive;
 
 use ifpdf_content::{
     Flow, Image, Interpreter, Lookup, Operator, Options, Paint, PaintKind, Scope, Sink, Span, Src,
-    StreamRef,
+    StreamRef, Unread, Visibility,
 };
 use ifpdf_image::resample;
-use ifpdf_model::{Body, Category, Document, ObjId, Object};
+use ifpdf_model::{Body, Category, Dict, Document, ObjId, Object, Page, Step};
 
 use crate::{Error, Limits, Target, codes};
 
@@ -33,6 +34,9 @@ pub(crate) struct Painted {
     pub inline: Option<(Span, Option<usize>)>,
     /// Matrices of drawings (a, b, c, d multiplied by `UserUnit`), without repeats.
     pub matrices: Vec<[f64; 4]>,
+    /// The pages with a drawing (from 1), ascending, those that follow each other as one range; only
+    /// in a run over a list of images.
+    pub pages: Vec<RangeInclusive<usize>>,
     known: HashSet<[u64; 4]>,
 }
 
@@ -42,15 +46,38 @@ impl Painted {
             image: None,
             inline: None,
             matrices: Vec::new(),
+            pages: Vec::new(),
             known: HashSet::new(),
         }
     }
 
-    fn add(&mut self, ctm: &[f64; 6], unit: f64) {
+    /// Notes a drawing; `page`: its page, where the run has a list. A new matrix takes 8 of `left`, a
+    /// new range of pages 1, before it is kept; `false`: `left` has no more.
+    fn add(&mut self, ctm: &[f64; 6], unit: f64, page: Option<usize>, left: &mut usize) -> bool {
+        let mut take = |count: usize| {
+            let rest = left.checked_sub(count);
+            *left = rest.unwrap_or(0);
+            rest.is_some()
+        };
+        if let Some(page) = page {
+            // The pages come in ascending order.
+            match self.pages.last_mut() {
+                Some(last) if *last.end() == page => {}
+                Some(last) if *last.end() + 1 == page => *last = *last.start()..=page,
+                _ if !take(1) => return false,
+                _ => self.pages.push(page..=page),
+            }
+        }
         let m = [ctm[0] * unit, ctm[1] * unit, ctm[2] * unit, ctm[3] * unit];
-        if self.known.insert(m.map(f64::to_bits)) {
+        let bits = m.map(f64::to_bits);
+        if !self.known.contains(&bits) {
+            if !take(8) {
+                return false;
+            }
+            self.known.insert(bits);
             self.matrices.push(m);
         }
+        true
     }
 
     /// The smallest resolution of an image `width × height` over the drawings `matrices` (T1, T2:
@@ -97,6 +124,12 @@ struct Pass {
     unit: f64,
     /// Page number of the run (from 1).
     page: usize,
+    /// The run is over a list of images.
+    listed: bool,
+    /// What the drawings of all images may still take of `Limits::reachable`.
+    left: usize,
+    /// They asked for more: the run has stopped.
+    over: bool,
     painted: BTreeMap<Target, Painted>,
     /// The last XObject found and whether a drawing followed it.
     pending: Option<ObjId>,
@@ -107,6 +140,17 @@ struct Pass {
 }
 
 impl Pass {
+    /// Notes a drawing of `target`; stops the run where there is no room for it.
+    fn add(&mut self, target: Target, ctm: &[f64; 6]) -> Flow {
+        let page = self.listed.then_some(self.page);
+        let painted = self.painted.entry(target).or_insert_with(Painted::new);
+        if painted.add(ctm, self.unit, page, &mut self.left) {
+            return Flow::Continue;
+        }
+        self.over = true;
+        Flow::Stop
+    }
+
     fn flush(&mut self) {
         if let Some((id, visible)) = self.form_check.take()
             && !visible
@@ -161,16 +205,11 @@ impl Sink for Pass {
             self.form_check = Some((id, true));
             return Flow::Continue;
         }
-        let unit = self.unit;
         let ctm = op.state.ctm.exact;
         // The XObject type is decided by the dictionary: an image — the matrix of `Do`, a form —
         // the 'hidden layer'.
         self.form_check = Some((id, false));
-        self.painted
-            .entry(Target::Object(id))
-            .or_insert_with(Painted::new)
-            .add(&ctm, unit);
-        Flow::Continue
+        self.add(Target::Object(id), &ctm)
     }
 
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
@@ -205,8 +244,7 @@ impl Sink for Pass {
             painted.image = Some(image.clone());
             painted.inline = inline;
         }
-        painted.add(&paint.state.ctm.exact, self.unit);
-        Flow::Continue
+        self.add(target, &paint.state.ctm.exact)
     }
 }
 
@@ -221,60 +259,150 @@ fn stream_subtype(doc: &Document, id: ObjId) -> Option<Vec<u8>> {
     }
 }
 
-fn resolve(doc: &Document, o: &Object) -> Option<Object> {
-    match o {
-        Object::Ref(r) => match &doc.get(*r).ok()??.body {
-            Body::Object(x) => Some(x.clone()),
-            Body::Stream(_) => Some(Object::Ref(*r)),
-        },
-        x => Some(x.clone()),
+/// A walk over what values reach, with one count for the document: `Limits::reachable`.
+struct Reach<'d> {
+    doc: &'d Document,
+    left: usize,
+    limit: usize,
+}
+
+impl Reach<'_> {
+    fn take(&mut self, count: usize) -> Result<(), Error> {
+        self.left = self.left.checked_sub(count).ok_or_else(|| {
+            Error::at(
+                codes::LIMIT,
+                format!("resource walk: more than {} values", self.limit),
+                crate::Place::Plan("limits.reachable"),
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Adds to `out` the objects reachable from `root` by value references (stream dictionaries too),
+    /// except the keys `/Parent` and `/P`: resources with nested forms, patterns, Type 3 fonts. What
+    /// `out` has already is not entered.
+    fn object(&mut self, root: &Object, out: &mut BTreeSet<ObjId>) -> Result<(), Error> {
+        self.take(1)?;
+        let mut queue = Vec::new();
+        self.values(vec![root], out, &mut queue)?;
+        self.objects(queue, out)
+    }
+
+    fn dict(&mut self, root: &Dict, out: &mut BTreeSet<ObjId>) -> Result<(), Error> {
+        self.take(1)?;
+        let mut queue = Vec::new();
+        self.entries(root, out, &mut queue)?;
+        self.objects(queue, out)
+    }
+
+    fn objects(&mut self, mut queue: Vec<ObjId>, out: &mut BTreeSet<ObjId>) -> Result<(), Error> {
+        while let Some(id) = queue.pop() {
+            let Ok(Some(parsed)) = self.doc.get(id) else {
+                continue;
+            };
+            self.take(1)?;
+            match &parsed.body {
+                Body::Object(object) => self.values(vec![object], out, &mut queue)?,
+                Body::Stream(stream) => self.entries(&stream.dict, out, &mut queue)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn entries(
+        &mut self,
+        dict: &Dict,
+        out: &mut BTreeSet<ObjId>,
+        queue: &mut Vec<ObjId>,
+    ) -> Result<(), Error> {
+        self.take(dict.len())?;
+        self.values(children(dict).collect(), out, queue)
+    }
+
+    /// The values in one object, `stack` first: they are borrowed, and counted before they are
+    /// stacked. New objects go to `out` and to `queue`.
+    fn values(
+        &mut self,
+        mut stack: Vec<&Object>,
+        out: &mut BTreeSet<ObjId>,
+        queue: &mut Vec<ObjId>,
+    ) -> Result<(), Error> {
+        while let Some(value) = stack.pop() {
+            match value {
+                Object::Ref(id) => {
+                    if out.insert(*id) {
+                        queue.push(*id);
+                    }
+                }
+                Object::Array(items) => {
+                    self.take(items.len())?;
+                    stack.extend(items);
+                }
+                Object::Dict(dict) => {
+                    self.take(dict.len())?;
+                    stack.extend(children(dict));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
-/// Objects reachable from `roots` by value references (stream dictionaries too), except the keys
-/// `/Parent` and `/P`: resources with nested forms, patterns, Type 3 fonts.
-fn closure(
-    doc: &Document,
-    roots: Vec<Object>,
-    limit: usize,
-    out: &mut BTreeSet<ObjId>,
-) -> Result<(), Error> {
-    let mut queue: VecDeque<Object> = roots.into();
-    let mut count = 0usize;
-    while let Some(o) = queue.pop_front() {
-        count += 1;
-        if count > limit {
-            return Err(Error::at(
-                codes::LIMIT,
-                format!("resource walk: more than {limit} values"),
-                crate::Place::Plan("limits.reachable"),
-            ));
+fn children(dict: &Dict) -> impl Iterator<Item = &Object> {
+    dict.iter()
+        .filter(|(key, _)| !matches!(key.as_bytes(), b"Parent" | b"P"))
+        .map(|(_, value)| value)
+}
+
+/// The annotations looked through: pages can share a list, and lists an annotation.
+#[derive(Default)]
+struct Annotations {
+    /// The arrays that are objects, and the pages whose array is direct.
+    lists: BTreeSet<ObjId>,
+    annotations: BTreeSet<ObjId>,
+}
+
+impl Annotations {
+    /// The dictionaries of the annotations of `page` that were not looked at before, one at a time.
+    fn each(
+        &mut self,
+        doc: &Document,
+        page: &Page<'_>,
+        look: &mut dyn FnMut(&Dict) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let Some(list) = page.dict().get(b"Annots") else {
+            return Ok(());
+        };
+        // The page tree can name one page many times.
+        if let Some(id) = list.as_ref_id().or(page.id())
+            && !self.lists.insert(id)
+        {
+            return Ok(());
         }
-        match o {
-            Object::Ref(id) => {
-                if !out.insert(id) {
-                    continue;
-                }
-                let Ok(Some(p)) = doc.get(id) else { continue };
-                match &p.body {
-                    Body::Object(x) => queue.push_back(x.clone()),
-                    Body::Stream(s) => queue.push_back(Object::Dict(s.dict.clone())),
+        let mut one = |item: &Object| match item {
+            Object::Ref(id) if self.annotations.insert(*id) => {
+                match doc.get(*id).ok().flatten().as_deref().map(|p| &p.body) {
+                    Some(Body::Object(Object::Dict(dict))) => look(dict),
+                    _ => Ok(()),
                 }
             }
-            Object::Array(a) => queue.extend(a.iter().cloned()),
-            Object::Dict(d) => queue.extend(
-                d.iter()
-                    .filter(|(k, _)| !matches!(k.as_bytes(), b"Parent" | b"P"))
-                    .map(|(_, v)| v.clone()),
-            ),
-            _ => {}
+            Object::Dict(dict) => look(dict),
+            _ => Ok(()),
+        };
+        match list {
+            Object::Array(items) => items.iter().try_for_each(&mut one),
+            Object::Ref(id) => match doc.get(*id).ok().flatten().as_deref().map(|p| &p.body) {
+                Some(Body::Object(Object::Array(items))) => items.iter().try_for_each(&mut one),
+                _ => Ok(()),
+            },
+            _ => Ok(()),
         }
     }
-    Ok(())
 }
 
-/// A pass over all pages.
-pub(crate) fn scan(doc: &Document, limits: &Limits) -> Result<Scan, Error> {
+/// A pass over all pages; `listed`: for a run over a list of images, which tells their pages.
+pub(crate) fn scan(doc: &Document, limits: &Limits, listed: bool) -> Result<Scan, Error> {
     let mut out = Scan {
         painted: BTreeMap::new(),
         hidden: BTreeSet::new(),
@@ -290,46 +418,58 @@ pub(crate) fn scan(doc: &Document, limits: &Limits) -> Result<Scan, Error> {
         return Ok(out);
     };
     let interp = interp.value;
-    let layers = doc.layers().ok();
+    let mut layers = doc
+        .layers()
+        .ok()
+        .map(|layers| Visibility::new(doc, layers, limits.reachable));
     let mut pass = Pass {
         unit: 1.0,
         page: 0,
+        listed,
+        left: limits.reachable,
+        over: false,
         painted: BTreeMap::new(),
         pending: None,
         executed: false,
         form_check: None,
         hidden_forms: BTreeSet::new(),
     };
-    let mut hidden_roots = Vec::new();
+    let mut reach = Reach {
+        doc,
+        left: limits.reachable,
+        limit: limits.reachable,
+    };
+    let (mut looked, mut failures) = (Annotations::default(), Annotations::default());
+    // The resources of failed pages, by their place: pages can share them.
+    let mut resources: BTreeSet<(ObjId, Vec<Step>)> = BTreeSet::new();
+    let mut hidden_roots: Vec<Object> = Vec::new();
     for n in 1..=doc.page_count() {
         let Some(Ok(page)) = doc.page(n) else {
             out.all_incomplete = true;
             continue;
         };
-        let annots: Vec<Object> = match page.dict().get(b"Annots").and_then(|a| resolve(doc, a)) {
-            Some(Object::Array(a)) => a.iter().filter_map(|x| resolve(doc, x)).collect(),
-            _ => Vec::new(),
-        };
-        let mut appearances = Vec::new();
-        for a in &annots {
-            let a = match a {
-                Object::Dict(d) => d.clone(),
-                _ => continue,
+        looked.each(doc, &page, &mut |annotation| {
+            let (Some(ap), Some(oc), Some(layers)) =
+                (annotation.get(b"AP"), annotation.get(b"OC"), &mut layers)
+            else {
+                return Ok(());
             };
-            let Some(ap) = a.get(b"AP").cloned() else {
-                continue;
-            };
-            let hidden = a.get(b"OC").is_some_and(|oc| {
-                layers
-                    .as_ref()
-                    .and_then(|l| l.visible(oc).ok())
-                    .is_some_and(|r| !r.value)
-            });
-            if hidden {
-                hidden_roots.push(ap.clone());
+            match layers.visible(oc) {
+                Ok(true) | Err(Unread::File(_)) => Ok(()),
+                Ok(false) => {
+                    hidden_roots.push(ap.clone());
+                    Ok(())
+                }
+                Err(Unread::Limit) => Err(Error::at(
+                    codes::LIMIT,
+                    format!(
+                        "optional content of the annotations: more than {} elements of membership dictionaries",
+                        limits.reachable
+                    ),
+                    crate::Place::Plan("limits.reachable"),
+                )),
             }
-            appearances.push(ap);
-        }
+        })?;
         pass.unit = page.user_unit();
         pass.page = n;
         pass.pending = None;
@@ -337,13 +477,31 @@ pub(crate) fn scan(doc: &Document, limits: &Limits) -> Result<Scan, Error> {
         pass.form_check = None;
         let failed = interp.run(&page, &mut pass).is_err();
         pass.flush();
+        if pass.over {
+            return Err(Error::at(
+                codes::LIMIT,
+                format!(
+                    "drawings of the images: more than {} (8 for each matrix of an image)",
+                    limits.reachable
+                ),
+                crate::Place::Plan("limits.reachable"),
+            ));
+        }
         if failed {
-            let mut roots = vec![Object::Dict(page.resources().dict().clone())];
-            if let Some(c) = page.dict().get(b"Contents") {
-                roots.push(c.clone());
+            let shared = page.resources();
+            let new = shared
+                .holder()
+                .is_none_or(|id| resources.insert((id, shared.path().to_vec())));
+            if new {
+                reach.dict(shared.dict(), &mut out.incomplete)?;
             }
-            roots.extend(appearances);
-            closure(doc, roots, limits.reachable, &mut out.incomplete)?;
+            if let Some(contents) = page.dict().get(b"Contents") {
+                reach.object(contents, &mut out.incomplete)?;
+            }
+            failures.each(doc, &page, &mut |annotation| match annotation.get(b"AP") {
+                Some(ap) => reach.object(ap, &mut out.incomplete),
+                None => Ok(()),
+            })?;
         }
     }
     // A hidden `Do`: forms go to the 'hidden layer', images stay with the matrix of `Do`.
@@ -356,7 +514,9 @@ pub(crate) fn scan(doc: &Document, limits: &Limits) -> Result<Scan, Error> {
         pass.painted.remove(&Target::Object(id));
     }
     hidden_roots.extend(forms.into_iter().map(Object::Ref));
-    closure(doc, hidden_roots, limits.reachable, &mut out.hidden)?;
+    for root in &hidden_roots {
+        reach.object(root, &mut out.hidden)?;
+    }
     out.painted = pass.painted;
     Ok(out)
 }

@@ -433,16 +433,22 @@ fn links_behind_chains_are_those_of_the_ends() {
 
 #[test]
 fn k1_11_signature_and_xfa_warnings() {
-    let input = doc(
-        "/AcroForm << /Fields [5 0 R] /SigFlags 1 /XFA 6 0 R >>",
-        ["[5 0 R]", ""],
-        &[&widget("a"), "[(template) 7 0 R]", "(x)"],
-    );
-    let (report, _, output) = run(input, &[(1, 5)]);
-    assert!(report.acroform_removed);
-    let codes: Vec<&str> = report.warnings.iter().map(|w| w.code).collect();
-    assert_eq!(codes, ["annots.signature", "annots.xfa"]);
-    assert_eq!(key(&output, 1, "AcroForm"), None);
+    // Packets and one stream (ISO 32000-2, Table 224).
+    for xfa in [
+        "[(template) 7 0 R]",
+        "<< /Length 6 >>\nstream\n<xdp/>\nendstream",
+    ] {
+        let input = doc(
+            "/AcroForm << /Fields [5 0 R] /SigFlags 1 /XFA 6 0 R >>",
+            ["[5 0 R]", ""],
+            &[&widget("a"), xfa, "(x)"],
+        );
+        let (report, _, output) = run(input, &[(1, 5)]);
+        assert!(report.acroform_removed);
+        let codes: Vec<&str> = report.warnings.iter().map(|w| w.code).collect();
+        assert_eq!(codes, ["annots.signature", "annots.xfa"], "{xfa}");
+        assert_eq!(key(&output, 1, "AcroForm"), None);
+    }
 }
 
 #[test]

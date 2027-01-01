@@ -11,11 +11,17 @@
 //! - `[open|closed] Choice of <record>` — as `<record>`; `Choice`, `open Choice`, `closed Choice` —
 //!   as `Text`.
 //!
+//! A record of more than 64 words is not parsed.
+//!
 //! Names of the kind `undefined` (T17) — only in an XMP text record: `String`, `Choice Text`,
 //! `Closed Choice Text` — `Text`; `Seq of points (Integer, Integer)` — a `seq` of simple values
 //! (the point record is not checked). In an extension description such a name is not defined (-8,
 //! -17).
 use crate::predefined::{Edition, Listed, XmpType};
+
+/// The most words of a record: each word can be a level of the parse, with a copy of the words
+/// after it.
+const MAX_WORDS: usize = 64;
 
 /// The array kind.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,8 +76,8 @@ pub(crate) fn parse(
     origin: Origin,
     custom: &dyn Fn(&str) -> bool,
 ) -> Type {
-    let words: Vec<&str> = written.split(' ').collect();
-    if words.iter().any(|word| word.is_empty()) {
+    let words: Vec<&str> = written.split(' ').take(MAX_WORDS + 1).collect();
+    if words.len() > MAX_WORDS || words.iter().any(|word| word.is_empty()) {
         return Type::Unknown;
     }
     words_of(&words, edition, origin, custom)
@@ -96,6 +102,8 @@ fn words_of(
     if custom(&whole) {
         return Type::Custom(whole);
     }
+    // One joined copy alive at a time: the calls below join the words again.
+    drop(whole);
     let Some((first, rest)) = words.split_first() else {
         return Type::Unknown;
     };
@@ -309,6 +317,23 @@ mod tests {
             parse("Thumbnail", edition(1), d, &none),
             Type::Structure(_)
         ));
+    }
+
+    /// A record of very many words is 'unknown' without a level of the parse for each
+    /// word: on a stack of 256 KiB.
+    #[test]
+    fn many_words_are_unknown() {
+        let written = "seq ".repeat(100_000) + "Text";
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let none = |_: &str| false;
+                let parsed = parse(&written, edition(2), Origin::Description, &none);
+                assert_eq!(parsed, Type::Unknown);
+            })
+            .expect("thread")
+            .join()
+            .expect("parsed");
     }
 
     /// Whether the closed directory `path` starts with is absent, as in the public tree; if

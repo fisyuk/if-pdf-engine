@@ -1903,7 +1903,94 @@ fn sample_scenes() -> Vec<(String, Vec<u8>, u32)> {
         .res("/ExtGState << /S << /ca 0.5 /CA 0.5 >> >>");
     scenes.push(("late_op".into(), composed(&late, "/S gs"), 144));
     scenes.push(("fill_stroke".into(), composed(&both, ""), 72));
+    for (name, page) in adjusted_cells() {
+        scenes.push((name.into(), page, 72));
+    }
     scenes
+}
+
+/// Cells of 10 × 10 with `/SA true`: a line of `1 w` on their right and on their bottom side; one
+/// of `2 w` inside. The area ends inside a cell. A cell of 10 pixels is drawn 1/256 of a pixel
+/// smaller, so `1 w` is under a pixel in it: the same two with `1.2 w`, past the side of the cell
+/// and past the end of the area by less than half of it.
+fn adjusted_cells() -> [(&'static str, Vec<u8>); 4] {
+    [
+        ("adjusted_sides", "1 w 10 0 m 10 10 l S 0 0 m 10 0 l S"),
+        ("adjusted_inside", "2 w 5 0 m 5 10 l S"),
+        (
+            "adjusted_past",
+            "1.2 w 10.3 0 m 10.3 10 l S 0 -0.3 m 10 -0.3 l S",
+        ),
+        ("adjusted_cut", "1.2 w 5.3 0 m 5.3 10 l S"),
+    ]
+    .map(|(name, lines)| {
+        let cell = pat(&format!("/Sa gs 1 0 0 0 K {lines}"))
+            .bbox("0 0 10 10")
+            .step("10", "10")
+            .res("/ExtGState << /Sa << /SA true >> >>");
+        let page = pdf(
+            "/Pattern cs /P scn 0 0 195 95 re f",
+            "/Pattern << /P 4 0 R >>",
+            &[cell.object()],
+            (200, 100),
+        );
+        (name, page)
+    })
+}
+
+/// A line on a side of its cell is in every copy, on the pixel inside, and `2 w` is two pixels (ISO
+/// 32000-2 10.7.5); `raster_equals_per_tile` holds the same scenes tile by tile.
+#[test]
+fn adjusted_lines_of_a_cell() {
+    let [sides, inside, past, cut] = adjusted_cells().map(|(_, page)| {
+        let (r, _) = own_with(&page, false, ifpdf_render::Rollback::default());
+        let columns = |y: u32| (0..200).filter(|&x| cyan_at(&r, x, y) != 0).collect();
+        let rows = |x: u32| (0..100).filter(|&y| cyan_at(&r, x, y) != 0).collect();
+        let found: [Vec<u32>; 2] = [columns(52), rows(52)];
+        found
+    });
+    let every = |first: u32, end: u32| (first..end).step_by(10).collect::<Vec<u32>>();
+    // `cyan_at` counts rows from the bottom: the first pixel of each cell is the one inside.
+    assert_eq!(sides, [every(9, 195), every(0, 95)]);
+    assert_eq!(past, sides);
+    // One raster serves all copies: the area cuts the last line, and does not move it.
+    assert_eq!(cut[0], every(5, 195));
+    // The area ends at 195, in the middle of the last line.
+    let pairs = every(4, 195).into_iter().flat_map(|x| [x, x + 1]);
+    assert_eq!(inside[0], pairs.filter(|&x| x < 195).collect::<Vec<_>>());
+}
+
+/// The box of a cell's clip is found past the cache of clips, so the nodes walked for it are work
+/// of the page: 200 strokes, each under a clip of its own, over 0 or 500 clips by a space, which
+/// clip nothing.
+#[test]
+fn clips_of_a_cell_walked_are_work() {
+    let work = |clips: usize| {
+        let cell = pat(&format!(
+            "/Sa gs 2 w {}{}",
+            "BT /F 5 Tf 7 Tr ( ) Tj ET ".repeat(clips),
+            "q 0 0 10 10 re W n 5 0 m 5 10 l S Q ".repeat(200)
+        ))
+        .bbox("0 0 10 10")
+        .step("10", "10")
+        .res(
+            "/ExtGState << /Sa << /SA true >> >> \
+             /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>",
+        );
+        let page = pdf(
+            "/Pattern cs /P scn 0 0 10 10 re f",
+            "/Pattern << /P 4 0 R >>",
+            &[cell.object()],
+            (200, 100),
+        );
+        let doc = common::open(&page);
+        let page = doc.page(1).expect("page").expect("the page can be read");
+        let (r, spent, _) = ifpdf_render::render_measured(&doc, &page, &options());
+        r.expect("drawn");
+        spent.work
+    };
+    let (none, many) = (work(0), work(500));
+    assert!(many - none >= 200 * 500, "{none} {many}");
 }
 
 /// Acceleration by the sample raster (rule 7): the plates are byte for byte equal to the tiles one
@@ -2175,10 +2262,38 @@ fn tuned_in_time(
     (r, took.as_secs_f64())
 }
 
+/// A tile drawn alone counts the part of it that the page shows. A cell of 10⁴ pt on a page of
+/// 100 × 100 px: at most the pixels of the page over 16, beside the fill that lays it.
+#[test]
+fn work_of_a_huge_cell_is_that_of_the_page() {
+    let p = pat(&format!("{C}0 0 10000 10000 re f"))
+        .bbox("0 0 10000 10000")
+        .step("10000", "10000");
+    let spent = |content: &str| {
+        let page = pdf(
+            content,
+            "/Pattern << /P 4 0 R >>",
+            &[p.object()],
+            (100, 100),
+        );
+        let doc = common::open(&page);
+        let page = doc.page(1).expect("page").expect("the page can be read");
+        let r = ifpdf_render::render(&doc, &page, &ifpdf_render::Options::new(72));
+        r.expect("drawn").spent
+    };
+    let tiled = spent("/Pattern cs /P scn 0 0 100 100 re f");
+    // The fill of the page itself, and the one that the cell paints.
+    let fills = spent(&format!("{C}0 0 100 100 re f 0 0 100 100 re f"));
+    assert_eq!(tiled.tiles, 1);
+    assert!(tiled.pixels >= 100 * 100, "the cell paints the page");
+    let most = (100 * 100_u64).div_ceil(16) + fills.work;
+    assert!(tiled.work <= most, "{} of at most {most}", tiled.work);
+}
+
 /// A cell without a mark and one with a pixel at a step of a thousandth of a pixel, 2·10¹⁰ tiles:
-/// ended at once, without the compositor by the sample, under `ca 0.5` by the tile limit, as tile
-/// by tile. At a step of a pixel the empty cell paints and charges no pixel, as tile by tile.
-///
+/// ended at once, without the compositor by the sample, under `ca 0.5` the pixel by the tile limit,
+/// as tile by tile, and the empty cell with one tile counted. At a step of a pixel the empty cell
+/// paints and charges no pixel, as tile by tile.
 #[test]
 fn fine_step_of_a_poor_cell_ends_at_once() {
     let page = |cell: &str, step: &str, state: &str| {
@@ -2197,7 +2312,7 @@ fn fine_step_of_a_poor_cell_ends_at_once() {
     };
     let pixel = format!("{C}0 0 1 1 re f");
     for (name, cell) in [("empty", ""), ("one pixel", &pixel)] {
-        for (state, refused) in [("", false), ("/S gs", true)] {
+        for (state, refused) in [("", false), ("/S gs", !cell.is_empty())] {
             let what = format!("{name} {state}");
             let (r, took) = tuned_in_time(page(cell, "0.001", state), 72, &what);
             match refused {
@@ -2267,9 +2382,10 @@ fn raster_work_falls_back() {
         let fast = tuned(&pdf, 72, |_| {}).expect("acceleration");
         let slow = tuned(&pdf, 72, |o| o.rollback.tiling_raster_off = true).expect("one at a time");
         // The work limit between the work of the sample (2·10⁴ pixels × 4 planes × 40 × 40 shifts ≈
-        // 1.3·10⁸) and the work of the tiles one by one with the pixels of their frames (≈ 3.4·10⁴
-        // tiles × 1 600 ≈ 5.4·10⁷).
-        let tight = |o: &mut ifpdf_render::Options| o.limits.work = 100_000_000;
+        // 1.3·10⁸ units, 8·10⁶ of work) and the work of the tiles one by one with the pixels of
+        // their frames (≈ 3.4·10⁴ tiles × 1 600 ≈ 5.4·10⁷ units, 3.4·10⁶ of work).
+        //
+        let tight = |o: &mut ifpdf_render::Options| o.limits.work = 6_250_000;
         let back = tuned(&pdf, 72, tight).expect("return to tiles one at a time");
         assert_eq!(fast.1, 1, "TT {tt}: acceleration");
         assert!(
@@ -3143,7 +3259,11 @@ fn b5_turn30_limit() {
         .bbox("0 0 0.01 0.01")
         .step("0.01", "0.01")
         .matrix(TURN30);
-    let (r, took) = b5("rotation 30°, 0.01 pt", &a4(&p, &[], "", ""), 600, |_| {});
+    // 2^30: the 2^34 units that were the limit before each counted a sixteenth. At the default
+    // this hatch is drawn, 2.8 * 10^9 of `work`.
+    let (r, took) = b5("rotation 30°, 0.01 pt", &a4(&p, &[], "", ""), 600, |o| {
+        o.limits.work = 1 << 30;
+    });
     assert!(limit_of(&r, "tiles"), "{r:?}");
     assert!(took <= 1.0, "{took}");
 }

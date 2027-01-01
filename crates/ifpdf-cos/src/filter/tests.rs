@@ -782,3 +782,71 @@ fn predictor_after_other_links_and_only_on_flate_or_lzw() {
     let error = run_pred(&hexed, &[Filter::AsciiHex], pred(15, 1, 8, 5)).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Malformed);
 }
+
+/// The end of the coded data is the byte after the end-of-data code, whatever stands behind it, and
+/// there is none one byte earlier; a byte the decoder refuses ends the walk.
+#[test]
+fn coded_data_end_at_their_end_of_data_code() {
+    let walk = |filter, early_change, data: &[u8]| {
+        coded_end(
+            filter,
+            Params { early_change },
+            data,
+            &mut usize::MAX.clone(),
+        )
+    };
+    let text = noise(9000, 26, 7);
+    let zlib = zlib(&text);
+    // The checksum is not asked for: the cut takes it and the last byte before it.
+    let body = zlib.len() - 4;
+    for (filter, early, data, cut) in [
+        (Filter::RunLength, true, run_length(&text), 1),
+        (
+            Filter::AsciiHex,
+            true,
+            [&ascii_hex(&text)[..], b">"].concat(),
+            1,
+        ),
+        (Filter::Ascii85, true, ascii85(&text), 1),
+        (Filter::Ascii85, true, b"ab ~ \n>".to_vec(), 1),
+        // 9000 bytes of noise: the codes grow from 9 to 12 bits.
+        (Filter::Lzw, true, lzw_encode(&text, true, 0).bytes, 1),
+        (Filter::Lzw, false, lzw_encode(&text, false, 0).bytes, 1),
+        (Filter::Flate, true, zlib.clone(), 5),
+    ] {
+        let name = format!("{filter:?}, early {early}");
+        let more = [&data[..], b" EI 0 g 128 >"].concat();
+        assert_eq!(walk(filter, early, &more), Some(data.len()), "{name}");
+        let short = data.get(..data.len() - cut).unwrap();
+        assert_eq!(walk(filter, early, short), None, "{name}, cut");
+        // The walk pays what it reads, and ends where that is spent.
+        let mut work = data.len() - cut;
+        assert_eq!(
+            coded_end(
+                filter,
+                Params {
+                    early_change: early
+                },
+                &more,
+                &mut work
+            ),
+            None
+        );
+        assert_eq!(work, 0, "{name}");
+    }
+    assert_eq!(walk(Filter::AsciiHex, true, b"41 EI <41>"), None);
+    // A code beyond the table; `z` inside a group.
+    assert_eq!(walk(Filter::Lzw, true, b"\x80\x7f\xff\xff\xff"), None);
+    assert_eq!(walk(Filter::Ascii85, true, b"abz~>"), None);
+    // The greatest group and the one after it, among others.
+    for (group, ends) in [(b"s8W-!", true), (b"s8W-\"", false)] {
+        let data = [&[b'!'; 15], &group[..], &[b'!'; 25], b"~>"].concat();
+        assert_eq!(plain(&data, &[Filter::Ascii85]).is_ok(), ends);
+        assert_eq!(walk(Filter::Ascii85, true, &data).is_some(), ends);
+    }
+    // A checksum cut after two bytes, and a wrong one.
+    let cut = [zlib.get(..body + 2).unwrap(), b" EI"].concat();
+    assert_eq!(walk(Filter::Flate, true, &cut), Some(body + 2));
+    let wrong = [zlib.get(..body).unwrap(), &[!zlib[body]], b"EI "].concat();
+    assert_eq!(walk(Filter::Flate, true, &wrong), Some(body));
+}

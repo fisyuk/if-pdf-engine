@@ -130,7 +130,8 @@ impl Quirks {
     /// Type 3: an input exactly on a `/Bounds` boundary is by the standard the right subfunction,
     /// gs takes the left one (C2, `pdf.by_standard`).
     pub const BOUNDARY: Quirks = Quirks(8);
-    /// Type 4: a number token longer than 16 characters is cut (F3, `pdf.gs_reading`).
+    /// Type 4: a number longer than 16 characters, with a leading `+` or an integer beyond 32 bits
+    /// is by the standard read whole, gs cuts, refuses or wraps it.
     pub const LONG_NUMBER: Quirks = Quirks(16);
     /// Type 4: an input outside `/Domain` is by the standard clamped, gs does not clamp (C4, F4,
     /// `pdf.by_standard`).
@@ -219,8 +220,8 @@ impl Quirks {
                 "by the standard (ISO 32000-1 §7.10.4): an input at a /Bounds boundary of a type 3 function takes the right subfunction",
             ),
             Quirks::LONG_NUMBER => (
-                "pdf.gs_reading",
-                "type 4 program number: the token is cut to 16 characters (the standard reads the whole number)",
+                BY_STANDARD,
+                "by the standard (ISO 32000-2 §7.10.5.2, §7.3.3): a type 4 program number is read whole, with its sign",
             ),
             Quirks::DOMAIN4 => (
                 BY_STANDARD,
@@ -282,6 +283,11 @@ pub struct Function {
     /// subfunction deeper than the first time is checked against `function_depth` the same way as a
     /// new parse.
     height: usize,
+    /// [`Function::tables`] and [`Function::lattice`] of the tree, made at the parse: the parts
+    /// are shared, and a walk without a memory of them visits one as often as there are paths to
+    /// it.
+    tables: Tables,
+    lattice: bool,
     /// The work of checking the nodes of the cubic table functions of the tree (the function itself
     /// and the type 3 subfunctions; a shared subfunction once): sample reads at outputs where the
     /// `/Decode` interval goes beyond `/Range`, and the steps of the `/Functions` walk; 0 means no
@@ -918,6 +924,8 @@ impl Function {
             cost: CALL,
             memory: 0,
             height: 0,
+            tables: Tables::default(),
+            lattice: false,
             scan: 0,
             outside: OnceLock::new(),
         };
@@ -928,6 +936,15 @@ impl Function {
             _ => calc::parse(reader, node, base)?,
         };
         Ok(parsed.map(|mut function| {
+            (function.tables, function.lattice) = match &function.kind {
+                Kind::Sampled(sampled) => (sampled.tables(), sampled.lattice()),
+                Kind::Stitching { functions, .. } => functions
+                    .iter()
+                    .fold((Tables::default(), false), |(tables, lattice), f| {
+                        (tables.join(f.tables), lattice || f.lattice)
+                    }),
+                _ => (Tables::default(), false),
+            };
             function.memory = function.memory.saturating_add(
                 std::mem::size_of::<Function>()
                     + 4 * function.domain.len()
@@ -2000,13 +2017,7 @@ impl Function {
     /// Table functions inside (with the subfunctions of a stitching one): for the shading
     /// kind.
     pub fn tables(&self) -> Tables {
-        match &self.kind {
-            Kind::Sampled(sampled) => sampled.tables(),
-            Kind::Stitching { functions, .. } => functions
-                .iter()
-                .fold(Tables::default(), |acc, f| acc.join(f.tables())),
-            _ => Tables::default(),
-        }
+        self.tables
     }
 
     /// The function domain covers the segment `a`…`b` on each input (ISO 32000-1 §8.7.4.5.3: 'Each
@@ -2040,11 +2051,7 @@ impl Function {
     /// The §6.8 'grid' rule is needed for a table function (R11 (b)): `/Order 3`, several inputs or
     /// more than 8 outputs.
     pub fn lattice(&self) -> bool {
-        match &self.kind {
-            Kind::Sampled(sampled) => sampled.lattice(),
-            Kind::Stitching { functions, .. } => functions.iter().any(|f| f.lattice()),
-            _ => false,
-        }
+        self.lattice
     }
 }
 

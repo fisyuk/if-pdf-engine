@@ -4,6 +4,7 @@
 //! rolls back the whole call. Only the touched objects change: `/Kids` and `/Count` of the nodes on
 //! the path, `/Parent` and the inheritable attributes of the moved pages, the keys of the edited
 //! pages. Objects are not freed (decisions 2026-11-27, 2026-11-30).
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_cos::{
@@ -608,6 +609,161 @@ fn put_dicts(
     })
 }
 
+/// What the page tree loses with pages that leave it, and the nodes it then has.
+struct Leaving {
+    /// The page objects of which no occurrence stays, each with a number it had.
+    removed: BTreeMap<ObjId, usize>,
+    /// The nodes that leave with all their pages.
+    gone: BTreeSet<usize>,
+    /// The indirect `/Kids` arrays no node names any more.
+    old_kids: BTreeSet<u32>,
+    /// The dictionaries to write: the nodes above the pages that leave and the page objects with
+    /// another `/Parent`.
+    puts: Vec<(ObjId, Dict)>,
+}
+
+/// The tree without the pages `numbers`, for [`Document::remove_pages`] and
+/// [`Document::keep_pages`]: their refusals, with no object of a page that leaves read.
+fn leaving(
+    doc: &Document,
+    shape: &Shape<'_>,
+    numbers: impl IntoIterator<Item = usize>,
+) -> Result<Leaving, Error> {
+    null_kids_refusal(doc)?;
+    // A page → its number before removal; a node → the numbers of the children that leave.
+    let mut removed: BTreeMap<ObjId, usize> = BTreeMap::new();
+    let mut lost: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    let mut delta: BTreeMap<usize, usize> = BTreeMap::new();
+    // An occurrence of an equal repeat leaves its own slot: the page object's entry → its
+    // object number and the numbers of its occurrences that leave.
+    let mut slots: Option<Vec<Slot>> = None;
+    let mut repeats: BTreeMap<usize, (ObjId, BTreeSet<usize>)> = BTreeMap::new();
+    for number in numbers {
+        let (node, index) = match shape.page(number) {
+            Ok((record, id)) => {
+                removed.insert(id, number);
+                (shape.parent_of(record)?, shape.place_of(record)?)
+            }
+            Err(refusal) => {
+                let slots = slots.get_or_insert_with(|| self::slots(&doc.tree));
+                let Some((record, id, slot)) = shape.equal_repeat(number, slots) else {
+                    return Err(refusal);
+                };
+                repeats
+                    .entry(record)
+                    .or_insert((id, BTreeSet::new()))
+                    .1
+                    .insert(number);
+                (slot.node, slot.index)
+            }
+        };
+        lost.entry(node).or_default().insert(index);
+        for ancestor in shape.chain(node) {
+            *delta.entry(ancestor).or_default() += 1;
+        }
+    }
+    // Emptied nodes leave their nodes, until we reach the root.
+    let mut gone: BTreeSet<usize> = BTreeSet::new();
+    let mut queue: Vec<usize> = lost.keys().copied().collect();
+    while let Some(node) = queue.pop() {
+        if node == 0 || gone.contains(&node) {
+            continue;
+        }
+        let kids = shape.kids(node).len();
+        if lost.get(&node).map_or(0, BTreeSet::len) < kids {
+            continue;
+        }
+        gone.insert(node);
+        let parent = shape.parent_of(node)?;
+        let index = shape.place_of(node)?;
+        lost.entry(parent).or_default().insert(index);
+        queue.push(parent);
+    }
+    let mut puts = Vec::new();
+    // A page object of an equal repeat counts as removed once no occurrence of it stays. One
+    // that stays keeps its `/Parent` while that node still holds an occurrence of it; otherwise
+    // it takes the node of its first remaining occurrence in page order (Table 31: the
+    // immediate parent).
+    let mut stays: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (record, (id, leaving)) in &repeats {
+        let count = shape.occurrences.get(*record).copied().unwrap_or(0);
+        match leaving.first() {
+            Some(first) if leaving.len() >= count as usize => {
+                removed.insert(*id, *first);
+            }
+            _ => {
+                stays.insert(*record, Vec::new());
+            }
+        }
+    }
+    if let Some(slots) = slots.as_deref()
+        && !stays.is_empty()
+    {
+        for (index, (page, slot)) in doc.tree.pages.iter().zip(slots).enumerate() {
+            if let Some(nodes) = stays.get_mut(&page.record)
+                && !repeats
+                    .get(&page.record)
+                    .is_some_and(|(_, leaving)| leaving.contains(&(index + 1)))
+            {
+                nodes.push(slot.node);
+            }
+        }
+    }
+    for (record, nodes) in stays {
+        let Some((id, _)) = repeats.get(&record) else {
+            continue;
+        };
+        let mut dict = dict_of(doc, *id)?;
+        let parent = dict.get(b"Parent").and_then(Object::as_ref_id);
+        let holds = nodes
+            .iter()
+            .any(|node| shape.node_id(*node).ok() == parent && parent.is_some());
+        if let (false, Some(first)) = (holds, nodes.first()) {
+            dict.insert(Name::new("Parent"), Object::Ref(shape.node_id(*first)?));
+            puts.push((*id, dict));
+        }
+    }
+    // The former indirect `/Kids` arrays of rewritten and departed nodes stay as objects in use
+    // with references to the removed pages: the R6 pass does not count them.
+    //
+    let mut old_kids: BTreeSet<u32> = BTreeSet::new();
+    for node in &gone {
+        let id = shape.node_id(*node)?;
+        if let Some(Object::Ref(kids)) = dict_of(doc, id)?.get(b"Kids") {
+            old_kids.insert(kids.num);
+        }
+    }
+    for (node, removed_leaves) in &delta {
+        if gone.contains(node) {
+            continue;
+        }
+        let id = shape.node_id(*node)?;
+        let mut dict = dict_of(doc, id)?;
+        if let Some(indices) = lost.get(node) {
+            if let Some(Object::Ref(kids)) = dict.get(b"Kids") {
+                old_kids.insert(kids.num);
+            }
+            let items = kids_of(doc, id, &dict)?
+                .into_iter()
+                .enumerate()
+                .filter(|(index, _)| !indices.contains(index))
+                .map(|(_, item)| item)
+                .collect();
+            dict.insert(Name::new("Kids"), Object::Array(items));
+        }
+        let total = i64::try_from(shape.leaves(*node).saturating_sub(*removed_leaves))
+            .map_err(|_| argument("too many pages"))?;
+        dict.insert(Name::new("Count"), Object::Int(total));
+        puts.push((id, dict));
+    }
+    Ok(Leaving {
+        removed,
+        gone,
+        old_kids,
+        puts,
+    })
+}
+
 impl Document {
     /// Page boxes in one call (R7): `Some` — an array into the page dictionary, `None` — the key is
     /// removed (for CropBox with an ancestor's CropBox the effective MediaBox is written; for
@@ -755,134 +911,13 @@ impl Document {
                 "all pages cannot be removed: a document without pages is not written",
             ));
         }
-        null_kids_refusal(self)?;
         let shape = Shape::new(&self.tree);
-        // A page → its number before removal; a node → the numbers of the children that leave.
-        let mut removed: BTreeMap<ObjId, usize> = BTreeMap::new();
-        let mut lost: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-        let mut delta: BTreeMap<usize, usize> = BTreeMap::new();
-        // An occurrence of an equal repeat leaves its own slot: the page object's entry → its
-        // object number and the numbers of its occurrences that leave.
-        let mut slots: Option<Vec<Slot>> = None;
-        let mut repeats: BTreeMap<usize, (ObjId, BTreeSet<usize>)> = BTreeMap::new();
-        for &number in numbers {
-            let (node, index) = match shape.page(number) {
-                Ok((record, id)) => {
-                    removed.insert(id, number);
-                    (shape.parent_of(record)?, shape.place_of(record)?)
-                }
-                Err(refusal) => {
-                    let slots = slots.get_or_insert_with(|| self::slots(&self.tree));
-                    let Some((record, id, slot)) = shape.equal_repeat(number, slots) else {
-                        return Err(refusal);
-                    };
-                    repeats
-                        .entry(record)
-                        .or_insert((id, BTreeSet::new()))
-                        .1
-                        .insert(number);
-                    (slot.node, slot.index)
-                }
-            };
-            lost.entry(node).or_default().insert(index);
-            for ancestor in shape.chain(node) {
-                *delta.entry(ancestor).or_default() += 1;
-            }
-        }
-        // Emptied nodes leave their nodes, until we reach the root.
-        let mut gone: BTreeSet<usize> = BTreeSet::new();
-        let mut queue: Vec<usize> = lost.keys().copied().collect();
-        while let Some(node) = queue.pop() {
-            if node == 0 || gone.contains(&node) {
-                continue;
-            }
-            let kids = shape.kids(node).len();
-            if lost.get(&node).map_or(0, BTreeSet::len) < kids {
-                continue;
-            }
-            gone.insert(node);
-            let parent = shape.parent_of(node)?;
-            let index = shape.place_of(node)?;
-            lost.entry(parent).or_default().insert(index);
-            queue.push(parent);
-        }
-        let mut puts = Vec::new();
-        // A page object of an equal repeat counts as removed once no occurrence of it stays. One
-        // that stays keeps its `/Parent` while that node still holds an occurrence of it; otherwise
-        // it takes the node of its first remaining occurrence in page order (Table 31: the
-        // immediate parent).
-        let mut stays: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (record, (id, leaving)) in &repeats {
-            let count = shape.occurrences.get(*record).copied().unwrap_or(0);
-            match leaving.first() {
-                Some(first) if leaving.len() >= count as usize => {
-                    removed.insert(*id, *first);
-                }
-                _ => {
-                    stays.insert(*record, Vec::new());
-                }
-            }
-        }
-        if let Some(slots) = slots.as_deref()
-            && !stays.is_empty()
-        {
-            for (index, (page, slot)) in self.tree.pages.iter().zip(slots).enumerate() {
-                if let Some(nodes) = stays.get_mut(&page.record)
-                    && !repeats
-                        .get(&page.record)
-                        .is_some_and(|(_, leaving)| leaving.contains(&(index + 1)))
-                {
-                    nodes.push(slot.node);
-                }
-            }
-        }
-        for (record, nodes) in stays {
-            let Some((id, _)) = repeats.get(&record) else {
-                continue;
-            };
-            let mut dict = dict_of(self, *id)?;
-            let parent = dict.get(b"Parent").and_then(Object::as_ref_id);
-            let holds = nodes
-                .iter()
-                .any(|node| shape.node_id(*node).ok() == parent && parent.is_some());
-            if let (false, Some(first)) = (holds, nodes.first()) {
-                dict.insert(Name::new("Parent"), Object::Ref(shape.node_id(*first)?));
-                puts.push((*id, dict));
-            }
-        }
-        // The former indirect `/Kids` arrays of rewritten and departed nodes stay as objects in use
-        // with references to the removed pages: the R6 pass does not count them.
-        //
-        let mut old_kids: BTreeSet<u32> = BTreeSet::new();
-        for node in &gone {
-            let id = shape.node_id(*node)?;
-            if let Some(Object::Ref(kids)) = dict_of(self, id)?.get(b"Kids") {
-                old_kids.insert(kids.num);
-            }
-        }
-        for (node, removed_leaves) in &delta {
-            if gone.contains(node) {
-                continue;
-            }
-            let id = shape.node_id(*node)?;
-            let mut dict = dict_of(self, id)?;
-            if let Some(indices) = lost.get(node) {
-                if let Some(Object::Ref(kids)) = dict.get(b"Kids") {
-                    old_kids.insert(kids.num);
-                }
-                let items = kids_of(self, id, &dict)?
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(index, _)| !indices.contains(index))
-                    .map(|(_, item)| item)
-                    .collect();
-                dict.insert(Name::new("Kids"), Object::Array(items));
-            }
-            let total = i64::try_from(shape.leaves(*node).saturating_sub(*removed_leaves))
-                .map_err(|_| argument("too many pages"))?;
-            dict.insert(Name::new("Count"), Object::Int(total));
-            puts.push((id, dict));
-        }
+        let Leaving {
+            removed,
+            gone,
+            old_kids,
+            puts,
+        } = leaving(self, &shape, numbers.iter().copied())?;
         // Nodes that left whole — the own subgraph of the removed pages.
         let mut skip: BTreeSet<u32> = gone
             .iter()
@@ -918,11 +953,46 @@ impl Document {
         Ok(Removed { warnings })
     }
 
+    /// Keep only the pages `pages`, in the order of the document: the page tree
+    /// [`Document::remove_pages`] of the other pages leaves, without its warnings. Only the nodes
+    /// above the pages kept are written, and no object of another page is read. All pages kept:
+    /// nothing changes.
+    ///
+    /// # Errors
+    ///
+    /// The document unchanged:
+    ///
+    /// - An empty list: `Unsupported`.
+    /// - A number outside the pages or a repeat: the refusals of [`distinct`].
+    /// - What [`Document::remove_pages`] of the other pages refuses for their place in the tree.
+    pub fn keep_pages(&mut self, pages: &[usize]) -> Result<(), Error> {
+        let count = self.page_count();
+        distinct(pages, count)?;
+        if pages.is_empty() {
+            return Err(unsupported(
+                None,
+                "no page is kept: a document without pages is not written",
+            ));
+        }
+        if pages.len() == count {
+            return Ok(());
+        }
+        let mut kept = pages.to_vec();
+        kept.sort_unstable();
+        let shape = Shape::new(&self.tree);
+        let others = (1..=count).filter(|number| kept.binary_search(number).is_err());
+        let puts = leaving(self, &shape, others)?.puts;
+        put_dicts(self, puts, &[])
+    }
+
     /// Mend the page tree, so that every reader finds in it the pages the open view found. In one
     /// transaction:
     ///
-    /// - the items of [`Document::null_kids`] leave `/Kids`, the other items in order (an array by
-    ///   reference is replaced by a direct one);
+    /// - the items of [`Document::null_kids`] leave `/Kids`, the other items in order. An array by
+    ///   reference is replaced by a direct one; one that several nodes share is mended under its
+    ///   own number and shared still. Where an item of it gets a new object, each node gets its own
+    ///   array, and a direct dictionary in it becomes one object that all these arrays name;
+    ///
     /// - a `/Count` that is not the number of page leaves the view finds below its node, or is given
     ///   by a reference chain, becomes that number;
     /// - a node below the root without a `/Kids` array gets an empty one;
@@ -936,8 +1006,11 @@ impl Document {
     ///   its number (Tables 30, 31) can be nothing but a page or node with a wrong `/Type`: it gets
     ///   the right one under its number, and so does the root.
     ///
-    /// A link, an outline item or a destination that names an object replaced by a new one still
-    /// names the old object, which is no page of the document: it no longer leads to the page.
+    /// What leads to a page follows it to its new object, in every object that reads: a
+    /// destination, an array with the page before one of the names of ISO 32000-2 Table 149, `/P`
+    /// of an annotation and of an article bead, and `/Pg`. Any other reference still names the old
+    /// object: a form a page draws is still drawn, and so do `/Start` and `/End` of a document part
+    /// (Table 409) and `/Pages` of a separation dictionary (Table 400).
     ///
     /// A page or node that is a direct dictionary is mended in the object that holds it. Nothing
     /// else changes. Warnings `pdf.page_tree`: one per node that loses items, and one for the rest,
@@ -983,6 +1056,27 @@ impl Document {
             .chain(parents.keys())
             .copied()
             .collect();
+        // The arrays by reference of the nodes to mend: how many of them have each, and whether an
+        // item of it moved.
+        let mut arrays: BTreeMap<ObjId, (usize, bool)> = BTreeMap::new();
+        for &record in skipped.keys().chain(items.keys()).collect::<BTreeSet<_>>() {
+            let raw = entry_value(self, record)?.and_then(|entry| entry.key(b"Kids"));
+            if let Some(Object::Ref(target)) = raw.as_ref().and_then(Value::object)
+                && let Some(entry) = tree.records.get(record)
+            {
+                let array = kids_behind(self, entry.holder, *target)?.holder();
+                let (nodes, renewed) = arrays.entry(array).or_default();
+                *nodes += 1;
+                *renewed |= items.contains_key(&record);
+            }
+        }
+        // The direct dictionaries of the shared arrays that become objects, by their place.
+        let mut own: BTreeMap<(ObjId, usize), (ObjId, Object)> = BTreeMap::new();
+        let mut next = moved
+            .values()
+            .map(|id| id.num)
+            .max()
+            .map_or(self.store.next_id().num, |last| last.saturating_add(1));
         // The edits of each object, with the number of the new object they go to, if any, by the path
         // in it. An entry stands after its node, so the last first: the array a node takes from
         // another object is mended by then. Of two entries for one direct dictionary (nodes with one
@@ -1022,12 +1116,44 @@ impl Document {
                 match raw.as_ref().and_then(Value::object) {
                     Some(Object::Ref(target)) => {
                         let array = kids_behind(self, entry.holder, *target)?;
-                        let inside = edits.get(&(array.holder(), None)).into_iter().flatten();
-                        let mended = mended(&array, inside)?;
-                        let Object::Array(all) = mended else {
-                            return Err(malformed(Some(entry.holder), "/Kids is not an array"));
-                        };
-                        repair.kids = Some(renewed(all, &items, dropped));
+                        let (nodes, renews) =
+                            arrays.get(&array.holder()).copied().unwrap_or_default();
+                        let is_shared = nodes > 1;
+                        if is_shared && !renews {
+                            // Mended once, under its own number.
+                            let repair = Repair {
+                                dropped: dropped.to_vec(),
+                                ..Repair::default()
+                            };
+                            let slot = edits.entry((array.holder(), None)).or_default();
+                            slot.insert(Vec::new(), repair);
+                        } else {
+                            let inside = edits.get(&(array.holder(), None)).into_iter().flatten();
+                            let Object::Array(mut all) = mended(&array, inside)? else {
+                                return Err(malformed(Some(entry.holder), "/Kids is not an array"));
+                            };
+                            if is_shared {
+                                for (place, item) in all.iter_mut().enumerate() {
+                                    if !matches!(item, Object::Dict(_)) {
+                                        continue;
+                                    }
+                                    let (id, _) = match own.entry((array.holder(), place)) {
+                                        Entry::Occupied(known) => {
+                                            let known = known.into_mut();
+                                            known.1 = item.clone();
+                                            known
+                                        }
+                                        Entry::Vacant(slot) => {
+                                            let id = ObjId::new(next, 0);
+                                            next = next.saturating_add(1);
+                                            slot.insert((id, item.clone()))
+                                        }
+                                    };
+                                    *item = Object::Ref(*id);
+                                }
+                            }
+                            repair.kids = Some(renewed(all, &items, dropped));
+                        }
                     }
                     _ => {
                         repair.items = items;
@@ -1060,7 +1186,35 @@ impl Document {
                 None => puts.push((id, object)),
             }
         }
+        news.extend(own.into_values());
         let warnings = mend_warnings(tree, &shape, &numbers);
+        let pages: BTreeMap<ObjId, ObjId> = moved
+            .iter()
+            .filter(|(record, _)| !shape.is_node(**record))
+            .filter_map(|(record, new)| Some((tree.records.get(*record)?.id()?, *new)))
+            .collect();
+        let mut others = Vec::new();
+        if !pages.is_empty() {
+            for object in news.values_mut().chain(puts.iter_mut().map(|(_, new)| new)) {
+                if let Some(new) = led(object, &pages) {
+                    *object = new;
+                }
+            }
+            let mended: BTreeSet<u32> = puts.iter().map(|(id, _)| id.num).collect();
+            for (num, id) in in_use(&self.store) {
+                if mended.contains(&num) {
+                    continue;
+                }
+                let Ok(Some(parsed)) = self.store.get(id) else {
+                    continue;
+                };
+                let new = match &parsed.body {
+                    Body::Object(object) => led(object, &pages),
+                    Body::Stream(stream) => led_dict(&stream.dict, &pages).map(Object::Dict),
+                };
+                others.extend(new.map(|new| (id, new)));
+            }
+        }
         self.batch(|batch| {
             for (id, object) in news {
                 if batch.add(Put::Object(object))? != id {
@@ -1070,10 +1224,94 @@ impl Document {
             for (id, object) in puts {
                 batch.put(id, Put::Object(object))?;
             }
+            for (id, new) in others {
+                batch.edit(id, |put| {
+                    match (put, new) {
+                        (Put::Stream { dict, .. }, Object::Dict(new)) => *dict = new,
+                        (Put::Object(old), new) => *old = new,
+                        _ => {}
+                    }
+                    Ok(())
+                })?;
+            }
             Ok(())
         })?;
         Ok(Edited { warnings })
     }
+}
+
+/// The kinds of an explicit destination (ISO 32000-2 Table 149).
+const FITS: [&[u8]; 8] = [
+    b"XYZ", b"Fit", b"FitH", b"FitV", b"FitR", b"FitB", b"FitBH", b"FitBV",
+];
+
+/// `object` with what leads to the pages `pages` at their new objects; `None`: nothing in it does.
+/// As deep as the direct objects of the parsed file.
+fn led(object: &Object, pages: &BTreeMap<ObjId, ObjId>) -> Option<Object> {
+    match object {
+        Object::Array(items) => {
+            let mut out: Option<Vec<Object>> = None;
+            if let [Object::Ref(page), Object::Name(kind), ..] = items.as_slice()
+                && FITS.contains(&kind.as_bytes())
+                && let Some(new) = pages.get(page)
+                && let Some(first) = out.get_or_insert_with(|| items.clone()).first_mut()
+            {
+                *first = Object::Ref(*new);
+            }
+            for (index, item) in items.iter().enumerate() {
+                if let Some(new) = led(item, pages)
+                    && let Some(slot) = out.get_or_insert_with(|| items.clone()).get_mut(index)
+                {
+                    *slot = new;
+                }
+            }
+            out.map(Object::Array)
+        }
+        Object::Dict(dict) => led_dict(dict, pages).map(Object::Dict),
+        _ => None,
+    }
+}
+
+/// [`led`] of a dictionary.
+fn led_dict(dict: &Dict, pages: &BTreeMap<ObjId, ObjId>) -> Option<Dict> {
+    let has = |keys: &[&[u8]]| keys.iter().all(|key| dict.contains_key(key));
+    // An annotation, or an article bead (Table 163).
+    let on_page = has(&[b"Rect", b"Subtype"]) || has(&[b"R", b"N", b"V"]);
+    let mut out: Option<Dict> = None;
+    for (key, value) in dict.iter() {
+        let new = match (key.as_bytes(), value) {
+            (b"Pg", Object::Ref(page)) => pages.get(page).copied().map(Object::Ref),
+            (b"P", Object::Ref(page)) if on_page => pages.get(page).copied().map(Object::Ref),
+            _ => led(value, pages),
+        };
+        if let Some(new) = new {
+            out.get_or_insert_with(|| dict.clone())
+                .insert(key.clone(), new);
+        }
+    }
+    out
+}
+
+/// The objects in use, by number.
+fn in_use(store: &Store) -> BTreeMap<u32, ObjId> {
+    let mut ids: BTreeMap<u32, ObjId> = BTreeMap::new();
+    if let Some(file) = store.file() {
+        for (&num, entry) in &file.index().entries {
+            match entry {
+                ifpdf_cos::Entry::Direct { r#gen, .. } => {
+                    ids.insert(num, ObjId::new(num, *r#gen));
+                }
+                ifpdf_cos::Entry::Packed { .. } => {
+                    ids.insert(num, ObjId::new(num, 0));
+                }
+                _ => {}
+            }
+        }
+    }
+    for id in store.changed() {
+        ids.insert(id.num, id);
+    }
+    ids
 }
 
 /// The entries [`Document::drop_null_kids`] writes as new objects, each with the number it gets,
@@ -1347,6 +1585,10 @@ fn mend(mut object: Object, repairs: &[(&[Step], &Repair)]) -> Result<Object, Er
     let Some(own) = own else {
         return Ok(object);
     };
+    // A `/Kids` array that several nodes share.
+    if let Object::Array(items) = object {
+        return Ok(Object::Array(renewed(items, &own.items, &own.dropped)));
+    }
     let Object::Dict(dict) = &mut object else {
         return Err(lost());
     };
@@ -1388,6 +1630,9 @@ pub(crate) struct InsertPlan {
 }
 
 impl InsertPlan {
+    /// The keys that a page written as a stream has as a stream.
+    pub(crate) const STREAM_KEYS: [&[u8]; 7] = STREAM_KEYS;
+
     /// The node whose `/Kids` the new pages go into.
     pub(crate) fn node(&self) -> ObjId {
         self.node
@@ -1520,26 +1765,9 @@ fn references(
     skip: &BTreeSet<u32>,
 ) -> Vec<Warning> {
     let store = &doc.store;
-    let mut ids: BTreeMap<u32, ObjId> = BTreeMap::new();
-    if let Some(file) = store.file() {
-        for (&num, entry) in &file.index().entries {
-            match entry {
-                ifpdf_cos::Entry::Direct { r#gen, .. } => {
-                    ids.insert(num, ObjId::new(num, *r#gen));
-                }
-                ifpdf_cos::Entry::Packed { .. } => {
-                    ids.insert(num, ObjId::new(num, 0));
-                }
-                _ => {}
-            }
-        }
-    }
-    for id in store.changed() {
-        ids.insert(id.num, id);
-    }
     let mut referrers: BTreeMap<ObjId, Vec<u32>> = BTreeMap::new();
     let mut unread = 0usize;
-    for (num, id) in ids {
+    for (num, id) in in_use(store) {
         if skip.contains(&num) {
             continue;
         }

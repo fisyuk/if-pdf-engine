@@ -483,7 +483,9 @@ fn opaque_equals_the_page_without_transparency() {
 }
 
 /// `opaque`: `/CA`, `/ca`, `/BM` of an annotation are not applied — the annotation is
-/// its twin without them and the feature that holds such a page back is not announced.
+/// its twin without them and the feature of the mode is not announced. Without `opaque` it is
+/// announced for `/BM` alone: ISO 32000-2 Table 166 gives `/CA` and `/ca` no use beside an
+/// appearance stream.
 #[test]
 fn opaque_annotation_equals_its_twin() {
     let page = |keys: &str| {
@@ -511,94 +513,78 @@ fn opaque_annotation_equals_its_twin() {
             "{keys}"
         );
         let base = counted(&keyed, Force::default());
-        assert!(
+        assert_eq!(
             base.features.contains(&Feature::AnnotationOpacity),
+            keys.starts_with("/BM"),
             "{keys}"
         );
     }
 }
 
-/// The features that compose a page where gs finds no sign: an appearance's own isolated group, a
-/// state with `/ca` in it and one after a missing `/ExtGState` entry announce theirs, none of them
-/// under `opaque`; an image with `/SMask` and a form group of an appearance in a layer that is off
-/// announce none. Catches a feature of what is not drawn, and one under `opaque`: the raster of
-/// both is the same.
+/// The features that compose a page where gs finds no sign: a state with `/ca`, an image with
+/// `/SMask` and a form group with `/I true` or `/K true` announce one in an annotation's appearance
+/// and another elsewhere, none of them under `opaque` or in a layer that is off; a plain group
+/// announces none. Catches a feature of what is not drawn, one under `opaque`, one of the wrong
+/// place, and one of a plain group: the raster of each is the same.
 #[test]
 fn features_that_compose_the_page() {
-    const NEW: [Feature; 2] = [Feature::AnnotationComposes, Feature::StateAfterMissing];
-    let page = |content: &[u8], states: &str, view: &[u8], resources: &str, group: &str| {
-        let resources = format!("<< {resources} >>");
-        Page::new(
-            content,
-            format!("<< /ExtGState << {states} >> >>").as_bytes(),
-        )
-        .obj(
-            11,
-            b"<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /F 4 /AP << /N 12 0 R >> >>",
-        )
-        .obj(
-            12,
-            &form(view, Some(resources.as_bytes()), group.as_bytes()),
-        )
-        .obj(
-            13,
-            &stream(
-                b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+    const NEW: [Feature; 2] = [Feature::AnnotationComposes, Feature::ContentComposes];
+    let objects = "/XObject << /I 13 0 R /F 15 0 R /K 16 0 R >> /Properties << /L 20 0 R >> \
+                   /ExtGState << /G << /ca 0.5 >> >>";
+    let page = |content: &[u8], view: &[u8], group: &str| {
+        let resources = format!("<< {objects} >>");
+        let knockout = b" /Group << /S /Transparency /K true >>";
+        Page::new(content, resources.as_bytes())
+            .obj(
+                11,
+                b"<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /F 4 /AP << /N 12 0 R >> >>",
+            )
+            .obj(
+                12,
+                &form(view, Some(resources.as_bytes()), group.as_bytes()),
+            )
+            .obj(
+                13,
+                &stream(
+                    b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
                       /BitsPerComponent 8 /SMask 14 0 R",
-                b"\x40",
-            ),
-        )
-        .obj(
-            14,
-            &stream(
-                b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
+                    b"\x40",
+                ),
+            )
+            .obj(
+                14,
+                &stream(
+                    b"/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray \
                       /BitsPerComponent 8",
-                b"\x80",
-            ),
-        )
-        .obj(
-            15,
-            &form(b"0 0 9 9 re f", None, b" /Group << /S /Transparency >>"),
-        )
-        .obj(20, b"<< /Type /OCG /Name (L) >>")
-        .page_extra(b" /Annots [11 0 R]")
-        .catalog_extra(b" /OCProperties << /OCGs [20 0 R] /D << /OFF [20 0 R] >> >>")
+                    b"\x80",
+                ),
+            )
+            .obj(
+                15,
+                &form(b"0 0 9 9 re f", None, b" /Group << /S /Transparency >>"),
+            )
+            .obj(16, &form(b"0 0 9 9 re f", None, knockout))
+            .obj(20, b"<< /Type /OCG /Name (L) >>")
+            .page_extra(b" /Annots [11 0 R]")
+            .catalog_extra(b" /OCProperties << /OCGs [20 0 R] /D << /OFF [20 0 R] >> >>")
     };
-    let view = b"0 0 50 50 re f";
-    let objects = "/XObject << /I 13 0 R /F 15 0 R >> /Properties << /L 20 0 R >>";
-    for (name, page, expected) in [
+    let own = " /Group << /S /Transparency /I true >>";
+    let mut rows = vec![("own group /I", page(b"", b"", own), Some(NEW[0]))];
+    for (name, content, composes) in [
         (
             "an off layer",
-            page(b"", "", b"/OC /L BDC /I Do /F Do EMC", objects, ""),
-            None,
+            &b"/OC /L BDC /I Do /F Do /K Do EMC"[..],
+            false,
         ),
-        (
-            "the same drawn",
-            page(b"", "", b"/I Do /F Do", objects, ""),
-            Some(NEW[0]),
-        ),
-        (
-            "own group /I",
-            page(b"", "", view, "", " /Group << /S /Transparency /I true >>"),
-            Some(NEW[0]),
-        ),
-        (
-            "a state with /ca",
-            page(
-                b"",
-                "",
-                b"/G gs 0 0 9 9 re f",
-                "/ExtGState << /G << /ca 0.5 >> >>",
-                "",
-            ),
-            Some(NEW[0]),
-        ),
-        (
-            "a state after a missing entry",
-            page(b"/G gs", "/A 99 0 R /G << /ca 0.5 >>", view, "", ""),
-            Some(NEW[1]),
-        ),
+        ("a plain group", b"/F Do", false),
+        ("a knockout group", b"/K Do", true),
+        ("an image with /SMask", b"/I Do", true),
+        ("a state with /ca", b"/G gs 0 0 9 9 re f", true),
     ] {
+        rows.push((name, page(content, b"", ""), composes.then_some(NEW[1])));
+        rows.push((name, page(b"", content, ""), composes.then_some(NEW[0])));
+    }
+    for (name, page, expected) in rows {
         let seen = |force| -> Vec<Feature> {
             let outcome = counted(&page, force);
             let new = NEW.into_iter();
@@ -708,9 +694,12 @@ fn interpolated_soft_mask_is_a_feature() {
         seen(&page("", "/Interpolate true"), none),
         [true, false, true]
     );
-    // A reference is not followed, as in the render: neither a sound one nor a loop.
-    for mask in ["/Interpolate 11 0 R", "/Interpolate 12 0 R"] {
-        assert_eq!(seen(&page("", mask), none), [true, false, false], "{mask}");
+    // A reference is followed, as in the render; a loop is no value, and the page runs.
+    for (mask, on) in [
+        ("/Interpolate 11 0 R", true),
+        ("/Interpolate 12 0 R", false),
+    ] {
+        assert_eq!(seen(&page("", mask), none), [true, false, on], "{mask}");
     }
     assert_eq!(
         seen(&page("", "/Interpolate true"), OPAQUE),

@@ -49,7 +49,7 @@ and a report of its own; the rustdoc of the crate gives them.
 
 | Task | Crate | Entry function |
 |---|---|---|
-| Open and save | `ifpdf-model` | `Document::open`, `Document::open_with` (with repair), `Document::open_gs_reading` (for drawing and reporting) and its `-dPDFSTOPONERROR` variant `Document::open_gs_reading_stop`, `Document::save`. A null or undefined item of `/Annots`, `/AS`, `/OutputIntents` or `/Contents` is read as Ghostscript reads it or, in `/Contents`, past it (`pdf.beyond_gs`) only in a document opened with `open_gs_reading`; `open` and `open_with` refuse it. Such an item of `/Kids` is skipped by `open` and `open_with` too (`open_gs_reading_stop` keeps its refusals), and `Document::null_kids` names the nodes that hold one. The page tree is read past its other defects too, each with its warning: a `/Count` that does not fit (the pages are those of `/Kids`), an odd `/Kids` item, a wrong `/Type`, a page or node that is a stream (`docs/guide/codes.md`, `pdf.page_tree` and "The kinds of `pdf.gs_repair`"); `Document::mends_page_tree` names the first such place. A document can open with 0 pages (`Document::page_count`): a page tree that lists none and has lost none. The page tree edits (`Document::insert_with`, `Document::remove_pages`, `Document::split_repeated_pages`, `Transfer::pages` into such a document) refuse a tree with skipped items until `Document::drop_null_kids` drops them and mends the rest of the tree, so that another reader finds the same pages. The checks read the pages found and list a tree it would mend unchecked (`conform.page_tree`), so their verdict is never a pass, and the PDF/A and PDF/X conversions give it no claim: call `drop_null_kids` before them. `Batch::info` reads the document information of any form, `Batch::put_info` writes it. A document opened with `open_gs_reading` is never written: `Document::save` and a transfer from it refuse. It refuses edits too, unless `Document::edits_for_drawing` declares it a drawing copy that is edited in memory only to be drawn. Under that reading a page standing in the page tree more than once is read by the run that `Document::set_run` sets, a page with no `/MediaBox` as Ghostscript reads it takes the current page size along that run, whose start, canvas and device box `Document::set_page_sizes` sets, and `Document::skipped_by_gs` names a page Ghostscript does not draw (`docs/guide/codes.md`, "The kinds of `pdf.gs_repair`"). `Document::skipped_by_gs` names such a page in every reading but `Document::open_gs_reading_stop`, `open` and `open_with` included. |
+| Open and save | `ifpdf-model` | `Document::open`, `Document::open_with` (with repair), `Document::open_gs_reading` (for drawing and reporting) and its `-dPDFSTOPONERROR` variant `Document::open_gs_reading_stop`, `Document::save`. A null or undefined item of `/Annots`, `/AS`, `/OutputIntents` or `/Contents` is read as Ghostscript reads it or, in `/Contents`, past it (`pdf.beyond_gs`) only in a document opened with `open_gs_reading`; `open` and `open_with` refuse it. Such an item of `/Kids` is skipped by `open` and `open_with` too (`open_gs_reading_stop` keeps its refusals), and `Document::null_kids` names the nodes that hold one. The page tree is read past its other defects too, each with its warning: a `/Count` that does not fit (the pages are those of `/Kids`), an odd `/Kids` item, a wrong `/Type`, a page or node that is a stream ([Diagnostic codes](codes.md), `pdf.page_tree` and "The kinds of `pdf.gs_repair`"); `Document::mends_page_tree` names the first such place. A document can open with 0 pages (`Document::page_count`): a page tree that lists none and has lost none. The page tree edits (`Document::insert_with`, `Document::remove_pages`, `Document::keep_pages`, which keeps only the pages given and reads no object of a page that leaves, `Document::split_repeated_pages`, `Transfer::pages` into such a document) refuse a tree with skipped items until `Document::drop_null_kids` drops them and mends the rest of the tree, so that another reader finds the same pages. The checks read the pages found and list a tree it would mend unchecked (`conform.page_tree`), so their verdict is never a pass, and the PDF/A and PDF/X conversions give it no claim: call `drop_null_kids` before them. `Batch::info` reads the document information of any form, `Batch::put_info` writes it. A document opened with `open_gs_reading` is never written: `Document::save` and a transfer from it refuse. It refuses edits too, unless `Document::edits_for_drawing` declares it a drawing copy that is edited in memory only to be drawn. Under that reading a page standing in the page tree more than once is read by the run that `Document::set_run` sets, a page with no `/MediaBox` as Ghostscript reads it takes the current page size along that run, whose start, canvas and device box `Document::set_page_sizes` sets, and `Document::skipped_by_gs` names a page Ghostscript does not draw ([Diagnostic codes](codes.md), "The kinds of `pdf.gs_repair`"). `Document::skipped_by_gs` names such a page in every reading but `Document::open_gs_reading_stop`, `open` and `open_with` included. |
 | File information | `ifpdf-info` | `info`, `info_cancellable` (with the cancel flag `ifpdf_host::Cancel`) |
 | Text of a page | `ifpdf-text` | `page_text`: fonts, effective sizes in points, glyph boxes, letter heights, Unicode; nothing is drawn |
 | Painted geometry of a page | `ifpdf-geometry` | `PageGeometry::new` walks a page once, then `PageGeometry::ink`: the paths painted in one ink, as areas and lines in points; `PageGeometry::edges`: the edges of what is painted in a circle, a rectangle or the whole page, bounded by a work budget; with `Options::marked`, each object's marked-content levels (`PageGeometry::marked_stack`); nothing is drawn |
@@ -65,7 +65,7 @@ and a report of its own; the rustdoc of the crate gives them.
 | Repeated renders | `ifpdf-render` | `KeptDocument::new`, then `Options::kept`; `KeptDocument::with_records` with an `ImageRecords` hook keeps decoded images past the process |
 | Colour profiles | `ifpdf-color` | `Profiles::builtin`, `Profiles::new`, `proof_chains` |
 | Conversion | `ifpdf-transform` | `run` with a `Plan`: device settings, colour, black, inks, transparency flattening, annotations |
-| Conversion | `ifpdf-downsample` | `run`: image resolution and compression |
+| Conversion | `ifpdf-downsample` | `run`: image resolution and compression; `run_with`: the same over a list of chosen images and inline images (`Selection`), with an outcome and the pages for each |
 | Conversion | `ifpdf-text-paths` | `run`: text to outlines |
 | Conversion | `ifpdf-version` | `lower` with `Limits::for_ppi`: the PDF version lowered to 1.3–1.6 |
 | Conversion | `ifpdf-pdfx` | `convert`, then `write`: PDF/X-1a, PDF/X-3 and PDF/X-4 |
@@ -109,8 +109,8 @@ reason. An image that is painted with its missing samples completed is not there
 [`Rendered::repaired`](repaired.md), reason `image_data`, which also names images that are whole, so
 its text decides. The report does not decode the data of images with a filter or of image XObjects: a
 render tells of those that are broken, in one of these two sets. A stream cut exactly between two
-operators, or inside an operator so that another operator is left (`sc` of `scn`), leaves no sign but,
-for compressed data without its end, the warning `pdf.flate_truncated`, which whole content gets too.
+operators, or inside an operator so that another operator is left (`sc` of `scn`), leaves no sign,
+unless its compressed data ends before its last block: that is a record `truncated`.
 
 `Bytes::from(Vec<u8>)` takes the whole file into the heap. A host that maps the file into
 memory itself passes the mapping to `Bytes::from_owner` (an
@@ -172,7 +172,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### The text of a page
 
 `ifpdf_text::page_text` lists the text shows of a page in drawing order without drawing
-them: form XObjects, tiling pattern cells (once each) and printed annotations included.
+them: form XObjects, tiling pattern cells (once each, or once for each chain of streams that
+paint a cell which takes a name from them) and printed annotations included.
 A run is one show operator, so a word kerned by several of them is several runs. Sizes and
 heights are points on the page, every matrix and `/UserUnit` applied; origins and boxes are
 in the default user space, the space of `/MediaBox`, and `ifpdf_render::geometry` gives the
@@ -236,7 +237,9 @@ in a region (a circle, a rectangle or the whole page), streamed object by object
 fill boundaries, stroke outlines with their width, joins, caps and dashes (or the stroked paths,
 `StrokeAs::Path`), glyph outlines, and the clipped bounds of images, shadings and forms; each edge
 cut to the region, Béziers where nothing cut it. `Query::parts` leaves out the fills, the strokes
-or the bounds, and their work: a caller who looks for lines sets `parts.fill` to `false`. A query
+or the bounds, and their work: a caller who looks for lines sets `parts.fill` to `false`.
+`Query::objects` asks for some objects alone, by their numbers in `PageGeometry::objects`
+(`Object::index`): what lies beside them is not computed, their own hits stay the same. A query
 stops at its work budget
 (`Query::budget`, `DEFAULT_BUDGET` by default) with `Answer::GaveUp`, before the charge that would
 pass it. The budget's unit is about 10 ns of a query's work on the reference machine
@@ -341,8 +344,8 @@ paints them; before, a process ink had a record only when a Separation or Device
 ink. There is no flag: the records are always given. A record has no plates, no `dropped` and no
 definitions, and its `order` is 1 to 4. A file that paints
 only DeviceRGB, Lab, CIE-based or ICCBased colours, or images and shadings in such spaces, now
-lists all four process inks. The records of spot inks and of `All` are as before, and a page painted in `All`
-does not count for a process ink.
+lists all four process inks. The records of spot inks and of `All` are as before, and a painting in
+`All` does not count for a process ink by its colour space.
 
 What marks a process ink:
 
@@ -353,29 +356,64 @@ What marks a process ink:
 - With overprint on (`op` for fills, `OP` for strokes) and `/OPM 1`, a zero component of a
   DeviceCMYK or CalCMYK current colour of a path, text or a stencil mask is not marked: `0 0 0 1 k`
   marks `Black`, `0.2 0 0 1 k` marks `Cyan` and `Black` (ISO 32000-2, 8.6.7). Under `/OPM 0`, or
-  with overprint off, such a paint marks all four. The rule does not apply inside a transparency
-  group whose `/CS` is not a CMYK space (DeviceCMYK, CalCMYK or ICCBased with 4 components).
-  Images, inline images and shadings are not affected.
+  with overprint off, such a paint marks all four. Images, inline images and shadings are not
+  affected.
 - A 4-component ICCBased current colour whose profile equals, byte for byte, the
-  `/DestOutputProfile` of the first output intent takes the same rule, so `0 0 0 1 scn` marks
+  `/DestOutputProfile` of the output intent takes the same rule, so `0 0 0 1 scn` marks
   `Black` only, as the plates leave the other inks of such a colour untouched when the output
   intent is the output profile: on the command line under `-dUsePDFX3Profile`, or in a file that
-  claims PDF/X, whose one `GTS_PDFX` intent serves, wherever it stands. Where that intent is not
-  the first of the list, these inks and the plates can differ. Inside a transparency group whose
-  `/CS` is an ICCBased CMYK space with another profile, such a colour marks all four.
+  claims PDF/X. The output intent here is the first with `/S /GTS_PDFX`, wherever it stands (ISO
+  15930-7, 6.4.2.1: the others are ignored), and without one the first of the list.
+- A Separation whose name is `None` only up to a zero byte (`/None#00X`) has no plate and is drawn
+  through its alternate space: it marks all four.
+
+Where a painting stands counts too. A transparency group converts what is painted in it when its
+colour space is not DeviceCMYK, CalCMYK or an ICCBased space of 4 components with the profile of that
+output intent (ISO 32000-2, 11.7.2). Such a group is the `/Group` of the page, or that of a
+form with `/I true`: one that is not isolated takes the space around it (11.6.6). In a converting
+group:
+
+- A colour of any space but a Separation or DeviceN marks all four inks, under overprint too. Where
+  the outermost converting group is DeviceGray, it marks `Black` alone.
+- A Separation or DeviceN that names a process ink is converted to its alternate space (11.7.3) and
+  marks the same inks as such a colour, not the process inks it names. Its spot inks are marked only
+  where the innermost group with a space of its own is a CMYK one, ICCBased included.
+- A Separation or DeviceN of spot inks alone, and `All`, mark what they mark elsewhere.
+
+A painting under a blend mode that does not keep white (Difference, Exclusion, Hue, Saturation,
+Color, Luminosity; 11.7.4.2) marks all four process inks beside its own, one in spot inks alone too:
+the mode changes the components that the painting does not give (11.7.3). So does a painting in a
+form or an annotation that is composed by such a mode, and one with a tiling pattern, by the mode in
+effect where it is painted. Inside a converting group the same holds, but where the outermost one is
+DeviceGray such a mode marks `Black` alone; a mode by which that group itself is composed marks all
+four.
+
+Apart from the zero components of overprint mode 1, `painted` looks at spaces, groups and modes,
+never at values or at what lies below, so it can name an ink whose plate stays empty.
+[Inks that are zero everywhere](#inks-that-are-zero-everywhere) tells more.
 
 The same rules give `Data::screening` (the inks of each page under a halftone) and
-`Data::layer_inks`: a DeviceCMYK paint under overprint and `/OPM 1` no longer lists the inks
-of its zero components there.
+`Data::layer_inks`. A form, glyph or pattern cell that is painted again runs again where it takes
+something from the page that can mark another ink: a colour, overprint, a blend mode or a group.
 
-The comparison reads the profile of the first output intent and the ICCBased CMYK profiles that
+The lists keep the Separation and DeviceN spaces of a page until these hold 1048576 names together,
+those of `/Colorants` and `/Process` counted, a long name once more for each 64 bytes, and 8 for each
+space. Further spaces are read again at every painting, until their names make as many again. After
+that `painted`, `screening`, `layer_inks`, the mixing hints and the definitions lack what further
+DeviceN spaces of the page give, and Separations with a name of 64 bytes or more. An `info.limit`
+note of the page says so, and for `layer_inks` one of the call. Only a page that has wide spaces
+parsed over and over comes near. A space written in the dictionary of an inline image itself is not
+kept and does not count.
+
+The comparison reads the profile of that output intent and the ICCBased CMYK profiles that
 such colours use and those of the ICCBased CMYK transparency groups around them, each object
 once per call, even from `inks_with`, which read no profile
 before. The reads count into the decompression ceiling of `Limits::ceiling`. Past it, a profile
 is not compared: its colours mark all four inks, and one `info.limit` note gives the number of
 profile objects left uncompared.
 
-The process records came with the data schema number 14 (was 13).
+The process records came with the data schema number 14 (was 13), the marks by groups and blend
+modes with 21 (was 20).
 
 ### Plates
 
@@ -511,8 +549,8 @@ tell is read a block at a time. Outside this rule:
   CompatibleOverprint;
 - the same region where the cell may turn overprint on and no object before it did;
 - the same region where the cell is taller than a block and the window: with more than 64 tiles
-  in the window, or where the rows of overlapping glyphs in the window fill the columns of the
-  region's box;
+  in the window of a cell that is not drawn once and repeated, or where the rows of overlapping
+  glyphs in the window fill the columns of the region's box;
 - the same region in the rows of the window and of one tile on each side of it, where such a cell
   has a lattice that is turned or skewed, or paints the stroke of a path that one operator fills
   and strokes under a soft mask; in the rows of one tile, where such a cell sets a clip or paints a
@@ -657,6 +695,32 @@ met exactly on a value of `/Bounds`, which then does not arise
 `-c "<</PageOffset [x y]>> setpagedevice" -f` gives a translated page on its canvas, as
 Ghostscript does ([Ghostscript compatibility](compatibility.md#matches)).
 
+### A page turned by an angle
+
+`ifpdf_render::Options::turn` draws the page turned clockwise by any angle from -45 to 45 degrees,
+for a viewer that lays one file over another whose page is askew. The content is drawn at that
+angle; no finished raster is turned, so the page stays as sharp as an upright one. 0, the default,
+draws the page as before.
+
+The raster is the box about the turned page, its lower left corner on that of the raster. Take its
+size and its matrix from `geometry` with the same options; the rustdoc of the option has the
+formulas, by which a viewer computes both at another resolution. A window is a part of this raster,
+by the rules above, and the previews take the angle in `PreviewOptions::render.turn`. What lies in
+the raster but outside the turned page is unpainted: plates 0, alpha 0.
+
+- The edges of the page and of the CropBox are slanted: every pixel they touch is painted, and
+  with k > 1 the averaging smooths them.
+- The page is drawn by the rules for slanted objects. An image with `/Interpolate true` goes
+  without its filter: to compare an upright page with a turned one, set `ImageFilter::Off` for both.
+- An image that stands upright on the page takes more time at any angle but 0, the smallest too.
+- With a store (`Options::kept`) another angle reads the content of the page again, once, as another
+  zoom level does; the ink list, the decoded images, the fonts and the colour links serve all angles.
+- Annotations turn with the page, those with `NoRotate` too: that flag speaks of `/Rotate` alone.
+
+An angle that is not finite or is past 45 degrees either way, or one other than 0 with
+`page_space`, `translate` or a `media` other than `Media::Page`, is refused with
+`render.options`. For a quarter turn, turn the finished raster.
+
 ## Inks hidden and recoloured
 
 `ScreenLink` of `ifpdf-preview` composes chosen inks in 16 bits of a wide RGB: the primaries of
@@ -713,6 +777,20 @@ space of the device by the file ([output formats](output.md#rgb-and-gray-devices
 choose otherwise: the library keeps the built-in set and the function you call, whatever the file
 claims.
 
+The spot ink conversion of `ifpdf-inks` is the exception, since it writes new numbers into the
+file. An ink whose alternate is Lab, CalRGB, CalGray, ICCBased RGB or gray, DeviceRGB or
+DeviceGray becomes DeviceCMYK under `Destination::Render` (`plan`, `plan_with`) without a map
+of alternates. For a file that claims PDF/X the numbers are those of the profile of its one
+`GTS_PDFX` output intent, and an ICCBased alternate of four components equal to that profile
+is written as DeviceCMYK; one equal only to the built-in profile stays. Where the condition
+cannot be used (no such intent or several, no profile in it, a profile that is damaged or is not
+a CMYK output profile, or a page with an intent of its own under a claim of PDF/X-6) these
+inks stay in their alternate. A file without a claim goes through the built-in profile.
+The other cases that stay are listed in [diagnostic codes](codes.md) at
+`inks.convert_not_cmyk`. In a transparency group or page group whose colour space is not CMYK,
+a converted object is composed from CMYK rather than from the alternate, so its colour can
+differ by a few levels.
+
 What the picture is good for: on average it is nearer to print than the sum of CMYK recipes of
 `compose`. That is not claimed for solids, spot inks over black, coloured substrates, or pale,
 covering and metallic inks. A known limit of the inks shown as `Colour`: orange with cyan comes
@@ -750,10 +828,11 @@ light as print is.
 
 The profile must be of the output class, with five to seven channels; a CMYK profile is for
 `ScreenLink::new`. Refused with `pdf.unsupported`, "screen profile: …": a profile that does
-not read or link, of another class or number of channels, cut off, or with an empty or
-inverted table. Refused with `render.options`: a number in `process` that is no channel or
-is there twice; in `compose`, a channel the profile has not or two shown planes of one
-channel, and `out` is then left as it was. The memory limit of colour management is
+not read or link, of another class or number of channels, cut off, with a tag table that
+points outside it or has an empty entry, or with an empty or inverted table. Refused with
+`render.options`: a number in `process` that is no channel or is there twice; in `compose`, a
+channel the profile has not or two shown planes of one channel, and `out` is then left as it
+was. The memory limit of colour management is
 `icc_memory`, as elsewhere.
 
 ## Errors
@@ -813,6 +892,10 @@ page rendering. `Resources::default()` is one thread and 4 GiB;
 `Resources::for_machine` takes the number of cores and the physical memory and gives
 all cores and ¾ of the memory, as the command line does with `ifpdf_host::physical_memory()`:
 ¾ of physical memory, or of the cgroup memory limit on Linux when it is lower.
+A large sheet does not fit 4 GiB as a whole page. `ifpdf_render::render_rows` with
+`Options::pass_bytes` set to `u64::MAX` and `Options::free_restart` to `true` draws it in passes
+within them; `ifpdf_render::render` needs the `memory` of `Resources::for_machine`. How much, and
+which other limit to raise, is told in [Limits](limits.md#in-a-library).
 A render's `threads` also decode a baseline JPEG with restart markers in bands, with the same
 bytes as one thread.
 Where a page renders in one band (no window, and a band tall enough to hold it), the
@@ -847,7 +930,7 @@ images in Separation, DeviceN or Lab (an ICC-based space with a Lab profile too,
 `/Range` other than [0 1] where a non-Device `/Alternate` stands in for its profile or under
 `Indexed`), `Indexed` images with a short table, 8-bit
 `Indexed` DeviceRGB images screened to `tiffsep1` plates (`Options::screen`), images smoothed
-by `/Interpolate`, and rows decoded in the call itself. It also converts images whose color
+by `/Interpolate` (but see the filter's own workers below), and rows decoded in the call itself. It also converts images whose color
 conversions raise a count of `Spent::color`: an image under a `/UseBlackPtComp` ON or OFF that
 goes against `Options::bpc` (`bpc_key`), a Device image that takes the CIE-based space of a
 group (`group_cie`), an image at Perceptual or Saturation whose ISO 18619 link differs from the
@@ -857,14 +940,28 @@ at most 32 MiB of converted rows per draw and a color map each (1.6 MiB for an R
 four plates), only where `limits.memory` leaves that much above the live bytes; the bytes,
 `Err` values and notes do not change, and `Spent::memory` may differ by a few bytes between
 thread counts.
-The pixels of a mesh shading of types 4 and 5 are computed on the `threads - 1` workers too,
+The pixels of a mesh shading (types 4 to 7) are computed on the `threads - 1` workers too,
 also where a page renders in one band without a window. This applies where at least 32,768
 painted pixels of the mesh are computed together and `limits.memory` leaves 8 MiB plus 16 KiB
-for each worker above the live bytes. The calling thread computes them itself in Lab and in an
+for each worker (336 KiB for a mesh of types 6 and 7) above the live bytes. The calling thread computes them itself in Lab and in an
 ICC-based space with a Lab profile or a `/Range` other than [0 1], for example. A Separation or
 DeviceN space goes to the workers, with its tint transform too, but where a call of the tint
 transform for each of those pixels could pass `function_ops`. The plates, notes and errors do
 not depend on the number of threads.
+The rows of a large image or stencil mask smoothed by `/Interpolate` are filtered along their
+length on the `threads - 1` workers too, where a page renders in one band or takes the fill list,
+with or without `Options::window`. The calling thread decodes the image, filters down the columns
+and paints. The rows go to the workers in batches of at most 1,024 rows and 4 MiB of image data,
+and a batch goes only where it has at least 262,144 pixels that the filter reads. It applies only
+where `limits.memory` leaves above the live bytes room for 6 MiB, one batch, the filter and one
+row for each worker; otherwise the calling thread filters the rows, and nothing is refused. Where
+an image is converted before the filter
+([compatibility](compatibility.md), "Colour spaces and image keys"), these workers convert the
+colors of its rows too: the calling thread converts the first row, and a batch goes to them only
+where it has at least 32,768 pixels that the filter reads, with room for a color map for each
+worker as well. An `Indexed` image converts its table once, and the calling thread converts the
+images named above as converted on it and those whose colors leave a warning. The output, notes
+and errors do not depend on the number of threads; `Spent::memory` may.
 
 `preview_plates_max_k` also averages its k × k blocks on up to `threads` threads, with the
 same plates as one thread. Where it renders in several passes, it may keep up to 32 MiB of
@@ -975,12 +1072,23 @@ reported.
 file's reading for a print, the default), `LayerChoice::Screen` (the file's reading for the
 screen: `/AS` entries of the `View` event, by `/ViewState`, as Ghostscript reads them with
 `-dPrinted=false`), `LayerChoice::Absent` (no optional content; it also draws a
-document whose `/OCProperties` is refused), or `LayerChoice::States` (a state per layer
-`id`, the others as in the file). The page census follows the choice, so the inks of the
+document whose `/OCProperties` is refused), `LayerChoice::States` (a state per layer
+`id`, the others as in the file), or `LayerChoice::Configuration` (such states with the intents
+that decide which layers have an effect, for an alternate configuration). The page census follows the choice, so the inks of the
 page are those of the drawing. `ifpdf_text::Options::layers` and
 `ifpdf_separate::Options::layers` take the same choice for the text list and the plates. The engine
 applies neither radio groups nor locks: the panel keeps those rules and passes the states it wants
 drawn.
+
+For a print, the `/AS` entries of the file apply over the states the user has now (ISO 32000-2,
+8.11.4.5). `print_set` tells which layers they set: such a layer takes `print`, also where that is
+the default state, and so does a layer whose `print` differs from its `default`; any other layer
+takes the user's state. The second case has `print_set` false for one kind of layer, one that is
+off in `/D` and stands in an `/AS` entry without a `/PrintState`: it is on in print, as in
+Ghostscript. In `LayerChoice::States` list only the layers whose state now differs from
+`default`. With none listed the print is that of `LayerChoice::Document`. A listed state is also
+the one a membership dictionary reads, and for a layer of that kind the file's reading takes its
+default state there, so listing every layer can change the print of a file nobody touched.
 
 ### Alternate configurations
 
@@ -989,25 +1097,35 @@ drawn.
 variants of a job. `/D` is not among them: it stays in `layer_config` and `layers`. Each entry
 has `index`, its place in `/Configs` from 0 (an entry left out leaves a gap, with a note unless
 it is null), `name`, `order`, `rb_groups` and `layers`: one element per element of
-`Data::layers`, in that order, with `default`, `print`, `locked` and `unchanged`. An entry
+`Data::layers`, in that order, with `default`, `print`, `print_set`, `counts`, `locked` and
+`unchanged`; and `intents`, the names of its `/Intent` (`View` without the key). An entry
 without `/Order` or `/RBGroups` has those of `/D`, an explicit `[]` is empty. Without `/Locked`
 nothing is locked: the locks of `/D` do not apply.
 
-To draw an entry, pass its states in `LayerChoice::States`: `default` for the configuration as
-opened, `print` for the picture of a print. `unchanged` is true for a layer that `/BaseState`
-`/Unchanged` leaves alone: where the user has set such a layer, pass the user's state instead
-of `default`. For a print of such a layer, pass `print` where it differs from `default`, and
-the user's state where the two are equal.
+To draw an entry, pass `LayerChoice::Configuration` with the states of all its layers, since one
+left out follows `/D`, and with its `intents` as bytes (`ifpdf_info::name_bytes` turns a name of
+the report back). The states are `default` for the configuration as opened and `print` for the
+picture of a print. `unchanged` is true for a layer that `/BaseState` `/Unchanged` leaves alone:
+where the user has set such a layer, pass the user's state instead of `default`. For a print of
+layers the user has changed, pass `print` where `print_set` is true or `print` differs from
+`default`, and the user's state elsewhere.
 
-The `print` of an alternate follows ISO 32000-2 (8.11.4.4), that of `/D` follows Ghostscript. A
-layer that an `/AS` entry for `/Print` names and that has no `/PrintState` keeps its state in
-an alternate and is on under `/D`, so one dictionary can print differently in the two places. A
-layer that the file lists in both `/ON` and `/OFF`, which Table 99 forbids, is off in `print`
-also where no `/AS` sets it, as under `/D`, while its `default` can be on. Of the categories of
-`/Category` only `/Print` is evaluated; another one gets a `pdf.oc` note. An entry with an
-`/Intent` other than `/View` gets a `pdf.oc` note too: its states are listed as the file gives
-them, but a render by `LayerChoice::States` follows the `/Intent` of `/D`. `counts` of a layer
-stays about `/D`.
+The `print` of an alternate follows ISO 32000-2 (8.11.4.4), that of `/D` applies `/AS` as
+Ghostscript does. A
+layer that an `/AS` entry for `/Print` names and that has no state for it keeps its state in
+an alternate and is on under `/D`, so one dictionary can print differently in the two places. Of
+the categories of `/Category`, `/Print`, `/View` and `/Export` are read in an alternate, by
+`/PrintState`, `/ViewState` and `/ExportState`: the layer is on when every state it has for them is
+on, over all the `/AS` entries that name it. Another category gets a `pdf.oc` note. Under `/D`
+the categories are not read, as in Ghostscript.
+
+A layer has an effect under an entry when one of its intents is among the `intents` of the entry,
+or when the entry has `All` (8.11.2.3); one without an effect counts as on. `counts` of a layer of
+the entry says so, and `counts` in `Data::layers` stays about `/D`. The two rules differ in two
+points. A layer whose `/Intent` has only a second-class name, or names by reference, follows its
+state under `/D` and can have no effect under an equal entry. An `/Intent` of `/D` other than
+`/View` leaves the intents of the layers out of account, as in Ghostscript, so every layer follows
+its state; under an equal entry only the layers that share an intent with it do.
 
 Ghostscript does not read `/Configs`, and the engine draws nothing by it unless the host passes
 the states. `ifpdf_model::Layers::alternates` gives the same list without the information
@@ -1057,18 +1175,21 @@ past the memory or operator limits of a run fails with the run's limit error, as
 does not carry that log.
 
 The call holds at most `ifpdf_info::LAYER_ITEMS` (1 048 576) items for `layer_inks`: a set costs
-1 plus its length, a pair of set and ink 1, a page range 1. What needs a further item is not
-recorded, with one `info.limit` note: `layer inks: more than 1048576 items (sets, inks, page
-ranges) in the call; what needs further ones is not recorded`. A painting is recorded whole or
-not at all, and a page that fails gives its items back.
+1 plus its length, a pair of set and ink 1 and one more for each 64 bytes of the ink's name, a
+page range 1. What needs a further item is not recorded, with one `info.limit` note: `layer inks:
+more than 1048576 items (sets, inks, page ranges) in the call; what needs further ones is not
+recorded`. A painting is recorded whole or not at all, and a page that fails gives its items back.
+The call also goes through at most 67 108 864 names of colour spaces and layers for `layer_inks`.
+Past that nothing more is recorded, and one `info.limit` note names the page from which the list
+is not complete.
 
 ### Inks that are zero everywhere
 
-`painted` says that a page has a painting whose colour space names an ink, not that the ink gets
-anything: `1 0 0 0 k` paints Cyan with 1 and the other three with 0. `ifpdf_info::info_request`
-with `Request::ink_values` set to `InkValues::Colors` fills `Data::ink_values`, which tells the
-inks by the values the paintings give them. Without it the key is absent, also in the output of
-`ifpdf info`. It came with the data schema number 20 (was 19).
+`painted` says that a page has a painting that marks an ink by its colour space, group or blend
+mode, not that the ink gets anything: `1 0 0 0 k` paints Cyan with 1 and the other three with 0.
+`ifpdf_info::info_request` with `Request::ink_values` set to `InkValues::Colors` fills
+`Data::ink_values`, which tells the inks by the values the paintings give them. Without it the key
+is absent, also in the output of `ifpdf info`. It came with the data schema number 20 (was 19).
 
 Set three more fields of the request:
 
@@ -1130,8 +1251,10 @@ A page is told by three rules:
 - For a page in `missing` or `missing_hidden` fall back to `painted` and `layer_inks`, and take all
   four process inks as in use.
 
-`painted` can name an ink that is in none of the three lists: under overprint mode 1 it compares a
-profile with that of the first output intent, `ink_values` with `output_profile`.
+`painted` can name an ink that is in none of the three lists: it compares a profile with that of the
+output intent (the first with `/S /GTS_PDFX`, else the first), `ink_values` with `output_profile`.
+The other way round, `above` can name a spot ink that `painted` leaves out: it is told of the colours, and a
+group can convert the spot.
 
 Not known are the inks of:
 
@@ -1145,18 +1268,15 @@ The four process inks are also not known where a painting
 
 - has a blend mode that does not keep white (ISO 32000-2, 11.7.4.2), such as Difference;
 - stands in a transparency group of another colour space; in a DeviceGray group only Black is not
-  known;
+  known. A form group that is not isolated has the space around it;
 - has a spot ink without a plate.
 
-With the switch on, the rest of the report equals the report without it, with these exceptions:
-
-- the `matrix` of a form in `Data::forms` can differ in its last digits;
-- an ink that the plain report loses is found: that of a form painted again under overprint mode 1
-  or under another pattern of the calling form. It is then in `inks`, `layer_inks` and `screening`;
-- a form, glyph or pattern cell runs again under a colour, a blend mode or a group that is new to
-  it, and a page where optional content hides something is run a second time. That work counts as
-  described under [Inks of each layer](#inks-of-each-layer), and a page near the bounds of a run or
-  of `Request::forms` reaches them sooner.
+With the switch on, the rest of the report equals the report without it, but for what more work
+does. A form, glyph or pattern cell runs again under a colour with other values that is new to it,
+and a page where optional content hides something is run a second time. The `matrix` of a form in
+`Data::forms` can then differ in its last digits. The work counts as described under
+[Inks of each layer](#inks-of-each-layer), and a page near the bounds of a run or of
+`Request::forms` reaches them sooner.
 
 One second run serves `ink_values`, `layer_inks`, `forms_hidden` and `features_shown`. If it fails
 or is not made, the page is in `missing_hidden` and a note that begins with `ink values:` says why.
@@ -1166,8 +1286,9 @@ in `missing_hidden`, and one `info.limit` note says so. The work of the function
 the whites and of the profiles compared counts to `decoded` of `Limits::ceiling`, and so does the
 reading of the objects of a shading, of its functions and of a table with what its filters refer to:
 1024 for each object and for each function, and 256 for each array item or dictionary pair of an
-object and for each number of a function. What no longer fits is "not known". Shadings and inline
-images in DeviceN spaces of more than 31 names are read until these make 1048576 names in a call;
+object and for each number of a function. What no longer fits is "not known". Shadings, and
+inline images with a space written in their own dictionary, in DeviceN spaces of more than 31 names
+are read until these make 1048576 names in a call;
 the pages that paint more of them after that are in `missing`, with an `info.limit` note. So is a
 page whose DeviceN spaces of more than 31 names and Indexed spaces together hold more than 1048576
 names, those of `/Colorants` and `/Process` counted, a long name once more for each 64 bytes.
@@ -1594,11 +1715,11 @@ fresh render. A prepared page is held against the store's limit like any entry.
 The store also keeps the ink list of a page: the answer of the census, the first pass over the
 content, which finds the inks, features and page group colour space the plates are chosen by. It
 is the same at every resolution, so the first render at a new zoom level reads the content once,
-not twice. Its key leaves out `Options::ppi`, the window and `rough_window`, `threads`, `cancel`,
-`kept`, `left_out`, the whole of `Options::limits`, and of `ColorLimits` the `spots` ceiling and
-`function_ops`; every other option is in it. `Options::resolution` is one of those, so a viewer
-that zooms by that option reads the census again at each new value. Every render that would run the
-census takes the kept one, rough windows and renders without a window too, but for a budget render
+not twice. Its key leaves out `Options::ppi`, `turn`, the window and `rough_window`, `threads`,
+`cancel`, `kept`, `left_out`, the whole of `Options::limits`, and of `ColorLimits` the `spots`
+ceiling and `function_ops`; every other option is in it. `Options::resolution` is one of those,
+so a viewer that zooms by that option reads the census again at each new value. Every render that
+would run the census takes the kept one, rough windows and renders without a window too, but for a budget render
 (`Options::pass_bytes`). None is kept for a page with a printed `Watermark` whose `/FixedPrint` is
 valid (it is placed through the resolution), for a document that reads external files
 (`Document::set_external_files` other than `ExternalFiles::Off`, since a changed file is never
@@ -1922,8 +2043,9 @@ returns `info.cancelled`.
 `ifpdf_render::Composes::page_cancellable` polls a flag of its own argument while the
 content of the page runs and returns `render.cancelled`; it does not poll it while it
 decodes one content stream or looks for transparency in the page's resources. Nothing is
-kept between its calls: pages that share one content run it once each. To bound the sum over
-a file, pass one flag for all pages and set it from your own timer.
+kept between its calls but the headers of the ICC profiles, each charged to every page that
+asks for it as if that page had read it: pages that share one content run it once each. To
+bound the sum over a file, pass one flag for all pages and set it from your own timer.
 
 Once the flag is seen, nothing more is committed to the sink: the files of the page in
 progress are dropped, and the pages committed before stay in the sink, as after any other

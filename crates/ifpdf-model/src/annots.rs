@@ -534,6 +534,62 @@ impl Annotation {
         }
     }
 
+    /// The states this annotation does not show: a copy of it for each stream of a dictionary of
+    /// states in `/AP /N` (ISO 32000-2, 12.5.5) but the one in effect, each stream once. The copy
+    /// shows that stream, whatever `/AS` says, and carries no repair, mark or record. An item that is
+    /// no stream is passed over. Without a valid `/AS` no state is in effect, so all are given.
+    ///
+    /// Many annotations can name one large dictionary of states: `enter` gets it before the first of its
+    /// entries is read, to count them or to know the dictionary again; on `false` no state is given.
+    pub fn unshown_states(
+        &self,
+        doc: &Document,
+        enter: &mut dyn FnMut(&Value) -> bool,
+    ) -> Result<Vec<Annotation>, Error> {
+        let mut reader = doc.reader();
+        let mut out = Vec::new();
+        let Got::Found(ap) = reader.key(&self.value, b"AP")? else {
+            return Ok(out);
+        };
+        if ap.stream().is_some() || ap.dict().is_none() {
+            return Ok(out);
+        }
+        let Got::Found(normal) = reader.key(&ap, b"N")? else {
+            return Ok(out);
+        };
+        let Some(states) = normal.dict().filter(|_| normal.stream().is_none()) else {
+            return Ok(out);
+        };
+        if !enter(&normal) {
+            return Ok(out);
+        }
+        let mut given = BTreeSet::new();
+        if let Appearance::Stream(shown) = self.appearance() {
+            given.insert(shown.id());
+        }
+        for (name, _) in states.iter() {
+            let Got::Found(state) = reader.key(&normal, name.as_bytes())? else {
+                continue;
+            };
+            if state.stream().is_none() || !given.insert(state.id()) {
+                continue;
+            }
+            out.push(Annotation {
+                rect: self.rect,
+                appearance: Some(state),
+                printed: self.printed,
+                shown: self.shown,
+                view: View::Stream,
+                ..blank(
+                    self.value.clone(),
+                    (self.index, self.subtype.clone(), self.flags),
+                    self.gs_reading,
+                )
+            });
+        }
+        Ok(out)
+    }
+
     /// A Ghostscript repair with a message for an annotation visible in the reading mode: the kind is
     /// in the text. A page with it is not ready ('gs-repair').
     ///
@@ -2409,8 +2465,8 @@ mod tests {
         AnnotationChoice::MarkupOnScreen,
     ];
 
-    /// A page with `annots` in `/Annots`. Object 4 is an annotation, 5 a reference to itself, 6 an
-    /// appearance, 99 is missing.
+    /// A page with `annots` in `/Annots`. Object 4 is an annotation, 5 a reference to itself, 6 and 7
+    /// are appearances, 99 is missing.
     fn page_with(annots: &str) -> Document {
         let page =
             format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{annots}] >>");
@@ -2421,10 +2477,46 @@ mod tests {
             "<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /F 4 >>",
             "5 0 R",
             "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length 0 >>\nstream\n\nendstream",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length 0 >>\nstream\n\nendstream",
         ]
         .map(|body| body.as_bytes().to_vec());
         let bytes = Bytes::from(ifpdf_cos::testing::document(&objects));
         Document::open(bytes, &Limits::default()).expect("the file opens")
+    }
+
+    /// The states given are the streams of the `/N` dictionary but the one in effect; a bad `/AS`
+    /// puts none in effect.
+    #[test]
+    fn unshown_states_are_all_but_the_one_in_effect() {
+        let states = "<< /On 6 0 R /Off 7 0 R /Null null /Gone 99 0 R /Dict << >> /Again 7 0 R >>";
+        for (keys, numbers) in [
+            (format!("/AS /On /AP << /N {states} >>"), &[7][..]),
+            (format!("/AS /Off /AP << /N {states} >>"), &[6]),
+            (format!("/AP << /N {states} >>"), &[6, 7]),
+            (format!("/AS /Other /AP << /N {states} >>"), &[6, 7]),
+            (String::from("/AS /On /AP << /N 6 0 R >>"), &[]),
+            (String::from("/AP << /D << /On 6 0 R >> >>"), &[]),
+        ] {
+            let doc = page_with(&format!(
+                "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /F 4 {keys} >>"
+            ));
+            let list = chosen(&doc, AnnotationChoice::Print).expect("the list reads");
+            let given = list.value[0].unshown_states(&doc, &mut |_| true);
+            let given = given.expect("the states read");
+            let mut found: Vec<u32> = given
+                .iter()
+                .map(|state| match state.appearance() {
+                    super::Appearance::Stream(stream) => stream.id().expect("a number").num,
+                    other => panic!("{keys}: {other:?}"),
+                })
+                .collect();
+            found.sort_unstable();
+            assert_eq!(found, numbers, "{keys}");
+            for state in &given {
+                assert!(state.shown() && state.repair().is_none(), "{keys}");
+                assert_eq!(state.pending(), super::Pending::default(), "{keys}");
+            }
+        }
     }
 
     fn chosen(doc: &Document, choice: AnnotationChoice) -> Result<Read<Vec<Annotation>>, Error> {

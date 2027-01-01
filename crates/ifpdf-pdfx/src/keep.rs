@@ -290,20 +290,13 @@ pub(crate) fn maintain(
                 }
             }
         }
-        // From the end: a replacement does not shift the places of properties that lie earlier.
-        targets.sort_by_key(|property| Reverse(property.span.start));
-        let mut bytes = metadata.bytes.clone();
-        for property in targets {
-            bytes = ifpdf_xmp::set_text(&bytes, &metadata.packet, property, &stamp).map_err(
-                |error| {
-                    fail(format!(
-                        "{}:{}: {}",
-                        property.prefix, property.name, error.message
-                    ))
-                    .at(metadata.id)
-                },
-            )?;
-        }
+        crate::tally::add("packets", 1);
+        let changes: Vec<_> = targets
+            .into_iter()
+            .map(|property| (property, Some(stamp.as_str())))
+            .collect();
+        let bytes = ifpdf_xmp::edit(&metadata.bytes, &metadata.packet, &changes, &[])
+            .map_err(|error| fail(format!("XMP packet: {}", error.message)).at(metadata.id))?;
         write(batch, &metadata, bytes)?;
     }
     if columns.mod_date
@@ -325,18 +318,21 @@ fn remove(
     metadata: &Metadata,
     mut doomed: Vec<&Property>,
 ) -> Result<(), Error> {
-    // From the end: a deletion does not shift the places of properties that lie earlier.
-    doomed.sort_by_key(|property| Reverse(property.whole.start));
-    let mut bytes = metadata.bytes.clone();
-    for property in doomed {
-        bytes = ifpdf_xmp::remove(&bytes, &metadata.packet, property).map_err(|error| {
-            fail(format!(
-                "{}:{}: {}",
-                property.prefix, property.name, error.message
-            ))
-            .at(metadata.id)
-        })?;
-    }
+    // A property inside another one that goes is taken along by it.
+    doomed.sort_by_key(|property| (property.whole.start, Reverse(property.whole.end)));
+    let mut end = 0;
+    doomed.retain(|property| {
+        let outer = property.whole.end > end;
+        end = end.max(property.whole.end);
+        outer
+    });
+    crate::tally::add("packets", 1);
+    let changes: Vec<_> = doomed
+        .into_iter()
+        .map(|property| (property, None))
+        .collect();
+    let bytes = ifpdf_xmp::edit(&metadata.bytes, &metadata.packet, &changes, &[])
+        .map_err(|error| fail(format!("XMP packet: {}", error.message)).at(metadata.id))?;
     write(batch, metadata, bytes)
 }
 
@@ -395,4 +391,84 @@ pub(crate) fn drop_claim(batch: &mut Batch<'_>, claim: &Claim) -> Result<(), Err
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tally::{counting, open, pages};
+
+    const SPACES: &str = "xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" \
+        xmlns:pdfxid=\"http://www.npes.org/pdfx/ns/id/\" \
+        xmlns:pdfx=\"http://ns.adobe.com/pdfx/1.3/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"";
+
+    fn packet(inner: &str) -> String {
+        format!(
+            "<rdf:RDF {SPACES}><rdf:Description rdf:about=\"\">{inner}</rdf:Description></rdf:RDF>"
+        )
+    }
+
+    /// The packet with `inner` after `edit`.
+    fn after(inner: &str, edit: impl Fn(&mut Batch<'_>) -> Result<(), Error>) -> String {
+        let packet = packet(inner);
+        let mut bodies = pages("/Metadata 3 0 R", 4, 1, "");
+        bodies[2] = format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{packet}\nendstream",
+            packet.len()
+        );
+        let mut doc = open(&bodies);
+        doc.batch(|batch| {
+            edit(batch).expect("the packet is written");
+            Ok(())
+        })
+        .expect("a batch");
+        let mut out = String::new();
+        doc.batch(|batch| {
+            let read = metadata(batch)
+                .ok()
+                .flatten()
+                .expect("a packet")
+                .expect("read");
+            out = String::from_utf8_lossy(&read.bytes).into_owned();
+            Ok(())
+        })
+        .expect("a batch");
+        out
+    }
+
+    fn claim() -> Claim {
+        Claim {
+            part: &X4,
+            carrier: ifpdf_conform::Carrier::Xmp,
+            value: "PDF/X-4".to_string(),
+        }
+    }
+
+    #[test]
+    fn claims_leave_in_one_pass() {
+        let version = "<pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>";
+        let kept = "<xmp:CreatorTool>tool</xmp:CreatorTool>";
+        let inner = format!("{}{kept}", version.repeat(300));
+        let drop = |batch: &mut Batch<'_>| drop_claim(batch, &claim());
+        let (out, copies) = counting("packets", || after(&inner, drop));
+        assert_eq!(out, packet(kept));
+        assert_eq!(copies, 1);
+        // A property inside another one that goes.
+        let nested = "<pdfx:GTS_PDFXConformance><rdf:RDF><rdf:Description rdf:about=\"\">\
+            <pdfx:GTS_PDFXVersion>PDF/X-4</pdfx:GTS_PDFXVersion></rdf:Description></rdf:RDF>\
+            </pdfx:GTS_PDFXConformance>";
+        assert_eq!(after(&format!("{nested}{kept}"), drop), packet(kept));
+        let dates = |modify: &str, metadata: &str| {
+            format!(
+                "<xmp:ModifyDate>{modify}</xmp:ModifyDate>{kept}\
+                 <xmp:MetadataDate>{metadata}</xmp:MetadataDate>"
+            )
+        };
+        let date = Date::parse_xmp("2026-12-31T10:00:00Z").expect("a date");
+        let edit = |batch: &mut Batch<'_>| maintain(batch, &claim(), Edit::Content, &date);
+        let (out, copies) = counting("packets", || after(&dates("2001", "2001-02-03"), edit));
+        let new = date.xmp().expect("a date");
+        assert_eq!(out, packet(&dates(&new, &new)));
+        assert_eq!(copies, 1);
+    }
 }

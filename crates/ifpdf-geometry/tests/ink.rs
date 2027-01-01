@@ -174,7 +174,7 @@ fn ink_vs_plate() {
         let named = object
             .oc
             .iter()
-            .any(|entry| matches!(entry, OcEntry::Group { name, .. } if name == "Off"));
+            .any(|entry| matches!(entry, OcEntry::Group { name, .. } if &**name == "Off"));
         assert_eq!(
             named, !object.visible,
             "object {}: its group named",

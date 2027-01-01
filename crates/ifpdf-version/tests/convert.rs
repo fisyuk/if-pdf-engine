@@ -301,6 +301,29 @@ fn a_jpeg_2000_image_without_a_space_keeps_its_picture() {
     }
 }
 
+/// A message of the decoder that leaves the samples whole is no damage under another filter
+/// either.
+#[test]
+fn a_jpeg_2000_image_under_flate_with_a_message_is_converted() {
+    let data = jpx!("gray8_tp_tnsot");
+    // Zlib of one stored block (RFC 1950, RFC 1951, 3.2.4).
+    let length = u16::try_from(data.len()).unwrap();
+    let mut zlib = vec![0x78, 0x01, 0x01];
+    zlib.extend_from_slice(&length.to_le_bytes());
+    zlib.extend_from_slice(&(!length).to_le_bytes());
+    zlib.extend_from_slice(data);
+    let (a, b) = data.iter().fold((1u32, 0u32), |(a, b), &byte| {
+        let a = (a + u32::from(byte)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    zlib.extend_from_slice(&(b << 16 | a).to_be_bytes());
+    let keys = "/Type /XObject /Subtype /Image /Filter [/FlateDecode /JPXDecode] \
+                /Width 40 /Height 30";
+    let source = file("1.7", "", &painted("", vec![(5, stream(keys, &zlib))]));
+    let (_, out) = lowered(&source, &change(4));
+    assert!(picture(&out) == picture(&open(&source)));
+}
+
 /// The mask of an image is DeviceGray (ISO 32000-2, Table 143); painted by `Do` as well, it needs
 /// the space of its data.
 #[test]
@@ -339,7 +362,15 @@ fn deep_samples_are_rounded() {
         .collect();
     let plain = "/Type /XObject /Subtype /Image /Width 8 /Height 4 /BitsPerComponent 16 /ColorSpace /DeviceGray /Decode [1 0]";
     let coded = format!("{JPX} /Width 33 /Height 21 /ColorSpace /DeviceGray /Decode [1 0]");
-    for (keys, data) in [(plain, deep.as_slice()), (&coded, jpx!("gray12"))] {
+    // `/BPC` counts where the full name is absent, and no abbreviation stays beside the new keys.
+    let alone = plain.replace("/BitsPerComponent", "/BPC");
+    let short = "/Type /XObject /Subtype /Image /W 8 /H 4 /BPC 16 /CS /DeviceGray /Decode [1 0]";
+    for (keys, data) in [
+        (plain, deep.as_slice()),
+        (&alone, &deep),
+        (short, &deep),
+        (&coded, jpx!("gray12")),
+    ] {
         let mut objects = page("", "", "");
         objects.push((5, stream(keys, data)));
         let source = file("1.7", "", &objects);
@@ -354,7 +385,12 @@ fn deep_samples_are_rounded() {
             .collect();
         let (report, out) = lowered(&source, &change(4));
         assert_eq!(samples(&out, 5), (8, 1, nearest));
-        assert!(dict(&out, 5).contains_key(b"Decode"));
+        let written = dict(&out, 5);
+        assert!(written.contains_key(b"Decode"));
+        for (key, short) in [("Width", "W"), ("Height", "H"), ("BitsPerComponent", "BPC")] {
+            assert!(written.contains_key(key.as_bytes()), "{keys}");
+            assert!(!written.contains_key(short.as_bytes()), "{keys}");
+        }
         let codes: Vec<_> = report.warnings.iter().map(|w| (w.code, w.object)).collect();
         assert_eq!(codes, [("version.changed", Some(id(5)))]);
         let text = &report.warnings[0].text;
@@ -366,6 +402,48 @@ fn deep_samples_are_rounded() {
     let source = file("1.7", "", &objects);
     assert_eq!(refused(&source, 4).len(), 1);
     assert_eq!(refusal(&source, &change(4)).object, Some(id(5)));
+}
+
+/// `/G`, `/RGB` and `/CMYK`, which ISO 32000-2, 8.9.7, has for inline images alone, as the space of
+/// an image XObject: read as the page run reads them, with its repair in the report. Another name is
+/// refused.
+#[test]
+fn a_short_name_of_a_space_is_read_as_a_page_run_reads_it() {
+    let short = "/W 8 /H 4 /BPC 16 /CS";
+    let long = "/Width 8 /Height 4 /BitsPerComponent 16 /ColorSpace";
+    let source = |keys: &str, name: &str, data: &[u8]| {
+        let keys = format!("/Type /XObject /Subtype /Image {keys} /{name}");
+        file("1.7", "", &painted("", vec![(5, stream(&keys, data))]))
+    };
+    for (name, components) in [("G", 1u8), ("RGB", 3), ("CMYK", 4)] {
+        // Two equal bytes: the sample of 8 bits is the same number.
+        let eight: Vec<u8> = (0..32 * u32::from(components))
+            .map(|i| (i * 37 + 5) as u8)
+            .collect();
+        let deep: Vec<u8> = eight.iter().flat_map(|&byte| [byte, byte]).collect();
+        for keys in [short, long] {
+            let source = source(keys, name, &deep);
+            let doc = open(&source);
+            let mut interpreter = Interpreter::new(&doc, Default::default()).unwrap().value;
+            interpreter.set_gs_reading(true);
+            let page = doc.page(1).unwrap().unwrap();
+            let run = interpreter.run(&page, &mut ifpdf_content::NoSink).unwrap();
+            let repair = (run.repairs.iter())
+                .find(|repair| repair.text.contains(&format!("/{name} is an")))
+                .unwrap();
+            let (report, out) = lowered(&source, &change(4));
+            assert_eq!(samples(&out, 5), (8, components, eight.clone()));
+            assert!(picture(&out) == picture(&doc), "{keys} /{name}");
+            let codes: Vec<_> = report.warnings.iter().map(|w| (w.code, w.object)).collect();
+            let own = Some(id(5));
+            assert_eq!(codes, [("version.changed", own), (repair.code, own)]);
+            let text = &report.warnings[1].text;
+            assert!(text.ends_with(&repair.text), "{text}");
+        }
+    }
+    let error = refusal(&source(short, "Gray", &[7; 64]), &change(4));
+    assert_eq!((&*error.code, error.object), ("version.lower", Some(id(5))));
+    assert!(error.text.contains("colour space /Gray"), "{error:?}");
 }
 
 /// JBIG2 with `/JBIG2Globals` to PDF 1.3.
@@ -386,19 +464,86 @@ fn a_jbig2_image_keeps_its_picture() {
     assert!(picture(&out) == picture(&open(&source)));
 }
 
-/// The opacity of the data has no form yet: refused by the census and by the lowering.
+/// Opacity in JPEG 2000 data (ISO 32000-2, 7.4.9, Table 87): from PDF 1.4 on an `/SMask`, below it
+/// nothing but a flattened page keeps it.
 #[test]
-fn opacity_in_the_data_is_refused() {
-    let keys = format!("{JPX} /Width 24 /Height 12 /ColorSpace /DeviceGray /SMaskInData 1");
-    let source = file(
-        "1.7",
-        "",
-        &painted("", vec![(5, stream(&keys, jpx!("gray_alpha_cdef")))]),
+fn opacity_in_the_data_becomes_a_soft_mask() {
+    let palette: String = (0..=255u8)
+        .map(|i| format!("{i:02x}{:02x}{:02x}", 255 - i, i / 2))
+        .collect();
+    let indexed = format!("[/Indexed /DeviceRGB 255 <{palette}>]");
+    let mask = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let image = |size: &str, space: &str, keys: &str, data: &[u8]| {
+        let keys = format!("{JPX} {size} /ColorSpace {space} {keys}");
+        vec![(5, stream(&keys, data)), (6, stream(mask, &[99]))]
+    };
+    let (small, cdef) = ("/Width 24 /Height 12", jpx!("gray_alpha_cdef"));
+    let none = image(
+        "/Width 37 /Height 23",
+        "/DeviceGray",
+        "/SMaskInData 1",
+        jpx!("gray8_53"),
     );
-    assert_eq!(refused(&source, 4).len(), 1);
-    let error = refusal(&source, &change(4));
-    assert_eq!(error.object, Some(id(5)));
-    assert!(error.text.contains("/SMaskInData"), "{error}");
+    let premultiplied = image(small, "/DeviceGray", "/SMaskInData 2", cdef);
+    // `cdef` of the fixture says 1: value 2 against it is read as gs reads it, with a line.
+    let against = vec!["pdf.gs_repair"];
+    // The image; whether it has an `/SMask` and the numbers of `/Matte`; the lines.
+    for (name, objects, soft, matte, lines) in [
+        (
+            "1",
+            image(small, "/DeviceGray", "/SMaskInData 1", cdef),
+            true,
+            0,
+            vec![],
+        ),
+        ("2", premultiplied.clone(), true, 0, against.clone()),
+        (
+            "2 over /Indexed",
+            image(small, &indexed, "/SMaskInData 2", cdef),
+            true,
+            3,
+            against.clone(),
+        ),
+        (
+            "an /SMask beside",
+            image(small, "/DeviceGray", "/SMaskInData 2 /SMask 6 0 R", cdef),
+            true,
+            0,
+            vec![],
+        ),
+        ("no opacity", none, false, 0, against),
+    ] {
+        let source = file("1.7", "", &painted("", objects));
+        let (report, out) = lowered(&source, &change(4));
+        let found: Vec<_> = report.warnings.iter().map(|w| w.code).collect();
+        assert_eq!(found, lines, "{name}");
+        assert!(report.warnings.iter().all(|w| w.object == Some(id(5))));
+        let written = dict(&out, 5);
+        assert!(!written.contains_key(b"SMaskInData"), "{name}");
+        assert_eq!(written.contains_key(b"SMask"), soft, "{name}");
+        if let Some(Object::Ref(mask)) = written.get(b"SMask") {
+            let numbers = match dict(&out, mask.num).get(b"Matte") {
+                Some(Object::Array(items)) => items.len(),
+                _ => 0,
+            };
+            assert_eq!(numbers, matte, "{name}");
+        }
+        assert!(picture(&out) == picture(&open(&source)), "{name}");
+    }
+
+    // On no page: nothing is flattened.
+    let mut objects = page("", "", "");
+    objects.extend(premultiplied);
+    let source = file("1.7", "", &objects);
+    let (report, out) = lowered(&source, &change(3));
+    let written = dict(&out, 5);
+    assert!(!written.contains_key(b"SMask") && !written.contains_key(b"SMaskInData"));
+    assert_eq!(samples(&out, 5), samples(&open(&source), 5));
+    let [line] = report.warnings.as_slice() else {
+        panic!("{:?}", report.warnings);
+    };
+    assert_eq!((line.code, line.object), ("version.changed", Some(id(5))));
+    assert!(line.text.contains(" 1 image not written"), "{}", line.text);
 }
 
 const DESCRIPTOR: &str = "/Type /FontDescriptor /FontName /AAAAAA+Test /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80";
@@ -483,6 +628,61 @@ fn an_opentype_program_takes_the_form_of_its_tables() {
     let error = refusal(&source, &change(4));
     assert_eq!(error.object, Some(id(6)));
     assert!(error.text.contains("CFF2"), "{error}");
+}
+
+/// ISO 32000-1, Table 119: `UniJIS-UTF16-V` is of PDF 1.5, `GBK2K-H` of 1.4; a newer CMap stands in
+/// the file with its base (ISO 32000-2, 9.7.5.4), an older one stays a name.
+#[test]
+fn a_cmap_newer_than_the_target_stands_in_the_file() {
+    // Every CID has a glyph, neighbours another one.
+    let glyphs: Vec<u8> = (0..30_000u32)
+        .flat_map(|cid| [0, (cid % 20 + 3) as u8])
+        .collect();
+    let source = |cmap: &str, order: &str, codes: &str| {
+        let content = format!("0 g BT /F 30 Tf 30 40 Td <{codes}> Tj ET");
+        let mut objects = page("/Font << /F 5 0 R >>", "", &content);
+        let font = format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /AAAAAA+Test /Encoding /{cmap} /DescendantFonts [8 0 R] >>"
+        );
+        let descendant = format!(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /AAAAAA+Test /CIDSystemInfo << /Registry (Adobe) /Ordering ({order}) /Supplement 4 >> /DW 600 /FontDescriptor 6 0 R /CIDToGIDMap 9 0 R >>"
+        );
+        objects.extend([
+            (5, font.into_bytes()),
+            (
+                6,
+                format!("<< {DESCRIPTOR} /FontFile2 7 0 R >>").into_bytes(),
+            ),
+            (7, stream("", font!("pdfetest-sans.ttf"))),
+            (8, descendant.into_bytes()),
+            (9, stream("", &glyphs)),
+        ]);
+        file("1.7", "", &objects)
+    };
+    let japan = source("UniJIS-UTF16-V", "Japan1", "0041");
+    let gb = source("GBK2K-H", "GB1", "4143");
+    // The CMaps in the file, from the one the font names to its last base.
+    for (source, minor, names) in [
+        (&japan, 4, &["UniJIS-UTF16-V", "UniJIS-UTF16-H"][..]),
+        (&gb, 3, &["GBK2K-H"]),
+        (&gb, 4, &[]),
+    ] {
+        let (report, out) = lowered(source, &change(minor));
+        assert_eq!(report.warnings, []);
+        let mut held = dict(&out, 5).get(b"Encoding").cloned();
+        for name in names {
+            let Some(Object::Ref(at)) = held else {
+                panic!("{name}: {held:?}");
+            };
+            let cmap = dict(&out, at.num);
+            let written = cmap.get(b"CMapName").and_then(Object::as_name);
+            assert_eq!(written, Some(name.as_bytes()));
+            held = cmap.get(b"UseCMap").cloned();
+        }
+        let left = held.as_ref().and_then(Object::as_name);
+        assert_eq!(left, names.is_empty().then_some(&b"GBK2K-H"[..]));
+        assert!(picture(&out) == picture(&open(source)), "{names:?}");
+    }
 }
 
 /// One page with every feature the lowering converts or keeps.
@@ -649,6 +849,224 @@ fn a_pdf_2_file_loses_its_utf_8_strings_and_nothing_else() {
     );
 }
 
+/// Text streams (ISO 32000-2, 7.9.3) and property lists in content, by the spellings of the mark
+/// (7.3.4.2). XML is no text string (`/XFA`), and an `/OC` operator belongs to the optional content
+/// step, which edits the same stream below PDF 1.5.
+#[test]
+fn utf_8_text_in_streams_and_in_content_is_converted() {
+    let field =
+        "<< /FT /Tx /T (f) /V 7 0 R /RV 8 0 R /AA << /K << /S /JavaScript /JS 9 0 R >> >> >>";
+    let content = "/OC /O BDC 0 g 5 5 20 20 re f EMC \
+         /Span << /ActualText <EFBBBFD096> /X (\\357\\273\\277y) >> BDC 1 0 0 rg 30 5 9 9 re f EMC \
+         /Span << /E (\\757\\273\\277z) /MCID 3 >> DP";
+    let mut objects = page("/Properties << /O 12 0 R >>", "", content);
+    objects[0].1 = b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /XFA 10 0 R >> /OCProperties << /OCGs [12 0 R] /D << >> >> >>".to_vec();
+    objects.extend([
+        (6, field.into()),
+        (7, stream("", b"\xEF\xBB\xBF\xD0\x96")),
+        (8, stream("", b"plain")),
+        (9, stream("/Filter /ASCIIHexDecode", b"EFBBBF41>")),
+        (10, stream("", b"\xEF\xBB\xBF<a/>")),
+        (12, b"<< /Type /OCG /Name (a) >>".to_vec()),
+    ]);
+    let source = file("2.0", "", &objects);
+    for minor in [7, 4] {
+        let (report, out) = lowered(&source, &change(minor));
+        assert_eq!(report.strings, 4, "1.{minor}");
+        assert!(report.warnings.iter().all(|w| w.code != "version.changed"));
+        let texts = [7, 8, 9, 10].map(|number| decoded(&out, number));
+        let expected: [&[u8]; 4] = [
+            b"\xFE\xFF\x04\x16",
+            b"plain",
+            b"\xFE\xFF\0A",
+            b"\xEF\xBB\xBF<a/>",
+        ];
+        assert_eq!(texts, expected);
+        let page = out.page(1).unwrap().unwrap();
+        let records =
+            ifpdf_content::edit::operators(&out, ifpdf_content::edit::OpTarget::Page(&page));
+        let records = records.unwrap();
+        // The lists in the content, and whether the optional content is still there.
+        let lists: Vec<&Dict> = (records.iter())
+            .filter_map(|record| record.operands.get(1)?.as_dict())
+            .collect();
+        let [span, point] = lists.as_slice() else {
+            panic!("{lists:?}");
+        };
+        let text = |dict: &Dict, key: &str| match dict.get(key.as_bytes()) {
+            Some(Object::Str(bytes)) => bytes.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(text(span, "ActualText"), b"\xFE\xFF\x04\x16");
+        // A key of no table: its value may be a byte string.
+        assert_eq!(text(span, "X"), b"\xEF\xBB\xBFy");
+        assert_eq!(text(point, "E"), b"\xFE\xFF\0z");
+        assert_eq!(point.get(b"MCID"), Some(&Object::Int(3)));
+        let marks = records
+            .iter()
+            .filter(|record| record.name == b"BDC")
+            .count();
+        assert_eq!(marks, if minor == 7 { 2 } else { 1 });
+        assert!(picture(&out) == picture(&open(&source)), "1.{minor}");
+    }
+
+    // Two parts of `/Contents`: the operator over both keeps its text; the operator whole in a part
+    // that ends inside a string is edited beside that string.
+    let marked = "/Span << /ActualText <EFBBBF41> >>";
+    for (first, second, whole) in [
+        (format!("0 g {marked}"), "BDC 9 9 9 9 re f EMC", false),
+        (
+            format!("0 g {marked} BDC 9 9 9 9 re f EMC [(ab"),
+            "c)] 0 d",
+            true,
+        ),
+    ] {
+        let mut objects = page("", "", "");
+        objects[2].1 =
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 80] /Contents [4 0 R 5 0 R] >>"
+                .to_vec();
+        objects[3].1 = stream("", first.as_bytes());
+        objects.push((5, stream("", second.as_bytes())));
+        let source = file("2.0", "", &objects);
+        for minor in [7, 4] {
+            let (report, out) = lowered(&source, &change(minor));
+            assert_eq!(report.strings, usize::from(whole));
+            assert_eq!(decoded(&out, 5), second.as_bytes());
+            assert!(picture(&out) == picture(&open(&source)), "1.{minor}");
+            if whole {
+                assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+                let page = out.page(1).unwrap().unwrap();
+                let target = ifpdf_content::edit::OpTarget::Page(&page);
+                let records = ifpdf_content::edit::operators(&out, target).unwrap();
+                let list = (records.iter())
+                    .find(|record| record.name == b"BDC")
+                    .and_then(|record| record.operands.get(1)?.as_dict())
+                    .unwrap();
+                let text = list.get(b"ActualText");
+                assert_eq!(text, Some(&Object::Str(b"\xFE\xFF\0A".to_vec())));
+                assert!(decoded(&out, 4).ends_with(b"[(ab"));
+                continue;
+            }
+            let [line] = report.warnings.as_slice() else {
+                panic!("{:?}", report.warnings);
+            };
+            assert_eq!((line.code, line.object), ("version.changed", Some(id(4))));
+            let what = "UTF-8 text of 1 marked-content sequence kept";
+            assert!(line.text.contains(what), "{}", line.text);
+            assert_eq!(decoded(&out, 4), first.as_bytes());
+        }
+    }
+
+    // A form that only the resources of a later page name.
+    let mut objects = page("", "", "");
+    objects[1].1 = b"<< /Type /Pages /Count 2 /Kids [3 0 R 5 0 R] >>".to_vec();
+    objects.extend([
+        (5, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 80] /Contents 6 0 R /Resources << /XObject << /F 7 0 R >> >> >>".to_vec()),
+        (6, stream("", b"/F Do")),
+        (7, stream("/Type /XObject /Subtype /Form /BBox [0 0 100 80]", format!("{marked} BDC 9 9 9 9 re f EMC").as_bytes())),
+    ]);
+    let (report, _) = lowered(&file("2.0", "", &objects), &change(7));
+    assert_eq!(report.strings, 1);
+}
+
+/// Content that cannot be read is no refusal at 1.5 and above, where nothing else reads it: a line
+/// names the first of it, whatever the threads, and claims no UTF-8 text there. What reads well is
+/// converted.
+#[test]
+fn content_that_cannot_be_read_is_named_apart_from_kept_text() {
+    let mut objects = page("", "", "");
+    objects[1].1 = b"<< /Type /Pages /Count 4 /Kids [5 0 R 6 0 R 7 0 R 8 0 R] >>".to_vec();
+    let marked = "/Span << /ActualText <EFBBBF41> >>";
+    for (number, content) in [(5, "9"), (6, "10"), (7, "[11 0 R 12"), (8, "13")] {
+        let end = if number == 7 { "]" } else { "" };
+        let page = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents {content} 0 R{end} >>"
+        );
+        objects.push((number, page.into_bytes()));
+    }
+    let broken = || stream("/Filter /ASCII85Decode", b"\x7F~>");
+    objects.extend([
+        (9, stream("", format!("{marked} BDC EMC").as_bytes())),
+        (10, broken()),
+        (11, stream("", marked.as_bytes())),
+        (12, stream("", b"BDC EMC")),
+        (13, broken()),
+    ]);
+    let source = file("2.0", "", &objects);
+    for threads in [1, 8] {
+        let mut doc = open(&source);
+        let report = lower_threads(&mut doc, &change(7), &limits(), threads).unwrap();
+        assert_eq!(report.strings, 1);
+        let lines: Vec<_> = (report.warnings.iter())
+            .map(|w| (w.code, w.object, w.text.split_once(": ").unwrap().1))
+            .collect();
+        let [kept, unread] = lines.as_slice() else {
+            panic!("{lines:?}");
+        };
+        let text = "UTF-8 text of 1 marked-content sequence kept";
+        assert_eq!(*kept, ("version.changed", Some(id(11)), text));
+        assert_eq!((unread.0, unread.1), ("version.changed", Some(id(10))));
+        let text = "marked-content sequences not searched for UTF-8 text: ";
+        assert!(unread.2.starts_with(text), "{}", unread.2);
+    }
+}
+
+/// The parts of a page share the budget of its content (`Limits::content`, `decoded`), each as often
+/// as `/Contents` names it, with a filter or without: a page over it is named, one that fills it is
+/// converted.
+#[test]
+fn a_page_over_the_budget_is_named_whatever_the_filters_of_its_parts() {
+    let budget = 1000;
+    let mut limits = limits();
+    limits.content.decoded = budget;
+    let list = "/Span << /ActualText <EFBBBF41> >> BDC EMC ";
+    // One unfiltered stream many times; it and one with a filter.
+    for (contents, fits) in [
+        ("6 0 R ".repeat(9), true),
+        ("6 0 R ".repeat(10), false),
+        ("6 0 R ".repeat(4) + "7 0 R", true),
+        ("6 0 R ".repeat(5) + "7 0 R", false),
+    ] {
+        let mut objects = page("", "", "");
+        objects[2].1 = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents [5 0 R {contents}] >>"
+        )
+        .into_bytes();
+        let hex = "20".repeat(500) + ">";
+        objects.extend([
+            (5, stream("", format!("{list:100}").as_bytes())),
+            (6, stream("", &[b' '; 100])),
+            (7, stream("/Filter /ASCIIHexDecode", hex.as_bytes())),
+        ]);
+        let mut doc = open(&file("2.0", "", &objects));
+        let report = lower(&mut doc, &change(7), &limits).unwrap();
+        let lines: Vec<_> = report.warnings.iter().map(|w| (w.code, &*w.text)).collect();
+        let text = "marked-content sequences not searched for UTF-8 text: ";
+        assert_eq!(report.strings, usize::from(fits), "{contents}: {lines:?}");
+        assert_eq!(lines.len(), usize::from(!fits), "{contents}: {lines:?}");
+        assert!(
+            lines
+                .iter()
+                .all(|(code, line)| *code == "version.changed" && line.contains(text))
+        );
+    }
+}
+
+/// The decoded data of a stream.
+fn decoded(doc: &Document, number: u32) -> Vec<u8> {
+    let parsed = doc.get(id(number)).unwrap().unwrap();
+    let Body::Stream(stream) = &parsed.body else {
+        panic!("{number}");
+    };
+    let mut out = Vec::new();
+    let mut work = Work::new(1 << 20);
+    doc.decode(stream, 1 << 20, &mut work, |chunk| {
+        out.extend_from_slice(chunk)
+    })
+    .unwrap();
+    out
+}
+
 fn body(doc: &Document, number: u32) -> String {
     format!("{:?}", doc.get(id(number)).unwrap().unwrap().body)
 }
@@ -678,6 +1096,29 @@ fn a_visibility_expression_stays_with_a_warning() {
         ("version.changed", Some(id(3)))
     );
     assert!(warning.text.contains(" 2 places"), "{}", warning.text);
+}
+
+/// The elements of the arrays of membership dictionaries count against `walk`: one group named more
+/// often than the limit allows refuses the change.
+#[test]
+fn a_membership_dictionary_longer_than_the_limit_is_refused() {
+    let walk = 1000;
+    let membership = format!("<< /Type /OCMD /OCGs [{}] >>", "7 0 R ".repeat(walk + 1));
+    let group = (7, b"<< /Type /OCG /Name (a) >>".to_vec());
+    let source = annotated(
+        "1.7",
+        &format!("/Subtype /Stamp /OC {membership}"),
+        "",
+        vec![group],
+    );
+    let mut doc = open(&source);
+    let few = ifpdf_version::Limits { walk, ..limits() };
+    let error = lower(&mut doc, &change(4), &few).unwrap_err();
+    assert_eq!(error.code, LOWER, "{error}");
+    assert!(
+        error.text.contains("its membership dictionaries"),
+        "{error}"
+    );
 }
 
 /// The two calls below PDF 1.4: without the flattening parameters and with them.

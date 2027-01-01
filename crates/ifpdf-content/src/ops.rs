@@ -11,10 +11,14 @@ use ifpdf_model::{
 
 use crate::census::Feature;
 use crate::color::{Color, ColorSpace, PatternRef, SizeSkip, Src};
-use crate::content::{Content, EndSearch, InlineEnd, Row, inline_end, inline_id, length_place};
+use crate::content::{
+    Content, EndSearch, InlineEnd, Row, inline_dict, inline_end, inline_get, inline_id,
+    without_nulls,
+};
 use crate::events::{Caller, FormRegion, OcValue, Outer, PaintKind, StreamRef};
 use crate::font::{Font, Refusal, Unloaded};
 use crate::image::{DictKeys, DictNote, Image, Masks, NoteKind, Shape, Skip, check_dict};
+use crate::inline_end::{WALKED_PER_WORK, inline_length};
 use crate::matrix::{Matrix, apply, scale32, translate32};
 use crate::memo::{Dangle, Null};
 use crate::memo::{ENTRY, OcPlace, Owner, Place, limit};
@@ -28,7 +32,7 @@ use crate::run::{
 };
 use crate::space::{
     ALTERNATE_SEPARATION_IMAGE, DefaultKey, DefaultValue, Node, Parsed, SHORT_TABLE,
-    ShadingRefusal, above_size, device, kept, parse_entry, parse_read, shading_refusal,
+    ShadingRefusal, Taker, above_size, device, kept, parse_entry, parse_read, shading_refusal,
     short_table, strict,
 };
 use crate::state::{BlackPoint, Clip, Dash, FillRule, GState, Group, Segment, SoftMask};
@@ -69,6 +73,14 @@ impl Reads for Members<'_, '_, '_> {
 
     fn profile_header(&mut self, profile: &Value) -> crate::IccHeader {
         self.run.memo.profile_header(profile)
+    }
+
+    fn ink(&mut self, written: &Name) -> Result<Name, Error> {
+        self.run.memo.ink(written)
+    }
+
+    fn walked(&mut self, elements: usize) -> Result<(), Error> {
+        self.run.memo.walked(elements)
     }
 
     fn table_len(&mut self, lookup: &Value) -> Option<usize> {
@@ -123,6 +135,71 @@ fn space_entry_weight(found: &Result<Parsed, Refusal>, looked: &Looked) -> usize
         Err(refusal) => refusal.len(),
     };
     ENTRY + weight + looked.as_deref().map_or(0, names_weight)
+}
+
+/// The parses of [`Run::space_at`]. An entry stays to the end of the run, charged in full: the
+/// registration, the images, the shadings and the graphics states hold its `Arc` without a charge
+/// of their own.
+///
+/// A place has a parse for each set of places its names led to. The nodes lie in one list and name
+/// each other by number: the file chooses how many names a parse looks up, and nodes that own each
+/// other would be dropped by recursion.
+#[derive(Default)]
+struct Spaces {
+    nodes: Vec<SpaceNode>,
+    /// The first node of a place, by the lookup bit.
+    first: BTreeMap<(Place, bool), usize>,
+    /// The node after a name node, by the place its name led to.
+    next: BTreeMap<(usize, Option<Place>), usize>,
+}
+
+/// A node of [`Spaces`].
+enum SpaceNode {
+    /// The next name the parse looks up.
+    Name(Name),
+    Parsed(Result<Parsed, Refusal>, Looked),
+}
+
+/// What leads to a node of [`Spaces`].
+#[derive(Clone)]
+enum SpaceLink {
+    First(Place, bool),
+    Next(usize, Option<Place>),
+}
+
+impl SpaceLink {
+    /// What a node behind this link takes: the node and its map entry, twice, as a B-tree may be
+    /// half empty.
+    fn node_weight(&self) -> usize {
+        let entry = match self {
+            SpaceLink::First(..) => std::mem::size_of::<((Place, bool), usize)>(),
+            SpaceLink::Next(..) => std::mem::size_of::<((usize, Option<Place>), usize)>(),
+        };
+        std::mem::size_of::<SpaceNode>() + 2 * entry
+    }
+}
+
+impl Spaces {
+    /// The node behind `link`, with its number.
+    fn at(&self, link: &SpaceLink) -> Option<(usize, &SpaceNode)> {
+        let number = match link.clone() {
+            SpaceLink::First(place, lookup) => *self.first.get(&(place, lookup))?,
+            SpaceLink::Next(node, place) => *self.next.get(&(node, place))?,
+        };
+        Some((number, self.nodes.get(number)?))
+    }
+
+    /// Put `node` behind `link` and give its number. A node that was there loses its link and
+    /// keeps its own ones, which are by its number.
+    fn put(&mut self, link: SpaceLink, node: SpaceNode) -> usize {
+        let number = self.nodes.len();
+        self.nodes.push(node);
+        match link {
+            SpaceLink::First(place, lookup) => self.first.insert((place, lookup), number),
+            SpaceLink::Next(node, place) => self.next.insert((node, place), number),
+        };
+        number
+    }
 }
 
 /// A note of a name inside the colour space with the site prefix `site`.
@@ -970,10 +1047,6 @@ const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 /// A group and what its `/CS` name gives.
 pub(crate) type GroupRead = (Option<Group>, Option<GroupName>);
 
-/// An ExtGState or its refusal, and whether its transparency stands after a missing
-/// entry.
-type ExtFound = (Result<Arc<ExtG>, Refusal>, bool);
-
 /// A shading read, or its refusal with the kind of a `/ColorSpace` refusal.
 type ShadingFound = Result<Arc<ShadingInfo>, (Refusal, ShadingRefusal)>;
 
@@ -1000,12 +1073,21 @@ fn kept_count(value: &Value) -> Option<usize> {
     }
 }
 
+/// The abbreviations the dictionary of an image XObject holds ([`Run::image_key`]).
+#[derive(Default)]
+struct Short {
+    /// [`DictKeys::abbreviated`].
+    alone: Vec<&'static str>,
+    /// [`DictKeys::beside`].
+    beside: Vec<String>,
+}
+
 /// The run caches by value place or object number: a shared object is parsed once, however many
 /// contexts and names refer to it. Each entry goes into `Spent::held`.
 #[derive(Default)]
 pub(crate) struct Caches<'d> {
-    /// By place, with the names the parse looked up.
-    spaces: BTreeMap<Place, (Result<Parsed, Refusal>, Looked)>,
+    /// By place and by the places of the names the parse looked up.
+    spaces: Spaces,
     extgs: BTreeMap<Place, Result<Arc<ExtG>, Refusal>>,
     /// By the pattern's place and the place of its shading's `/ColorSpace` resource found by name:
     /// one object reads a different space in each caller's resources. With the names the parse
@@ -1163,7 +1245,7 @@ fn not_found(category: Category, name: &Name) -> Refusal {
     format!(
         "resource /{} /{} not found",
         String::from_utf8_lossy(crate::memo::category_key(category)),
-        search::nul_name(name.as_bytes())
+        quoted(name.as_bytes())
     )
 }
 
@@ -1432,13 +1514,15 @@ impl<'i, 'd> Run<'i, 'd> {
             return None;
         }
         if operands.len() > need {
-            self.content(
-                format!(
-                    "extra operands for {}: the last {need} are taken (class 2)",
-                    quoted(name)
-                ),
-                at.from,
-            );
+            self.extra(name, |run| {
+                run.content(
+                    format!(
+                        "extra operands for {}: the last {need} are taken (class 2)",
+                        quoted(name)
+                    ),
+                    at.from,
+                );
+            });
         }
         Some(tail)
     }
@@ -1679,7 +1763,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 "{operator}: resource /{} /{}: object {} is above /Size: missing (ISO 32000-2 \
                  Table 15)",
                 String::from_utf8_lossy(crate::memo::category_key(category)),
-                search::nul_name(name.as_bytes()),
+                quoted(name.as_bytes()),
                 end.num
             );
             self.note(crate::BY_STANDARD, note, at);
@@ -1848,7 +1932,7 @@ impl<'i, 'd> Run<'i, 'd> {
         let what = format!(
             "/{} /{}",
             String::from_utf8_lossy(key),
-            String::from_utf8_lossy(name.as_bytes())
+            quoted(name.as_bytes())
         );
         Ok(self.memo.unusable_text(id, error, &what).map(Gone::Entry))
     }
@@ -1875,7 +1959,7 @@ impl<'i, 'd> Run<'i, 'd> {
             return Err(error);
         };
         let op = quoted(operator);
-        let shown = String::from_utf8_lossy(name.as_bytes()).into_owned();
+        let shown = quoted(name.as_bytes());
         match gone {
             Gone::Category(text) => {
                 self.stop_repair(format!("{op}: {text}: read as an empty category"), at);
@@ -2085,22 +2169,17 @@ impl<'i, 'd> Run<'i, 'd> {
             return Ok(());
         }
         if in_path && !construction(name) && !painting(name) && !matches!(name, b"W" | b"W*") {
+            // gs draws `Do` and `sh` in place silently and keeps the path and a pending `W`, as
+            // `BI`.
+            let text = |run| {
+                let name = quoted(name);
+                format!("{name} inside path construction (Figure 9, class 2): {run}the path stays")
+            };
             if matches!(name, b"Do" | b"sh") {
-                self.omitting(Omit::operator(name, "misplaced"), |run| {
-                    run.repair(
-                        format!("{} inside path construction: skipped", quoted(name)),
-                        at.from,
-                    );
-                });
-                return Ok(());
+                self.misplaced(name, |run| run.content(text("executed, "), at.from));
+            } else {
+                self.content(text(""), at.from);
             }
-            self.content(
-                format!(
-                    "{} inside path construction (Figure 9, class 2): the path stays",
-                    quoted(name)
-                ),
-                at.from,
-            );
         }
         if needs_text(name) && !in_text {
             // Outside a text object gs draws an operand fault of `Tj`, `TJ` and `"` as without
@@ -2904,8 +2983,13 @@ impl<'i, 'd> Run<'i, 'd> {
         let Some(frame) = self.frame() else {
             return Ok(false);
         };
-        let cal = |space: &Arc<ColorSpace>| {
-            matches!(**space, ColorSpace::CalRGB(_) | ColorSpace::CalGray(_)).then(|| space.clone())
+        // One a soft mask group inherits under a default space is drawn there as without that
+        // default space.
+        let mask = frame.mode.mask;
+        let cal = |color: &Color<'d>| {
+            (matches!(*color.space, ColorSpace::CalRGB(_) | ColorSpace::CalGray(_))
+                && !(mask && color.default_outside))
+                .then(|| color.space.clone())
         };
         // A side left without its pattern by a skipped `scn`/`SCN` paints nothing.
         let [fill_gone, stroke_gone] = &frame.state.pattern_gone;
@@ -2939,8 +3023,8 @@ impl<'i, 'd> Run<'i, 'd> {
                 .flatten(),
         ];
         let spaces = [
-            fill.then(|| cal(&frame.state.fill.space)).flatten(),
-            stroke.then(|| cal(&frame.state.stroke.space)).flatten(),
+            fill.then(|| cal(&frame.state.fill)).flatten(),
+            stroke.then(|| cal(&frame.state.stroke)).flatten(),
         ];
         if spaces.iter().all(Option::is_none)
             && gones.iter().all(Option::is_none)
@@ -3065,6 +3149,34 @@ impl<'i, 'd> Run<'i, 'd> {
 
     // ---- colour ----
 
+    /// The data length of an inline image with the dictionary `dict` as the edit scanner counts it
+    /// (`inline_length`), a named space from the resources of the current frame.
+    fn inline_expected(&mut self, dict: &ifpdf_model::Dict) -> Result<Option<u128>, Error> {
+        // The space the count asks for, if any.
+        let asked = std::cell::RefCell::new(None);
+        let length = inline_length(dict, &|space| {
+            asked.replace(Some(space.clone()));
+            None
+        });
+        let components = match asked.into_inner() {
+            None => return Ok(length),
+            Some(Object::Name(name)) => match name.as_bytes() {
+                b"I" | b"Indexed" => None,
+                family => match device(family, true) {
+                    Some(space) => Some(space.components()),
+                    None => (self.space_named(&name, Dangling::Passes)?)
+                        .and_then(|space| space.ok())
+                        .map(|(space, _)| space.components()),
+                },
+            },
+            Some(space) => {
+                let read = self.parse_looking(Node::Inline(space), self.it.gs_reading)?;
+                read.0.ok().map(|(space, _)| space.components())
+            }
+        };
+        Ok(inline_length(dict, &|_| components))
+    }
+
     /// The space of a resource or family by operand name; `None`: the resources do not hold the
     /// name.
     fn space_named(
@@ -3158,30 +3270,50 @@ impl<'i, 'd> Run<'i, 'd> {
 
     /// The space of a value by place: one parse per place per run; with the member lookup of the
     /// gs reading if `lookup`, and the names it looked up. An entry holds where its parse made the
-    /// lookup exactly if `lookup` and its names resolve as they did (D4).
+    /// lookup exactly if `lookup` and its names resolve as they did (D4): each name is checked by
+    /// [`Run::quiet_place`], an operator. Where they lead elsewhere the place gets one more entry
+    /// ([`Spaces`]).
     pub(crate) fn space_at(
         &mut self,
         place: Place,
         value: Value,
         lookup: bool,
     ) -> Result<(Result<Parsed, Refusal>, Looked), Error> {
-        // A replaced entry (its names resolve elsewhere, or the lookup bit differs) is no longer
-        // held: only the growth over its weight is retained.
-        let mut replaced = 0;
-        if let Some((found, looked)) = self.cache.spaces.get(&place).cloned() {
-            if looked.is_some() == lookup && self.holds(looked.as_deref().unwrap_or_default())? {
-                return Ok((found, looked));
-            }
-            replaced = space_entry_weight(&found, &looked);
+        let first = SpaceLink::First(place, lookup);
+        let mut link = first.clone();
+        while let Some((number, node)) = self.cache.spaces.at(&link) {
+            let name = match node {
+                SpaceNode::Parsed(found, looked) => return Ok((found.clone(), looked.clone())),
+                SpaceNode::Name(name) => name.clone(),
+            };
+            self.count_member()?;
+            link = SpaceLink::Next(number, self.quiet_place(&name)?);
         }
         let holder = value.holder();
         let (found, looked) = self.parse_looking(Node::File(value), lookup)?;
-        let weight = space_entry_weight(&found, &looked);
         self.memo
-            .retain(weight.saturating_sub(replaced), Some(holder))?;
+            .retain(space_entry_weight(&found, &looked), Some(holder))?;
+        // The path of this parse. Two parses that agree on the first names ask for the same next
+        // one; a node that disagrees all the same is left without its link.
+        let mut link = first;
+        for (name, place) in looked.as_deref().unwrap_or_default() {
+            let known = match self.cache.spaces.at(&link) {
+                Some((number, SpaceNode::Name(known))) if known == name => Some(number),
+                _ => None,
+            };
+            let number = match known {
+                Some(number) => number,
+                None => {
+                    self.memo.retain(link.node_weight(), Some(holder))?;
+                    self.cache.spaces.put(link, SpaceNode::Name(name.clone()))
+                }
+            };
+            link = SpaceLink::Next(number, place.clone());
+        }
+        self.memo.retain(link.node_weight(), Some(holder))?;
         self.cache
             .spaces
-            .insert(place, (found.clone(), looked.clone()));
+            .put(link, SpaceNode::Parsed(found.clone(), looked.clone()));
         Ok((found, looked))
     }
 
@@ -3229,26 +3361,14 @@ impl<'i, 'd> Run<'i, 'd> {
     }
 
     /// An ExtGState by resource name.
-    /// `None`: the resources do not hold the name. Beside it, whether an alpha below 1 or a soft
-    /// mask of it stands after a missing entry ([`crate::memo::Memo::after_missing`]): the answer
-    /// is of the dictionary the name is found in, not of the state's place.
-    fn ext_named(&mut self, name: &Name) -> Result<Option<ExtFound>, Error> {
+    /// `None`: the resources do not hold the name.
+    fn ext_named(&mut self, name: &Name) -> Result<Option<Result<Arc<ExtG>, Refusal>>, Error> {
         let name = self.operand_name(name);
-        let Some((value, place, context)) =
-            self.resolve(Category::ExtGState, &name, Dangling::Stops)?
+        let Some((value, place, _)) = self.resolve(Category::ExtGState, &name, Dangling::Stops)?
         else {
             return Ok(None);
         };
-        let found = self.ext_at(value, place)?;
-        let fades = found.as_ref().is_ok_and(|ext| {
-            [ext.stroke_alpha, ext.fill_alpha]
-                .into_iter()
-                .flatten()
-                .any(|alpha| alpha < 1.0)
-                || matches!(ext.mask, Some(Some(_)))
-        });
-        let late = fades && self.memo.after_missing(context, &name)?;
-        Ok(Some((found, late)))
+        self.ext_at(value, place).map(Some)
     }
 
     /// The ExtGState `value` of the place `place`, parsed once.
@@ -3459,6 +3579,8 @@ impl<'i, 'd> Run<'i, 'd> {
             color.set_by = span;
             color.gs_differs = selected.differs;
             color.short_table = short;
+            color.default_in_mask = selected.default_in_mask;
+            color.default_outside = selected.default_outside;
             if by_n {
                 // Under the switch gs keeps the current colour when the current space is the
                 // device space of `/N`, else it sets every component to 0.
@@ -3505,7 +3627,7 @@ impl<'i, 'd> Run<'i, 'd> {
             NoteKind::Repair | NoteKind::DrawnRepair | NoteKind::StopRepair => {
                 self.skip(name, "value", |run| run.dict_note(note, at));
             }
-            NoteKind::Content | NoteKind::Reading => self.dict_note(note, at),
+            NoteKind::Content | NoteKind::Reading | NoteKind::Standard => self.dict_note(note, at),
         }
     }
 
@@ -3524,18 +3646,26 @@ impl<'i, 'd> Run<'i, 'd> {
             .filter(|_| mode.uncolored);
         // The mark of D7 stays while the space stays current, as the mark of D5.
         //
-        let (space, mut gs_differs, short_table, size_skip) = match shadow {
-            Some(space) => (space, false, false, None),
+        let (space, mut gs_differs, short_table, by_default, size_skip) = match shadow {
+            Some(space) => (space, false, false, (false, false), None),
             None if fill => (
                 frame.state.fill.space.clone(),
                 frame.state.fill.gs_differs,
                 frame.state.fill.short_table,
+                (
+                    frame.state.fill.default_in_mask,
+                    frame.state.fill.default_outside,
+                ),
                 frame.state.fill.size_skip,
             ),
             None => (
                 frame.state.stroke.space.clone(),
                 frame.state.stroke.gs_differs,
                 frame.state.stroke.short_table,
+                (
+                    frame.state.stroke.default_in_mask,
+                    frame.state.stroke.default_outside,
+                ),
                 frame.state.stroke.size_skip,
             ),
         };
@@ -3592,7 +3722,9 @@ impl<'i, 'd> Run<'i, 'd> {
                     let Some((set, differs)) = self.pattern_ref(&info, name, at.from)? else {
                         return Ok(());
                     };
-                    gs_differs = differs;
+                    // An uncoloured cell in a soft mask is painted in the underlying space, whose
+                    // difference `cs` found.
+                    gs_differs = differs || gs_differs && mode.mask && set.uncolored;
                     pattern = Some(set);
                 }
                 // gs skips the operator of a shading pattern whose shading has a colour space of an
@@ -3744,6 +3876,8 @@ impl<'i, 'd> Run<'i, 'd> {
                 set_by: span,
                 gs_differs,
                 short_table,
+                default_in_mask: by_default.0,
+                default_outside: by_default.1,
                 size_skip,
                 noted,
             };
@@ -3802,6 +3936,8 @@ impl<'i, 'd> Run<'i, 'd> {
                 set_by: span,
                 gs_differs: selected.differs,
                 short_table: false,
+                default_in_mask: selected.default_in_mask,
+                default_outside: selected.default_outside,
                 size_skip: None,
                 noted: false,
             };
@@ -3836,11 +3972,13 @@ impl<'i, 'd> Run<'i, 'd> {
         }
         let mut shading = info.shading.clone();
         let mut differs = false;
+        let mut by_default = (false, false);
         if let Some((space, kind)) = &info.shading {
             // The space of a pattern's shading is the `/Default*` of the stream where the pattern is
             // set (ISO 32000-2 §8.6.5.6).
             let selected = self.select(space, true, at)?;
             differs = selected.differs;
+            by_default = (selected.default_in_mask, selected.default_outside);
             // A shading pattern sets the space at once, also in a hidden one (R: V1).
             self.register(&selected.space, at)?;
             shading = Some((selected.space, *kind));
@@ -3862,6 +4000,8 @@ impl<'i, 'd> Run<'i, 'd> {
             id: info.value.id(),
             context,
             shading,
+            default_in_mask: by_default.0,
+            default_outside: by_default.1,
             start,
             depth,
         });
@@ -4074,6 +4214,13 @@ impl<'i, 'd> Run<'i, 'd> {
             Some(child) => resolve(&mut self.memo, child),
             None => Ok(None),
         }
+    }
+
+    /// [`Run::key`] of an image dictionary: a null value is an absent key (ISO 32000-2 7.3.7),
+    /// also through a reference (7.3.10).
+    fn held(&mut self, value: &Value, key: &[u8]) -> Result<Option<Value>, Error> {
+        let found = self.key(value, key)?;
+        Ok(found.filter(|found| !matches!(found.object(), Some(Object::Null))))
     }
 
     /// An integer of a key; not an integer gives `None`.
@@ -4388,12 +4535,13 @@ impl<'i, 'd> Run<'i, 'd> {
             None => false,
         };
         let spans: Vec<_> = self.span(at).into_iter().collect();
-        self.paint(
+        self.paint_marked(
             PaintKind::Shading {
                 shading: &info.value,
                 space: &space,
             },
             &spans,
+            selected.default_in_mask,
         );
         if !left {
             self.mend_space(&space);
@@ -4422,11 +4570,11 @@ impl<'i, 'd> Run<'i, 'd> {
                 return self.gone(b"gs", Category::ExtGState, &resource, error, at.from);
             }
         };
-        let (ext, late) = match found {
-            Some((Ok(ext), late)) => (ext, late),
+        let ext = match found {
+            Some(Ok(ext)) => ext,
             // An ExtGState that is not a dictionary (the one refusal of the parse) is skipped; gs
             // stops on it under `-dPDFSTOPONERROR`.
-            Some((Err(refusal), _)) => {
+            Some(Err(refusal)) => {
                 self.skip(b"gs", "value", |run| {
                     run.stop_repair(format!("gs: {refusal}"), at.from);
                 });
@@ -4467,7 +4615,7 @@ impl<'i, 'd> Run<'i, 'd> {
         let held = self
             .frame()
             .map(|frame| (frame.state.alpha.is_shape, frame.state.text_knockout));
-        self.apply_ext(&ext, late, at)?;
+        self.apply_ext(&ext, at)?;
         if self.takes_repairs {
             let reached = ext
                 .keys
@@ -4486,7 +4634,7 @@ impl<'i, 'd> Run<'i, 'd> {
             return Ok(());
         }
         if let (Some(Some(spec)), Some(held)) = (&ext.mask, held) {
-            self.soft_mask(spec, held, late, at)?;
+            self.soft_mask(spec, held, at)?;
         }
         Ok(())
     }
@@ -5426,7 +5574,7 @@ impl<'i, 'd> Run<'i, 'd> {
         ))
     }
 
-    fn apply_ext(&mut self, ext: &ExtG, late: bool, at: At) -> Result<(), Error> {
+    fn apply_ext(&mut self, ext: &ExtG, at: At) -> Result<(), Error> {
         let force = self.force;
         let mut features = Vec::new();
         if ext.intent.is_some() {
@@ -5596,7 +5744,7 @@ impl<'i, 'd> Run<'i, 'd> {
             self.tk_in_text = self.tk_in_text.saturating_add(1);
         }
         if features.contains(&Feature::ConstantAlpha) {
-            self.composes(late);
+            self.composes();
         }
         for feature in features {
             self.memo.feature(feature);
@@ -5619,13 +5767,7 @@ impl<'i, 'd> Run<'i, 'd> {
     /// the clip.
     ///
     ///
-    fn soft_mask(
-        &mut self,
-        spec: &MaskSpec,
-        held: (bool, bool),
-        late: bool,
-        at: At,
-    ) -> Result<(), Error> {
+    fn soft_mask(&mut self, spec: &MaskSpec, held: (bool, bool), at: At) -> Result<(), Error> {
         // gs drops a luminosity soft mask whose group `/CS` is a name outside the families,
         // silently, with no lookup, never a stop.
         //
@@ -5686,7 +5828,7 @@ impl<'i, 'd> Run<'i, 'd> {
         } else {
             Feature::SoftMaskLuminosity
         });
-        self.composes(late);
+        self.composes();
         if let Some(frame) = self.frame_mut() {
             frame.state.soft_mask = Some(mask.clone());
             frame.state.mask_no_g = false;
@@ -5751,6 +5893,7 @@ impl<'i, 'd> Run<'i, 'd> {
         }
         let (context, inherited, void) = self.bound_resources(Owner::Object(id), &group)?;
         let bytes = self.memo.decode(&group)?;
+        self.ended_early(&group, None, at.from);
         // A mask set in a Type 3 glyph procedure is `R10+` for the render (gs draws it not with the
         // taken colour): here it is as outside a glyph.
         let mut state = caller;
@@ -6310,7 +6453,11 @@ impl<'i, 'd> Run<'i, 'd> {
             self.group_features(group, false);
             if self.visible() {
                 self.memo.feature(Feature::FormGroup);
-                self.composes(false);
+                // Another group is painted as its content without it: an equal picture (ISO
+                // 32000-2, 11.4.4, NOTE 5), so its transparency composes the page, not the group.
+                if group.isolated || group.knockout {
+                    self.composes();
+                }
             }
         }
         // A `/Group` whose `/S` is not `/Transparency` defines no group (ISO 32000-2 Table 94: "The
@@ -6351,6 +6498,7 @@ impl<'i, 'd> Run<'i, 'd> {
                         return Ok(());
                     }
                 }
+                self.ended_early(&value, None, at.from);
                 bytes
             }
             Err(error) => {
@@ -6591,9 +6739,9 @@ impl<'i, 'd> Run<'i, 'd> {
         if !self.it.gs_reading {
             return Ok(None);
         }
-        let space = match self.key(value, b"ColorSpace")? {
+        let space = match self.held(value, b"ColorSpace")? {
             Some(space) => Some(space),
-            None => self.key(value, b"CS")?,
+            None => self.held(value, b"CS")?,
         };
         match space {
             Some(space) => self.nested_name(&space, NameLookup::Frame),
@@ -6607,9 +6755,9 @@ impl<'i, 'd> Run<'i, 'd> {
         nested: Option<Nested>,
         names: &mut Vec<(Name, Option<Place>)>,
     ) -> Result<Result<Image, ImageRefusal>, Error> {
-        let mut abbreviated = Vec::new();
-        let width = self.image_key(value, b"Width", "W", &mut abbreviated)?;
-        let height = self.image_key(value, b"Height", "H", &mut abbreviated)?;
+        let mut short = Short::default();
+        let width = self.image_key(value, b"Width", "W", &mut short)?;
+        let height = self.image_key(value, b"Height", "H", &mut short)?;
         let number_of =
             |found: &Option<Value>| found.as_ref().and_then(|f| f.object().and_then(number));
         if number_of(&width).is_none() || number_of(&height).is_none() {
@@ -6618,22 +6766,18 @@ impl<'i, 'd> Run<'i, 'd> {
             )));
         }
         let image_mask = self
-            .image_key(value, b"ImageMask", "IM", &mut abbreviated)?
+            .image_key(value, b"ImageMask", "IM", &mut short)?
             .is_some_and(|found| matches!(found.object(), Some(Object::Bool(true))));
-        let bits = self.image_key(value, b"BitsPerComponent", "BPC", &mut abbreviated)?;
-        let space_key = self.image_key(value, b"ColorSpace", "CS", &mut abbreviated)?;
-        let decode = self.image_key(value, b"Decode", "D", &mut abbreviated)?;
-        let interpolate = self.image_key(value, b"Interpolate", "I", &mut abbreviated)?;
-        let intent = self.key(value, b"Intent")?;
-        let mask = self.key(value, b"Mask")?;
+        let bits = self.image_key(value, b"BitsPerComponent", "BPC", &mut short)?;
+        let space_key = self.image_key(value, b"ColorSpace", "CS", &mut short)?;
+        let decode = self.image_key(value, b"Decode", "D", &mut short)?;
+        let interpolate = self.image_key(value, b"Interpolate", "I", &mut short)?;
+        let intent = self.held(value, b"Intent")?;
+        let mask = self.held(value, b"Mask")?;
         let (filters, filter_features) = self.filters(value)?;
         let jpx = filters
             .last()
             .is_some_and(|name| name.as_bytes() == b"JPXDecode");
-        // ISO 32000-2 §7.3.10: a null `/ColorSpace` is an absent one for the E5 shape alone (below,
-        // `e5_cs_null`); an image mask and a JPX one keep the reading of a null (not measured).
-        let space_key = space_key
-            .filter(|found| image_mask || jpx || !matches!(found.object(), Some(Object::Null)));
         // E8, E9: an `ImageMask` with `/ColorSpace` is a mask at BPC 1 without `/Mask`, otherwise
         // an ordinary image; gs gives a message in both cases.
         let bpc_one = bits
@@ -6701,7 +6845,8 @@ impl<'i, 'd> Run<'i, 'd> {
             key: key_items,
             intent: intent.as_ref().and_then(Value::object),
             interpolate: interpolate.as_ref().and_then(Value::object),
-            abbreviated,
+            abbreviated: short.alone,
+            beside: short.beside,
         };
         let mut checked = check_dict(
             &keys,
@@ -6736,15 +6881,15 @@ impl<'i, 'd> Run<'i, 'd> {
         let smask = if self.force.opaque {
             None
         } else {
-            self.key(value, b"SMask")?
+            self.held(value, b"SMask")?
         };
-        // Only a direct value, as the reader of the mask takes it (`ifpdf_image::smask`): a damaged
-        // reference in this optional key must not fail the page.
-        let soft_interpolate = smask
-            .as_ref()
-            .filter(|smask| smask.stream().is_some())
-            .and_then(Value::dict)
-            .is_some_and(|dict| matches!(dict.get(b"Interpolate"), Some(Object::Bool(true))));
+        // By reference too, as the reader of the mask resolves it (`ifpdf_image::smask`): a damaged
+        // value of this optional key is none and must not fail the page.
+        let soft_interpolate = match smask.as_ref().filter(|smask| smask.stream().is_some()) {
+            Some(smask) => unless_broken(self.key(smask, b"Interpolate"))?
+                .is_some_and(|found| matches!(found.object(), Some(Object::Bool(true)))),
+            None => false,
+        };
         let masks = Masks {
             stencil,
             color_key: matches!(
@@ -6782,6 +6927,7 @@ impl<'i, 'd> Run<'i, 'd> {
             notes: checked.notes.into(),
             skip: checked.skip,
             short_table: false,
+            default_in_mask: false,
             default_rgb: None,
             default_cmyk: None,
             gray_default_space: None,
@@ -6792,22 +6938,30 @@ impl<'i, 'd> Run<'i, 'd> {
     }
 
     /// An image dictionary key; none gives the abbreviation of the inline one (E13: gs accepts it
-    /// with a message).
+    /// with a message). Beside one of another value the full name is taken, by the standard (ISO
+    /// 32000-2 8.9.7), where gs takes the abbreviation.
     fn image_key(
         &mut self,
         value: &Value,
         long: &[u8],
         short: &'static str,
-        abbreviated: &mut Vec<&'static str>,
+        read: &mut Short,
     ) -> Result<Option<Value>, Error> {
-        if let Some(found) = self.key(value, long)? {
-            return Ok(Some(found));
+        let full = self.held(value, long)?;
+        let found = self.held(value, short.as_bytes())?;
+        let Some(full) = full else {
+            if found.is_some() {
+                read.alone.push(short);
+            }
+            return Ok(found);
+        };
+        if let Some(found) = found
+            && (found.object().is_none() || found.object() != full.object())
+        {
+            let long = String::from_utf8_lossy(long);
+            read.beside.push(format!("/{long} beside /{short}"));
         }
-        let found = self.key(value, short.as_bytes())?;
-        if found.is_some() {
-            abbreviated.push(short);
-        }
-        Ok(found)
+        Ok(Some(full))
     }
 
     /// The array numbers by elements (`None` means not a number); a non-array is one `None`.
@@ -7018,6 +7172,7 @@ impl<'i, 'd> Run<'i, 'd> {
             NoteKind::StopRepair => self.stop_repair(note.text.clone(), at),
             NoteKind::Content => self.content(note.text.clone(), at),
             NoteKind::Reading => self.reading(note.text.clone(), at),
+            NoteKind::Standard => self.note(crate::BY_STANDARD, note.text.clone(), at),
         }
     }
 
@@ -7054,7 +7209,7 @@ impl<'i, 'd> Run<'i, 'd> {
             };
             let mended = matches!(
                 note.kind,
-                NoteKind::Repair | NoteKind::DrawnRepair | NoteKind::StopRepair
+                NoteKind::Repair | NoteKind::DrawnRepair | NoteKind::StopRepair | NoteKind::Content
             );
             if omit.is_none() && mended {
                 self.mending(operator, "image_dict", |run| run.dict_note(note, at.from));
@@ -7108,13 +7263,14 @@ impl<'i, 'd> Run<'i, 'd> {
                 .is_some_and(|frame| frame.state.fill.gs_differs);
             image
         } else if let Some(space) = &image.space {
-            let selected = self.select(space, image.shared_space, at.from)?;
+            let selected = self.select_image(space, image.shared_space, at.from)?;
             differs = selected.differs;
             if Arc::ptr_eq(&selected.space, space) {
                 image
             } else {
                 let mut changed = image.clone();
                 changed.space = Some(selected.space);
+                changed.default_in_mask = selected.default_in_mask;
                 changed.declared_device = matches!(
                     **space,
                     ColorSpace::DeviceGray | ColorSpace::DeviceRGB | ColorSpace::DeviceCMYK
@@ -7132,12 +7288,14 @@ impl<'i, 'd> Run<'i, 'd> {
             //
             let (context, top) = self.top_context();
             let rgb = Arc::new(ColorSpace::DeviceRGB);
-            let rgb = self.select_in(&rgb, false, at.from, context, top)?;
+            let rgb = self.select_in(&rgb, false, at.from, context, top, Taker::Image)?;
             let cmyk = Arc::new(ColorSpace::DeviceCMYK);
-            let cmyk = self.select_in(&cmyk, false, at.from, context, top)?;
+            let cmyk = self.select_in(&cmyk, false, at.from, context, top, Taker::Image)?;
             let gray = Arc::new(ColorSpace::DeviceGray);
-            let gray = self.select_in(&gray, false, at.from, context, top)?;
+            let gray = self.select_in(&gray, false, at.from, context, top, Taker::Image)?;
             differs = rgb.differs || cmyk.differs;
+            let default_in_mask =
+                rgb.default_in_mask || cmyk.default_in_mask || gray.default_in_mask;
             let default_rgb = rgb.applied.map(|(_, _)| rgb.space);
             let default_cmyk = cmyk.applied.map(|(_, _)| cmyk.space);
             let gray_default_space = gray.applied.map(|(_, _)| gray.space);
@@ -7148,6 +7306,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 changed.default_rgb = default_rgb;
                 changed.default_cmyk = default_cmyk;
                 changed.gray_default_space = gray_default_space;
+                changed.default_in_mask = default_in_mask;
                 owned = changed;
                 &owned
             }
@@ -7288,7 +7447,7 @@ impl<'i, 'd> Run<'i, 'd> {
         }
         let masks = &image.masks;
         if masks.soft {
-            self.composes(false);
+            self.composes();
         }
         for (flag, feature) in [
             (masks.stencil, Feature::ImageStencil),
@@ -7530,7 +7689,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 self.repair(
                     format!(
                         "name /{} holding #00 in /Properties: not measured",
-                        search::nul_name(name.as_bytes())
+                        quoted(name.as_bytes())
                     ),
                     at.from,
                 );
@@ -7577,13 +7736,15 @@ impl<'i, 'd> Run<'i, 'd> {
             _ => return None,
         };
         if ops.len() > 2 {
-            self.content(
-                format!(
-                    "extra operands for {}: the last 2 are taken (class 2)",
-                    quoted(name)
-                ),
-                at.from,
-            );
+            self.extra(name, |run| {
+                run.content(
+                    format!(
+                        "extra operands for {}: the last 2 are taken (class 2)",
+                        quoted(name)
+                    ),
+                    at.from,
+                );
+            });
         }
         Some(text)
     }
@@ -8086,6 +8247,7 @@ fn ready_cell<'d>(run: &mut Run<'_, 'd>, cell: &Cell<'d>) -> Result<Option<Ready
     let ctm = Matrix::read(matrix, matrix_gs).then(&pattern.base);
     let (context, inherited, void) = run.bound_resources(Owner::Object(id), &value)?;
     let bytes = run.memo.decode(&value)?;
+    run.ended_early(&value, Some(&cell.outer), at);
     let Some(frame) = run.frame() else {
         return Ok(None);
     };
@@ -8103,6 +8265,8 @@ fn ready_cell<'d>(run: &mut Run<'_, 'd>, cell: &Cell<'d>) -> Result<Option<Ready
                 set_by: cell.color.set_by,
                 gs_differs: false,
                 short_table: false,
+                default_in_mask: cell.color.default_in_mask,
+                default_outside: cell.color.default_outside,
                 size_skip: None,
                 noted: false,
             };
@@ -8550,11 +8714,10 @@ pub(crate) fn annotation(
             matches!(placing, Some((_, None))),
             Feature::AnnotationFixedPrint,
         ),
-        // `Force::opaque`: `/CA`, `/ca`, `/BM` of the annotation are not applied.
-        (
-            (pending.opacity || blended) && !run.force.opaque,
-            Feature::AnnotationOpacity,
-        ),
+        // `/BM` alone: `/CA` and `/ca` are not used with an appearance stream (ISO 32000-2 Table
+        // 166), and an own drawing gives `ConstantAlpha` for them itself. `Force::opaque`: `/BM`
+        // of the annotation is not applied.
+        (blended && !run.force.opaque, Feature::AnnotationOpacity),
     ] {
         if on {
             run.memo.feature(feature);
@@ -9195,6 +9358,8 @@ pub(crate) fn annotation(
     if !entered {
         return Ok(());
     }
+    // In the annotation's own region: the record names the appearance, not the page's content.
+    run.ended_early(&appearance, None, 0);
     let entered = run.enter(NewFrame {
         scope: ScopeData::Form {
             form: appearance,
@@ -10272,11 +10437,6 @@ fn widget_font(run: &mut Run<'_, '_>, value: &Value, font: &[u8]) -> Result<bool
     Ok(run.resolve_in(context, 0, Category::Font, font)?.is_some())
 }
 
-/// An inline image key: the abbreviation and the full name (Table 91).
-fn inline_get<'o>(dict: &'o ifpdf_model::Dict, short: &[u8], long: &[u8]) -> Option<&'o Object> {
-    dict.get(short).or_else(|| dict.get(long))
-}
-
 /// An inline image `BI … ID … EI` (§8.9.7).
 pub(crate) fn inline_image(
     run: &mut Run<'_, '_>,
@@ -10303,7 +10463,9 @@ pub(crate) fn inline_image(
     let in_path = frame.path.open();
     let in_text = frame.text.is_some();
     if leftover {
-        run.content("extra operands before BI (class 2)", bi);
+        run.extra(b"BI", |run| {
+            run.content("extra operands before BI (class 2)", bi);
+        });
     }
     // The dictionary up to `ID`.
     let Some((id_token, refuses)) = inline_id(content, dict_start) else {
@@ -10414,8 +10576,22 @@ pub(crate) fn inline_image(
     } else {
         id_end
     };
-    let Some(Object::Dict(dict)) = parsed else {
-        let end = image_end(run, content, refuses, data_start, None, None, false).next;
+    let parsed = match parsed {
+        Some(Object::Dict(dict)) => Some(without_nulls(dict)),
+        _ => None,
+    };
+    // The end of the image is found by the dictionary the editor reads (`content::inline_dict`):
+    // where the one above is another one or refused, by its own count of the data.
+    let other = (!gs)
+        .then(|| inline_dict(region, &limits.operands))
+        .filter(|read| *read != parsed);
+    let other_expected = match &other {
+        Some(Some(dict)) => run.inline_expected(dict)?,
+        _ => None,
+    };
+    let Some(dict) = parsed else {
+        let (dict, expected) = (other.as_ref().and_then(Option::as_ref), other_expected);
+        let end = image_end(run, content, refuses, data_start, dict, expected)?.next;
         if let Some(frame) = run.frame_mut() {
             frame.pos = end;
         }
@@ -10446,7 +10622,7 @@ pub(crate) fn inline_image(
         }
         return Ok(());
     };
-    let filtered = inline_get(&dict, b"F", b"Filter").is_some_and(|f| !matches!(f, Object::Null));
+    let filtered = inline_get(&dict, b"F", b"Filter").is_some();
     let filters = match inline_get(&dict, b"F", b"Filter") {
         Some(Object::Name(name)) => vec![name.clone()],
         Some(Object::Array(items)) => items
@@ -10595,6 +10771,7 @@ pub(crate) fn inline_image(
         intent: inline_get(&dict, b"Intent", b"Intent"),
         interpolate: inline_get(&dict, b"I", b"Interpolate"),
         abbreviated: Vec::new(),
+        beside: Vec::new(),
     };
     let mut checked = check_dict(
         &keys,
@@ -10614,6 +10791,7 @@ pub(crate) fn inline_image(
     };
     let components = components.map(|c| c as u128);
     let expected = match (filtered, width, height, bpc, components) {
+        _ if other.is_some() => other_expected,
         (false, Some(w), Some(h), Some(b), Some(c))
             if w >= 0.0 && h >= 0.0 && b > 0.0 && w < 1e15 && h < 1e15 =>
         {
@@ -10622,9 +10800,7 @@ pub(crate) fn inline_image(
         }
         _ => None,
     };
-    // `EI` glued to an operator (`EIQ`) under the gs reading only; the operator runs after the
-    // image. The edit scanner goes on at the same place (`content::inline_end`).
-    let glued = run.it.gs_reading;
+    // The edit scanner goes on at the same place (`content::inline_end`), in every reading.
     let InlineEnd {
         data_end,
         next,
@@ -10635,10 +10811,9 @@ pub(crate) fn inline_image(
         content,
         refuses,
         data_start,
+        other.as_ref().map_or(Some(&dict), Option::as_ref),
         expected,
-        length_place(bytes, &dict, data_start),
-        glued,
-    );
+    )?;
     if let Some(frame) = run.frame_mut() {
         frame.pos = next;
     }
@@ -10646,16 +10821,24 @@ pub(crate) fn inline_image(
         run.past(step, next);
     } else {
         let drawn = match row {
-            Row::Glued { from, to } => {
+            // The operator runs after the image.
+            Row::Glued { from, to, skipped } => {
                 let operator = quoted(bytes.get(from..to).unwrap_or_default());
-                Some(format!(
-                    "inline image ended by EI{operator}: read as EI {operator}"
-                ))
+                let mut text = format!("inline image ended by EI{operator}: read as EI {operator}");
+                if skipped > 0 {
+                    text.push_str(&format!(
+                        "; {skipped} bytes after the end of its coded data skipped"
+                    ));
+                }
+                Some(text)
             }
             _ if cut => None,
             Row::PastEi => {
                 Some("inline image without a filter: W·H bytes taken past EI".to_string())
             }
+            Row::Excess(count) if filtered => Some(format!(
+                "inline image with a filter: {count} bytes after the end of its coded data skipped"
+            )),
             Row::Excess(count) => Some(format!(
                 "inline image without a filter: {count} bytes after its W·H bytes skipped"
             )),
@@ -10731,14 +10914,18 @@ pub(crate) fn inline_image(
     if in_path {
         // ISO 32000-2 8.2, Figure 9 allows no inline image here; gs draws it in place silently and
         // keeps the path and a pending `W`.
-        run.content(
-            "BI inside path construction (Figure 9, class 2): executed, the path stays",
-            bi,
-        );
+        run.misplaced(b"BI", |run| {
+            run.content(
+                "BI inside path construction (Figure 9, class 2): executed, the path stays",
+                bi,
+            );
+        });
     } else if in_text {
         //
         //
-        run.content("BI inside a text object: executed (class 2)", bi);
+        run.misplaced(b"BI", |run| {
+            run.content("BI inside a text object: executed (class 2)", bi);
+        });
     }
     let at = At { from: bi, to: next };
     run.leave_out(at);
@@ -10771,11 +10958,15 @@ pub(crate) fn inline_image(
         notes: checked.notes.into(),
         skip: checked.skip,
         short_table: false,
+        default_in_mask: false,
         default_rgb: None,
         default_cmyk: None,
         gray_default_space: None,
         declared_device: None,
-        past_ei: matches!(row, Row::Excess(_) | Row::PastEi | Row::NoEi),
+        past_ei: match row {
+            Row::Glued { skipped, .. } => skipped > 0,
+            row => matches!(row, Row::Excess(_) | Row::PastEi | Row::NoEi),
+        },
         short_data: row == Row::Short,
     };
     if !run.visible() {
@@ -10790,19 +10981,22 @@ pub(crate) fn inline_image(
     Ok(())
 }
 
-/// [`inline_end`] with the search state of the current frame.
+/// [`inline_end`] with the search state of the current frame; the walk over coded data is work.
 fn image_end(
     run: &mut Run<'_, '_>,
     content: &Content,
     refuses: usize,
     data_start: usize,
+    dict: Option<&ifpdf_model::Dict>,
     expected: Option<u128>,
-    stop: Option<usize>,
-    glued: bool,
-) -> InlineEnd {
+) -> Result<InlineEnd, Error> {
     let mut none = EndSearch::default();
     let search = run.frame_mut().map_or(&mut none, |frame| &mut frame.ends);
-    inline_end(content, search, refuses, data_start, expected, stop, glued)
+    let before = search.walked();
+    let end = inline_end(content, search, refuses, data_start, dict, expected);
+    let walked = search.walked() - before;
+    run.charge(walked as u64 / WALKED_PER_WORK)?;
+    Ok(end)
 }
 
 /// The image filters and the census features for them.

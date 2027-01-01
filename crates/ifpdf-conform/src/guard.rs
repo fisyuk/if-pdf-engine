@@ -355,7 +355,8 @@ impl Guard {
 /// `sets` by name, otherwise [`PART_RULE`]. With `NoNew` the walks outside `Document`, `Objects`,
 /// `Bytes` go by `doc` (T34: the write does not change the decompressed content).
 ///
-/// A linearized write ([`SaveOptions::linearized`]) gives the objects new numbers. A finding that
+/// A linearized write ([`SaveOptions::linearized`]) gives the objects new numbers, and one with
+/// [`SaveOptions::dense`] may. A finding that
 /// comes from such a walk of `doc` then names an object by its number in the source, a finding of
 /// the re-read output by its number in the output.
 pub fn write_checked(
@@ -379,7 +380,8 @@ fn write_expected(
     limits: &Limits,
 ) -> Result<Written, Error> {
     let saved = doc.save(options)?;
-    let out = Document::open(saved.bytes.clone(), doc.store().limits())
+    // The limits as given: the value of `file_bytes` in force for the source may be below its output.
+    let out = Document::open(saved.bytes.clone(), &doc.store().limits_given())
         .map_err(|error| Error::new(WRITER, format!("output does not open: {error}")))?;
     let mut reports = Vec::new();
     match *expect {
@@ -438,8 +440,10 @@ fn write_expected(
                     return Err(Error::new(
                         WRITER,
                         format!(
-                            "output does not conform to {}: verdict {:?}",
-                            part.name, after.verdict
+                            "output does not conform to {}: verdict {:?}{}",
+                            part.name,
+                            after.verdict,
+                            obstacle(&after, &set.rules())
                         ),
                     ));
                 }
@@ -448,6 +452,20 @@ fn write_expected(
         }
     }
     Ok(Written { saved, reports })
+}
+
+/// The first item that keeps `report` from `Conforms`, for a message: its rule and text, or the rule
+/// that is unchecked and why.
+fn obstacle(report: &Report, rules: &[&'static Rule]) -> String {
+    let mut findings = report.findings.iter();
+    if let Some(finding) = findings.find(|finding| finding.level == Level::Error) {
+        return format!(": {}: {}", finding.rule, finding.text);
+    }
+    let mut unchecked = report.unchecked.iter();
+    unchecked
+        .find(|item| strength(rules, item.rule) == Strength::Shall)
+        .map(|item| format!(": {} is not checked: {}", item.rule, item.reason))
+        .unwrap_or_default()
 }
 
 /// A set by name among `sets`.

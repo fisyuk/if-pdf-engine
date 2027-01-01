@@ -164,11 +164,10 @@ pub fn missing(features: &BTreeSet<Feature>) -> Vec<Missing> {
 
 /// A show whose CMap the font engine refuses is left out by the render (record `font`, or
 /// `unmodelled` where no clause forbids it); an annotation drawn by gs's own means, a `/FixedPrint`
-/// without usable media, and the `/CA`, `/ca`, `/BM` of a PDF 2.0 annotation are handled by the run
-/// (left out with `unmodelled`, or `/BM` set and `/CA`, `/ca` ignored by Table 166). The page's
-/// census skips them before and after the pass; the flags stay for `info`, the census CSV and the
-/// crates that read them, and [`missing`] names them (a refusal with an empty reason is a defect).
-///
+/// without usable media, and the `/BM` of an annotation are handled by the run (left out with
+/// `unmodelled`, or `/BM` set). The page's census skips them before and after the pass; the flags
+/// stay for `info`, the census CSV and the crates that read them, and [`missing`] names them (a
+/// refusal with an empty reason is a defect).
 fn left_out(feature: Feature) -> bool {
     matches!(
         feature,

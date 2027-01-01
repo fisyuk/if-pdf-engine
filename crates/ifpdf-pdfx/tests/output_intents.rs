@@ -745,16 +745,41 @@ fn check_profile_agrees_with_edit() {
 }
 
 /// A8: a broken set — `pdf.malformed`, as for `info`; an item without `/S` stays; a set that is no
-/// array opens, and the edit refuses it.
+/// array opens as none, and so the edit takes it.
 #[test]
 fn malformed_set() {
+    let other = b"<< /S /GTS_PDFA1 /OutputConditionIdentifier (Custom) /Info (x) >>".to_vec();
+    for (value, objects, own) in [
+        ("(x)", vec![], None),
+        ("null", vec![], None),
+        ("9 0 R", vec![], None),
+        ("4 0 R", vec![b"5 0 R".to_vec(), b"4 0 R".to_vec()], None),
+        (
+            "4 0 R",
+            vec![b"5 0 R".to_vec(), b"[6 0 R]".to_vec(), other],
+            Some(Object::Ref(ObjId::new(6, 0))),
+        ),
+    ] {
+        let input = pdf("1.3", &format!("/OutputIntents {value} "), &objects);
+        let mut doc = open(&input);
+        let done = replace(&mut doc, "GTS_PDFX", PSO_INFO, pso());
+        assert_eq!(
+            (done.action, done.removed),
+            (IntentAction::Added, 0),
+            "{value}"
+        );
+        assert_eq!(done.facts.had_intents, own.is_some(), "{value}");
+        assert_eq!(done.facts.version_low.is_some(), own.is_none(), "{value}");
+        let items = intents_array(&doc);
+        assert_eq!(
+            direct(&items[0]).get(b"S"),
+            Some(&Object::Name(Name::new("GTS_PDFX")))
+        );
+        assert_eq!(items[1..], Vec::from_iter(own), "{value}");
+    }
     let mut doc = open(&pdf("1.7", "/OutputIntents (x) ", &[]));
-    let error = run(
-        &mut doc,
-        &IntentEdit::Replace(custom("GTS_PDFX", "x", pso())),
-    )
-    .unwrap_err();
-    assert_eq!(error.message, "/OutputIntents is not an array");
+    let done = run(&mut doc, &IntentEdit::Remove(None)).unwrap();
+    assert_eq!(done.action, IntentAction::NoMatch);
     assert_eq!(changed(&doc), 0);
     for (extra, objects) in [
         ("/OutputIntents [5] ", vec![]),

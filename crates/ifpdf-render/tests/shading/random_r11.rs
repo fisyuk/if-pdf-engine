@@ -513,13 +513,9 @@ fn lab_wide() -> Vec<Case> {
 }
 
 /// A mesh 'by the standard': the own render by 'smooth colour' against the gs of the twin
-/// `equivalent`, for type 4 at `/SM 0` (`FINE` of `mesh_families.rs`).
+/// `equivalent` at `/SM 0` (`FINE` of `mesh_families.rs`).
 fn mesh_standard(name: String, shading: &[u8], equivalent: &[u8], tw: &[u8]) -> Case {
-    let (env, res) = if name == "lab-шире-сетка-4" {
-        fine("", "")
-    } else {
-        Default::default()
-    };
+    let (env, res) = fine("", "");
     case(
         name,
         page("", "", shading, &[], true),
@@ -634,11 +630,7 @@ fn icc_wide() -> Vec<Case> {
         let equivalent = mesh.stream(&clamped);
         let tw = twin(&mesh, &recs);
         // At `/SM 0`, as in [`mesh_standard`].
-        let (env, res) = if kind == 4 {
-            fine("", "")
-        } else {
-            Default::default()
-        };
+        let (env, res) = fine("", "");
         out.push(case(
             format!("icc-шире-сетка-{kind}"),
             page("", "", &shading, std::slice::from_ref(&profile), true),
@@ -969,29 +961,16 @@ fn c9_mesh() -> Vec<Case> {
     out
 }
 
-/// Cases where 1–2 pixels differ are a gs colour error at the ends of the lists (§20.4 item 4): a
-/// trial repeat of the error gives 'matched'. The expectation was changed after the first
-/// comparison to [`Expect::SmoothOrStandard`]; a difference is allowed only in the jobs (device,
-/// ppi) where it was measured.
+/// The case where 1–2 pixels differ by a gs colour error at the ends of the lists (§20.4 item 4), a
+/// difference is allowed only in the jobs (device, ppi) where it was measured.
 ///
 ///
 ///
 ///
 ///
 ///
-pub const LIST_COLORS: [(&str, &[(&str, u32)]); 3] = [
-    ("р11-ф1-002", &[("tiffsep", 72), ("psdcmyk16", 72)]),
-    ("р11-lab-015", &[("tiffsep", 72), ("psdcmyk16", 72)]),
-    (
-        "р11-icc-lab-018",
-        &[
-            ("tiffsep", 150),
-            ("psdcmyk16", 150),
-            ("tiffsep", 300),
-            ("psdcmyk16", 300),
-        ],
-    ),
-];
+pub const LIST_COLORS: [(&str, &[(&str, u32)]); 1] =
+    [("р11-ф1-002", &[("tiffsep", 72), ("psdcmyk16", 72)])];
 
 //
 pub fn all() -> Vec<Case> {
@@ -1002,16 +981,5 @@ pub fn all() -> Vec<Case> {
     out.extend(icc_lab());
     out.extend(t45());
     out.extend(c9_mesh());
-    for c in &mut out {
-        if let Some((_, allowed)) = LIST_COLORS.iter().find(|(name, _)| *name == c.name)
-            && let Expect::Smooth { twin, blank } = &c.expect
-        {
-            c.expect = Expect::SmoothOrStandard {
-                twin: twin.clone(),
-                blank: blank.clone(),
-                allowed: allowed.to_vec(),
-            };
-        }
-    }
     out
 }

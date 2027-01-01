@@ -3,8 +3,8 @@
 //!
 //!
 //!
-//! [`begin`] — on the document of the first part right after opening, before the edits; [`save`] —
-//! the write
+//! [`before`] — on the document of the first part right after opening, before the edits, once for
+//! all files of an input; [`Before::watch`] — the guard of one of them; [`save`] — the write
 //! instead of `Document::save`. The branches:
 //! - no claims — [`Watch::Plain`], written as without a guard;
 //! - there are claims, a maintenance date and [`Guard::begin`] is `Ok`: [`Watch::Guarded`], written
@@ -16,8 +16,9 @@
 //!   `conform.dropped` line
 //!   per claim with the original error.
 //!
-//! On colour conversion [`converted`] is used instead of [`begin`]: the PDF/X and PDF/A claims,
-//! those of an unknown part too, are dropped before the edits, the guard does not start.
+//! On colour conversion [`converted`] is used instead of [`before`]: the PDF/X and PDF/A claims,
+//! those of an unknown part too, are dropped before the edits, the guard does not start. [`joined`]
+//! does the same for a join of files for different print conditions.
 //!
 //!
 //! Code 1 — only `conform.guard` (the order of calls), `Err` of `identify`, of `drop_claim`
@@ -26,6 +27,8 @@
 //! The maintenance date is 1 s later than the latest date of the input data (`date::after_data`,
 //! decision
 //! 2026-11-30); the system time is not read (principle 5).
+
+use std::rc::Rc;
 
 use ifpdf_conform::{
     Claim, DROPPED, Date, Error, GUARD, Guard, Limits, OnBreak, Preserve, RuleSet, WRITER,
@@ -50,22 +53,26 @@ pub enum Watch {
     /// No claims: written as without a guard.
     Plain,
     /// The claims are maintained.
-    Guarded(Box<Guarded>),
+    Guarded(Rc<Guarded>),
     /// The claims are dropped at `begin` or `converted`; the `conform.dropped` lines are at the
     /// write.
     Dropped(Vec<String>),
 }
 
-/// Guard starts by input: the date and the full "before" check of [`begin`] run once per
-/// input; another piece of the same input (`%d`: one document per page) takes the guard
-/// through [`Guard::reuse`] and the same date, or the same error. The key is the input
-/// index (the same bytes, limits and repair set, which `reuse` checks) and the names of the
-/// rule sets.
-#[derive(Default)]
-pub struct Starts(Vec<(usize, Vec<&'static str>, Started)>);
-
-/// Outcome of the date and [`Guard::begin`] on the first piece of an input.
-type Started = Result<(Guard, Date), Error>;
+/// What the guard finds on the unedited document of an input, once for all output files of
+/// it: the claims, the date and the full check "before".
+pub enum Before {
+    /// No claims.
+    Plain,
+    /// The claims can be maintained.
+    Guarded(Rc<Guarded>),
+    /// The guard broke by the error: the claims are dropped in each output file.
+    Broken(
+        Vec<(&'static dyn RuleSet, Claim)>,
+        Vec<&'static dyn RuleSet>,
+        Error,
+    ),
+}
 
 /// The guarded claims: the guard, the maintenance date and the claims 'before'.
 pub struct Guarded {
@@ -169,54 +176,46 @@ pub fn begin(
     sets: &[&'static dyn RuleSet],
     label: &str,
 ) -> Result<Watch, CliError> {
-    start(doc, sets, label, 0, &mut Starts::default())
+    before(doc, sets, label)?.watch(doc, label)
 }
 
-/// [`begin`] for the piece of input `input`: the date and the "before" reports are computed
-/// at the first piece of the input with these `sets` and reused for the next ones
-/// ([`Starts`]).
-pub fn start(
-    doc: &mut Document,
+/// The claims of the unedited document `doc`, the maintenance date and the reports "before".
+pub fn before(
+    doc: &Document,
     sets: &[&'static dyn RuleSet],
     label: &str,
-    input: usize,
-    starts: &mut Starts,
-) -> Result<Watch, CliError> {
+) -> Result<Before, CliError> {
     let limits = Limits::default();
     let found = claims(doc, sets, &limits, label)?;
     if found.is_empty() {
-        return Ok(Watch::Plain);
+        return Ok(Before::Plain);
     }
-    let names: Vec<&'static str> = sets.iter().map(|set| set.set()).collect();
-    let at = match starts
-        .0
-        .iter()
-        .position(|(index, of, _)| *index == input && *of == names)
-    {
-        Some(at) => at,
-        None => {
-            let started = ifpdf_conform::date::after_data(doc)
-                .and_then(|date| Guard::begin(doc, sets, &limits).map(|guard| (guard, date)));
-            starts.0.push((input, names, started));
-            starts.0.len() - 1
-        }
-    };
-    let started = match &starts.0[at].2 {
-        Ok((guard, date)) => guard.reuse(doc).map(|guard| (guard, *date)),
-        Err(error) => Err(error.clone()),
-    };
+    let started = ifpdf_conform::date::after_data(doc)
+        .and_then(|date| Guard::begin(doc, sets, &limits).map(|guard| (guard, date)));
     match started {
-        Ok((guard, date)) => Ok(Watch::Guarded(Box::new(Guarded {
+        Ok((guard, date)) => Ok(Before::Guarded(Rc::new(Guarded {
             guard,
             date,
             sets: sets.to_vec(),
             claims: found.into_iter().map(|(_, claim)| claim).collect(),
         }))),
         Err(error) if error.code == GUARD => Err(cli(label, &error)),
-        Err(cause) => {
-            drop_all(doc, &found, sets, &limits, label)?;
-            let claims: Vec<Claim> = found.into_iter().map(|(_, claim)| claim).collect();
-            Ok(Watch::Dropped(lines(label, &claims, &cause)))
+        Err(cause) => Ok(Before::Broken(found, sets.to_vec(), cause)),
+    }
+}
+
+impl Before {
+    /// The guard of an output file made of `doc`, the document of [`before`]; if the guard broke,
+    /// the claims are dropped here.
+    pub fn watch(&self, doc: &mut Document, label: &str) -> Result<Watch, CliError> {
+        match self {
+            Self::Plain => Ok(Watch::Plain),
+            Self::Guarded(guarded) => Ok(Watch::Guarded(Rc::clone(guarded))),
+            Self::Broken(found, sets, cause) => {
+                drop_all(doc, found, sets, &Limits::default(), label)?;
+                let claims: Vec<Claim> = found.iter().map(|(_, claim)| claim.clone()).collect();
+                Ok(Watch::Dropped(lines(label, &claims, cause)))
+            }
         }
     }
 }
@@ -226,26 +225,37 @@ pub fn start(
 /// 15930-1 §6.3.2, 15930-3, -4, -6 §6.2.2, X-2 — 15930-5 §6.1, X-4 — 15930-7 §6.4.2.1, X-5 — the
 /// requirements of X-4 (15930-8); PDF/A with Device colour — ISO 19005-2 §6.2.4.3, 19005-1
 /// §6.2.3.3. A claim whose value names no part of the sets goes too, as in gs: the engine cannot
-/// check such a part. A carrier gives its first value only, and a broken packet can hold several,
-/// so the claims [`CONVERTED`] identifies (`Limits::default()`) and the unknown ones are read and
-/// dropped in rounds until none is left. The result is [`Watch::Dropped`] with a line per claim,
-/// the known ones first, each kind in the order of identification (PDF/X, then PDF/A); no claims —
-/// [`Watch::Plain`]. A claim that comes back after its removal — `conform.writer`; more than
-/// [`ROUNDS`] — `pdf.limit`.
+/// check such a part. A packet gives all its known PDF/X values but one unknown value a reading,
+/// and a broken one can hold several, so the claims [`CONVERTED`] identifies (`Limits::default()`)
+/// and the unknown ones are read and dropped in rounds until none is left. The result is
+/// [`Watch::Dropped`] with a line per claim, the known ones first, each kind in the order of
+/// identification (PDF/X, then PDF/A); no claims — [`Watch::Plain`]. A claim that comes back after
+/// its removal — `conform.writer`; more than [`ROUNDS`] — `pdf.limit`.
+///
 ///
 ///
 ///
 pub fn converted(doc: &mut Document, label: &str) -> Result<Watch, CliError> {
+    dropped(doc, label, "colour conversion drops output intents")
+}
+
+/// The same for a join whose pages are made for different print conditions: the output intents of the
+/// catalog go, and without one the claim is false.
+pub(super) fn joined(doc: &mut Document, label: &str) -> Result<Watch, CliError> {
+    dropped(
+        doc,
+        label,
+        "the joined pages were made for different print conditions",
+    )
+}
+
+/// Drop every claim, known or not, because of `cause`.
+fn dropped(doc: &mut Document, label: &str, cause: &str) -> Result<Watch, CliError> {
     let (known, unknown) = rounds(doc, label, &CONVERTED)?;
     let lines: Vec<String> = known
         .iter()
         .chain(&unknown)
-        .map(|name| {
-            line(
-                label,
-                &format!("claim {name} dropped: colour conversion drops output intents"),
-            )
-        })
+        .map(|name| line(label, &format!("claim {name} dropped: {cause}")))
         .collect();
     Ok(match lines.is_empty() {
         true => Watch::Plain,
@@ -255,7 +265,7 @@ pub fn converted(doc: &mut Document, label: &str) -> Result<Watch, CliError> {
 
 /// Drop the claims of parts the engine does not know, where a colour conversion keeps the output
 /// intent and the known claims go through the guard: what the conversion did to such a claim cannot
-/// be checked. After [`start`], which wants an unedited document. The result is a line per claim.
+/// be checked. After [`before`], which wants an unedited document. The result is a line per claim.
 ///
 pub fn unknown(doc: &mut Document, label: &str) -> Result<Vec<String>, CliError> {
     let (_, unknown) = rounds(doc, label, &[])?;

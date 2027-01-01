@@ -248,6 +248,7 @@ fn translate_whole_pixels() {
 //
 //
 //
+//
 #[test]
 fn translate_fraction_clips_outward() {
     let doc = open(
@@ -260,23 +261,39 @@ fn translate_fraction_clips_outward() {
     };
     // (media, translate, [(column, inked)] at row 20, [(row, inked)] at column 20).
     type Probes = &'static [(u32, bool)];
-    let cases: [(Media, [f64; 2], Probes, Probes); 3] = [
+    let cases: [(Media, bool, [f64; 2], Probes, Probes); 4] = [
         (
             Media::Page,
+            false,
+            [0.6, 0.6],
+            &[(0, true), (40, true)],
+            &[(0, true), (30, true)],
+        ),
+        (
+            Media::Page,
+            true,
             [0.6, 0.6],
             &[(0, true), (40, true)],
             &[(0, false), (1, true), (30, true)],
         ),
         (
             canvas,
+            false,
             [0.0, 0.3],
             &[(40, true), (41, false)],
             &[(8, false), (9, true), (39, true)],
         ),
-        (canvas, [0.6, 0.6], &[(41, true), (42, false)], &[(8, true)]),
+        (
+            canvas,
+            false,
+            [0.6, 0.6],
+            &[(41, true), (42, false)],
+            &[(8, true)],
+        ),
     ];
-    for (media, translate, columns, rows) in cases {
+    for (media, gs_mode, translate, columns, rows) in cases {
         let mut options = with_media(72, media);
+        options.gs_mode = gs_mode;
         options.translate = Some(translate);
         let got = plates(&doc, &options);
         for &(x, ink) in columns {
@@ -290,6 +307,25 @@ fn translate_fraction_clips_outward() {
             assert_eq!(inked(&got, 20, y), ink, "{media:?} {translate:?}: row {y}");
         }
     }
+}
+
+/// The frame along the page's sides, `/SA true`, on a canvas a pixel larger at `output_pixel`
+/// 1: each side is one pixel (ISO 32000-2 10.7.5), those on the right and at the bottom inside
+/// the page, whose edge is one though the raster goes on.
+#[test]
+fn page_frame_on_a_larger_canvas() {
+    let doc = open(
+        "/MediaBox [0 0 60 40] /Resources << /ExtGState << /Sa << /SA true >> >> >>",
+        "/Sa gs 1 w 0 0 60 40 re S",
+    );
+    let canvas = Media::Fixed {
+        width: 61.0,
+        height: 41.0,
+    };
+    let got = plates(&doc, &with_media(72, canvas));
+    let columns: Vec<u32> = (0..61).filter(|&x| inked(&got, x, 20)).collect();
+    let rows: Vec<u32> = (0..41).filter(|&y| inked(&got, 20, y)).collect();
+    assert_eq!((columns, rows), (vec![0, 59], vec![1, 40]));
 }
 
 /// A non-finite or too far translation, and `translate` with `page_space`, a fitted canvas or

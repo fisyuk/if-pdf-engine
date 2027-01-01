@@ -16,6 +16,7 @@ use ifpdf_cos::{Body, Bytes, Dict, Name, ObjId, Object, Put, StreamData};
 use ifpdf_model::{Batch, Document};
 
 use crate::chain;
+use crate::checks::Got;
 use crate::checks::fonts::PROGRAM_BUDGET;
 use crate::checks::fonts::sfnt;
 
@@ -65,7 +66,11 @@ fn truetype_cids(
         .and_then(|facts| facts.glyphs)
         .ok_or_else(|| "the TrueType program has no maxp glyph count".to_owned())?;
     let map = cidfont.get(b"CIDToGIDMap");
-    match map.map(|map| (map, chain::object(doc, map))) {
+    let read = map.map(|map| (map, chain::read(doc, map)));
+    match read
+        .as_ref()
+        .map(|(map, got)| (*map, got.as_ref().and_then(Got::object)))
+    {
         None => Ok((0..u32::from(glyphs)).collect()),
         Some((_, Some(Object::Name(name)))) if name.as_bytes() == b"Identity" => {
             Ok((0..u32::from(glyphs)).collect())

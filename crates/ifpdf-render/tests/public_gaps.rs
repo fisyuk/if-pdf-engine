@@ -26,6 +26,8 @@ const TITLE: &str = "gaps of the public suites";
 /// 10.7.5), the pixels of these cases match.
 ///
 const STROKE_SA: &str = "table 51 and 10.7.5";
+/// A stroke in a `d1` glyph has the nonstroking colour of the show at every size.
+const D1_STROKE: &str = "ISO 32000-2 Table 111";
 
 // ---------------------------------------------------------------- PDF
 
@@ -658,16 +660,23 @@ fn d1() -> Vec<Case> {
         for shape in ["40 w 200 200 600 600 re S", "40 w 200 200 600 600 re B"] {
             let c = if compose { "c" } else { "n" };
             let s = if shape.ends_with('S') { "S" } else { "B" };
-            out.push(case(
-                format!("d1-big-{s}-{c}"),
-                d1_page(D1 {
-                    shape,
-                    size: 600,
-                    compose,
-                    media: 700,
-                    ..D1_BASE
-                }),
-            ));
+            // Over the glyph cache gs strokes in the stroking colour; the twin has it equal to the
+            // nonstroking one.
+            let page = D1 {
+                shape,
+                size: 600,
+                compose,
+                media: 700,
+                ..D1_BASE
+            };
+            let twin = D1 {
+                colors: "1 0 0 0 k 1 0 0 0 K",
+                ..page
+            };
+            out.push(
+                case(format!("d1-big-{s}-{c}"), d1_page(page))
+                    .standard_as(D1_STROKE, d1_page(twin)),
+            );
         }
     }
     for (ca, big_ca) in [("0.5", "1"), ("1", "0.5")] {
@@ -684,7 +693,7 @@ fn d1() -> Vec<Case> {
     //
     out.into_iter()
         .map(|c| {
-            if c.name.ends_with("tr3") || c.counted.is_some() {
+            if c.name.ends_with("tr3") || c.counted.is_some() || c.twin.is_some() {
                 c
             } else {
                 c.match_counted(STROKE_SA)
@@ -2084,9 +2093,9 @@ fn default_rgb() -> Vec<Case> {
 /// the calling stream in a soft mask group — in the gs mode the chain substitutes and the mask
 /// draws by the standard with the note, like `dr-smask-nores` (step 0, `m_g_sep_page`,
 /// `m_k_dn_page`: gs's luminosity has no described rule); ICCBased of the caller — the chain
-/// replaces, but the luminosity of the mask in the engine is without colour management (decision
-/// 2026-12-01): K 127 and C84 … K98, in gs — K 55 and C49 … K57 (§8.3, step 0 `m_k_none`).
-///
+/// replaces, but in the gs mode the luminosity of the mask is without colour management (decision
+/// 2026-12-01): K 127 and C84 … K98, in gs — K 55 and C49 … K57 (§8.3, step 0 `m_k_none`). The
+/// normal mode draws `-none` as gs.
 ///
 const GS_MODE_ILYA: [&str; 6] = [
     "dgc-mask-g-sep-page",
@@ -2106,9 +2115,6 @@ const GS_MODE_SYCC: [&str; 1] = ["dr-page-jpx18"];
 
 /// The `pdf.by_standard` text of [`GS_MODE_SYCC`] (`JPX_SYCC_DEFAULT` of `ifpdf-render`).
 const JPX_SYCC_DEFAULT: &str = "image: by the standard (ISO 32000-2 §8.6.5.6, §7.4.9): a JPX colr 18 (sYCC) image is not replaced by /DefaultRGB, which replaces DeviceRGB only";
-
-/// Part of the text of the `/Default*` entry (`ifpdf_content::DEFAULT_RGB_BY_STANDARD`).
-const DGC_CLAUSE: &str = "§8.6.5.6: /DefaultGray";
 
 /// Kind of `/DefaultGray` or `/DefaultCMYK` (step 0 of part 2).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2486,41 +2492,37 @@ fn dgc_mask(
     )
 }
 
-/// Soft mask scenes of step 0 (`m_*`): (name, page, the twin by the standard — without replacement
-/// in the mask; `None` — 'matched').
+/// Soft mask scenes of step 0 (`m_*`): (name, page, the twin by the standard; `None` — 'matched').
+/// The default space of the mask's own stream replaces in the mask, by its own profile: that of
+/// the page for a form without `/Resources` (`-none`, as gs), none over empty `/Resources`
+/// (`-own`; gs takes the page's), its own (`-def`, `-ownonly`; gs takes none).
 fn dgc_masks() -> Vec<(String, Vec<u8>, Option<Vec<u8>>)> {
     let mut out = Vec::new();
     // Gray: the page gamma 2.2; the mask `0.5 g`; under the mask `0 0 0 1 k`.
-    for (label, mres, standard) in [
-        ("none", None, true),
-        ("own", Some(""), true),
-        ("def", Some("own"), false),
-    ] {
+    let mut acting = Vec::new();
+    for (label, mres) in [("none", None), ("own", Some("")), ("def", Some("own"))] {
         let mut d = Doc::default();
         let v = dg_value(&mut d, false, Dg::Icc).unwrap_or_default();
         let own = format!("/ColorSpace << /DefaultGray {v} >>");
         let mres = mres.map(|m| if m == "own" { own.as_str() } else { m });
         let pdf = dgc_mask(&mut d, false, Some(&v), mres, "0.5 g", "0 0 0 1 k", "");
-        let twin = standard.then(|| {
-            dgc_mask(
-                &mut Doc::default(),
-                false,
-                None,
-                None,
-                "0.5 g",
-                "0 0 0 1 k",
-                "",
-            )
-        });
+        let twin = match label {
+            "own" => Some(dgc_mask_unreplaced(false)),
+            "def" => Some(acting.clone()),
+            _ => None,
+        };
+        if label == "none" {
+            acting.clone_from(&pdf);
+        }
         out.push((format!("dgc-mask-g-{label}"), pdf, twin));
     }
     // CMYK: the page PSO; the mask `0 0 0 0.5 k`; under the mask — the black of the page
     // (replaced).
-    for (label, page, mres, standard) in [
-        ("none", true, None, true),
-        ("own", true, Some(""), true),
-        ("def", true, Some("own"), false),
-        ("ownonly", false, Some("own"), false),
+    for (label, page, mres) in [
+        ("none", true, None),
+        ("own", true, Some("")),
+        ("def", true, Some("own")),
+        ("ownonly", false, Some("own")),
     ] {
         let mut d = Doc::default();
         let v = dg_value(&mut d, true, Dg::Icc).unwrap_or_default();
@@ -2535,24 +2537,27 @@ fn dgc_masks() -> Vec<(String, Vec<u8>, Option<Vec<u8>>)> {
             "0 0 0 1 k",
             "",
         );
-        let twin = standard.then(|| {
-            let mut d = Doc::default();
-            let v = dg_value(&mut d, true, Dg::Icc).unwrap_or_default();
-            dgc_mask(
-                &mut d,
+        let twin = match label {
+            "own" => Some(dgc_mask_unreplaced(true)),
+            "def" => Some(acting.clone()),
+            "ownonly" => Some(dgc_mask(
+                &mut Doc::default(),
                 true,
                 None,
                 None,
-                "0 0 0 0.5 k",
-                "/X cs 0 0 0 1 scn",
-                &format!("/X {v}"),
-            )
-        });
+                MASK_K_HALF,
+                "0 0 0 1 k",
+                "",
+            )),
+            _ => None,
+        };
+        if label == "none" {
+            acting.clone_from(&pdf);
+        }
         out.push((format!("dgc-mask-k-{label}"), pdf, twin));
     }
-    // Separation as `/DefaultGray` of the mask (its own) and of the page.
+    // Separation as `/DefaultGray` of the mask (its own: it acts, as in gs) and of the page.
     let own = format!("/ColorSpace << /DefaultGray {SEP_A} >>");
-    let plain = |d: &mut Doc| dgc_mask(d, false, None, None, "0.5 g", "0 0 0 1 k", "");
     out.push((
         "dgc-mask-g-sep-own".into(),
         dgc_mask(
@@ -2564,9 +2569,20 @@ fn dgc_masks() -> Vec<(String, Vec<u8>, Option<Vec<u8>>)> {
             "0 0 0 1 k",
             "",
         ),
-        Some(plain(&mut Doc::default())),
+        // `psdcmyk16` only: gs is two of 65535 off there.
+        Some(dgc_mask(
+            &mut Doc::default(),
+            false,
+            None,
+            None,
+            MASK_SEP_HALF,
+            "0 0 0 1 k",
+            "",
+        )),
     ));
-    // Page-level: the colourant SpotA is registered on entry — the twin has `cs` at the start.
+    // The page's: by the standard as the same space given in the mask group explicitly
+    // ([`dgc_mask_explicit`], checked in `gs_mode_of_mask_cases`), the luminosity in gs differs (as
+    // `dr-smask-nores`). The colourant SpotA is registered on entry: the twin has `cs` at the start.
     out.push((
         "dgc-mask-g-sep-page".into(),
         dgc_mask(
@@ -2583,7 +2599,7 @@ fn dgc_masks() -> Vec<(String, Vec<u8>, Option<Vec<u8>>)> {
             false,
             None,
             None,
-            "0.5 g",
+            MASK_SEP_HALF,
             "/R cs 0 0 0 1 k",
             &format!("/R {SEP_A}"),
         )),
@@ -2617,22 +2633,34 @@ fn dgc_masks() -> Vec<(String, Vec<u8>, Option<Vec<u8>>)> {
         "0 0 0 1 k",
         "",
     );
-    let mut d = Doc::default();
-    let v = dg_value(&mut d, true, Dg::Dn4).unwrap_or_default();
-    let twin = dgc_mask(
-        &mut d,
-        true,
-        None,
-        None,
-        "0.2 0.4 0.6 0.1 k",
-        "/X cs 0 0 0 1 scn",
-        &format!("/X {v}"),
-    );
+    let twin = dgc_mask_explicit(true);
     out.push(("dgc-mask-k-dn-page".into(), pdf, Some(twin)));
     out
 }
 
-/// The twin of `dgc-mask-g-sep-page` (`cmyk` false) and `dgc-mask-k-dn-page` in the gs mode: the
+/// The value of `0 0 0 0.5 k` in the mask group by the PSO profile with black point compensation, as
+/// a gray: 18950 of 65535 on the 16-bit plate, 74 of 255 (gs, measure `s458`: 74).
+const MASK_K_HALF: &str = "0.28916 g";
+
+/// The value of [`SEP_A`] at 0.5 in the mask group, as a gray: 45373 of 65535 on the 16-bit plate,
+/// where gs gives 45375 for the same space set explicitly.
+const MASK_SEP_HALF: &str = "0.69235 g";
+
+/// The mask of `dgc-mask-g-none` (`cmyk` false) or `dgc-mask-k-none` without a replacement in it,
+/// what is under the mask unchanged: the twin of the `-own` cases by the standard, and what the gs
+/// mode draws for the `-none` ones.
+fn dgc_mask_unreplaced(cmyk: bool) -> Vec<u8> {
+    let mut d = Doc::default();
+    if !cmyk {
+        return dgc_mask(&mut d, false, None, None, "0.5 g", "0 0 0 1 k", "");
+    }
+    let v = dg_value(&mut d, true, Dg::Icc).unwrap_or_default();
+    let more = format!("/X {v}");
+    let under = "/X cs 0 0 0 1 scn";
+    dgc_mask(&mut d, true, None, None, "0 0 0 0.5 k", under, &more)
+}
+
+/// The twin of `dgc-mask-g-sep-page` (`cmyk` false) and `dgc-mask-k-dn-page` in both modes: the
 /// page's Separation or DeviceN given in the mask group explicitly, the page's colourants
 /// registered, no `/Default*`.
 fn dgc_mask_explicit(cmyk: bool) -> Vec<u8> {
@@ -2930,13 +2958,19 @@ fn default_gray_cmyk() -> Vec<Case> {
         }
     }
     for (name, pdf, twin) in dgc_masks() {
-        // The own DeviceN of the mask: by the standard without replacement, gs replaces; the
-        // alternate is the identity, the pixels matched (the entry is declared).
-        let counted = name == "dgc-mask-k-dn-own";
+        let clause = if name.ends_with("-page") {
+            MASK_DEFAULT
+        } else {
+            DR_CLAUSE
+        };
+        let own_sep = name == "dgc-mask-g-sep-own";
         let c = case(name, pdf);
         out.push(match twin {
-            Some(twin) => c.standard_as(DR_CLAUSE, twin),
-            None if counted => c.match_counted(DGC_CLAUSE),
+            Some(twin) if own_sep => c
+                .allowed(DR_CLAUSE, Some(twin))
+                .expect(Expect::Match)
+                .on_psd(Expect::Allowed(DR_CLAUSE)),
+            Some(twin) => c.standard_as(clause, twin),
             None => c,
         });
     }
@@ -3308,12 +3342,14 @@ fn spot_alternate_not_selected() {
 #[test]
 fn gs_mode_of_mask_cases() {
     // Six `GS_MODE_ILYA` cases in the gs mode: the outcome is fixed. For an ICCBased of the caller
-    // in a mask group the gs chain substitutes, but the luminosity of the mask in the engine is
-    // without colour management (decision 2026-12-01), and the substitution does not change it: the
-    // gs mode = the normal mode byte for byte (gs differs: K55), no count and no entry. Separation
-    // and DeviceN of the caller in a mask group (like `dr-smask-nores`): substituted by the gs
-    // chain and drawn by the standard with the note (ISO 32000-2 §8.6.5.6, §11.6.5.1), as the same
-    // space given in the mask group explicitly; the gap to gs: [`gs_mode_is_gs`].
+    // in a mask group the gs chain substitutes, but the luminosity of the mask in the gs mode is
+    // without colour management (decision 2026-12-01), and the substitution does not change it (gs
+    // differs: K55): the picture is the one without a replacement, no count and no entry. The
+    // normal mode gives that picture for `-own` too, by the standard and counted; `-none` it draws
+    // as gs, not counted. Separation and DeviceN of the caller in a mask group (like
+    // `dr-smask-nores`): substituted by the gs chain and drawn by the standard with the note (ISO
+    // 32000-2 §8.6.5.6, §11.6.5.1), as the same space given in the mask group explicitly; the gap
+    // to gs: [`gs_mode_is_gs`].
     //
     let masks = dgc_masks();
     for name in GS_MODE_ILYA {
@@ -3321,9 +3357,14 @@ fn gs_mode_of_mask_cases() {
             panic!("{name}: no such case");
         };
         if name.ends_with("-page") {
+            let explicit = dgc_mask_explicit(name.contains("-k-"));
+            assert_eq!(
+                own_render(pdf, false).hash,
+                own_render(&explicit, false).hash,
+                "{name}: normal ≠ the space given in the mask group explicitly"
+            );
             let r = mask_page_gs_mode(pdf).unwrap_or_else(|e| panic!("{name}: {e}"));
-            let twin = mask_page_gs_mode(&dgc_mask_explicit(name.contains("-k-")))
-                .unwrap_or_else(|e| panic!("{name} twin: {e}"));
+            let twin = mask_page_gs_mode(&explicit).unwrap_or_else(|e| panic!("{name} twin: {e}"));
             assert_eq!(
                 common::plates_hash(&common::to_gsref(&r.plates)),
                 common::plates_hash(&common::to_gsref(&twin.plates)),
@@ -3339,8 +3380,15 @@ fn gs_mode_of_mask_cases() {
         } else {
             let standard = own_render(pdf, false);
             let gs = own_render(pdf, true);
-            assert_eq!(gs.hash, standard.hash, "{name}: gs mode ≠ normal");
-            assert!(standard.differs > 0 && standard.standard, "{name}: normal");
+            let without = own_render(&dgc_mask_unreplaced(name.contains("-k-")), false);
+            assert_eq!(gs.hash, without.hash, "{name}: gs mode ≠ no replacement");
+            let own = name.ends_with("-own");
+            assert_eq!(gs.hash == standard.hash, own, "{name}: gs mode and normal");
+            assert_eq!(
+                (standard.differs > 0, standard.standard),
+                (own, own),
+                "{name}: normal"
+            );
             assert_eq!((gs.differs, gs.standard), (0, false), "{name}: gs mode");
         }
     }
@@ -3427,18 +3475,25 @@ fn gray_cmyk_by_standard_counts() {
         let gs = own_render(&dgc_form(cmyk, true, Some(false), false), true);
         assert_eq!((gs.differs, gs.standard), (0, false), "gs mode: count");
     }
-    // A soft mask group: no replacement — under the mask K 127 in all four cases of §8.3.
+    // A soft mask group: the default space of the mask's own stream replaces, K 55 or 56 under the
+    // mask, none over empty `/Resources`, K 127. gs takes the page's in all three.
     for (label, pdf) in dgc_masks().into_iter().map(|(n, p, _)| (n, p)) {
         if !label.starts_with("dgc-mask-g-") || label.contains("sep") {
             continue;
         }
         let own = own_render(&pdf, false);
         for (x, y) in [(30, 30), (70, 30), (30, 70), (70, 70)] {
-            assert_eq!(px(&own.plates, b"Black", x, y), 127, "{label}: ({x}, {y})");
+            let k = px(&own.plates, b"Black", x, y);
+            let want = if label.ends_with("-own") {
+                127..=127
+            } else {
+                55..=56
+            };
+            assert!(want.contains(&k), "{label}: ({x}, {y}): {k}");
         }
         assert_eq!(
             own.differs > 0,
-            !label.ends_with("-def"),
+            !label.ends_with("-none"),
             "{label}: count {}",
             own.differs
         );

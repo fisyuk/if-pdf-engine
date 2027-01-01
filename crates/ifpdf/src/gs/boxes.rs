@@ -20,6 +20,7 @@
 //! (as `base()`).
 
 use ifpdf_model::{BoxKind, Page};
+use ifpdf_render::Media;
 
 use crate::CliError;
 
@@ -97,16 +98,22 @@ pub fn declared(page: &Page<'_>, kind: BoxKind) -> bool {
 /// The chosen box has an area inside MediaBox: a side of 0 pt of the page box of
 /// `ifpdf_render::geometry` is `switch.unsupported` with the key name, as on `pdfwrite`; gs stops
 /// there too. A box with an area under a pixel is no refusal: a raster device leaves the page out
-/// (`raster::leave_out_tiny`), `txtwrite` reads it. On a canvas the sides are those of the canvas,
-/// so nothing is refused; an error of `geometry` — the path is as before (the render gives it),
-/// warnings are not printed.
+/// (`raster::leave_out_tiny`), `txtwrite` reads it. A page that is fitted to a canvas is measured
+/// as without one, for the fit needs the size of its box. On a fixed canvas the sides are those of
+/// the canvas: nothing is refused and the page is white, as in gs. An error of `geometry` — the
+/// path is as before (the render gives it), warnings are not printed.
+///
 pub fn side(
     page: &Page<'_>,
     options: &ifpdf_render::Options,
     name: &str,
     label: &str,
 ) -> Result<(), CliError> {
-    let media = ifpdf_render::geometry(page, options).map(|read| read.value.media);
+    let mut options = options.clone();
+    if matches!(options.media, Media::Fit { .. }) {
+        options.media = Media::Page;
+    }
+    let media = ifpdf_render::geometry(page, &options).map(|read| read.value.media);
     match media {
         Ok(Some(media)) if media.size.contains(&0.0) => Err(CliError::new(
             "switch.unsupported",

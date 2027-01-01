@@ -11,7 +11,8 @@ use crate::{cff, sfnt, type1};
 pub(crate) enum Fault {
     Broken(&'static str),
     Later(&'static str),
-    /// gs draws, we do not.
+    /// gs draws, we do not. No program is refused so now.
+    #[allow(dead_code)]
     GsOnly(&'static str),
 }
 
@@ -89,7 +90,7 @@ pub(crate) struct Prepared {
     pub cff2: bool,
     /// The type by bytes does not match the key: gs is silent, we give a class 2 warning.
     pub mismatch: bool,
-    /// The `/W` width matrices of CIDFontType0 (CFF only).
+    /// The matrices of the glyphs and of the `/W` widths of CIDFontType0 (CFF only).
     pub widths: Option<Arc<cff::CidMatrices>>,
     /// The advance scales by FD (CID-keyed CFF only).
     pub advances: Option<Arc<cff::FdAdvances>>,
@@ -104,7 +105,7 @@ pub(crate) struct Prepared {
     /// ([`type1::PRIVATE_MATRIX`]).
     pub repaired: Option<&'static str>,
     /// The program read by the standard where gs differs: the clauses ([`type1::MATRIX_CLAUSE`],
-    /// [`type1::PAINT_CLAUSE`]).
+    /// [`type1::PAINT_CLAUSE`], [`cff::FD_MATRIX_CLAUSE`]).
     pub clauses: Clauses,
 }
 
@@ -170,7 +171,7 @@ pub(crate) fn prepare(data: &[u8], key: Key) -> Result<Prepared, Fault> {
             masters: cff_masters(data),
             weight_vector: false,
             repaired: None,
-            clauses: [None; 2],
+            clauses: [n.clause, None],
         })
     };
     match kind {

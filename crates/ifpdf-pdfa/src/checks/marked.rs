@@ -8,6 +8,11 @@
 //! of the property list, or of the structure element that owns the `/MCID` of the sequence
 //! (`/StructParents` of the page or form → `/ParentTree` of the structure tree root, 14.7.4.4).
 //!
+//! A sequence ends with the stream that opened it: it "shall be entirely contained within a single
+//! content stream" (14.6.1), of whatever kind. The interpreter keeps one that a form or a `d0` glyph
+//! left open, for that is how it paints broken input; here the question is whether the text has an
+//! `/ActualText` by the standard, so the two differ on purpose.
+//!
 //! Work is bounded (principle 7): `/ParentTree` is indexed once per document, one step per
 //! node and per `/Kids` or `/Nums` entry, a cycle in `/Kids` ending at the visited set;
 //! property lists are read in place, never copied, and a named one once per frame (an
@@ -19,6 +24,7 @@ use ifpdf_cos::{Dict, ObjId, Object};
 use ifpdf_model::{Category, Document, Resources, Value};
 
 use super::fonts::First;
+use super::objects::no_value;
 use crate::chain;
 
 /// Facts of the level A pass.
@@ -123,8 +129,16 @@ fn integer(doc: &Document, object: &Object) -> Option<i64> {
     held(doc, object)?.object()?.as_int()
 }
 
+/// Whether `dict` has an `/ActualText`; one without a value covers nothing.
+fn has_text(doc: &Document, dict: &Dict) -> bool {
+    let text = dict.get(b"ActualText");
+    text.is_some_and(|text| !no_value(doc, text))
+}
+
 /// One open frame: its resources, `/StructParents` and the named property lists read.
 struct Frame<'s> {
+    /// How many of the open sequences are of the streams around: those an `EMC` here did not end.
+    depth: usize,
     resources: Option<Resources<'s>>,
     parents: Option<i64>,
     lists: HashMap<Vec<u8>, Option<List>>,
@@ -155,6 +169,7 @@ impl<'s> Stack<'s> {
             doc,
             number,
             frames: vec![Frame {
+                depth: 0,
                 resources: Some(resources.clone()),
                 parents: struct_parents,
                 lists: HashMap::new(),
@@ -183,15 +198,43 @@ impl<'s> Stack<'s> {
             .and_then(|key| integer(doc, key))
             .or_else(|| caller.and_then(|frame| frame.parents));
         self.frames.push(Frame {
+            depth: self.open.len(),
             resources,
             parents,
             lists: HashMap::new(),
         });
     }
 
+    /// The frame of an annotation is entered: the content of the page is over, and what it left open.
+    pub(crate) fn annotation(&mut self) {
+        let depth = self.frames.last().map_or(0, |frame| frame.depth);
+        self.close(depth);
+        self.enter(None);
+    }
+
+    /// The stream of the frame is over: its own sequences end, those of the streams around that it
+    /// ended stay so.
     pub(crate) fn leave(&mut self) {
-        if self.frames.len() > 1 {
-            self.frames.pop();
+        if self.frames.len() > 1
+            && let Some(frame) = self.frames.pop()
+        {
+            self.close(frame.depth);
+            self.lower();
+        }
+    }
+
+    /// End the open sequences above `depth`.
+    fn close(&mut self, depth: usize) {
+        while self.open.len() > depth {
+            self.covered -= usize::from(self.open.pop() == Some(true));
+        }
+    }
+
+    /// The current frame has no more sequences of the streams around than are open.
+    fn lower(&mut self) {
+        let open = self.open.len();
+        if let Some(frame) = self.frames.last_mut() {
+            frame.depth = frame.depth.min(open);
         }
     }
 
@@ -215,7 +258,10 @@ impl<'s> Stack<'s> {
                     self.open.push(cover);
                 }
             }
-            b"EMC" if self.open.pop() == Some(true) => self.covered -= 1,
+            b"EMC" => {
+                self.close(self.open.len().saturating_sub(1));
+                self.lower();
+            }
             _ => {}
         }
     }
@@ -271,7 +317,7 @@ impl<'s> Stack<'s> {
         Some(List {
             lang: lang
                 .and_then(|lang| bad_language(lang.as_ref().and_then(Item::object), self.number)),
-            actual: dict.get(b"ActualText").is_some(),
+            actual: has_text(doc, dict),
             mcid: dict.get(b"MCID").and_then(|mcid| integer(doc, mcid)),
         })
     }
@@ -312,9 +358,7 @@ impl<'s> Stack<'s> {
         }) else {
             return false;
         };
-        owner
-            .dict()
-            .is_some_and(|element| element.get(b"ActualText").is_some())
+        owner.dict().is_some_and(|element| has_text(doc, element))
     }
 
     /// `/ParentTree` of the structure tree root as a map from key to value (ISO 32000-1,

@@ -1218,3 +1218,161 @@ fn bomb_long_names_are_charged() {
         assert_eq!(code.as_deref(), Some("pdf.limit"), "{what}");
     }
 }
+
+/// The pass over a stream keeps no more nested `q` than the interpreter, which counts all the
+/// streams of a page together: a deeper page is drawn by neither.
+#[test]
+fn nested_saves_beyond_the_interpreter() {
+    let nested = |count| {
+        let content = format!("/X cs 1 scn 0 0 1 1 re f {}", "q ".repeat(count));
+        plan(&open(&packed_page(content.as_bytes())), &convert_x())
+    };
+    let error = nested(100_001).expect_err("a limit");
+    assert_eq!(error.code, "pdf.limit", "{}", error.text);
+    assert_eq!(error.object.map(|id| id.num), Some(4));
+}
+
+/// The depth the interpreter takes is converted.
+#[test]
+fn nested_saves_of_the_interpreter() {
+    let content = format!("/X cs 1 scn 0 0 1 1 re f {}", "q ".repeat(100_000));
+    let plan = plan(&open(&packed_page(content.as_bytes())), &convert_x()).expect("plan");
+    assert!(!plan.is_empty());
+}
+
+/// Empty parts of `/Contents` shared by many pages have no bytes to charge, and each still takes a
+/// place in the lists of each page.
+#[test]
+fn repeated_empty_contents_are_charged() {
+    let resources = "<</ColorSpace <</X [/Separation /X /DeviceCMYK 20000 0 R]>>>>";
+    let mut doc = Doc::new(vec![Page::new(b"/X cs 1 scn 0 0 1 1 re f", resources); 10]).obj(
+        20_000,
+        b"<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1>>",
+    );
+    let parts: String = (0..100u32).map(|k| format!("{} 0 R ", 1000 + k)).collect();
+    for k in 0..100 {
+        doc = doc.obj(1000 + k, &common::stream("", b""));
+    }
+    for k in 0..10 {
+        let page = format!(
+            "<</Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Resources {resources} \
+             /Contents [{} 0 R {parts}]>>",
+            4 + 2 * k
+        );
+        doc = doc.obj(3 + 2 * k, page.as_bytes());
+    }
+    let limits = ifpdf_inks::Limits {
+        repeat_decoded: 32 << 10,
+        ..ifpdf_inks::Limits::default()
+    };
+    let error = ifpdf_inks::plan_with(&open(&doc.bytes()), &convert_x(), &limits);
+    let error = error.expect_err("a limit");
+    assert_eq!(error.code, "pdf.limit");
+    assert!(
+        error.text.contains("Limits::repeat_decoded"),
+        "{}",
+        error.text
+    );
+}
+
+/// The hot path of the paints under overprint, two spaces in turn: `cs` with a space already read,
+/// and a change of the space at each paint. The processor time of the plan; the peak of the memory
+/// is that of `/usr/bin/time -l`. 400,000 repeats: `edit_memory` holds two edits and the place of a
+/// colour for each.
+#[test]
+#[ignore]
+fn paints_of_two_spaces_400k() {
+    let mut content = String::from("/GS gs\n");
+    for k in 0..400_000u32 {
+        let space = if k % 2 == 0 { 'A' } else { 'B' };
+        content.push_str(&format!("/{space} cs {} scn 0 0 m 9 0 l 9 9 l f\n", k % 10));
+    }
+    let tint = "<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0.8 0 0.4 0.2] /N 1>>";
+    let resources = format!(
+        "<</ColorSpace <</A [/Separation /X /DeviceCMYK {tint}] \
+         /B [/Separation /Y /DeviceCMYK {tint}]>> /ExtGState <</GS <</OP true /op true>>>>>>"
+    );
+    let bytes = Doc::one(content.as_bytes(), &resources).bytes();
+    let ticket = Ticket {
+        convert: Some(ifpdf_inks::Convert {
+            inks: vec!["X".into(), "Y".into()],
+            ..Default::default()
+        }),
+    };
+    let doc = open(&bytes);
+    let (time, planned) = cpu_time::spent(|| plan(&doc, &ticket));
+    assert!(!planned.expect("plan").is_empty());
+    println!("400k paints of two spaces: {:.3} s", time.as_secs_f64());
+}
+
+/// A sink that asks for nothing.
+struct Nothing;
+impl ifpdf_content::Sink for Nothing {
+    fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+}
+
+/// `Limits::page_work` counts over the pages and over both passes, each quantity apart. Three pages
+/// call one form that paints with the X of the caller under overprint and shows glyphs, so both the
+/// overprint pass and the pass of places run; they name one `/Annots` array of two elements, which
+/// a run walks uncounted. Catches a count of one pass or one that starts anew at a page or a pass,
+/// a quantity left out and the shared array not counted.
+#[test]
+fn page_work_is_counted_over_pages_and_passes() {
+    type Field = fn(&mut ifpdf_info::Work) -> &mut u64;
+    let resources = "<</ColorSpace <</X [/Separation /X /DeviceCMYK 20 0 R]>> \
+                     /ExtGState <</GS <</OP true /op true>>>> /XObject <</Fm 30 0 R>>>>";
+    let page = Page::new(b"/GS gs /X cs /Fm Do", resources)
+        .extra(" /MediaBox [0 0 100 100] /Annots 40 0 R");
+    let font = "<</Font <</F <</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>>>>>";
+    let content = b"0.5 scn 0 0 9 9 re f BT /F 9 Tf (abc) Tj ET";
+    let bytes = Doc::new(vec![page; 3])
+        .obj(
+            20,
+            b"<</FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1>>",
+        )
+        .obj(30, &common::form(content, font, ""))
+        .obj(40, b"[41 0 R 41 0 R]")
+        .obj(
+            41,
+            b"<</Type /Annot /Subtype /Square /F 2 /Rect [0 0 9 9]>>",
+        )
+        .bytes();
+    let doc = open(&bytes);
+    let interpreter =
+        ifpdf_content::Interpreter::new(&doc, ifpdf_content::Options::default()).expect("new");
+    let spent: Vec<ifpdf_content::Spent> = (1..=3)
+        .map(|number| {
+            let page = doc.page(number).expect("page").expect("page");
+            let (run, spent) = interpreter.value.run_measured(&page, &mut Nothing);
+            run.expect("the page runs");
+            spent
+        })
+        .collect();
+    let sum = |share: fn(&ifpdf_content::Spent) -> u64| spent.iter().map(share).sum::<u64>();
+    let rows: [(&str, u64, Field); 6] = [
+        ("operators", sum(|s| s.operators), |w| &mut w.operators),
+        ("bytes", sum(|s| s.bytes), |w| &mut w.bytes),
+        ("work", sum(|s| s.work), |w| &mut w.work),
+        ("decoded", sum(|s| s.decoded as u64), |w| &mut w.decoded),
+        ("items", sum(|s| s.items as u64 + 2), |w| &mut w.items),
+        ("glyphs", sum(|s| s.glyphs), |w| &mut w.glyphs),
+    ];
+    for (quantity, pages, field) in rows {
+        assert!(pages > 0, "{quantity}");
+        let with = |ceiling: u64| {
+            let mut limits = ifpdf_inks::Limits::default();
+            *field(&mut limits.page_work) = ceiling;
+            ifpdf_inks::plan_with(&doc, &convert_x(), &limits)
+        };
+        assert!(
+            with(2 * pages).is_ok(),
+            "{quantity}: {:?}",
+            with(2 * pages).err()
+        );
+        let error = with(2 * pages - 1).expect_err(quantity);
+        assert_eq!(error.code, "pdf.limit", "{quantity}");
+        let limit = format!("Limits::page_work.{quantity} limit");
+        assert!(error.text.contains(&limit), "{}", error.text);
+        assert_eq!(error.object.map(|id| id.num), Some(7), "the last page");
+    }
+}

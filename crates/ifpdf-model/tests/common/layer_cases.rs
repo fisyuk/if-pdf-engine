@@ -119,7 +119,6 @@ fn refused(
 }
 
 const OC: &[(S, &str)] = &[(S::Layers, "pdf.oc")];
-const OC_READING: &[(S, &str)] = &[(S::Layers, "pdf.oc"), (S::Layers, "pdf.gs_reading")];
 const LAYERS_READING: &[(S, &str)] = &[(S::Layers, "pdf.gs_reading")];
 const VISIBLE_OC: &[(S, &str)] = &[(S::Visible, "pdf.oc")];
 const VISIBLE_READING: &[(S, &str)] = &[(S::Visible, "pdf.gs_reading")];
@@ -182,7 +181,7 @@ pub fn layers() -> Vec<Case> {
             &[(S::Layers, "pdf.oc"), (S::Visible, "pdf.oc")],
             CLEAN,
         ),
-        row(
+        standard(
             "oc_base_on_on_off",
             layered(
                 Some(&props(&format!("/BaseState /OFF /ON [{L2}] /OFF [{L2}]"))),
@@ -191,12 +190,14 @@ pub fn layers() -> Vec<Case> {
                 &[],
                 &[],
             ),
-            false,
-            Some(true),
-            OC_READING,
-            CLEAN,
-        ),
-        row(
+            true,
+            &[(S::Layers, "pdf.oc"), (S::Visible, "pdf.by_standard")],
+        )
+        .check(|doc| {
+            same("X is visible", x_visible(doc)?, true)?;
+            same("is_on_default(L2)", l2_default(doc)?, true)
+        }),
+        standard(
             "base_off_on_off",
             layered(
                 Some(&props(&format!(
@@ -207,11 +208,13 @@ pub fn layers() -> Vec<Case> {
                 &[],
                 &[],
             ),
-            false,
-            Some(true),
-            OC_READING,
-            CLEAN,
-        ),
+            true,
+            &[(S::Layers, "pdf.oc"), (S::Visible, "pdf.by_standard")],
+        )
+        .check(|doc| {
+            same("X is visible", x_visible(doc)?, true)?;
+            same("is_on_default(L2)", l2_default(doc)?, true)
+        }),
         row(
             "base_off_only_off",
             layered(
@@ -226,7 +229,7 @@ pub fn layers() -> Vec<Case> {
             OC,
             CLEAN,
         ),
-        row(
+        standard(
             "off_on_base_off_order",
             layered(
                 Some(&props(&format!("/OFF [{L2}] /ON [{L2}] /BaseState /OFF"))),
@@ -235,11 +238,13 @@ pub fn layers() -> Vec<Case> {
                 &[],
                 &[],
             ),
-            false,
-            Some(true),
-            OC_READING,
-            CLEAN,
-        ),
+            true,
+            &[(S::Layers, "pdf.oc"), (S::Visible, "pdf.by_standard")],
+        )
+        .check(|doc| {
+            same("X is visible", x_visible(doc)?, true)?;
+            same("is_on_default(L2)", l2_default(doc)?, true)
+        }),
         row(
             "base_unchanged_off",
             layered(
@@ -956,9 +961,9 @@ pub fn layers() -> Vec<Case> {
             LAYERS_READING,
             CLEAN,
         ),
-        // An OCG from /AS of an OCMD as a dictionary — as gs, /Usage over /P (by the standard /P
-        // /AllOff from OFF — visible).
-        row(
+        // An OCG from /AS of an OCMD as a dictionary: /P /AllOff reads the state OFF that /AS sets,
+        // so the OCMD is visible (§8.11.2.2); gs reads /Usage over /P.
+        standard(
             "ocmd_dict_as_alloff",
             layered(
                 Some(&props(&as_print(""))),
@@ -967,16 +972,18 @@ pub fn layers() -> Vec<Case> {
                 &[(13, &format!("<< /Type /OCMD /OCGs {L2} /P /AllOff >>"))],
                 &[],
             ),
-            false,
-            Some(true),
+            true,
             &[
                 (S::Layers, "pdf.gs_reading"),
-                (S::Visible, "pdf.gs_reading"),
+                (S::Visible, "pdf.by_standard"),
             ],
-            CLEAN,
-        ),
-        // S5: an OCMD as an array — base(·) without /AS, as gs (§8.11.4.5 allows it).
-        row(
+        )
+        .check(|doc| {
+            same("X is visible", x_visible(doc)?, true)?;
+            same("is_on_default(L2)", l2_default(doc)?, true)
+        }),
+        // An OCMD as an array reads the state ON that /AS sets; gs leaves /AS out.
+        standard(
             "ocmd_array_as_print",
             layered(
                 Some(&props(&format!("/OFF [{L2}] {}", as_print("")))),
@@ -985,14 +992,16 @@ pub fn layers() -> Vec<Case> {
                 &[(13, &format!("<< /Type /OCMD /OCGs [{L2}] >>"))],
                 &[],
             ),
-            false,
-            Some(false),
+            true,
             &[
                 (S::Layers, "pdf.gs_reading"),
-                (S::Visible, "pdf.gs_reading"),
+                (S::Visible, "pdf.by_standard"),
             ],
-            CLEAN,
-        ),
+        )
+        .check(|doc| {
+            same("X is visible", x_visible(doc)?, true)?;
+            same("is_on_default(L2)", l2_default(doc)?, false)
+        }),
         // /OCGs null with /BaseState /OFF — the absent key, /P has no effect, the OCMD is visible
         // (ISO 32000-2 §7.3.7, Table 97); gs reads it by /BaseState and hides it (`s1103_oc`
         // `ocgs_n`).

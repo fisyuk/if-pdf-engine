@@ -106,7 +106,8 @@ Every raster device of the command line draws pages with this renderer
   stroked with a pattern; forms without `/Resources`. Text and paths painted with a
   pattern under transparency (`Tr` 2, `B`, `b`) are drawn in an implicit group.
 - Colour inside transparency groups: Separation and DeviceN with process colorants,
-  the `All` colorant, a soft mask group whose `/CS` is a CIE-based space.
+  the `All` colorant, a soft mask group whose `/CS` is a CIE-based space,
+  `/DefaultGray`, `/DefaultRGB` and `/DefaultCMYK` in the content of a soft mask.
 - Images painted with overprint under a soft mask, with and without spot inks; a
   luminosity mask with a CIE-based `/CS` is drawn without colour management, with a
   warning for Lab.
@@ -132,6 +133,9 @@ Every raster device of the command line draws pages with this renderer
 - The whole media box: a page, or a window of it, drawn with what lies outside its CropBox
   (`Options::crop_clip` of `ifpdf-render`;
   [using the engine as a library](embedding.md#windows-of-a-page)).
+- A page drawn turned by any angle from -45 to 45 degrees, at full sharpness, to lay it over
+  another (`Options::turn` of `ifpdf-render`, and the previews;
+  [using the engine as a library](embedding.md#a-page-turned-by-an-angle)).
 - A page drawn without chosen objects, each named by its operator and the forms around it
   (`Options::left_out` of `ifpdf-render`; `ifpdf-geometry` and `ifpdf-text` leave them out too;
   [using the engine as a library](embedding.md#paints-left-out-by-name)).
@@ -193,7 +197,10 @@ Every raster device of the command line draws pages with this renderer
 - Spot inks: a plate for each spot ink, and spot inks in the composite through their
   CMYK equivalents.
 - A composite CMYK image built from the process plates, spot colours through their
-  alternate colour space: `tiff32nc`, `tiff64nc` (16 bits), `pamcmyk32` and `jpegcmyk`.
+  alternate colour space: `tiff32nc`, `tiff64nc` (16 bits), `pamcmyk32` and `jpegcmyk`. A
+  document in which a spot ink takes part in overprint is drawn there as in print, without a
+  switch ([overprint of a spot ink](output.md#overprint-of-a-spot-ink)); `-difPDFProof=false`
+  turns that off.
 - Downscaling: the page rendered at `-r` and each block of N × N pixels reduced to one,
   plates and composite (`-dDownScaleFactor=N`, N from 1 to 8, on `tiffsep`,
   `tiffscaled32`, `psdcmyk` and `psdcmyk16`; `jpegcmyk` takes only 1), and the pixels of
@@ -219,9 +226,10 @@ Every raster device of the command line draws pages with this renderer
 - A document is opened, changed and saved; changes are grouped in transactions that roll
   back as a whole (`ifpdf-model`). A document with a certification signature that forbids
   changes (DocMDP, P = 1) is not written incrementally with changes.
-- Full writing: untouched objects are copied as raw bytes with their object numbers,
-  `/ID` is kept, and the same input gives the same bytes (`ifpdf-cos`). On the command
-  line `pdfwrite` writes this way.
+- Full writing: untouched objects are copied as raw bytes with their object numbers (new
+  numbers in a linearized file, and where pages are left out and more numbers would be free
+  than used), the first string of `/ID` is kept, and the same input gives the same bytes
+  (`ifpdf-cos`). On the command line `pdfwrite` writes this way.
 - Incremental writing: the original file as is, plus a new section (Rust API).
 - Compressed streams of the engine's own, object streams and cross-reference streams in
   the output.
@@ -240,7 +248,8 @@ Every raster device of the command line draws pages with this renderer
   print proof on RGB and gray devices (among them `tiffscaled24` and `tiffscaled8`) for files
   made for print and with `-difPDFProof`, and output in the device colour space for the others; its own version and help; the [diagnostic codes](codes.md).
 - Whole-document changes of the kind Ghostscript's `pdfwrite` makes:
-  - downsampling and recompressing images (`ifpdf-downsample`); on the command line the
+  - downsampling and recompressing images (`ifpdf-downsample`), in the Rust API also of a
+    list of chosen images and inline images alone; on the command line the
     `pdfwrite` switches `-dDownsample*Images`, `-d*ImageResolution` and the image
     filter switches; an image they would change and it cannot convert (for example JPEG 2000 it
     cannot write back, damaged data, an inline image whose new data would hold `EI`) stops the run with
@@ -283,8 +292,8 @@ Every raster device of the command line draws pages with this renderer
     from 1.3 to 1.7 below the version of the input flattens transparency below PDF 1.4
     (without a transparent page, removes the keys of transparency),
     resolves optional content below PDF 1.5, removing what is hidden, and converts JBIG2,
-    JPEG 2000 and 16-bit images, OpenType font programs and the UTF-8 text strings of a
-    PDF 2.0 file where the level has no such feature; what cannot be converted
+    JPEG 2000 and 16-bit images, OpenType font programs, predefined CMaps and the UTF-8
+    text of a PDF 2.0 file where the level has no such feature; what cannot be converted
     (`/UserUnit`, for example) stops the run with `version.lower`, and what differs for
     an older reader is reported with `version.changed`;
     `-dCompatibilityLevel=2` writes the PDF 2.0 header and changes nothing else, and a
@@ -356,7 +365,9 @@ cropping and for EPS. It takes the box from the page content without a raster
 - Replacing a spot ink with process colours while keeping overprint, with a choice of
   what happens to zero tones under overprint (keep, erase, erase in vectors only); the
   list of inks and their CMYK equivalents (`ifpdf-inks`). The `info` report lists the
-  inks too.
+  inks too. An ink whose colour the file gives in Lab, RGB or gray goes to CMYK as well,
+  through the built-in print profile or, for a file that claims PDF/X, the profile of its
+  output intent.
 - Facts for PDF/X in the `info` report: version, page boxes, `/Trapped`, font embedding,
   transparency, output intent.
 
@@ -385,5 +396,6 @@ cropping and for EPS. It takes the box from the page content without a raster
   conform. The conversion keeps a PDF/X claim that the converted file still conforms to,
   and in parts 2 and 3 keeps a complete halftone, taking out only the keys of it that
   PDF/A forbids; on the command line a PDF 2.0 file is written as 1.7
-  ([Ghostscript compatibility](compatibility.md)). Through the Rust API the PDF/A check
-  stops on a cancel flag with `conform.cancelled`.
+  ([Ghostscript compatibility](compatibility.md)), and in parts 2 and 3 so is a file of a
+  version 1.n with n above 7, such as `%PDF-1.9`. Through the Rust API the PDF/A check stops
+  on a cancel flag with `conform.cancelled`.

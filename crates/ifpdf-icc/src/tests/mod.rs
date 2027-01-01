@@ -2,6 +2,8 @@
 //! `tests/fixtures/icc`.
 
 mod bpc;
+mod damage;
+mod elements;
 mod golden;
 mod inks;
 mod kpreserve;
