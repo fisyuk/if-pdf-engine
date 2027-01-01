@@ -2,7 +2,7 @@
 //!
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-render --test transparency_bombs -- --ignored --test-threads=1
+//! cargo test --release -p ifpdf-render --features probes --test transparency_bombs -- --ignored --test-threads=1
 //! ```
 //!
 //! The counting allocator and the peak formula are as in `bombs.rs`.

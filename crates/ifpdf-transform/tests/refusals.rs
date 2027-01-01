@@ -516,10 +516,10 @@ fn form(resources: &str, content: &[u8]) -> Vec<u8> {
 
 /// A case of a stream without calls: the name, the form's content, its resources, object 6, the
 /// kind of the refusal.
-type UncalledCase<'a> = (&'a str, &'a [u8], String, Vec<u8>, &'a str);
+type UncalledCase<'a> = (&'a str, &'a [u8], String, Vec<u8>);
 
-/// An appearance `/D` (object 5) with an image, `sh`, a pattern, a Type 3 font or `BI` with a named
-/// ICC-RGB — `transform.not_ready` with a place in the form, the document is the old one.
+/// An appearance `/D` (object 5) with a Type 3 font or `BI` with a named ICC-RGB stays as written
+/// and is named, one with an image, `sh` or a pattern is converted; the run ends.
 ///
 #[test]
 fn uncalled_streams_refuse_what_they_cannot_translate() {
@@ -539,7 +539,6 @@ fn uncalled_streams_refuse_what_they_cannot_translate() {
             b"0 0 1 rg /Im0 Do",
             "/XObject << /Im0 6 0 R >>".into(),
             image,
-            "image",
         ),
         (
             "шейдинг",
@@ -548,28 +547,24 @@ fn uncalled_streams_refuse_what_they_cannot_translate() {
                 "/Shading << /Sh0 << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 0] /Function {RGB_FN} >> >>"
             ),
             b"null".to_vec(),
-            "shading",
         ),
         (
             "узор",
             b"/Pattern cs /P0 scn 0 0 1 1 re f",
             "/Pattern << /P0 6 0 R >>".into(),
             pattern,
-            "pattern",
         ),
         (
             "Type 3",
             b"BT /F0 1 Tf (a) Tj ET",
             "/Font << /F0 6 0 R >>".into(),
             type3,
-            "Type 3",
         ),
         (
             "BI с именованным ICC",
             b"BI /W 1 /H 1 /CS /CS0 /BPC 8 ID \xff\x00\x00\nEI",
             "/ColorSpace << /CS0 [/ICCBased 6 0 R] >>".into(),
             srgb,
-            "image",
         ),
     ];
     // Spaces that `/DefaultCMYK` maps; an ICC-based CMYK is one by the switch.
@@ -579,7 +574,6 @@ fn uncalled_streams_refuse_what_they_cannot_translate() {
             b"/CS0 cs 0 0 1 1 re f",
             format!("/ColorSpace << /DefaultCMYK [/ICCBased 6 0 R] /CS0 {space} >>"),
             stream("/N 4", &profile(PSO)),
-            "uncalled stream under /Default*",
         )
     };
     let mut over = plan();
@@ -601,16 +595,37 @@ fn uncalled_streams_refuse_what_they_cannot_translate() {
             over,
         ),
     ];
-    let cases = cases.into_iter().map(|case| (case, plan())).chain(mapped);
-    for ((name, content, resources, extra, kind), plan) in cases {
-        let doc = one("", &down(5), FILL, vec![form(&resources, content), extra]);
-        refused(name, doc, &plan, code::NOT_READY, kind, "obj 5 0");
+    let mut encoded = plan();
+    encoded.colors.as_mut().expect("colors").image_encode =
+        Some(ifpdf_transform::ImageEncode::Flate);
+    let cases = cases.into_iter().map(|case| (case, encoded.clone()));
+    let cases = cases.chain(mapped);
+    for ((name, content, resources, extra), plan) in cases {
+        let mut doc = one("", &down(5), FILL, vec![form(&resources, content), extra]);
+        let state = |doc: &Document| {
+            [5, 6].map(|num| match doc.get(ObjId { num, r#gen: 0 }).expect("get") {
+                Some(parsed) => format!("{:?}", parsed.body),
+                None => String::new(),
+            })
+        };
+        let before = state(&doc);
+        let report = run(&mut doc, &plan, &Limits::default()).expect(name);
+        if ["изображение", "шейдинг", "узор"].contains(&name) {
+            assert_ne!(state(&doc), before, "{name}");
+            assert_eq!(report.uncalled_kept, 0, "{name}: {report}");
+            continue;
+        }
+        assert_eq!(state(&doc), before, "{name}");
+        let named = |w: &ifpdf_transform::Warning| w.places == ["obj 5 0"];
+        assert!(
+            report.uncalled_kept == 1 && report.warnings.iter().any(named),
+            "{name}: {report}"
+        );
     }
 }
 
 /// P3: a form whose `/BBox` has no height, which no pass enters, inherits the caller's space (T9, §8.6.8): DeviceRGB — its `sc`
-/// is converted into four operands; the caller's ICC-RGB — the form's `sc` before its own `cs` —
-/// leaves the form as written, and it is named.
+/// is converted into four operands; so is the caller's ICC-RGB.
 #[test]
 fn hidden_form_inherits_caller_space() {
     let hidden = |set: &str, extra: Vec<Vec<u8>>| {
@@ -628,23 +643,21 @@ fn hidden_form_inherits_caller_space() {
     };
     let mut rgb = hidden("/DeviceRGB cs", vec![]);
     run(&mut rgb, &plan(), &Limits::default()).expect("P3");
-    let lines = stream_ops(&rgb, 5);
-    let sc = lines.iter().find(|l| l.ends_with(" sc")).expect("sc");
-    assert_eq!(
-        sc.matches("Real(Real").count() + sc.matches("Int(").count(),
-        4,
-        "P3: {lines:?}"
-    );
+    let four = |doc: &Document| {
+        let lines = stream_ops(doc, 5);
+        let sc = lines.iter().find(|l| l.ends_with(" sc")).expect("sc");
+        assert_eq!(
+            sc.matches("Real(Real").count() + sc.matches("Int(").count(),
+            4,
+            "P3: {lines:?}"
+        );
+    };
+    four(&rgb);
     let srgb = stream("/N 3", &profile("ifpdf-color/profiles/sRGB.icc"));
     let mut icc = hidden("/CS0 cs", vec![srgb]);
-    let before = stream_ops(&icc, 5);
     let report = run(&mut icc, &plan(), &Limits::default()).expect("the caller's ICC space");
-    assert_eq!(stream_ops(&icc, 5), before);
-    assert_eq!(report.uncalled_kept, 1, "{report}");
-    assert!(
-        report.warnings.iter().any(|w| w.places == ["obj 5 0"]),
-        "{report}"
-    );
+    four(&icc);
+    assert_eq!(report.uncalled_kept, 0, "{report}");
 }
 
 /// A mask that inherits the colour: P4 — `sc` in an inherited DeviceRGB with no fill — a refusal

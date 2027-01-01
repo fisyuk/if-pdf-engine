@@ -465,6 +465,9 @@ fn unshown_converted_or_named() {
              <</FunctionType 2/Domain[0 1]/N 1/C0[0 0 0 0]/C1[0 1 0 0]>>>>>>"
         )
     };
+    let shading = "<</ShadingType 2/ColorSpace/DeviceCMYK/Coords[0 0 9 0]/Function\
+                   <</FunctionType 2/Domain[0 1]/N 1/C0[0 0 0 0]/C1[0 1 0 0]>>>>"
+        .to_string();
     type Row = (
         &'static str,
         (String, String),
@@ -565,8 +568,8 @@ fn unshown_converted_or_named() {
             row("", pattern),
             "",
             vec![(5, stream(&format!("{TILE}{spot}"), set))],
-            vec![],
             vec![5],
+            vec![],
         ),
         (
             "pattern of an unreadable image",
@@ -587,16 +590,16 @@ fn unshown_converted_or_named() {
                 (5, type3("/a 7 0 R", &spot)),
                 (7, stream("", &format!("9 0 d0 {set}"))),
             ],
+            vec![5],
             vec![],
-            vec![7],
         ),
         (
             "called form of a spot",
             row("", draw),
             "/F Do",
             vec![(5, flat(&spot, set))],
-            vec![],
             vec![5],
+            vec![],
         ),
         (
             "template",
@@ -661,7 +664,13 @@ fn unshown_converted_or_named() {
         ),
         (
             "repeat",
-            row("", "/Resources<</XObject<</B 5 0 R>>/Pattern<</P 8 0 R>>>>"),
+            (
+                String::new(),
+                format!(
+                    "/Resources<</XObject<</B 5 0 R>>/Pattern<</P 8 0 R>>>>{}",
+                    annot("/AP<</D 9 0 R>>")
+                ),
+            ),
             "q 9 0 0 9 0 0 cm /B Do Q",
             vec![
                 (
@@ -678,9 +687,66 @@ fn unshown_converted_or_named() {
                         .replace("10203040", "80      "),
                 ),
                 (8, stream(&format!("{TILE}{own}"), paint)),
+                (9, form("", "0 1 0 0 k 0 0 5 5 re f")),
             ],
-            vec![],
+            // The fault is of the try: the appearance is not held for it.
+            vec![9],
             vec![8],
+        ),
+        (
+            // A shading and a tint function are written once: the page has them first.
+            "one way",
+            row(
+                "",
+                "/Resources<</XObject<</B 7 0 R>>/Shading<</S 6 0 R>>\
+                 /Pattern<</A 5 0 R/B 9 0 R/C 10 0 R>>>>",
+            ),
+            "q /AbsoluteColorimetric ri /S sh Q q 9 0 0 9 0 0 cm /B Do Q",
+            vec![
+                (
+                    5,
+                    stream(
+                        &format!("{TILE}/Resources<</Shading<</S 6 0 R>>>>"),
+                        "/S sh",
+                    ),
+                ),
+                (6, shading),
+                (
+                    7,
+                    image("")
+                        .replace("/ColorSpace/DeviceCMYK", "/ColorSpace 8 0 R")
+                        .replace("10203040", "80      "),
+                ),
+                (8, SPOT.to_string()),
+                (
+                    9,
+                    stream(
+                        &format!("{TILE}/Resources<</ColorSpace<</CS0 8 0 R>>>>"),
+                        &format!("/AbsoluteColorimetric ri {set}"),
+                    ),
+                ),
+                (10, stream(TILE, "0 1 0 0 k 0 0 5 5 re f")),
+            ],
+            // 6 and 8 stay for the two, the page has copies.
+            vec![10],
+            vec![5, 9],
+        ),
+        (
+            "cell and the shading pattern that it paints",
+            row("", "/Resources<</Pattern<</P 5 0 R/S 6 0 R>>>>"),
+            "",
+            vec![
+                (
+                    5,
+                    stream(
+                        &format!("{TILE}/Resources<</Pattern<</S 6 0 R>>>>"),
+                        "/Pattern cs /S scn 0 0 5 5 re f",
+                    ),
+                ),
+                (6, axial("/DeviceCMYK")),
+            ],
+            vec![6],
+            vec![],
         ),
     ];
     for (name, (catalog, page), content, objects, converted, named) in rows {

@@ -12,7 +12,7 @@
 //!
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-render --test coords -- --ignored --nocapture
+//! cargo test --release -p ifpdf-render --features probes --test coords -- --ignored --nocapture
 //! ```
 
 mod common;

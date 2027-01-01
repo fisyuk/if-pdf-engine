@@ -190,6 +190,7 @@ impl LinkSample for u16 {
 ///
 pub struct DeviceLink {
     transform: ifpdf_icc::Transform,
+    damage: Option<ifpdf_icc::Damage>,
 }
 
 impl std::fmt::Debug for DeviceLink {
@@ -226,7 +227,16 @@ impl DeviceLink {
         let model = ifpdf_icc::Model::Cmyk;
         let transform = ifpdf_icc::Transform::chain(&[&profile], model, model, &options, &limits)
             .map_err(|e| DeviceLinkError::Transform(e.message))?;
-        Ok(DeviceLink { transform })
+        Ok(DeviceLink {
+            transform,
+            damage: ifpdf_icc::damage(bytes),
+        })
+    }
+
+    /// What is missing in the profile of the link, which is read without it (ICC.1:2022, 7.2.2,
+    /// 7.3.4, 7.3.5); `None`: it is whole.
+    pub fn damage(&self) -> Option<&ifpdf_icc::Damage> {
+        self.damage.as_ref()
     }
 
     /// Sends every pixel of the four process planes (C, M, Y, K, equal lengths) through

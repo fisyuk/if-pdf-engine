@@ -7,7 +7,7 @@
 //!
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-jpx --test hayro -- --ignored --nocapture
+//! cargo test --release -p ifpdf-jpx --features probes --test hayro -- --ignored --nocapture
 //! ```
 
 use std::collections::BTreeMap;

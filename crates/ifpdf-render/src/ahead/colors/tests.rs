@@ -71,6 +71,19 @@ fn image(dict: &str, row: usize, value: impl Fn(usize, usize) -> u8) -> Vec<u8> 
     stream(&dict, &data)
 }
 
+/// [`image`] under `/ASCIIHexDecode`: a store's hook is offered no image without a filter.
+fn hexed(dict: &str, row: usize, value: impl Fn(usize, usize) -> u8) -> Vec<u8> {
+    let data: String = (0..SIDE)
+        .flat_map(|j| (0..row).map(move |i| (j, i)))
+        .map(|(j, i)| format!("{:02x}", value(j, i)))
+        .collect();
+    let dict = format!(
+        "/Type /XObject /Subtype /Image /Width {SIDE} /Height {SIDE} {dict} /Filter \
+         /ASCIIHexDecode"
+    );
+    stream(&dict, format!("{data}>").as_bytes())
+}
+
 /// Bytes that differ along and across the rows.
 fn varied(j: usize, i: usize) -> u8 {
     ((j * 29 + i * 7 + j * i) % 251) as u8
@@ -236,7 +249,7 @@ fn colors_ahead_equal_one_thread() {
     );
 
     // Composed, Portrait, ICCBased; the record given by the store's hook.
-    let based = image(
+    let based = hexed(
         "/ColorSpace [/ICCBased 6 0 R] /BitsPerComponent 8",
         3 * SIDE,
         varied,

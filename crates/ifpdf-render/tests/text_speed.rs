@@ -5,7 +5,7 @@
 //! of the bytecode hook (the glyphs of a TrueType page through `Fonts::glyph` with the hook and
 //! without).
 //!
-//!     cargo test --release -p ifpdf-render --test text_speed -- --ignored --nocapture
+//!     cargo test --release -p ifpdf-render --features probes --test text_speed -- --ignored --nocapture
 
 mod common;
 

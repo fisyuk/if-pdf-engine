@@ -5,24 +5,27 @@
 //! and overprint ([`Caller`]).
 //!
 //! Converted here is DeviceRGB without `/DefaultRGB` in the scope (the Device spaces that the
-//! target's model converts — DeviceRGB at CMYK and gray, DeviceCMYK at gray and RGB); the scope's
-//! `/Default*`, other convertible spaces by resource name, images and `sh` in a convertible space,
-//! patterns, Type 3 fonts and `sc` in the caller's convertible space — `transform.not_ready` with a
-//! place (a refusal, not a half).
+//! target's model converts — DeviceRGB at CMYK and gray, DeviceCMYK at gray and RGB), and what
+//! [`crate::attributes::plain`] reads: the spaces of resource names, `sh` and shading patterns.
+//! The images that a `Do` names and the cells of tiling patterns are the matter of
+//! [`crate::calls`]. The scope's `/Default*`, Indexed, DeviceN and patterns with a base, inline
+//! images and Type 3 fonts — `transform.not_ready` with a place (a refusal, not a half), for which
+//! the stream is left as written.
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use ifpdf_content::ColorSpace;
 use ifpdf_content::edit::{OpRecord, OpTarget, each_operator, resolve, resolve_dict};
-use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object};
+use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object, Value};
 
 use crate::Limits;
-use crate::calls::{FontNames, weight};
+use crate::attributes::resolved;
+use crate::calls::{FontNames, entry_at, weight};
 use crate::code;
 use crate::pass::{
-    Collected, Colors, Drawn, Kind, Place, SetKey, Unit, at_end, bpc_key, decode_cost, end_of,
-    fill_operator, last, place_of, rule, zero_tone,
+    Collected, Colors, Drawn, Kind, Paints, Pass, Place, ResDict, SetKey, ShadingAt, Unit, Way,
+    at_end, bpc_key, decode_cost, end_of, fill_operator, last, place_of, rule, zero_tone,
 };
 use crate::plan::{Model, Overprint};
 
@@ -41,7 +44,10 @@ pub(crate) enum Space {
     /// An ICC-based CMYK that is P only by `override_embedded`: the numbers stay, but its zeros
     /// cover, as those of a converted colour.
     Held,
-    /// The caller's convertible space, except DeviceRGB: `sc`/`scn` before its own `cs` —
+    /// A named space that converts, by its number in [`Colors::named`]: the numbers of `sc`/`scn`
+    /// are converted, but the tint of a Separation, whose function is.
+    Named(usize),
+    /// Any other convertible space of the caller: `sc`/`scn` before its own `cs` —
     /// `transform.not_ready` (§8.6.8: the operand count is by the current space).
     Translated,
 }
@@ -185,6 +191,9 @@ pub(crate) struct Answer {
     rule: [bool; 2],
     /// `sc`, `scn`, `SC`, `SCN` that had it as the setting before.
     after: Vec<SetKey>,
+    /// The stream, or one below it, was refused: a root that draws it is left as written.
+    ///
+    pub refused: bool,
 }
 
 /// Traversals of streams without calls, shared by all roots: a stream with the same intent, the
@@ -208,14 +217,20 @@ type Skim = ([bool; 3], [bool; 2]);
 pub(crate) const DEVICEN: &str = "overprint mode 1 with zero tone (DeviceN)";
 const CALLERS_SPACE: &str = "uncalled stream: caller's color space";
 const TYPE3: &str = "uncalled stream: Type 3 font";
+const PATTERN: &str = "uncalled stream: pattern";
+const SHADING: &str = "uncalled stream: shading";
+const NAMED_SPACE: &str = "uncalled stream: named color space";
+/// The refusal of a stream that uses a shading, a tint function or an image that is written once
+/// and has another way already.
+pub(crate) const OTHER_WAY: &str = "uncalled stream: an object converted in another way";
 
 /// The traversal of the stream `id` with the intent `intent` and the caller state `caller`;
 /// `page_defaults` — the `/Default*` of the pages from which the stream is reachable. The work, the
 /// operators and the decoded bytes, is counted in `out.work`: beyond `limits.work` the traversal ends with the refusal `pdf.limit` with
 /// a place — the stream where the limit was exceeded. The forms and images that the stream only
 /// names are the matter of [`crate::calls`]. `chain` — the nearest effective CIE group of
-/// the traversal's model: `Some(profile P)`. Returns what the stream does with the caller's colour.
-///
+/// the traversal's model: `Some(profile P)`. Returns what the stream does with the caller's colour,
+/// and whether something in it was refused.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn walk(
     doc: &Document,
@@ -231,6 +246,12 @@ pub(crate) fn walk(
     seen: &mut Seen,
 ) -> Rc<Answer> {
     let nothing = Rc::new(Answer::default());
+    let refused = || {
+        Rc::new(Answer {
+            refused: true,
+            ..Answer::default()
+        })
+    };
     if out.work > limits.work {
         return nothing;
     }
@@ -240,16 +261,25 @@ pub(crate) fn walk(
     // kept unit has keeps its source colours.
     if let Some(strict) = out.strict.as_ref().filter(|_| depth > 0) {
         if strict.got.region.contains(&id) {
+            // What a page paints draws it too.
+            if out.walk_shown {
+                out.paint(id, limits.work);
+            }
             if visible {
                 let state = ([caller.op_fill, caller.op_stroke, caller.opm], [true; 2]);
                 skim(doc, out, id, state, depth, limits, seen);
             }
             return nothing;
         }
-        if strict.got.masks.contains(&id) || out.unconverted.stream(id) {
+        // What a page paints draws what the key keeps as it is, below.
+        let refuses = match out.unconverted.stream(id) {
+            true => !out.walk_shown,
+            false => strict.got.masks.contains(&id),
+        };
+        if refuses {
             let place = format!("obj {} {}", id.num, id.r#gen);
             out.refuse(code::NOT_READY, KEPT_BELOW, place, Unit::Stream(id));
-            return nothing;
+            return refused();
         }
     }
     // A kept stream is left as written, as a stream of a mask.
@@ -264,14 +294,17 @@ pub(crate) fn walk(
             format!("obj {} {}", id.num, id.r#gen),
             Unit::None,
         );
-        return nothing;
+        return refused();
     }
+    let signature = out.signature;
+    out.read_on.entry(id).or_default().insert(signature);
     let key = (id, intent.clone(), page_defaults, caller, chain);
     if let Some(answer) = seen.walked.get(&key) {
         return answer.clone();
     }
     // In a cycle the form inside is not drawn: it answers nothing.
     seen.walked.insert(key.clone(), nothing.clone());
+    let before = out.refused;
     let left = limits.work.saturating_sub(out.work);
     out.work = out.work.saturating_add(decode_cost(doc, id, left));
     if out.work > limits.work {
@@ -320,6 +353,13 @@ pub(crate) fn walk(
     let rgb_translated = model != Model::Rgb;
     let cmyk_translated = model != Model::Cmyk;
     let mut stack: Vec<State> = Vec::new();
+    // A pattern takes the state in which the stream that sets it began (ISO 32000-2, 8.7.3.1,
+    // 11.6.7); the cells are tried in the initial one ([`crate::calls`]).
+    let begins = (intent.clone(), caller.bpc);
+    let foreign_group = keep_blend && chain == Some(false);
+    let initial = !foreign_group
+        && intent.as_bytes() == b"RelativeColorimetric"
+        && caller == Caller::initial(model);
     let mut state = State {
         intent,
         g: caller,
@@ -328,6 +368,7 @@ pub(crate) fn walk(
     let mut answer = Answer {
         rule: [visible && caller.rule(true), visible && caller.rule(false)],
         after: Vec::new(),
+        refused: false,
     };
     let mut nested: Vec<(ObjId, State)> = Vec::new();
     let result = each_operator(doc, OpTarget::Stream(id), &mut |record| {
@@ -360,7 +401,7 @@ pub(crate) fn walk(
                 refuse(out, "uncalled stream under /Default*");
                 return false;
             }
-            if keep_blend && chain == Some(false) {
+            if foreign_group {
                 out.refuse(
                     code::GROUP_SPACE,
                     "Keep: CIE group /CS ≠ destination",
@@ -390,6 +431,33 @@ pub(crate) fn walk(
                     refuse(out, &message);
                     false
                 }
+            }
+        };
+        // The tint function of a Separation, for a selection or a painting.
+        let tint = |out: &mut Collected,
+                    colors: &mut Colors<'_>,
+                    st: &State,
+                    space: &Arc<ColorSpace>,
+                    painted: bool| {
+            let way = colors.way(&st.intent, st.g.bpc);
+            if defaults {
+                refuse(out, "uncalled stream under /Default*");
+            } else if foreign_group {
+                out.refuse(
+                    code::GROUP_SPACE,
+                    "Keep: CIE group /CS ≠ destination",
+                    place.clone(),
+                    Unit::None,
+                );
+            } else if !out.tint_fits(space, way, limits.work) {
+                // Past the limit the walk ends there.
+                if out.work <= limits.work {
+                    refuse(out, OTHER_WAY);
+                }
+            } else {
+                noted(colors, out, id, limits, |pass| {
+                    pass.note_object(space, way, painted, place.clone(), None);
+                });
             }
         };
         let operand = record.operands.first().and_then(Object::as_name);
@@ -509,8 +577,40 @@ pub(crate) fn walk(
                         } else if let Some(value) = &value
                             && translatable(doc, colors, value, 0)
                         {
-                            refuse(out, "uncalled stream: named color space");
-                            Space::Other
+                            let found = dict.filter(|_| !defaults).and_then(|dict| {
+                                let value = entry_value(doc, dict, b"ColorSpace", other)?;
+                                let at = (dict, Name::new(other));
+                                let number = colors.named_entry(&at, &value, &mut out.work)?;
+                                let (space, kind) = colors.named(number)?;
+                                let object = Arc::new(value.object()?.clone());
+                                Some((at, value.id(), object, number, space, kind))
+                            });
+                            match found {
+                                Some((at, _, object, number, space, Kind::Translate)) => {
+                                    let first = space.initial();
+                                    let kind = Kind::Translate;
+                                    zero = edit_place(out, colors, &state, &space, &first, kind);
+                                    out.resources.insert(at, object);
+                                    Space::Named(number)
+                                }
+                                Some((at, _, object, _, space, kind @ Kind::GrayDevice)) => {
+                                    out.gray_entries.insert(at.clone());
+                                    out.resources.insert(at, object);
+                                    match colors.stays(&space, kind) {
+                                        Some(Some(n)) => Space::Stays(n),
+                                        _ => Space::Other,
+                                    }
+                                }
+                                Some((at, id, object, number, space, Kind::Object)) => {
+                                    tint(out, colors, &state, &space, false);
+                                    out.spaces.entry(at).or_insert((id, object, space));
+                                    Space::Named(number)
+                                }
+                                _ => {
+                                    refuse(out, NAMED_SPACE);
+                                    Space::Other
+                                }
+                            }
                         } else if defaults
                             && (value.as_ref()).is_some_and(|value| default_maps(doc, value, 0))
                         {
@@ -526,9 +626,43 @@ pub(crate) fn walk(
             }
             b"sc" | b"scn" | b"SC" | b"SCN" => {
                 let current = *state.g.space(fill);
-                if record.operands.last().and_then(Object::as_name).is_some() {
-                    // A pattern: the cells and shadings of patterns are other steps.
-                    refuse(out, "uncalled stream: pattern");
+                if let Some(name) = record.operands.last().and_then(Object::as_name) {
+                    // Alone in the plain space `/Pattern`: one with a base has its numbers too.
+                    let plain = current == Space::Stays(0) && record.operands.len() == 1;
+                    let found = dict.filter(|_| plain && !defaults).and_then(|dict| {
+                        let entry = entry_value(doc, dict, b"Pattern", name)?;
+                        let kind = entry.key(b"PatternType");
+                        let kind = kind.and_then(|kind| resolved(doc, kind))?;
+                        Some((dict, kind.object()?.as_int()?, entry))
+                    });
+                    let read = match found {
+                        Some((_, 1, cell)) if initial => tiling(doc, out, id, &cell),
+                        Some((dict, 2, entry)) => {
+                            let way = colors.pattern_way_in(&entry, &begins.0, begins.1);
+                            let at = Shaded {
+                                names: resources,
+                                dict,
+                                name,
+                                pattern: true,
+                            };
+                            shade(
+                                colors,
+                                out,
+                                id,
+                                at,
+                                entry,
+                                way,
+                                foreign_group,
+                                &record,
+                                limits,
+                            )
+                        }
+                        _ => Err(PATTERN),
+                    };
+                    if let Err(kind) = read {
+                        refuse(out, kind);
+                    }
+                    state.put(fill, InForce::Set(key, Zero::None));
                 } else {
                     let mut written =
                         |space, kind| Some(edit_place(out, colors, &state, space, &numbers, kind));
@@ -536,6 +670,24 @@ pub(crate) fn walk(
                         Space::Rgb => written(&rgb, Kind::Translate),
                         Space::Cmyk => written(&cmyk, Kind::Translate),
                         Space::Held => written(&cmyk, Kind::Identity),
+                        Space::Named(number) => match colors.named(number) {
+                            Some((space, Kind::Translate)) => Some(edit_place(
+                                out,
+                                colors,
+                                &state,
+                                &space,
+                                &numbers,
+                                Kind::Translate,
+                            )),
+                            Some((space, _)) => {
+                                tint(out, colors, &state, &space, true);
+                                if numbers.len() == space.components() {
+                                    out.taken.entry(key).or_default().1 = true;
+                                }
+                                None
+                            }
+                            None => None,
+                        },
                         Space::Translated => {
                             refuse(out, CALLERS_SPACE);
                             None
@@ -576,7 +728,36 @@ pub(crate) fn walk(
                     .and_then(|n| res_dict(doc, resources, b"Shading", n))
                     .and_then(|d| d.get(b"ColorSpace").cloned());
                 if defaults || space.is_none_or(|s| translatable(doc, colors, &s, 0)) {
-                    refuse(out, "uncalled stream: shading");
+                    let found = dict.filter(|_| !defaults).zip(operand);
+                    let found = found.and_then(|(dict, name)| {
+                        Some((dict, name, entry_value(doc, dict, b"Shading", name)?))
+                    });
+                    let read = match found {
+                        Some((dict, name, entry)) => {
+                            let way = colors.way(&state.intent, state.g.bpc);
+                            let at = Shaded {
+                                names: resources,
+                                dict,
+                                name,
+                                pattern: false,
+                            };
+                            shade(
+                                colors,
+                                out,
+                                id,
+                                at,
+                                entry,
+                                way,
+                                foreign_group,
+                                &record,
+                                limits,
+                            )
+                        }
+                        None => Err(SHADING),
+                    };
+                    if let Err(kind) = read {
+                        refuse(out, kind);
+                    }
                 }
             }
             b"BI" => {
@@ -603,6 +784,10 @@ pub(crate) fn walk(
                     && let Some(xid) = xobjects.get(n).and_then(|value| end_of(doc, value))
                 {
                     if is_form(doc, xid) {
+                        out.paints
+                            .entry(id)
+                            .or_default()
+                            .insert((xid, Paints::Form));
                         nested.push((xid, state.clone()));
                     } else if let Some(d) = stream_dict(doc, xid)
                         && d.get(b"Subtype")
@@ -610,6 +795,16 @@ pub(crate) fn walk(
                             .is_some_and(|s| s == b"Image")
                     {
                         out.lexical_images.insert(xid);
+                        out.paints
+                            .entry(id)
+                            .or_default()
+                            .insert((xid, Paints::Image(defaults)));
+                        if out.walk_shown && !out.seen_images.contains(&xid) {
+                            out.shown.entry(xid).or_default().insert(out.signature);
+                            if defaults {
+                                out.shown_defaults.insert(xid);
+                            }
+                        }
                         // A try converts the image as a called one ([`crate::calls`]).
                         if let Some(strict) = &mut out.strict {
                             strict.images.push(xid, (state.intent.clone(), state.g.bpc));
@@ -627,7 +822,12 @@ pub(crate) fn walk(
                         if !mask
                             && (defaults || space.is_none_or(|s| translatable(doc, colors, &s, 0)))
                         {
-                            refuse(out, "uncalled stream: image");
+                            let drawn = (state.intent.clone(), state.g.bpc);
+                            if defaults {
+                                refuse(out, "uncalled stream: image");
+                            } else if let Some(kind) = drawn_image(colors, out, xid, drawn) {
+                                refuse(out, kind);
+                            }
                         }
                     }
                 }
@@ -672,6 +872,7 @@ pub(crate) fn walk(
             limits,
             seen,
         );
+        answer.refused |= below.refused;
         for (fill, on) in [true, false].into_iter().zip(below.rule) {
             if on {
                 under_rule(out, &state, fill, &mut answer);
@@ -698,9 +899,171 @@ pub(crate) fn walk(
             }
         }
     }
+    answer.refused |= out.refused != before;
     let answer = Rc::new(answer);
     seen.walked.insert(key, answer.clone());
     answer
+}
+
+/// Where a stream without calls finds a shading or a shading pattern.
+struct Shaded<'a> {
+    names: &'a Dict,
+    dict: ResDict,
+    name: &'a [u8],
+    pattern: bool,
+}
+
+/// A shading that a stream without calls paints by `sh` or as a type 2 pattern: noted as the pass
+/// notes one of the page. `entry`: the value under the name. `Err`: why the stream is refused.
+///
+#[allow(clippy::too_many_arguments)]
+fn shade(
+    colors: &mut Colors<'_>,
+    out: &mut Collected,
+    id: ObjId,
+    found: Shaded<'_>,
+    entry: Value,
+    way: Way,
+    foreign_group: bool,
+    record: &OpRecord,
+    limits: &Limits,
+) -> Result<(), &'static str> {
+    let doc = colors.doc;
+    let (category, refusal): (&[u8], _) = match found.pattern {
+        true => (b"Pattern", PATTERN),
+        false => (b"Shading", SHADING),
+    };
+    let shading = match found.pattern {
+        true => entry.key(b"Shading").and_then(|value| resolved(doc, value)),
+        false => Some(entry.clone()),
+    };
+    let shading = shading.ok_or(refusal)?;
+    let of = |key: &[u8]| shading.key(key).and_then(|value| resolved(doc, value));
+    let space = of(b"ColorSpace").ok_or(refusal)?;
+    if !translatable(doc, colors, space.object().ok_or(refusal)?, 0) {
+        return Ok(());
+    }
+    let (space, kind) = colors.plain(&space).ok_or(refusal)?;
+    // The inks step writes the shadings of its inks itself.
+    if foreign_group || colors.inks.is_some() && kind == Kind::Object {
+        return Err(refusal);
+    }
+    // The pattern holds its shading: the plan of the copies looks for holders there.
+    out.region_objs.extend(entry.id());
+    let (at, value) = match (shading.id(), entry.id()) {
+        (Some(shading), _) => (ShadingAt::Object(shading), None),
+        (None, Some(pattern)) => (ShadingAt::Pattern(pattern), None),
+        (None, None) => {
+            let name = Name::new(found.name);
+            let at = entry_at(found.names, found.dict, category, &name);
+            (at.ok_or(refusal)?, Some(entry))
+        }
+    };
+    let known = out.shading_fits(&at, (way, kind), &space, limits.work);
+    let fits = known.unwrap_or_else(|| out.tint_fits(&space, way, limits.work));
+    // Past the limit the walk ends there.
+    if out.work > limits.work || known == Some(true) {
+        return Ok(());
+    }
+    if !fits {
+        return Err(OTHER_WAY);
+    }
+    let shading_type = of(b"ShadingType").and_then(|value| value.object()?.as_int());
+    let (targets, span) = (vec![(at, value)], Some(&record.span));
+    noted(colors, out, id, limits, |pass| {
+        pass.note_shading(targets, shading_type.unwrap_or(0), &space, way, span);
+    });
+    Ok(())
+}
+
+/// A tiling pattern that the stream `by` without calls paints with: its cell is a stream of its
+/// own, tried apart ([`crate::calls`]), unless only a mask or a kept unit has it.
+fn tiling(
+    doc: &Document,
+    out: &mut Collected,
+    by: ObjId,
+    cell: &Value,
+) -> Result<(), &'static str> {
+    let id = cell.stream().and(cell.id()).ok_or(PATTERN)?;
+    // An uncoloured cell needs a space with a base (8.7.3.3).
+    let paint = cell.key(b"PaintType").and_then(|kind| resolved(doc, kind));
+    if paint.and_then(|kind| kind.object()?.as_int()) == Some(2) {
+        return Err(PATTERN);
+    }
+    let kept = match &out.strict {
+        Some(strict) => strict.got.masks.contains(&id),
+        None => out.mask_streams.contains(&id) && !out.region_streams.contains(&id),
+    };
+    if kept {
+        return Err(KEPT_BELOW);
+    }
+    let painted = (id, Paints::Cell);
+    out.paints.entry(by).or_default().insert(painted);
+    // What a page paints here paints with the cell too.
+    if out.walk_shown {
+        out.lost.insert((id, Vec::new()));
+        out.lost_cells.insert((id, out.signature));
+    }
+    Ok(())
+}
+
+/// An image that a root without calls draws, converted after the walks unless the page has
+/// it. Returns why the stream is refused.
+fn drawn_image(
+    colors: &Colors<'_>,
+    out: &mut Collected,
+    id: ObjId,
+    drawn: Drawn,
+) -> Option<&'static str> {
+    let masked = out.mask_images.contains(&id);
+    let inks = colors.inks.as_ref();
+    if out.images.contains_key(&id)
+        || out.seen_images.contains(&id) && !masked
+        || inks.is_some_and(|inks| inks.image(id).is_some())
+    {
+        return None;
+    }
+    if masked {
+        return Some(KEPT_BELOW);
+    }
+    let signature = out.signature;
+    let known = out.drawn_images.entry(id);
+    let (first, _) = known.or_insert_with(|| (drawn.clone(), signature));
+    (*first != drawn).then_some(OTHER_WAY)
+}
+
+/// `note` over `out`: what the pass notes of an object is the same for a stream without calls.
+fn noted(
+    colors: &mut Colors<'_>,
+    out: &mut Collected,
+    id: ObjId,
+    limits: &Limits,
+    note: impl FnOnce(&mut Pass<'_, '_>),
+) {
+    let mut pass = Pass::over(colors, out, limits.work, limits.memory);
+    pass.within(id);
+    note(&mut pass);
+    let memory = pass.stopped && pass.memory_out;
+    *out = pass.collected();
+    if memory {
+        out.refuse(
+            code::LIMIT,
+            "memory limit exceeded",
+            format!("obj {} {}", id.num, id.r#gen),
+            Unit::None,
+        );
+    }
+}
+
+/// The entry `name` of a category of the resource dictionary `dict`, as a value of the file.
+fn entry_value(doc: &Document, dict: ResDict, category: &[u8], name: &[u8]) -> Option<Value> {
+    let holder = doc.value(dict.holder).ok().flatten()?;
+    let resources = match dict.indirect {
+        true => holder,
+        false => resolved(doc, holder.key(b"Resources")?)?,
+    };
+    let entries = resolved(doc, resources.key(category)?)?;
+    resolved(doc, entries.key(name)?)
 }
 
 /// The colour in force of a channel is under the rule: its setting is marked, that of the caller

@@ -4,7 +4,7 @@
 //!
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-separate --test speed -- --ignored --nocapture --test-threads=1
+//! cargo test --release -p ifpdf-separate --features probes --test speed -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! The time is the best of three. Slower than gs three times — a stop; encoding longer than the

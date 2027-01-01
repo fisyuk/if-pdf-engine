@@ -1,6 +1,7 @@
 //! The overlay bombs (`place`) are in the product, `pdfe-overlay/tests/bombs.rs`. Release only,
-//! one at a time: `cargo test --release -p ifpdf-content --test edit_bombs -- --ignored --exact
-//! <name>`; the peak memory is `/usr/bin/time -l` on the test binary with the same filter.
+//! one at a time: `cargo test --release -p ifpdf-content --features probes --test edit_bombs --
+//! --ignored --exact <name>`; the peak memory is `/usr/bin/time -l` on the test binary with the
+//! same filter.
 //!
 //!
 //!

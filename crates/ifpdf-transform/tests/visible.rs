@@ -901,7 +901,8 @@ fn hidden_icc_based_cmyk_with_override() {
 /// A form with `scn` in the space of its caller, which the page calls in an ICC-based CMYK, and an
 /// appearance that nobody sees in four spot inks or in DeviceCMYK: the first has numbers of its
 /// own, the second keeps the same numbers where the page keeps them, but not under the rule, where
-/// its zeros leave what lies beneath and those of the ICC-based space cover.
+/// its zeros leave what lies beneath and those of the ICC-based space cover. Where they differ,
+/// the appearance is held.
 #[test]
 fn hidden_caller_in_a_space_that_stays() {
     let pso = profile("ifpdf-icc/tests/fixtures/icc/PSO_Uncoated_ISO12647_bas.ICC");
@@ -932,8 +933,22 @@ fn hidden_caller_in_a_space_that_stays() {
         ("under the rule", icc, under, with_override.clone()),
         ("the page under the rule", under, icc, with_override.clone()),
     ] {
-        let error = run(&mut make(page, second), &plan, &Limits::default()).expect_err(name);
-        assert_eq!(error.code, code::CONTEXT, "{name}: {error}");
+        // No print shows the second caller: it stays as written, and the page draws what it draws
+        // in the file without it.
+        let mut after = make(page, second);
+        let before = ops(&after, 6);
+        let report = run(&mut after, &plan, &Limits::default()).expect(name);
+        assert_eq!(ops(&after, 6), before, "{name}");
+        let named = |w: &ifpdf_transform::Warning| {
+            w.message.starts_with("not converted in full") && w.places == ["obj 6 0"]
+        };
+        assert!(report.warnings.iter().any(named), "{name}: {report}");
+        let mut alone = turned(&make(page, second), "/Annots [5 0 R]", "/Annots [     ]");
+        run(&mut alone, &plan, &Limits::default()).expect(name);
+        assert!(
+            plates(&alone) == plates(&after),
+            "{name}: the page draws another colour"
+        );
     }
     // Outside the rule the zeros of both cover, as `k` of the same numbers under `OPM 0`.
     let mut after = make(icc, "0 0 0 1 k");

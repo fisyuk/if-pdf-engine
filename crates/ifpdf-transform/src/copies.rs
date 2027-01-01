@@ -159,7 +159,7 @@ impl Copies {
 /// [`plan`] with the objects of the streams that no page shows and that stay as written
 /// ([`Collected::originals`]) on the side of the masks. Where that plan refuses, passes a limit or
 /// copies an object that the inks step writes, the plan without them: the shared object is edited in
-/// place.
+/// place, which [`Collected::gave_up`] tells.
 pub(crate) fn plan_named(
     doc: &Document,
     out: &mut Collected,
@@ -202,6 +202,7 @@ pub(crate) fn plan_named(
         return Ok(copies);
     }
     (out.refusals, out.units, out.work) = before;
+    out.gave_up = true;
     plan(doc, out, seeds, next, work_limit)
 }
 

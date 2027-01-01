@@ -1793,7 +1793,8 @@ more windows that each fit one pass: each is recorded, and served when it is dra
   entries share counts once. The store's bytes are outside the
   render's own `memory` limit. An image being decoded for the store counts against the limit
   as it grows, in chunks charged before they are allocated; one that does not fit beside the
-  other images in progress is not kept and is drawn as without the store.
+  other images in progress is not kept and is drawn as without the store. An image without a
+  filter takes no such chunks (below).
   Two renders that draw an image the store misses at once each decode it: neither waits.
   `KeptDocument::stats` reports the bytes held, the entries, hits, misses and evictions, the
   misses by kind (`image_misses`, `page_misses`, `link_misses` for colour links, and
@@ -1816,20 +1817,28 @@ more windows that each fit one pass: each is recorded, and served when it is dra
   they were decoded on that number; such rows serve that number and one thread. A JPEG 2000 image is
   not kept where its colour key (a `/Mask` array) is compared with its coded values: more than 16
   bits per component, or, without `/ColorSpace`, sYCC or a CIELab L\* range other than 0 to 100.
-- Decoded images are kept by their content, not by their object. Images in several objects
-  with the same encoded data and the same entries that ISO 32000-2 defines for an image
+- Of an image without a filter the store keeps no rows, since they are the file's own bytes: its
+  record points into them and takes a few hundred bytes, also for an image larger than the
+  store's limit or `Limits::image_bytes`. No filter means no `/Filter`, a null one, an empty
+  array or a `/Crypt` that changes nothing. Such an image is kept by its object: two objects of
+  equal bytes have two records, its data are not hashed for a key, and its record is not given to
+  the hook below. A later draw reads the rows from the bytes the document was opened from, so if
+  these are a mapped file and it is overwritten in place, the change reaches images already
+  drawn. The bytes are free once the store, the document and the renders in progress are gone.
+- Decoded images with a filter are kept by their content, not by their object. Images in several
+  objects with the same encoded data and the same entries that ISO 32000-2 defines for an image
   (colour space, filters and their parameters, masks, `/Decode` and the like) share one
   record: one decode, one count in `items`, one charge against the limit. Entries that only
   name, structure, describe or hide the image (`/Name`, `/StructParent`, `/ID`, `/OPI`,
   `/Metadata`, `/OC`, `/AF`, `/Measure`, `/PtData`) and private keys do not tell images
   apart; the object numbers of a mask or a colour profile do not either, only what they hold.
-  An image is kept by its object instead when a stream it reaches (a mask, an alternate image,
+  Such an image is kept by its object instead when a stream it reaches (a mask, an alternate image,
   a colour profile) has its data in an external file, when its colour space is a name taken
   from the resources rather than a device space, when what it reaches loops, nests over 32
   levels or does not parse, or when the store would hash more than 64 MiB plus four times the
-  encoded bytes of the images it keys; a store with the limit `0` keys by object. An image
-  whose record is larger than the limit or than `Limits::image_bytes` is not kept; only its
-  Flate restart points are, by its object. The first draw of an image reads
+  encoded bytes of the images it keys; a store with the limit `0` keys by object. An image with a
+  filter whose record is larger than the limit or than `Limits::image_bytes` is not kept; only its
+  Flate restart points are, by its object. The first draw of an image with a filter reads
   its encoded data once to compute the key; `KeptStats::key_bytes` reports the bytes so
   hashed, and the keys' tables count in `KeptStats::held`, not in `items`. The output does not
   change.
@@ -1911,8 +1920,9 @@ The store asks `get` once for an image that its memory misses, at the first read
 of a window of a DCT or JPX image or of its colour profile header. It offers each record it decodes whole. A
 decode that is stopped, fails or is cancelled offers nothing, and neither does one of a repaired
 checksum or a record served from memory or from the hook. Only an image kept by its content is asked and offered: not one
-kept by its object (see above), an inline image, one whose data are in an external file, one
-whose record is larger than the limit or `Limits::image_bytes`, one whose head would pass 1 MiB,
+kept by its object (see above; every image without a filter is, so with a hook the first draw of
+such an image after the file is opened again is not served by it), an inline image, one whose data
+are in an external file, one whose record is larger than the limit or `Limits::image_bytes`, one whose head would pass 1 MiB,
 nor any image of a store of limit 0.
 
 A record that is missing, short or damaged is a miss, never an error of the render: the image is

@@ -2,7 +2,7 @@
 //! 10.08.0). Check folder: `GSREF_CHECK_DIR`. `b3-43`: `GSREF_C9_B3_43` (the PDF) and
 //! `GSREF_C9_HI_ROOT` (the high-resolution cache root).
 //!
-//! `cargo test --release -p gsref --test stream_1200 -- --ignored --nocapture --test-threads=1`
+//! `cargo test --release -p gsref --features probes --test stream_1200 -- --ignored --nocapture --test-threads=1`
 mod common;
 
 use std::fs;

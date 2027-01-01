@@ -6,7 +6,7 @@
 
 use ifpdf_content::{ColorSpace, Flow, IccNumbers, Image, Src};
 use ifpdf_cos::filter::{self, Filter, FlateIndex, Params, Predictor, Work};
-use ifpdf_model::{Dict, Document, ErrorKind, Name, Object, RepairKind, Warning};
+use ifpdf_model::{Bytes, Dict, Document, ErrorKind, Name, Object, RepairKind, Warning};
 
 use crate::ccitt;
 use crate::dict::{self, Item};
@@ -308,6 +308,23 @@ impl Opened<'_> {
             Some(room) => (working <= room.left()).then_some((working, second)),
             None => Some((0, second)),
         }
+    }
+
+    /// Where the rows lie as they are, for an image XObject without a filter: the buffer of the
+    /// stream's data and the offset of row 0 in it. Every row [`Opened::rows`] gives follows the
+    /// one before it, a last row completed by the end-of-line bytes before `endstream` too; the
+    /// buffer goes on past the image. `None` with a filter, for an inline image and for data in
+    /// an external file.
+    #[doc(hidden)]
+    pub fn own_rows(&self) -> Option<(Bytes, usize)> {
+        if !self.raw || self.inline.is_some() || self.external.is_some() {
+            return None;
+        }
+        let Src::Value(value) = self.src else {
+            return None;
+        };
+        let data = &value.stream()?.data;
+        Some((data.bytes().clone(), data.range().start))
     }
 
     /// Whether the document repaired the checksum of the image's own data by now: it warns once per

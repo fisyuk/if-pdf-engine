@@ -658,6 +658,8 @@ struct Last {
     shade_raw: bool,
     /// An image sample ([`Converter::sample`]).
     sample: bool,
+    /// The components are those of an entry ([`Converter::entry`]), not an index.
+    entry: bool,
 }
 
 struct Slot {
@@ -892,6 +894,10 @@ pub struct Converter<'d> {
     /// a colour: the `/Range` of an ICCBased space clamps it only where [`Leaf::bound`] says so.
     ///
     sample: bool,
+    /// The components in hand are those of an entry of the Indexed space asked for
+    /// ([`Converter::image_entry`]), not an index. Taken by that space: an Indexed space inside its
+    /// base reads an index again.
+    entry: bool,
     /// [`Converter::image_exact`] is running: the leaf values are the 16-bit transform output u′,
     /// kept in `exact_out` by the leaf and returned by [`Converter::values`] and
     /// [`Converter::leaf_values`] after the marks, which see the values of the path.
@@ -1460,6 +1466,7 @@ impl<'d> Converter<'d> {
             default_mark: false,
             shade_raw: false,
             sample: false,
+            entry: false,
             exact: false,
             exact_out: None,
             icc_depth: 0,
@@ -3266,6 +3273,28 @@ impl<'d> Converter<'d> {
         result
     }
 
+    /// The colour of an entry of the Indexed `space` of an image, by the components of its base, each
+    /// the byte of the table / 255, in place of the index: for the filter of `/Interpolate`, which
+    /// gives components between those of the entries. They are scaled to the ranges of the base as
+    /// the entries are (ISO 32000-2, 8.6.6.3); the notes and the marks are those of
+    /// [`Converter::image`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_entry(
+        &mut self,
+        space: &Arc<ColorSpace>,
+        components: &[f32],
+        intent: Intent,
+        flag: bool,
+        mode: u8,
+        marked: bool,
+        out: &mut Ink,
+    ) -> Result<Painted, Error> {
+        self.entry = true;
+        let result = self.image(space, components, intent, flag, mode, marked, out);
+        self.entry = false;
+        result
+    }
+
     /// Sound per-space check that evaluating an image in `space` cannot hit a tint function
     /// fault, cached on [`Slot`]. Mirrors [`Converter::image`]'s early exits and active
     /// object-kind set without touching `names_pending`.
@@ -3880,6 +3909,7 @@ impl<'d> Converter<'d> {
             && last.exact == self.exact
             && last.shade_raw == self.shade_raw
             && last.sample == self.sample
+            && last.entry == self.entry
         {
             out.clone_from(&last.ink);
             self.opm1 = last.opm1;
@@ -3894,6 +3924,8 @@ impl<'d> Converter<'d> {
         self.opm1 = false;
         self.gray_mark = 0;
         self.paint = paint;
+        // The Indexed space takes the mark.
+        let entry = self.entry;
         let result = self.evaluate(
             &mut slot.prepared,
             components,
@@ -3928,6 +3960,7 @@ impl<'d> Converter<'d> {
             exact: self.exact,
             shade_raw: self.shade_raw,
             sample: self.sample,
+            entry,
         });
         last.components.clear();
         last.components
@@ -3944,6 +3977,7 @@ impl<'d> Converter<'d> {
         last.exact = self.exact;
         last.shade_raw = self.shade_raw;
         last.sample = self.sample;
+        last.entry = entry;
         self.gray_pending |= self.gray_mark;
         last.ink.clone_from(out);
         let memory = slot.memory() + 8 * out.values.len() + 4 * components.len();
@@ -4277,6 +4311,9 @@ impl<'d> Converter<'d> {
         mode: u8,
         out: &mut Ink,
     ) -> Result<Painted, Error> {
+        if std::mem::take(&mut self.entry) {
+            return self.indexed_entry(indexed, components, intent, flag, mode, out);
+        }
         let mut held = Vec::new();
         let components = clamped_first(components, &indexed.first, &mut held);
         // S7: the index by the standard from the number of the component; where gs would decide

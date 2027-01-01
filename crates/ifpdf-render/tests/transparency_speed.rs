@@ -5,7 +5,7 @@
 //!
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-render --test transparency_speed -- --ignored --nocapture --test-threads=1
+//! cargo test --release -p ifpdf-render --features probes --test transparency_speed -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! The time is the best of three runs. The goal is not slower than gs; twice or more is a test
@@ -432,7 +432,7 @@ fn transparency_against_gs() {
 /// of the page name; `PDFE_A8_BITS` is the bit depth.
 ///
 /// ```sh
-/// cargo test --release -p ifpdf-render --test transparency_speed ours -- --ignored --nocapture
+/// cargo test --release -p ifpdf-render --features probes --test transparency_speed ours -- --ignored --nocapture
 /// ```
 #[test]
 #[ignore]
@@ -474,7 +474,7 @@ fn ours() {
 ///
 ///
 /// ```sh
-/// cargo test --release -p ifpdf-render --test transparency_speed softlight_speed -- --ignored --nocapture
+/// cargo test --release -p ifpdf-render --features probes --test transparency_speed softlight_speed -- --ignored --nocapture
 /// ```
 /// The machine load is the load per minute: `sysctl -n vm.loadavg` (macOS), otherwise
 /// `/proc/loadavg` (Linux); `None` if it cannot be read.

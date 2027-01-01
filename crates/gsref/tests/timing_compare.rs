@@ -1,6 +1,7 @@
 //! Release timing of the whole `compare` on a large page (`#[ignore]`).
 //!
-//! Run: `cargo test --release -p gsref --test timing_compare -- --ignored --nocapture`.
+//! Run: `cargo test --release -p gsref --features probes --test timing_compare -- --ignored
+//! --nocapture`.
 //!
 use std::time::Instant;
 

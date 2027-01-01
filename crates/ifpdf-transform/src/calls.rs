@@ -17,18 +17,20 @@
 //! to the form or the image.
 //!
 //! What no page shows and stays in the output is converted in full, or stays as written and is named
-//! in a warning; it refuses no file ([`Calls::unshown`]).
+//! in a warning; it refuses no file ([`Calls::unshown`]). A root of the walks, or an image beside
+//! them, that cannot be converted in full is held: the round is made again without it
+//! ([`Naming::held`]).
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use ifpdf_content::Interpreter;
 use ifpdf_content::edit::{OpTarget, each_operator, resolve_dict};
-use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object, Page};
+use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object, Page, Step};
 
 use crate::pass::{
-    Collected, Colors, Drawn, EntryDict, Originals, Pass, ResDict, ShadingAt, Unit, at_end,
-    decode_cost, end_of, held_space, last, space_objects,
+    Collected, Colors, Drawn, EntryDict, Originals, Pass, ResDict, ShadingAt, Unit, ValueAt,
+    at_end, decode_cost, end_of, held_space, last, rect_key, space_objects,
 };
 use crate::report::Report;
 use crate::{Error, Limits, code, lexical};
@@ -53,6 +55,9 @@ enum Source {
 /// An appearance stream of an annotation.
 pub(crate) struct View {
     pub id: ObjId,
+    /// The annotation; one without an object of its own by what holds it and its rectangle, as the
+    /// interpreter tells of it.
+    pub annotation: (ObjId, Option<[u64; 4]>),
     /// `as`, `down`, `roll`; `unp`: of an annotation that does not print.
     pub kind: &'static str,
     /// The appearance that the pass paints, unless its `/BBox` has no width or height.
@@ -78,6 +83,9 @@ pub(crate) fn views(
             _ => None,
         };
         let printed = annotation.printed();
+        let rect = annotation.rect.map(rect_key);
+        let direct = (annotation.value.holder(), rect);
+        let place = annotation.id.map_or(direct, |id| (id, None));
         let Some(ap) = dict
             .get(b"AP")
             .and_then(|ap| resolve_dict(doc, ap).ok().flatten())
@@ -88,6 +96,7 @@ pub(crate) fn views(
             for id in appearance_streams(doc, &ap, key) {
                 views.push(View {
                     id,
+                    annotation: place,
                     kind: if printed { kind } else { "unp" },
                     current: printed && kind == "as" && Some(id) == selected,
                 });
@@ -95,6 +104,31 @@ pub(crate) fn views(
         }
     }
     Ok(views)
+}
+
+/// Whether the interpreter left out the appearance `view` of a page for a fault. One whose `/BBox`
+/// has no width or height paints nothing (ISO 32000-2, 8.10.1), and no record tells of it.
+pub(crate) fn left_out(doc: &Document, out: &Collected, view: &View) -> bool {
+    let (id, rect) = view.annotation;
+    let mut records = out
+        .lost_annotations
+        .range((id, None)..)
+        .take_while(|(at, _)| *at == id);
+    let told = match rect {
+        Some(_) => [None, rect]
+            .iter()
+            .any(|rect| out.lost_annotations.contains(&(id, *rect))),
+        None => records.next().is_some(),
+    };
+    let area = || {
+        let sides = stream_of(doc, view.id, |dict| last(doc, dict.get(b"BBox")?))?;
+        let Object::Array(sides) = sides else {
+            return None;
+        };
+        let side = |index: usize| crate::entries::number(&last(doc, sides.get(index)?)?);
+        Some(side(0)? != side(2)? && side(1)? != side(3)?)
+    };
+    told && area() != Some(false)
 }
 
 /// The streams that an annotation holds beside its `/AP`: the icons of a button (ISO 32000-2,
@@ -140,6 +174,8 @@ struct Node {
     entries: BTreeMap<Name, (ObjId, bool)>,
     /// The contents where it is in force; `true`: in a soft mask or a kept unit.
     sources: Vec<(Source, bool)>,
+    /// Whether one of them is outside both.
+    paged: bool,
     known: BTreeSet<(Source, bool)>,
     /// The sources already read.
     read: usize,
@@ -157,6 +193,7 @@ impl Node {
     fn add(&mut self, sources: &[(Source, bool)], signature: usize) {
         self.signatures.insert(signature);
         for source in sources {
+            self.paged |= !source.1;
             if self.known.insert(*source) {
                 self.sources.push(*source);
             }
@@ -190,6 +227,8 @@ pub(crate) struct Calls<'a, 'c, 'd> {
     pub out: &'a mut Collected,
     pub report: &'a mut Report,
     pub limits: &'a Limits,
+    /// The forms that a page calls and the interpreter did not enter, already walked.
+    pub walked: Vec<ObjId>,
     pub seen: &'a mut lexical::Seen,
     pub signatures: &'a Signatures,
     /// The streams of annotations that a viewer can paint and neither the pass nor a walk reads:
@@ -229,7 +268,7 @@ pub(crate) enum FontAt {
 }
 
 /// The rounds of the streams that no page shows: `all` of them are named and none is tried, since
-/// the round before ended in a refusal; `tried`: this round tried one.
+/// the round before ended in a refusal; `tried`: this round spent work on them.
 #[derive(Clone, Copy)]
 pub(crate) struct Naming<'a> {
     pub all: bool,
@@ -237,15 +276,49 @@ pub(crate) struct Naming<'a> {
     /// The work of the rounds with `all`: it takes from the share of the next ones, and refuses
     /// nothing.
     pub used: &'a Cell<u64>,
+    /// The roots of the walks and the images beside them that this round neither reads nor converts:
+    /// they stay as written, with what they find, and are named.
+    pub held: &'a BTreeSet<ObjId>,
 }
 
 /// A stream that no page shows.
 struct Shy {
     id: ObjId,
+    /// A page paints it, and the interpreter lost it: it is converted or refused.
+    lost: bool,
     states: Vec<(Name, lexical::Caller)>,
     signatures: BTreeSet<usize>,
     /// Of a glyph: the names of its fonts by their place; `None`: a font has none.
     fonts: BTreeMap<Option<FontAt>, Rc<FontNames>>,
+}
+
+/// The streams to try, and those of them that a page paints.
+#[derive(Default)]
+struct Waiting {
+    streams: BTreeMap<ObjId, Shy>,
+    painted: BTreeSet<ObjId>,
+}
+
+impl Waiting {
+    fn stream(&mut self, id: ObjId) -> &mut Shy {
+        self.streams.entry(id).or_insert_with(|| Shy::new(id))
+    }
+
+    fn lost(&mut self, id: ObjId) {
+        self.stream(id).lost = true;
+        self.painted.insert(id);
+    }
+
+    /// The next ones, by number: as long as there are painted ones, only these. What they paint is
+    /// known then before one that no page shows is tried.
+    fn take(&mut self) -> Vec<Shy> {
+        let painted = std::mem::take(&mut self.painted);
+        if painted.is_empty() {
+            return std::mem::take(&mut self.streams).into_values().collect();
+        }
+        let painted = painted.iter();
+        painted.filter_map(|id| self.streams.remove(id)).collect()
+    }
 }
 
 /// The names of a content, by category.
@@ -288,6 +361,8 @@ struct Outside {
 
 /// The `/XObject` where a content looks first; `None`: there is none, or it has no place of its own.
 type Own = Option<Rc<At>>;
+/// The signatures of the pages that reach an object, and whether a `/Default*` is in force there.
+type Reach = BTreeMap<ObjId, (BTreeSet<usize>, bool)>;
 
 /// A resource dictionary: its place, or a copy of one that has none.
 enum Names {
@@ -355,16 +430,56 @@ where
         self.settle(pages, &mut state)?;
         // A walk names the stream where it passed the limit.
         if self.over() {
-            return match self.out.refusals.contains_key(code::LIMIT) {
-                true => Ok(()),
-                false => Err(Error::new(code::LIMIT, "work limit exceeded")),
-            };
+            return self.past_limit();
+        }
+        self.drawn_images()?;
+        if self.over() {
+            return Ok(());
         }
         self.unshown(pages, &state)
     }
 
+    /// The end of a round past the limit of work.
+    fn past_limit(&self) -> Result<(), Error> {
+        match self.out.refusals.contains_key(code::LIMIT) {
+            true => Ok(()),
+            false => Err(Error::new(code::LIMIT, "work limit exceeded")),
+        }
+    }
+
+    /// The images that only the roots of the walks draw, each with the state at its `Do`.
+    ///
+    fn drawn_images(&mut self) -> Result<(), Error> {
+        for (id, (drawn, signature)) in std::mem::take(&mut self.out.drawn_images) {
+            self.spend(1);
+            if self.over() {
+                break;
+            }
+            let masked = self.out.mask_images.contains(&id);
+            // One held or converted for the page needs nothing here.
+            if self.naming.held.contains(&id)
+                || self.out.images.contains_key(&id)
+                || self.out.seen_images.contains(&id) && !masked
+            {
+                continue;
+            }
+            if masked {
+                let before = self.out.refused;
+                let (kind, unit) = (lexical::KEPT_BELOW, Unit::Object(id));
+                self.out.refuse(code::NOT_READY, kind, place(id), unit);
+                self.out.root(id, before, true);
+                continue;
+            }
+            self.out.do_ways.insert(id, drawn);
+            // Under a `/Default*` the walk refuses the stream.
+            self.unnamed(id, &BTreeSet::from([signature]), [false; 3], true)?;
+        }
+        Ok(())
+    }
+
     fn settle(&mut self, pages: &[usize], state: &mut State) -> Result<(), Error> {
         state.called.extend(self.out.entered.iter().copied());
+        state.called.extend(self.walked.drain(..));
         state
             .called
             .extend(self.out.hidden.iter().map(|(id, ..)| *id));
@@ -381,6 +496,11 @@ where
         for (id, font, masked, signature) in std::mem::take(&mut self.out.scopes) {
             if self.over() {
                 return Ok(());
+            }
+            if !font && !masked {
+                let read = self.out.read_on.entry(id).or_default();
+                read.insert(signature);
+                self.out.ran.insert(id);
             }
             if font {
                 self.font(state, id, masked, signature);
@@ -403,6 +523,14 @@ where
             self.spend(1);
             // Read as a pattern is: whether it has a `/Subtype` or not.
             self.entry(state, PATTERN, &Object::Ref(id), false);
+        }
+        // What only a held root draws stays in the output, in its source colours.
+        for id in self.naming.held {
+            self.spend(1);
+            state.called.insert(*id);
+            if is_form(self.doc, *id) != Some(false) {
+                self.entry(state, PATTERN, &Object::Ref(*id), true);
+            }
         }
         loop {
             while let Some(at) = state.fresh.pop_first() {
@@ -705,8 +833,7 @@ where
     /// if an entry is left that nothing called. The dictionaries with a new name are to be looked at
     /// again; `false`: there is none.
     fn outside(&mut self, state: &mut State) -> bool {
-        if state.outside.next.is_empty() && state.outside.dicts.is_empty()
-            || self.open(state).is_empty()
+        if state.outside.next.is_empty() && state.outside.dicts.is_empty() || !self.uncalled(state)
         {
             return false;
         }
@@ -969,17 +1096,23 @@ where
         };
         let open: Vec<(ObjId, bool, bool)> = open
             .into_iter()
-            .filter_map(
-                |(name, id, form)| match (named(&name, 0), named(&name, 1)) {
+            .filter_map(|(name, id, form)| {
+                // A dictionary in force in masks alone is not that of a content outside them: what a
+                // page calls and nothing painted waits for the one of the page and its `/Default*`.
+                let other = !node.paged && self.out.unread(id);
+                match (named(&name, 0) && !other, named(&name, 1)) {
                     (true, _) => Some((id, form, false)),
                     (false, true) => Some((id, form, true)),
                     _ => None,
-                },
-            )
+                }
+            })
             .collect();
         let (signatures, defaults) = (node.signatures.clone(), node.defaults);
         for (id, form, masked) in open {
-            if !state.called.insert(id) {
+            // Nothing painted what a page calls: the claim of a mask that is read first leaves it
+            // open for the dictionary of the page.
+            let waits = masked && self.out.unread(id);
+            if state.called.contains(&id) || !waits && !state.called.insert(id) {
                 continue;
             }
             match (masked, form) {
@@ -993,7 +1126,7 @@ where
                     self.out.mask_images.insert(id);
                 }
                 (false, true) => self.walk(id, &signatures),
-                (false, false) => self.image(id, &signatures, defaults, self.limits.work)?,
+                (false, false) => self.unnamed(id, &signatures, defaults, false)?,
             }
             if self.over() {
                 break;
@@ -1080,56 +1213,50 @@ where
         if form {
             self.walk(id, &signatures);
         } else if !masks.contains(&id) {
-            self.image(id, &signatures, defaults, self.limits.work)?;
+            self.unnamed(id, &signatures, defaults, false)?;
         }
+        Ok(())
+    }
+
+    /// An image beside the walks: a refusal holds it in the next round. `one_way`: that of
+    /// [`Calls::image`].
+    fn unnamed(
+        &mut self,
+        id: ObjId,
+        signatures: &BTreeSet<usize>,
+        defaults: [bool; 3],
+        one_way: bool,
+    ) -> Result<(), Error> {
+        let before = self.out.refused;
+        self.image(id, signatures, defaults, one_way, self.limits.work)?;
+        self.out.root(id, before, false);
         Ok(())
     }
 
     /// Today's walk of a form without a call.
     fn walk(&mut self, id: ObjId, signatures: &BTreeSet<usize>) {
-        if signatures.len() > 1 {
-            self.out.refuse(
-                code::CONTEXT,
-                "uncalled stream under different /Default*",
-                place(id),
-                Unit::Stream(id),
-            );
-            return;
-        }
-        let Some(signature) = signatures.first().copied() else {
-            return;
-        };
-        let (defaults, page) = self
-            .signatures
-            .first
-            .get(signature)
-            .copied()
-            .unwrap_or_default();
-        self.report.uncalled.unused_forms += 1;
-        self.out.extra.push((page, id));
-        self.out.signature = signature;
-        lexical::walk(
+        walk(
             self.doc,
             self.colors,
             self.out,
-            id,
-            Name::new(&b"RelativeColorimetric"[..]),
-            lexical::Caller::initial(self.colors.target.model),
-            None,
-            defaults,
-            0,
+            self.report,
             self.limits,
             self.seen,
+            self.signatures,
+            id,
+            signatures,
         );
     }
 
     /// An image that the pass did not get, converted as a called one: with its own `/Intent`, else
-    /// that of its `Do`, else RelativeColorimetric. `limit`: that of the run or of a try.
+    /// that of its `Do`, else RelativeColorimetric. `one_way`: a tint function that the run has in
+    /// another way refuses it here. `limit`: that of the run or of a try.
     fn image(
         &mut self,
         id: ObjId,
         signatures: &BTreeSet<usize>,
         defaults: [bool; 3],
+        one_way: bool,
         limit: u64,
     ) -> Result<(), Error> {
         if self.out.unconverted.object(id) {
@@ -1175,19 +1302,34 @@ where
             .first()
             .and_then(|signature| self.signatures.first.get(*signature))
             .and_then(|(_, page)| self.doc.page(*page));
-        let (Some(page), Ok(Some(value))) = (page, self.doc.value(id)) else {
-            return Ok(());
+        // One whose page is not known is not passed over: it is refused as one that cannot be read.
+        let read = match (page.transpose()?, self.doc.value(id)) {
+            (Some(page), Ok(Some(value))) => self.interpreter.image(&page, &value),
+            (None, _) => Err("its page is not known".to_string()),
+            (_, Ok(None)) => Err("no object".to_string()),
+            (_, Err(error)) => Err(error.to_string()),
         };
-        match self.interpreter.image(&page?, &value) {
+        match read {
             Ok(image) => {
                 let drawn = self.out.do_ways.get(&id).cloned();
                 let drawn =
                     drawn.unwrap_or_else(|| (Name::new(&b"RelativeColorimetric"[..]), None));
-                let mut pass = Pass::new(self.colors, limit, self.limits.memory);
-                pass.out = std::mem::take(self.out);
+                let own = dict.get(b"Intent").and_then(Object::as_name).map(Name::new);
+                let way = self.colors.way(own.as_ref().unwrap_or(&drawn.0), drawn.1);
+                let mut fits = |space: &_| self.out.tint_fits(space, way, limit);
+                if one_way && !image.space.as_deref().is_none_or(&mut fits) {
+                    if self.out.work > limit {
+                        return Ok(());
+                    }
+                    let unit = Unit::Object(id);
+                    self.out
+                        .refuse(code::NOT_READY, lexical::OTHER_WAY, place(id), unit);
+                    return Ok(());
+                }
+                let mut pass = Pass::over(self.colors, self.out, limit, self.limits.memory);
                 pass.unpainted(&image, &drawn, place(id));
                 let (stopped, memory) = (pass.stopped, pass.memory_out);
-                *self.out = std::mem::take(&mut pass.out);
+                *self.out = pass.collected();
                 if stopped && memory {
                     return Err(Error::new(code::LIMIT, "memory limit exceeded"));
                 }
@@ -1208,7 +1350,18 @@ where
         Ok(())
     }
 
-    /// The entries whose object nothing called.
+    /// Whether an entry is left whose object nothing called. One that a page calls and a mask alone
+    /// has claimed is such: a content not read yet may call it for the page.
+    fn uncalled(&mut self, state: &State) -> bool {
+        state.nodes.values().any(|node| {
+            self.spend(node.entries.len() as u64);
+            let mut entries = node.entries.values();
+            entries.any(|(id, _)| !state.called.contains(id))
+        })
+    }
+
+    /// The entries whose object nothing called. One that a page calls and a mask alone has claimed is
+    /// none: its name stays.
     fn open(&mut self, state: &State) -> Left {
         let mut left = Left::new();
         for (at, node) in &state.nodes {
@@ -1216,7 +1369,11 @@ where
             let names: Vec<Name> = node
                 .entries
                 .iter()
-                .filter(|(_, (id, _))| !state.called.contains(id))
+                .filter(|(_, (id, _))| {
+                    let kept =
+                        self.out.mask_images.contains(id) || self.out.mask_streams.contains(id);
+                    !(state.called.contains(id) || kept && self.out.unread(*id))
+                })
                 .map(|(name, _)| name.clone())
                 .collect();
             if !names.is_empty() {
@@ -1342,11 +1499,23 @@ where
                 }
             }
         }
+        let mut kept = Kept::new();
+        for id in self.naming.held {
+            self.name(*id);
+            if !got.region.contains(id) {
+                got.masks.insert(*id);
+            }
+            match is_form(doc, *id) {
+                Some(false) => self.original(b"XObject", &Object::Ref(*id), None, &mut kept),
+                _ => kept.push((*id, None)),
+            }
+        }
+        self.keep_all(kept);
         let mut bytes = 0usize;
         let relative = Name::new(&b"RelativeColorimetric"[..]);
-        let mut streams: BTreeMap<ObjId, Shy> = BTreeMap::new();
+        let mut waiting = Waiting::default();
         for (id, intent, page, caller) in std::mem::take(&mut self.out.hidden) {
-            let shy = streams.entry(id).or_insert_with(|| Shy::new(id));
+            let shy = waiting.stream(id);
             let state = (Name::new(intent), caller);
             if !shy.states.contains(&state) {
                 shy.states.push(state);
@@ -1356,38 +1525,72 @@ where
             shy.signatures.extend(signature);
         }
         for id in std::mem::take(&mut self.unentered) {
-            streams.entry(id).or_insert_with(|| {
-                let mut shy = Shy::new(id);
-                shy.states.push((
-                    relative.clone(),
-                    lexical::Caller::initial(self.colors.target.model),
-                ));
-                match self.shown_on.get(&id) {
-                    Some(signatures) => shy.signatures.extend(signatures),
-                    None => shy.signatures.extend(pages.first()),
-                }
-                shy
-            });
+            if waiting.streams.contains_key(&id) {
+                continue;
+            }
+            let shy = waiting.stream(id);
+            shy.states.push((
+                relative.clone(),
+                lexical::Caller::initial(self.colors.target.model),
+            ));
+            match self.shown_on.get(&id) {
+                Some(signatures) => shy.signatures.extend(signatures),
+                None => shy.signatures.extend(pages.first()),
+            }
+            if self.out.lost.contains(&(id, Vec::new())) {
+                waiting.lost(id);
+            }
         }
         let mut read: BTreeSet<(ResDict, usize)> = BTreeSet::new();
         let mut shadings: BTreeSet<ObjId> = BTreeSet::new();
         loop {
-            for shy in std::mem::take(&mut streams).into_values() {
+            for shy in waiting.take() {
                 self.attempt(shy, &mut got, &mut bytes)?;
+            }
+            while let Some((id, signature)) = self.out.lost_cells.pop_first() {
+                // The run has it: what it paints is painted too.
+                if got.region.contains(&id) {
+                    self.out.signature = signature;
+                    self.out.paint(id, self.limits.work);
+                    continue;
+                }
+                // One tried before a painted stream was found to paint with it is walked for that.
+                let shy = waiting.stream(id);
+                let model = self.colors.target.model;
+                shy.states = vec![(relative.clone(), lexical::Caller::initial(model))];
+                shy.signatures.insert(signature);
+                waiting.lost(id);
             }
             let dicts = std::mem::take(&mut self.dicts);
             for (dict, signature) in dicts {
                 // Past the share each dictionary is read once more at most.
                 let known = read.range((dict, 0)..=(dict, usize::MAX)).next().is_some();
                 if !(known && self.spent()) && read.insert((dict, signature)) {
-                    self.gather(dict, signature, &mut streams, &mut shadings);
+                    self.gather(dict, signature, &mut waiting, &mut shadings);
                 }
             }
-            if streams.is_empty() {
+            if waiting.streams.is_empty() {
                 break;
             }
         }
+        // Held, or refused beside the walks as one that no page shows.
+        for id in std::mem::take(&mut self.out.painted_images) {
+            if self.naming.held.contains(&id) || self.out.refused_roots.contains(&id) {
+                self.out.refuse_lost(id, Unit::Object);
+            }
+        }
         for id in shadings {
+            // A cell tried since then may paint it.
+            let shading = dict_of(doc, id).and_then(|dict| end_of(doc, dict.get(b"Shading")?));
+            let painted = |at: &ShadingAt| self.out.shadings.contains_key(at);
+            if painted(&ShadingAt::Pattern(id))
+                || shading.is_some_and(|shading| painted(&ShadingAt::Object(shading)))
+            {
+                continue;
+            }
+            if self.lost(&(id, Vec::new())) {
+                continue;
+            }
             self.name(id);
             let mut kept = Kept::new();
             self.original(b"Pattern", &Object::Ref(id), None, &mut kept);
@@ -1408,9 +1611,15 @@ where
         // Part of the originals would mix two states of the file: all are edited in place then.
         if self.share.1 {
             self.out.originals = Originals::default();
+            self.out.gave_up = true;
         }
         // The round that counts passes with the work it had before.
         if self.naming.all {
+            // The share ends within the limit: only what a page paints goes past it, and then not
+            // all of that was read.
+            if self.over() {
+                return self.past_limit();
+            }
             let used = self.naming.used.get();
             self.naming.used.set(used + (self.out.work - start));
             self.out.work = start;
@@ -1438,6 +1647,16 @@ where
         self.charge(decode_cost(self.doc, id, left));
     }
 
+    /// Whether a page paints what is written at `at`, which the interpreter lost and no walk
+    /// converts: it is refused.
+    fn lost(&mut self, at: &ValueAt) -> bool {
+        let lost = self.out.lost.contains(at);
+        if lost {
+            self.out.refuse_lost(at.0, Unit::Object);
+        }
+        lost
+    }
+
     fn name(&mut self, id: ObjId) {
         self.out.named.insert(id);
     }
@@ -1447,7 +1666,7 @@ where
         &mut self,
         dict: ResDict,
         signature: usize,
-        streams: &mut BTreeMap<ObjId, Shy>,
+        waiting: &mut Waiting,
         shadings: &mut BTreeSet<ObjId>,
     ) {
         let doc = self.doc;
@@ -1455,8 +1674,8 @@ where
             return;
         };
         let relative = Name::new(&b"RelativeColorimetric"[..]);
-        let mut add = |id: ObjId, font: Option<(Option<FontAt>, Rc<FontNames>)>| {
-            let shy = streams.entry(id).or_insert_with(|| Shy::new(id));
+        let mut add = |id: ObjId, lost: bool, font: Option<(Option<FontAt>, Rc<FontNames>)>| {
+            let shy = waiting.stream(id);
             if shy.states.is_empty() {
                 shy.states.push((
                     relative.clone(),
@@ -1465,6 +1684,9 @@ where
             }
             shy.signatures.insert(signature);
             shy.fonts.extend(font);
+            if lost {
+                waiting.lost(id);
+            }
         };
         let of = |key: &[u8]| {
             let entries = found.get(key);
@@ -1487,7 +1709,9 @@ where
                 })
             });
             match (id, tiling) {
-                (Some(id), Some(true)) => add(id, None),
+                (Some(id), Some(true)) => {
+                    add(id, self.out.lost.contains(&(id, Vec::new())), None);
+                }
                 (_, Some(_)) => {}
                 (id, None) => {
                     let shading = at_end(doc, value, |value| {
@@ -1514,8 +1738,16 @@ where
                             }
                             // Written directly: its holder is named. The holder is converted, and
                             // with it the objects that both refer to: no originals.
-                            (None, EntryDict::Sub(holder)) => self.name(holder),
-                            (None, EntryDict::Res(dict)) => self.name(dict.holder),
+                            (None, EntryDict::Sub(holder)) => {
+                                if !self.lost(&written_in(doc, &found, dict, b"Pattern", name)) {
+                                    self.name(holder);
+                                }
+                            }
+                            (None, EntryDict::Res(at)) => {
+                                if !self.lost(&written_in(doc, &found, dict, b"Pattern", name)) {
+                                    self.name(at.holder);
+                                }
+                            }
                         }
                     }
                 }
@@ -1540,11 +1772,17 @@ where
                 is_name(doc, font.get(b"Subtype")?, b"Type3").then(|| font.clone())
             });
             let Some(font) = font else { continue };
+            let at = match (end_of(doc, &value), &name) {
+                (Some(id), _) => Some((id, Vec::new())),
+                (None, Some(name)) => Some(written_in(doc, &found, dict, b"Font", name)),
+                (None, None) => None,
+            };
+            let lost = at.is_some_and(|at| self.out.lost.contains(&at));
             let entry = name.map(|name| (sub_dict(&found, dict, b"Font"), name));
             let names = self.font_names(end_of(doc, &value), &font, entry);
             for (glyph, _) in self.shy_glyphs(&font) {
                 if let Source::Stream(id) = glyph {
-                    add(id, Some(names.clone()));
+                    add(id, lost, Some(names.clone()));
                 }
             }
         }
@@ -1559,8 +1797,16 @@ where
         bytes: &mut usize,
     ) -> Result<(), Error> {
         let id = shy.id;
-        if got.region.contains(&id)
-            || got.masks.contains(&id)
+        if got.region.contains(&id) {
+            if shy.lost {
+                for signature in self.out.read_on.get(&id).cloned().unwrap_or_default() {
+                    self.out.signature = signature;
+                    self.out.paint(id, self.limits.work);
+                }
+            }
+            return Ok(());
+        }
+        if got.masks.contains(&id) && !shy.lost
             || self.out.unconverted.stream(id)
             || !shy.fonts.is_empty() && self.uncoloured(id)
         {
@@ -1568,9 +1814,24 @@ where
         }
         let alone = shy.signatures.len() == 1 && shy.fonts.len() <= 1;
         let walk = |calls: &mut Self, limit: u64| calls.walk_shy(&shy, limit);
-        if alone && self.trial(got, bytes, &walk)? {
+        // What a page paints is converted, or refuses the run as a painted object does.
+        if shy.lost && (!alone || got.masks.contains(&id)) {
+            self.out.refuse_lost(id, Unit::Stream);
+            return Ok(());
+        }
+        if alone && (shy.lost || self.trial(got, bytes, &walk)?) {
+            let (refused, missing) = (self.out.refused, self.out.missing.len());
             let before = self.out.walked.len();
-            self.merge(got, &walk)?;
+            self.out.walk_shown = shy.lost;
+            let merged = self.merge(got, &walk);
+            self.out.walk_shown = false;
+            merged?;
+            if shy.lost {
+                if self.out.missing.len() != missing {
+                    self.out.refuse_lost(id, Unit::Stream);
+                }
+                self.out.page_refused |= self.out.refused != refused;
+            }
             for (id, signature) in self.out.walked.iter().skip(before) {
                 let own = match (*id == shy.id, shy.font()) {
                     (true, Some(font)) => font.dict,
@@ -1666,12 +1927,22 @@ where
         let limit = self.out.work + (end - self.out.work) / 2;
         let mut own = Collected::default();
         own.work = self.out.work;
+        own.uncalled_bytes = self.out.uncalled_bytes;
         own.unconverted = std::mem::take(&mut self.out.unconverted);
         own.strict = Some(strict(got));
         let real = std::mem::replace(self.out, own);
+        // The profiles that a try reads are told by its second walk.
+        let damaged = std::mem::take(&mut self.colors.damaged);
         let walked = walk(self, limit);
         let mut own = std::mem::replace(self.out, real);
+        // The run writes a shading and a tint function once. The comparisons are work of the try,
+        // whether it holds or not.
         let mut whole = walked.is_ok() && converted(&own, limit);
+        if whole {
+            self.out.work = own.work;
+            whole = self.out.fits(&own, limit);
+            own.work = self.out.work;
+        }
         if whole {
             let mut new: Vec<ObjId> = own.images.keys().copied().collect();
             new.retain(|id| !self.colors.converted.contains_key(id));
@@ -1698,6 +1969,8 @@ where
                 }
             }
         }
+        self.colors.damaged = damaged;
+        self.out.tried = true;
         self.out.unconverted = own.unconverted;
         *got = own.strict.unwrap_or_default().got;
         // What a try did past its own limit counts too, to the end of the share.
@@ -1851,13 +2124,52 @@ where
         if region || inks.is_some_and(|inks| inks.image(id).is_some()) {
             return Ok(());
         }
-        if masks || self.out.unconverted.object(id) {
+        // What a page paints is kept beside it, as [`Calls::image`] keeps it.
+        let refused = match self.out.unconverted.object(id) {
+            true => !self.out.walk_shown,
+            false => masks,
+        };
+        if refused {
             let (kind, unit) = (lexical::KEPT_BELOW, Unit::Object(id));
             self.out.refuse(code::NOT_READY, kind, place(id), unit);
             return Ok(());
         }
         self.out.do_ways.insert(id, drawn);
-        self.image(id, signatures, [defaults; 3], limit)
+        self.image(id, signatures, [defaults; 3], false, limit)
+    }
+
+    /// The pages that reach each object of the walked `/XObject` dictionaries; `None` past the limit
+    /// of work.
+    fn reach(&mut self, state: &State) -> Option<Reach> {
+        let mut reach = Reach::new();
+        for node in state.nodes.values() {
+            for (id, _) in node.entries.values() {
+                self.spend(1 + node.signatures.len() as u64);
+                if self.over() {
+                    return None;
+                }
+                let (signatures, defaults) = reach.entry(*id).or_default();
+                signatures.extend(&node.signatures);
+                *defaults |= node.defaults.contains(&true);
+            }
+        }
+        Some(reach)
+    }
+
+    /// Whether the image `id` has colours of its own that the run converts; the inks step writes
+    /// its images itself.
+    fn coloured(&mut self, id: ObjId) -> bool {
+        let inks = self.colors.inks.as_ref();
+        if inks.is_some_and(|inks| inks.image(id).is_some()) {
+            return false;
+        }
+        let dict = dict_of(self.doc, id).unwrap_or_default();
+        let (mask, space) = (dict.get(b"ImageMask"), dict.get(b"ColorSpace"));
+        let space = space.filter(|space| last(self.doc, space) != Some(Object::Null));
+        let left = self.limits.work.saturating_sub(self.out.work);
+        self.spend(space.map_or(1, |space| weight(self.doc, space, left)));
+        !mask.is_some_and(|mask| is_true(self.doc, mask))
+            && space.is_none_or(|space| lexical::translatable(self.doc, self.colors, space, 0))
     }
 
     /// The images of `/Alternates` of the images that the region paints (8.9.5.4), with the state at
@@ -1870,44 +2182,87 @@ where
     ) -> Result<(), Error> {
         let doc = self.doc;
         let relative = Name::new(&b"RelativeColorimetric"[..]);
-        // The pages that reach each image, and whether a `/Default*` is in force there.
-        let mut reach: Option<BTreeMap<ObjId, (BTreeSet<usize>, bool)>> = None;
-        for base in self.out.seen_images.clone() {
+        let mut reach: Option<Reach> = None;
+        let mut bases = self.out.seen_images.clone();
+        bases.extend(self.out.shown.keys());
+        // The painted alternates that stand in a mask too: looked at once, whatever names them.
+        let mut judged: BTreeSet<ObjId> = BTreeSet::new();
+        for base in bases {
             self.charge(1);
-            if got.masks.contains(&base) || self.out.unconverted.object(base) {
+            // One that a page calls too and nothing painted is the base of what the page paints.
+            let masked = got.masks.contains(&base) && !self.out.unread(base);
+            if masked || self.out.unconverted.object(base) {
                 continue;
             }
             let list = stream_of(doc, base, |dict| dict.get(b"Alternates").cloned());
             let Some(Object::Array(list)) = list.and_then(|list| last(doc, &list)) else {
                 continue;
             };
-            let reach = reach.get_or_insert_with(|| {
-                let mut reach: BTreeMap<ObjId, (BTreeSet<usize>, bool)> = BTreeMap::new();
-                for node in state.nodes.values() {
-                    for (id, _) in node.entries.values() {
-                        let (signatures, defaults) = reach.entry(*id).or_default();
-                        signatures.extend(&node.signatures);
-                        *defaults |= node.defaults.contains(&true);
-                    }
-                }
-                reach
-            });
-            let (signatures, defaults) = reach.get(&base).cloned().unwrap_or_default();
+            // Many images may name one long list, and each goes through it.
+            self.spend(list.len() as u64);
+            if self.over() {
+                return Ok(());
+            }
+            if reach.is_none() {
+                reach = self.reach(state);
+            }
+            let Some(reach) = &reach else {
+                return Ok(());
+            };
+            let (mut signatures, mut defaults) = reach.get(&base).cloned().unwrap_or_default();
+            self.spend(signatures.len() as u64);
+            // A base that only a walk of what a page paints found is in none of those dictionaries.
+            for signature in self.out.shown.get(&base).cloned().unwrap_or_default() {
+                self.spend(1);
+                signatures.insert(signature);
+                let first = self.signatures.first.get(signature);
+                defaults |= first.is_some_and(|(defaults, _)| *defaults);
+            }
+            defaults |= self.out.shown_defaults.contains(&base);
             let drawn = self.out.do_ways.get(&base).cloned();
             let drawn = drawn.unwrap_or_else(|| (relative.clone(), None));
             for item in list.iter() {
                 let id = at_end(doc, item, |item| {
                     end_of(doc, item.as_dict()?.get(b"Image")?)
                 });
-                let Some(id) = id.filter(|id| is_form(doc, *id) == Some(false)) else {
+                // One painted in place of its base, which then was not, was read or is damaged.
+                let printed = at_end(doc, item, |item| {
+                    let printed = item.as_dict()?.get(b"DefaultForPrinting")?;
+                    Some(is_true(doc, printed))
+                });
+                let painted = printed == Some(true) && !self.out.seen_images.contains(&base);
+                // The interpreter paints any stream there, with a `/Subtype` or not.
+                let image = |id: &ObjId| match painted {
+                    true => stream_of(doc, *id, |_| Some(())).is_some(),
+                    false => is_form(doc, *id) == Some(false),
+                };
+                let Some(id) = id.filter(image) else {
                     continue;
                 };
-                if got.region.contains(&id) || got.masks.contains(&id) {
+                if got.region.contains(&id) {
+                    continue;
+                }
+                if got.masks.contains(&id) {
+                    // One that the page painted in a space to convert is in the region.
+                    if painted && judged.insert(id) && self.coloured(id) {
+                        self.out.refuse_lost(id, Unit::Object);
+                    }
                     continue;
                 }
                 let walk = |calls: &mut Self, limit: u64| {
                     calls.shy_image(id, drawn.clone(), &signatures, defaults, limit)
                 };
+                if painted {
+                    let before = self.out.refused;
+                    self.out.walk_shown = true;
+                    let walked = walk(self, self.limits.work);
+                    self.out.walk_shown = false;
+                    walked?;
+                    self.out.page_refused |= self.out.refused != before;
+                    got.region.insert(id);
+                    self.out.region_objs.insert(base);
+                    continue;
+                }
                 if signatures.len() == 1 && self.trial(got, bytes, &walk)? {
                     self.merge(got, &walk)?;
                     got.region.insert(id);
@@ -2091,6 +2446,7 @@ impl Shy {
     fn new(id: ObjId) -> Shy {
         Shy {
             id,
+            lost: false,
             states: Vec::new(),
             signatures: BTreeSet::new(),
             fonts: BTreeMap::new(),
@@ -2105,7 +2461,7 @@ impl Shy {
 
 /// The font that `/Font` of a graphics state names (ISO 32000-2, Table 57), without a copy of the
 /// array: many graphics states can share a large one.
-fn font_of(doc: &Document, state: &Object) -> Option<Object> {
+pub(crate) fn font_of(doc: &Document, state: &Object) -> Option<Object> {
     at_end(doc, state.as_dict()?.get(b"Font")?, |pair| match pair {
         Object::Array(pair) => pair.first().cloned(),
         _ => None,
@@ -2118,6 +2474,53 @@ fn strict(got: &mut lexical::Got) -> lexical::Strict {
         got: std::mem::take(got),
         ..lexical::Strict::default()
     }
+}
+
+/// The walk of a form that the interpreter did not enter.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn walk(
+    doc: &Document,
+    colors: &mut Colors<'_>,
+    out: &mut Collected,
+    report: &mut Report,
+    limits: &Limits,
+    seen: &mut lexical::Seen,
+    known: &Signatures,
+    id: ObjId,
+    signatures: &BTreeSet<usize>,
+) {
+    let before = out.refused;
+    if signatures.len() > 1 {
+        out.refuse(
+            code::CONTEXT,
+            "uncalled stream under different /Default*",
+            place(id),
+            Unit::Stream(id),
+        );
+        out.root(id, before, true);
+        return;
+    }
+    let Some(signature) = signatures.first().copied() else {
+        return;
+    };
+    let (defaults, page) = known.first.get(signature).copied().unwrap_or_default();
+    report.uncalled.unused_forms += 1;
+    out.extra.push((page, id));
+    out.signature = signature;
+    let answer = lexical::walk(
+        doc,
+        colors,
+        out,
+        id,
+        Name::new(&b"RelativeColorimetric"[..]),
+        lexical::Caller::initial(colors.target.model),
+        None,
+        defaults,
+        0,
+        limits,
+        seen,
+    );
+    out.root(id, before, answer.refused);
 }
 
 /// Nothing of a try is refused, no name is missing, and it kept within `limit`.
@@ -2133,8 +2536,35 @@ fn sub_dict(names: &Dict, dict: ResDict, category: &[u8]) -> EntryDict {
     }
 }
 
+/// Where the entry `name` of a category is written, unless it refers to an object.
+fn written_in(
+    doc: &Document,
+    names: &Dict,
+    dict: ResDict,
+    category: &'static [u8],
+    name: &Name,
+) -> ValueAt {
+    let step = |name: Name| Step::Key(name.into());
+    let sub = names.get(category).and_then(|value| end_of(doc, value));
+    let (holder, mut path) = match sub {
+        Some(id) => (id, Vec::new()),
+        None if dict.indirect => (dict.holder, vec![step(Name::new(category))]),
+        None => {
+            let steps = [&b"Resources"[..], category].map(|key| step(Name::new(key)));
+            (dict.holder, steps.to_vec())
+        }
+    };
+    path.push(step(name.clone()));
+    (holder, path)
+}
+
 /// Where a direct entry of `/Pattern` or `/Shading` is written.
-fn entry_at(names: &Dict, dict: ResDict, category: &[u8], name: &Name) -> Option<ShadingAt> {
+pub(crate) fn entry_at(
+    names: &Dict,
+    dict: ResDict,
+    category: &[u8],
+    name: &Name,
+) -> Option<ShadingAt> {
     let pattern = match category {
         b"Pattern" => true,
         b"Shading" => false,
@@ -2325,6 +2755,9 @@ fn is_form(doc: &Document, id: ObjId) -> Option<bool> {
         })
     })
 }
+
+/// The refusal of what a page paints and neither the interpreter nor a walk can read.
+pub(crate) const LOST: &str = "painted pattern, font or appearance unreadable";
 
 /// The nesting of a colour space that is followed.
 const NESTING: usize = 8;
@@ -2548,6 +2981,7 @@ pub(crate) mod tests {
                 out: &mut out,
                 report: &mut Report::default(),
                 limits: &limits,
+                walked: Vec::new(),
                 seen: &mut lexical::Seen::default(),
                 signatures: &signatures,
                 unentered: BTreeSet::new(),
@@ -2558,6 +2992,7 @@ pub(crate) mod tests {
                     all,
                     tried: &tried,
                     used: &used,
+                    held: &BTreeSet::new(),
                 },
                 share: (u64::MAX, false),
                 fonts: BTreeMap::new(),

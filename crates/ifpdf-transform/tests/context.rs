@@ -114,6 +114,23 @@ fn refused(name: &str, mut doc: Document, plan: &Plan, code: &str) {
     assert_eq!(saved(&doc), before, "{name}: the document is changed");
 }
 
+/// The run ends, the stream `num`, which no print shows, stays as written and is named.
+fn held(name: &str, mut doc: Document, plan: &Plan, num: u32) -> Document {
+    let object = |doc: &Document| {
+        let found = doc.get(ifpdf_model::ObjId { num, r#gen: 0 }).expect("get");
+        format!("{:?}", found.expect("object").body)
+    };
+    let before = object(&doc);
+    let report = run(&mut doc, plan, &Limits::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(object(&doc), before, "{name}");
+    let place = format!("obj {num} 0");
+    let named = |w: &ifpdf_transform::Warning| {
+        w.message.starts_with("not converted in full") && w.places == [place.as_str()]
+    };
+    assert!(report.warnings.iter().any(named), "{name}: {report}");
+    doc
+}
+
 const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 10 10]";
 
 /// A form without its own resources in two calls with different `/DefaultRGB` of the callers —
@@ -134,8 +151,7 @@ fn callers_with_different_default_rgb() {
     refused("default", doc, &plan(|_| {}), code::CONTEXT);
 }
 
-/// An appearance `/D` reachable from two pages with different `/DefaultRGB` —
-/// `transform.context`.
+/// An appearance `/D` reachable from two pages with different `/DefaultRGB` is held.
 #[test]
 fn uncalled_form_with_different_default_rgb() {
     let doc = document(
@@ -153,7 +169,7 @@ fn uncalled_form_with_different_default_rgb() {
             b"<< /Type /Annot /Subtype /Square /Rect [0 0 5 5] /F 4 /AP << /D << /On 7 0 R >> >> >>".to_vec(),
         ],
     );
-    refused("uncalled", doc, &plan(|_| {}), code::CONTEXT);
+    held("uncalled", doc, &plan(|_| {}), 7);
 }
 
 /// A non-printing annotation appearance — converted with the initial state.

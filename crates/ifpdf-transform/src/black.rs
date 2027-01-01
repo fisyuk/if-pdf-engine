@@ -1211,7 +1211,10 @@ fn worst(a: Flow, b: Flow) -> Flow {
 }
 
 impl Sink for Both<'_, '_, '_> {
-    fn omitted(&mut self, _: ifpdf_content::Omitted) {}
+    fn omitted(&mut self, record: ifpdf_content::Omitted) {
+        self.pass.omitted(record);
+    }
+
     fn enter(&mut self, scope: &Scope<'_>) -> Flow {
         worst(self.black.enter(scope), self.pass.enter(scope))
     }
@@ -1431,12 +1434,13 @@ impl<'d> Black<'d> {
     /// forms — with the caller's state. The roots are as for the conversion. `extra`: with a
     /// conversion, the forms it walks besides them, by pages ([`crate::calls`]); the others that no
     /// content calls are left out of the output. `kept`: the hidden forms that stay as written.
-    ///
+    /// `held`: the roots that stay so.
     pub(crate) fn uncalled(
         &mut self,
         limits: &Limits,
         extra: Option<&[(usize, ObjId)]>,
         kept: &BTreeSet<ObjId>,
+        held: &BTreeSet<ObjId>,
     ) -> Result<(), Error> {
         self.settle();
         self.named = extra.is_none();
@@ -1498,7 +1502,7 @@ impl<'d> Black<'d> {
                 }
             }
             for id in roots {
-                if !self.entered.contains(&id) {
+                if !self.entered.contains(&id) && !held.contains(&id) {
                     self.root(id, Some(&resources), 0, limits)?;
                 }
             }
@@ -1879,7 +1883,7 @@ pub(crate) fn pass_alone(
             return Err(Error::new(code::LIMIT, "work limit exceeded"));
         }
     }
-    black.uncalled(limits, None, &BTreeSet::new())?;
+    black.uncalled(limits, None, &BTreeSet::new(), &BTreeSet::new())?;
     Ok(black.out)
 }
 

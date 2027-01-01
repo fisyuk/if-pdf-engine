@@ -99,6 +99,20 @@ pub(crate) fn separation(
     })
 }
 
+/// The space of a name in a stream without calls, of its shadings and shading patterns: one of
+/// [`simple`] or a Separation over it.
+pub(crate) fn plain(doc: &Document, value: &Value) -> Option<ColorSpace> {
+    if let Some(Object::Array(items)) = value.object()
+        && items.first().and_then(Object::as_name) == Some(&b"Separation"[..])
+    {
+        let name = value.item(1).and_then(|name| resolved(doc, name))?;
+        let name = ifpdf_content::ink_name(&Name::new(name.object()?.as_name()?));
+        let colorant = separation(doc, value, name).ok()?;
+        return Arc::into_inner(colorant.space);
+    }
+    simple(doc, value).ok().map(|(space, _)| space)
+}
+
 /// The alternate of an entry or `/Process /ColorSpace`: Device* (and the family), ICCBased (`/N` 1,
 /// 3, 4; `/Alternate` is not read), Lab, CalGray, CalRGB.
 pub(crate) fn simple(

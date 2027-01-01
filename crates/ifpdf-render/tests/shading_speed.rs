@@ -2,7 +2,7 @@
 //! whole process). `#[ignore]`, release, one at a time:
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-render --test shading_speed -- --ignored --nocapture --test-threads=1
+//! cargo test --release -p ifpdf-render --features probes --test shading_speed -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! Pages (the seed is in the test): A4 with 1 000 axial and 200 radial shadings, each under its own

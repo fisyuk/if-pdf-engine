@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ifpdf_color::{Profiles, transform_api};
+use ifpdf_color::{KeepGray, Profiles, transform_api};
 use ifpdf_content::edit::{OpTarget, operators};
-use ifpdf_model::{Body, Bytes, Document, Limits as OpenLimits, ObjId, Object, SaveOptions};
+use ifpdf_model::{Body, Bytes, Document, Limits as OpenLimits, Name, ObjId, Object, SaveOptions};
 use ifpdf_transform::{
     BlackPaint, ColorTarget, ImageEncode, Limits, Model, Plan, Report, Sources, code, run,
 };
@@ -653,15 +653,540 @@ fn uncalled_left_out() {
             let ends = "0 1 ".repeat(4);
             let tint = format!("/FunctionType 4/Domain[{ends}]/Range[{ends}]");
             default.add(6, stream(&tint, "{}"));
-            let error = run(&mut default.open(), &plan(Model::Rgb), &Limits::default())
-                .expect_err("an image under /DefaultCMYK");
-            assert!(
-                error.code == code::NOT_READY
-                    && error.message.contains("unpainted image under /Default*")
-                    && error.places == ["obj 5 0"],
-                "{null}: {error}: {:?}",
-                error.places
+            let mut doc = default.open();
+            let before = body(&doc, 5);
+            let report = run(&mut doc, &plan(Model::Rgb), &Limits::default())
+                .expect("an image under /DefaultCMYK");
+            assert_eq!(unconverted(&report), ["obj 5 0"], "{null}: {report}");
+            assert_eq!(body(&written(&doc), 5), before, "{null}");
+        }
+    }
+}
+
+/// The object `num`, as text.
+fn body(doc: &Document, num: u32) -> String {
+    let parsed = doc.get(ObjId { num, r#gen: 0 }).expect("get");
+    match &parsed.expect("object").body {
+        Body::Stream(stream) => format!("{:?} {:?}", stream.dict, &stream.data[..]),
+        Body::Object(object) => format!("{object:?}"),
+    }
+}
+
+/// The places of the objects that stay as written.
+fn unconverted(report: &Report) -> Vec<String> {
+    let of = |w: &&ifpdf_transform::Warning| w.message.starts_with("not converted in full");
+    let mut found = report.warnings.iter().filter(of);
+    let places = found.next().map(|w| w.places.clone()).unwrap_or_default();
+    assert!(
+        found.next().is_none() && report.uncalled_kept == places.len(),
+        "{report}"
+    );
+    places
+}
+
+/// The object at the end of `path` from the object `num`.
+fn at(doc: &Document, num: u32, path: &[&str]) -> u32 {
+    let mut id = ObjId { num, r#gen: 0 };
+    let mut value = Object::Ref(id);
+    for key in path {
+        while let Object::Ref(to) = value {
+            id = to;
+            value = match &doc.get(to).expect("get").expect("object").body {
+                Body::Stream(stream) => Object::Dict(stream.dict.clone()),
+                Body::Object(object) => object.clone(),
+            };
+        }
+        let dict = value.as_dict().unwrap_or_else(|| panic!("{path:?}: {key}"));
+        value = dict.get(key.as_bytes()).expect("entry").clone();
+    }
+    value.as_ref_id().map_or(id.num, |id| id.num)
+}
+
+/// The operators of the stream `num` with the count of their operands.
+fn painted(doc: &Document, num: u32) -> Vec<String> {
+    operators(doc, OpTarget::Stream(ObjId { num, r#gen: 0 }))
+        .expect("operators")
+        .iter()
+        .map(|op| format!("{}{}", op.operands.len(), String::from_utf8_lossy(&op.name)))
+        .collect()
+}
+
+/// A button for each of `states`, the entries of its `/AP` beside an empty `/N`.
+fn buttons(d: &mut Pdf, states: &[&str]) -> String {
+    d.form(30, 1, "0 g", "", "", "");
+    let mut annots = String::new();
+    for (num, state) in (31..).zip(states) {
+        annots.push_str(&format!("{num} 0 R "));
+        d.add(
+            num,
+            format!(
+                "<</Type/Annot/Subtype/Widget/FT/Btn/T(b{num})/F 4/Rect[9 9 99 99]/P 3 0 R\
+                 /AP<</N 30 0 R{state}>>>>"
+            ),
+        );
+    }
+    format!("/Annots[{annots}]")
+}
+
+const TEXT: &str = "BT /T 9 Tf (a) Tj ET";
+const INLINE: &str = "BI /W 1 /H 1 /BPC 8 /CS /RGB ID abc EI";
+
+/// Two appearances that no print shows draw one form with an inline image. The page is converted,
+/// both stay as written with what they alone draw from a dictionary of the page. The black paint
+/// leaves them too, but not one with a name that its resources lack. Another one that paints a
+/// shading pattern of a held one gets a converted copy.
+#[test]
+fn refused_appearances_are_held() {
+    for black in [false, true] {
+        let mut d = Pdf::new(false);
+        let annots = buttons(&mut d, &["/D 10 0 R/R 12 0 R", "/D 13 0 R", "/D 14 0 R"]);
+        let font = "/Font<</T 52 0 R>>";
+        d.page("", &format!("1 0 0 rg {TEXT}"), "", "", &annots);
+        let shared = format!("/Resources<</XObject 60 0 R{font}>>");
+        d.add(3, d.objects[&3].replace("/Resources<<>>", &shared));
+        assert!(d.objects[&3].contains(&shared));
+        d.add(60, "<</F 11 0 R/Im9 9 0 R>>");
+        d.add(52, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>");
+        d.image(9, 21, "DeviceRGB", "102030", "");
+        d.form(11, 101, INLINE, "", "", "");
+        let form = "/Type/XObject/Subtype/Form/BBox[0 0 50 50]";
+        let down = format!("1 0 0 rg {TEXT} /F Do /Im9 Do");
+        d.add(10, stream(&format!("{form}{shared}"), &down));
+        let pattern = "/Pattern<</P 74 0 R>>";
+        let set = "/Pattern cs /P scn 0 0 9 9 re f";
+        let both = format!("{form}/Resources<</XObject 60 0 R{pattern}>>");
+        d.add(12, stream(&both, &format!("1 0 0 rg /F Do {set}")));
+        d.form(14, 104, set, "", pattern, "");
+        d.add(74, "<</Type/Pattern/PatternType 2/Shading 73 0 R>>");
+        d.add(
+            73,
+            format!("<</ShadingType 2/ColorSpace/DeviceRGB{AXIAL}>>"),
+        );
+        d.add(
+            77,
+            "<</FunctionType 2/Domain[0 1]/N 1/C0[1 0 0]/C1[0 .2 1]>>",
+        );
+        d.form(13, 103, &format!("/Gx gs 1 0 0 rg {TEXT}"), "", font, "");
+        let mut plan = plan(Model::Cmyk);
+        plan.black = black.then(|| BlackPaint {
+            text: true,
+            vector: false,
+            threshold_l: 90.0,
+            threshold_c: 3.0,
+            sources: Profiles::builtin(),
+        });
+        let mut doc = d.open();
+        let before = [9, 10, 11, 12].map(|num| body(&doc, num));
+        let report = run(&mut doc, &plan, &Limits::default()).expect("held");
+        assert_eq!(
+            unconverted(&report),
+            ["obj 10 0", "obj 12 0", "obj 13 0"],
+            "{black}"
+        );
+        let out = written(&doc);
+        assert_eq!(
+            [9, 10, 11, 12].map(|num| body(&out, num)),
+            before,
+            "{black}"
+        );
+        assert_eq!(at(&out, 10, &["Resources", "XObject", "Im9"]), 9, "{black}");
+        for (num, space) in [(12, "DeviceRGB"), (14, "DeviceCMYK")] {
+            let shading = at(&out, num, &["Resources", "Pattern", "P", "Shading"]);
+            let shading = body(&out, shading);
+            let space = format!("{:?}", Name::new(space.as_bytes()));
+            assert!(shading.contains(&space), "{black}: {num}: {shading}");
+        }
+        for num in [4, 13] {
+            let ops = painted(&out, num);
+            assert!(ops.contains(&"4k".to_string()), "{black}: {num}: {ops:?}");
+            assert_eq!(ops.contains(&"1g".to_string()), black, "{num}: {ops:?}");
+        }
+    }
+}
+
+/// A held appearance shows a glyph of the page. The page gets the converted one, the appearance
+/// the original; where the originals are given up, the run is refused as before.
+#[test]
+fn held_appearance_keeps_its_glyph() {
+    let mut d = Pdf::new(false);
+    let annots = buttons(&mut d, &["/D 10 0 R"]);
+    let font = "/Font<</T 50 0 R>>";
+    d.page("", TEXT, "", font, &annots);
+    type3(&mut d, 50, &["9 0 d0 1 0 0 rg 0 0 5 5 re f"], "", "");
+    let long = format!("{}{TEXT}", "q Q ".repeat(1000));
+    d.form(10, 101, &long, "", font, "");
+    let mut refused = 0;
+    for work in [3_000, 3_500, 4_000, 5_000, 6_000, Limits::default().work] {
+        let mut limits = Limits::default();
+        limits.work = work;
+        let mut doc = d.open();
+        match run(&mut doc, &plan(Model::Cmyk), &limits) {
+            Ok(report) => {
+                assert_eq!(unconverted(&report), ["obj 10 0"], "{work}");
+                let out = written(&doc);
+                let path = ["Resources", "Font", "T", "CharProcs", "g51"];
+                let [page, down] = [3, 10].map(|num| painted(&out, at(&out, num, &path)));
+                assert!(page.contains(&"4k".to_string()), "{work}: {page:?}");
+                assert!(down.contains(&"3rg".to_string()), "{work}: {down:?}");
+            }
+            Err(error) if error.code == code::LIMIT => {}
+            Err(error) => {
+                assert!(error.message.contains("Type 3 font"), "{work}: {error}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(refused > 0, "no limit ends the share");
+}
+
+/// The page and an appearance that no print shows draw one form with `sc`, each in its own space.
+/// No stream is refused by itself: the last round holds the appearance, after the first one or,
+/// where a pattern was tried, after the one that tries none.
+#[test]
+fn last_round_holds_all() {
+    for pattern in [false, true] {
+        let mut d = Pdf::new(false);
+        let annots = buttons(&mut d, &["/D 10 0 R"]);
+        let spaces = "/ColorSpace<</S[/DeviceN[/A/B/C]/DeviceCMYK 7 0 R]>>";
+        let names = if pattern { "/Pattern<</P 20 0 R>>" } else { "" };
+        let page = "/DeviceRGB cs /F Do";
+        d.page("", page, "/F 5 0 R", &format!("{spaces}{names}"), &annots);
+        d.form(5, 101, "1 0 0 sc", "", "", "");
+        let tint = "/FunctionType 4/Domain[0 1 0 1 0 1]/Range[0 1 0 1 0 1 0 1]";
+        d.add(7, stream(tint, "{0}"));
+        d.form(10, 102, "/S cs /F Do", "/F 5 0 R", spaces, "");
+        d.tile(20, "");
+        let mut doc = d.open();
+        let report = run(&mut doc, &plan(Model::Cmyk), &Limits::default()).expect("held");
+        let places = unconverted(&report);
+        assert!(places.contains(&"obj 10 0".to_string()), "{places:?}");
+        let out = written(&doc);
+        let form = |num| painted(&out, at(&out, num, &["Resources", "XObject", "F"]));
+        assert!(form(3).contains(&"4k".to_string()) || form(3).contains(&"4sc".to_string()));
+        assert!(form(10).contains(&"3sc".to_string()), "{:?}", form(10));
+    }
+}
+
+/// An image that no content draws and an object refers to, with data that cannot be read: it
+/// stays, the appearance that names it is converted.
+#[test]
+fn unreadable_image_is_held() {
+    let mut d = Pdf::new(false);
+    let annots = buttons(&mut d, &["/D 10 0 R"]);
+    d.page("", "", "", "", &format!("{annots}{}", held_by("9 0 R")));
+    d.form(10, 101, "1 0 0 rg", "/I 9 0 R", "", "");
+    let jpx = "/Type/XObject/Subtype/Image/Width 1/Height 1/Filter/JPXDecode";
+    d.add(9, stream(jpx, "no codestream"));
+    let mut doc = d.open();
+    let before = body(&doc, 9);
+    let report = run(&mut doc, &plan(Model::Cmyk), &Limits::default()).expect("held");
+    assert_eq!(unconverted(&report), ["obj 9 0"], "{report}");
+    let out = written(&doc);
+    assert_eq!(body(&out, 9), before);
+    assert!(painted(&out, 10).contains(&"4k".to_string()));
+}
+
+/// What the object `num` reaches, as text, without `/Parent` and `/P`.
+fn deep(doc: &Document, num: u32) -> String {
+    let (mut text, mut next, mut seen) = (String::new(), vec![num], Vec::new());
+    while let Some(num) = next.pop() {
+        if seen.contains(&num) {
+            continue;
+        }
+        seen.push(num);
+        text.push_str(&format!("{num}: {}\n", body(doc, num)));
+        let parsed = doc.get(ObjId { num, r#gen: 0 }).expect("get");
+        let object = match parsed.expect("object").body.clone() {
+            Body::Stream(stream) => Object::Dict(stream.dict.clone()),
+            Body::Object(object) => object.clone(),
+        };
+        let mut values = vec![object];
+        while let Some(value) = values.pop() {
+            match value {
+                Object::Ref(id) => next.push(id.num),
+                Object::Array(items) => values.extend(items.iter().cloned()),
+                Object::Dict(dict) => values.extend(dict.iter().map(|(_, value)| value.clone())),
+                _ => {}
+            }
+        }
+    }
+    text
+}
+
+/// A profile stream with `/N 3` and the entries `more`.
+fn icc(bytes: &[u8], more: &str) -> String {
+    let data: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    stream(
+        &format!("/N 3/Filter/ASCIIHexDecode{more}"),
+        &format!("{data}>"),
+    )
+}
+
+/// The JPX fixture with the RGB `profile` in its `colr` (method 2; ISO 15444-1, I.5.3.3).
+fn jpx(profile: &[u8]) -> Vec<u8> {
+    let data: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/rgb8_97_ict.jp2");
+    let find = |name: &[u8]| data.windows(4).position(|w| w == name).expect("box") - 4;
+    let (header, color, code) = (find(b"jp2h"), find(b"colr"), find(b"jp2c"));
+    let be = |length: usize| (length as u32).to_be_bytes();
+    let colr = [&be(11 + profile.len())[..], b"colr\x02\0\0", profile].concat();
+    let length = be(color - header + colr.len());
+    let head = &data[header + 4..color];
+    [&data[..header], &length, head, &colr, &data[code..]].concat()
+}
+
+const AXIAL: &str = "/Coords[0 0 9 0]/Function 77 0 R";
+
+/// A paint in an appearance that no print shows gives the objects that the page pass gives for it
+/// in a printed one; the way of a shading pattern is that of the state in which its stream began
+/// (ISO 32000-2, 11.6.7).
+#[test]
+fn hidden_paint_is_that_of_the_page() {
+    const WHITE: &str = "/WhitePoint[.9642 1 .8249]";
+    let lab = format!("[/Lab<<{WHITE}/Range[10 100 -100 100]>>]");
+    let space = |space: &str| format!("/ColorSpace<</C {space}>>");
+    let fill = |numbers: &str| format!("/C cs 0 0 9 9 re f {numbers} sc 0 0 9 9 re f");
+    let calgray = space(&format!("[/CalGray<<{WHITE}>>]"));
+    let shading = "/Pattern<</P 74 0 R>>";
+    let set = "/Pattern cs /P scn 0 0 9 9 re f";
+    let absolute = format!("/AbsoluteColorimetric ri {set}");
+    // The appearance, its printed twin, the resources, `gray: KOnly`.
+    let rows = [
+        (
+            "ICC",
+            fill(".2 .5 .7"),
+            None,
+            space("[/ICCBased 70 0 R]"),
+            false,
+        ),
+        ("Lab", fill("50 20 -30"), None, space(&lab), false),
+        ("CalGray", fill(".4"), None, calgray.clone(), false),
+        ("CalGray, KOnly", fill(".4"), None, calgray, true),
+        (
+            "Separation",
+            fill(".4"),
+            None,
+            space(&format!("[/Separation/Spot{lab} 71 0 R]")),
+            false,
+        ),
+        ("image", "/I Do".to_string(), None, String::new(), false),
+        (
+            "sh",
+            "/Perceptual ri /S sh".to_string(),
+            None,
+            "/Shading<</S 73 0 R>>".to_string(),
+            false,
+        ),
+        (
+            "shading pattern",
+            set.to_string(),
+            None,
+            shading.to_string(),
+            false,
+        ),
+        (
+            "shading pattern after an intent",
+            absolute.clone(),
+            Some(set.to_string()),
+            shading.to_string(),
+            false,
+        ),
+        (
+            "tiling",
+            set.to_string(),
+            None,
+            "/Pattern<</P 75 0 R>>".to_string(),
+            false,
+        ),
+    ];
+    let rgb = transform_api::rgb(&Profiles::builtin()).to_vec();
+    for (name, down, printed, more, gray) in rows {
+        let converted = |content: &str, hidden: bool| {
+            let mut d = Pdf::new(false);
+            let annots = match hidden {
+                true => buttons(&mut d, &["/D 10 0 R"]),
+                false => buttons(&mut d, &[""]),
+            };
+            if !hidden {
+                d.add(31, d.objects[&31].replace("/N 30 0 R", "/N 10 0 R"));
+            }
+            d.page("", "", "", "", &annots);
+            d.form(10, 101, content, "/I 72 0 R", &more, "");
+            d.add(70, icc(&rgb, ""));
+            d.add(
+                71,
+                "<</FunctionType 2/Domain[0 1]/N 1/C0[100 10 0]/C1[50 20 -30]>>",
             );
+            d.image(72, 21, "DeviceRGB", "102030", "");
+            d.add(
+                73,
+                format!("<</ShadingType 2/ColorSpace/DeviceRGB{AXIAL}>>"),
+            );
+            d.add(74, "<</Type/Pattern/PatternType 2/Shading 73 0 R>>");
+            let cell = "/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 4 4]\
+                        /XStep 5/YStep 5/Resources<<>>";
+            d.add(75, stream(cell, ".1 1 1 rg 0 0 2 2 re f"));
+            d.add(
+                77,
+                "<</FunctionType 2/Domain[0 1]/N 1/C0[1 0 0]/C1[0 .2 1]>>",
+            );
+            let mut plan = plan(Model::Cmyk);
+            if gray {
+                plan.colors.as_mut().expect("colors").keep_black.gray =
+                    ifpdf_color::KeepGray::KOnly;
+            }
+            let mut doc = d.open();
+            let before = deep(&doc, 10);
+            let report = run(&mut doc, &plan, &Limits::default());
+            let report = report.unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(unconverted(&report), [""; 0], "{name}: {report}");
+            let after = deep(&doc, 10);
+            assert_ne!(after, before, "{name}");
+            after
+        };
+        let printed = printed.unwrap_or_else(|| down.clone());
+        let [hidden, printed] = [(&down, true), (&printed, false)].map(|(c, h)| converted(c, h));
+        let hidden = match name {
+            // The two contents differ by the operator alone.
+            "shading pattern after an intent" => {
+                let after = |text: &str| text.split_once('\n').expect("form").1.to_string();
+                assert_eq!(after(&hidden), after(&printed), "{name}");
+                continue;
+            }
+            _ => hidden,
+        };
+        assert_eq!(hidden, printed, "{name}");
+    }
+}
+
+/// A form takes the space of the hidden stream that draws it; a cell is tried in the initial state,
+/// so a form called in another one stays as written.
+#[test]
+fn hidden_form_in_the_state_of_its_caller() {
+    let mut d = Pdf::new(false);
+    let annots = buttons(&mut d, &["/D 10 0 R", "/D 12 0 R"]);
+    d.page("", "", "", "", &annots);
+    let space = "/ColorSpace<</C[/CalRGB<</WhitePoint[.9505 1 1.089]>>]>>";
+    d.form(10, 101, "/C cs /F Do", "/F 11 0 R", space, "");
+    d.form(11, 102, ".2 .5 .7 sc", "", "", "");
+    d.form(12, 103, "/Perceptual ri /F Do", "/F 13 0 R", "", "");
+    let pattern = "/Pattern<</P 20 0 R>>";
+    d.form(13, 104, "/Pattern cs /P scn", "", pattern, "");
+    d.tile(20, "");
+    let mut doc = d.open();
+    let before = [12, 13].map(|num| body(&doc, num));
+    let report = run(&mut doc, &plan(Model::Cmyk), &Limits::default()).expect("held");
+    assert_eq!(unconverted(&report), ["obj 12 0"], "{report}");
+    let out = written(&doc);
+    assert_eq!([12, 13].map(|num| body(&out, num)), before);
+    let ops = painted(&out, 11);
+    assert!(ops.contains(&"4sc".to_string()), "{ops:?}");
+}
+
+/// A damaged profile that a conversion reads is told once for each stream, or for each slot of the
+/// options, or for the JPX image that holds it; one that is not read, or that only a held stream names, is not told.
+#[test]
+fn damaged_profiles_are_told() {
+    let whole = transform_api::rgb(&Profiles::builtin()).to_vec();
+    // The size field of the header tells more bytes than there are.
+    let damage = |bytes: &[u8]| {
+        let mut bytes = bytes.to_vec();
+        let size = u32::try_from(bytes.len()).expect("size") + 64;
+        bytes[..4].copy_from_slice(&size.to_be_bytes());
+        bytes
+    };
+    let long = damage(&whole);
+    let took = "ICCBased: profile not processed (the profile does not open)";
+    let paint = "/C cs .2 .5 .7 sc 0 0 9 9 re f";
+    type Told<'a> = &'a [(&'a str, &'a str)];
+    let rows: [(&str, Vec<u8>, &str, Told<'_>); 8] = [
+        ("whole", whole.clone(), "", &[]),
+        ("damaged", long.clone(), "", &[(code::CONTENT, "damaged")]),
+        ("switch", long.clone(), "", &[]),
+        (
+            "options",
+            whole.clone(),
+            "",
+            &[("render.profile", "damaged")],
+        ),
+        (
+            "cut",
+            whole[..100].to_vec(),
+            "/Alternate/DeviceRGB",
+            &[(code::CONTENT, ", /Alternate substituted")],
+        ),
+        (
+            "cut, no alternate",
+            whole[..100].to_vec(),
+            "",
+            &[(code::CONTENT, " and no usable /Alternate")],
+        ),
+        (
+            "cut, JPX",
+            whole[..100].to_vec(),
+            "",
+            &[(code::CONTENT, " and no usable /Alternate")],
+        ),
+        ("held", long, "", &[]),
+    ];
+    for (name, bytes, more, want) in rows {
+        let held = name == "held";
+        let mut d = Pdf::new(false);
+        let annots = buttons(&mut d, &["/D 10 0 R"]);
+        let space = "/ColorSpace<</C[/ICCBased 70 0 R]>>";
+        let own = name == "cut, JPX";
+        let content = match name {
+            "held" => "",
+            "cut, JPX" => "/I Do",
+            _ => &format!("{paint} /I Do"),
+        };
+        d.page("", content, "/I 72 0 R", space, &annots);
+        let down = if held {
+            &format!("{paint} {INLINE}")
+        } else {
+            ""
+        };
+        d.form(10, 101, down, "", space, "");
+        d.add(70, icc(&bytes, more));
+        d.image(72, 21, "DeviceRGB", "102030", "");
+        let image =
+            d.objects[&72].replace("/ColorSpace/DeviceRGB", "/ColorSpace[/ICCBased 70 0 R]");
+        d.add(72, image);
+        if own {
+            let data: String = jpx(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+            let dict = "/Type/XObject/Subtype/Image/Width 96/Height 64\
+                        /Filter[/ASCIIHexDecode/JPXDecode]";
+            d.add(72, stream(dict, &format!("{data}>")));
+        }
+        let mut plan = plan(Model::Cmyk);
+        let target = plan.colors.as_mut().expect("colors");
+        target.override_embedded = name == "switch";
+        if name == "options" {
+            let bytes: Arc<[u8]> = damage(&target.destination).into();
+            let sources = &target.sources;
+            target.sources = Sources::new(sources.gray.clone(), sources.rgb.clone(), bytes.clone());
+            target.destination = bytes;
+        }
+        let mut doc = d.open();
+        let report = run(&mut doc, &plan, &Limits::default());
+        let report = report.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(unconverted(&report).len(), usize::from(held), "{name}");
+        let told = report.warnings.iter().filter(|w| w.code != code::UNCALLED);
+        let told: Vec<_> = told.collect();
+        assert_eq!(told.len(), want.len(), "{name}: {report}");
+        for (warning, (code, text)) in told.iter().zip(want) {
+            assert_eq!(warning.code, *code, "{name}");
+            assert!(warning.message.contains(text), "{name}: {report}");
+            assert_eq!(
+                warning.message.starts_with(took),
+                name.starts_with("cut"),
+                "{name}"
+            );
+            let places: &[&str] = match *code == code::CONTENT {
+                true if own => &["obj 72 0"],
+                true => &["obj 70 0"],
+                false => &[],
+            };
+            assert_eq!(warning.places, places, "{name}");
         }
     }
 }
@@ -884,4 +1409,96 @@ fn uncalled_work_is_charged() {
         ),
     );
     converted("loop", &looped, &[(5, "rg"), (6, "Do Do rg")]);
+}
+
+/// Tiling patterns from object 100 that no page paints with, each with `cells`, its `/ColorSpace`
+/// entries and content.
+fn unpainted_tiles(d: &mut Pdf, cells: &[(String, String)]) -> String {
+    let mut names = String::new();
+    for (num, (spaces, content)) in (100..).zip(cells) {
+        names.push_str(&format!("/P{num} {num} 0 R"));
+        let tile = "/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 4 4]/XStep 5";
+        let own = format!("{tile}/YStep 5/Resources<</ColorSpace<<{spaces}>>>>");
+        d.add(num, stream(&own, content));
+    }
+    format!("/Pattern<<{names}>>")
+}
+
+/// A try compares what it has with every painted result of the tint function that it shares with
+/// the page, and that is work of the try, also where it does not hold: many of them leave no work
+/// for the stream after them. So is the search for a space among those that the page only selects.
+/// Within the limit the streams are converted.
+#[test]
+fn comparisons_of_tries_are_charged() {
+    let (results, count) = (200, 1_000);
+    let space = |i: usize| format!("/Z{i}[/Separation/Spot{i} 8 0 R 9 0 R]");
+    let spaces: String = (0..results).map(space).collect();
+    let kept = |content: &str, mut cells: Vec<(String, String)>, work: Option<u64>| {
+        let mut d = Pdf::new(false);
+        cells.push((String::new(), CMYK.to_string()));
+        let tiles = unpainted_tiles(&mut d, &cells);
+        let more = format!("/ColorSpace<<{spaces}>>{tiles}");
+        d.page("", content, "", &more, "");
+        d.add(8, "[/CalGray<</WhitePoint[.9505 1 1.089]>>]");
+        d.add(9, "<</FunctionType 2/Domain[0 1]/N 1/C0[1]/C1[0]>>");
+        // The alternate is written as DeviceGray and the function is kept: sampling it would cost
+        // far more than the comparisons.
+        let mut plan = plan(Model::Rgb);
+        let target = plan.colors.as_mut().expect("colours");
+        target.keep_black.gray = KeepGray::KOnly;
+        let mut limits = Limits::default();
+        limits.work = work.unwrap_or(limits.work);
+        let report = run(&mut d.open(), &plan, &limits);
+        unconverted(&report.unwrap_or_else(|e| panic!("{work:?}: {e}"))).len()
+    };
+    let paint = |i: usize| format!("/Z{i} cs .4 scn 0 0 9 9 re f ");
+    let tries = |count: usize| vec![(space(0), paint(0)); count];
+    let work = Some((results * count) as u64);
+
+    let painted: String = (0..results).map(paint).collect();
+    assert_eq!(kept(&painted, tries(3), None), 0);
+    // The last result has another intent than the tries: all before it are compared.
+    let other = format!("{painted}/Saturation ri {}", paint(0));
+    assert_eq!(kept(&other, tries(count), None), count);
+    assert_eq!(kept(&other, tries(count), work), count + 1);
+
+    let select = |i: usize| format!("/Z{i} cs ");
+    let selected: String = (1..results).map(select).collect();
+    let selected = paint(0) + &selected;
+    let last = vec![(space(results - 1), select(results - 1).repeat(count))];
+    assert_eq!(kept(&selected, last.clone(), None), 0);
+    assert!(kept(&selected, last, work) > 0);
+}
+
+/// The bytes held for the streams that nothing calls count together against
+/// [`Limits::memory`], not for each stream or operator alone.
+#[test]
+fn memory_of_uncalled_streams_adds_up() {
+    let kept = |tries: usize, memory: usize| {
+        let mut d = Pdf::new(false);
+        let cells: Vec<_> = (0..tries)
+            .map(|i| {
+                let space = format!("/Z[/Separation/Spot{i}/DeviceRGB {} 0 R]", 10 + i);
+                (space, "/Z cs .4 scn 0 0 9 9 re f".to_string())
+            })
+            .collect();
+        let tiles = unpainted_tiles(&mut d, &cells);
+        d.page("", "0 g", "", &tiles, "");
+        for i in 0..tries {
+            let ink = format!("<</FunctionType 2/Domain[0 1]/N 1/C0[1 1 1]/C1[1 0 .{i}]>>");
+            d.add(10 + i as u32, ink);
+        }
+        let mut limits = Limits::default();
+        limits.memory = memory;
+        let report = run(&mut d.open(), &plan(Model::Cmyk), &limits);
+        unconverted(&report.unwrap_or_else(|e| panic!("{tries} {memory}: {e}"))).len()
+    };
+    // One stream holds less than `room`, eight hold more; what does not fit stays as written.
+    let room = (1..20)
+        .map(|bits| 1 << bits)
+        .find(|memory| kept(1, *memory) == 0);
+    let room = room.expect("one stream");
+    assert_eq!(kept(8, Limits::default().memory), 0);
+    let left = kept(8, 2 * room);
+    assert!((1..8).contains(&left), "{room}: {left}");
 }

@@ -1,7 +1,7 @@
 //! `/DefaultRGB` speed. `#[ignore]`, release, one at a time:
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-render --test default_rgb_speed -- --ignored --nocapture --test-threads=1
+//! cargo test --release -p ifpdf-render --features probes --test default_rgb_speed -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! The time is the best of five alternating runs (open, interpreter and page render).

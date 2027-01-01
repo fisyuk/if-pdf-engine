@@ -1,7 +1,7 @@
 //! Step 0 of P1: the tolerance proxy, the plates of the source against the gs output
 //! `-dNoOutputFonts` at 300 ppi by cases (b); P2 (item 5) by the cases (a) of P2 and the
 //! patterns at 72 and 300 ppi. A measurement, not a check: run `cargo test -p ifpdf-text-paths
-//! --test proxy -- --ignored --nocapture`.
+//! --features probes --test proxy -- --ignored --nocapture`.
 mod support;
 
 use support::{case, ink, open, try_edge};

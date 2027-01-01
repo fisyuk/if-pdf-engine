@@ -2,7 +2,7 @@
 //! conversion), huge `Tc`, `Tw`, `Tz`, `Ts`, all `Tr`, TrueType, Type 3 and a non-embedded font.
 //! Any outcome, without a panic.
 //!
-//!     cargo test --release -p ifpdf-render --test text_robust -- --ignored
+//!     cargo test --release -p ifpdf-render --features probes --test text_robust -- --ignored
 
 mod common;
 

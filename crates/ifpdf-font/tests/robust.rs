@@ -3,7 +3,7 @@
 //! `Fonts` up to the glyph raster. Any outcome (`Ok` or a refusal), but without a panic or a
 //! process crash.
 //!
-//!     cargo test --release -p ifpdf-font --test robust -- --ignored
+//!     cargo test --release -p ifpdf-font --features probes --test robust -- --ignored
 
 mod common;
 

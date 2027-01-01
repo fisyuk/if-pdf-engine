@@ -4,7 +4,7 @@
 //!
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-render --test speed -- --ignored --nocapture --test-threads=1
+//! cargo test --release -p ifpdf-render --features probes --test speed -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! The time is the best of three runs. Separately, the interpreter time: building the

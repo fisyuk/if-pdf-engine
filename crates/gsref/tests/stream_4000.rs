@@ -3,8 +3,8 @@
 //! builds the reference in its cache (one gs process); peak RSS is measured on a run
 //! that reads it from the cache:
 //!
-//! `cargo test --release -p gsref --test stream_4000 --no-run`, then the binary under
-//! `/usr/bin/time -l … --exact c10_4000 --ignored --test-threads=1 --nocapture`.
+//! `cargo test --release -p gsref --features probes --test stream_4000 --no-run`, then the
+//! binary under `/usr/bin/time -l … --exact c10_4000 --ignored --test-threads=1 --nocapture`.
 // The helpers are the same as in `stream_1200.rs`; C10 uses part of them.
 #![allow(dead_code)]
 mod common;

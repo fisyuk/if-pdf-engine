@@ -44,12 +44,12 @@ use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedP
 ///   [`Options::left_out`] that the pages of a set are kept by count too, once for all of them that
 ///   share the caller's set. The store's bytes are outside the render's `memory` limit. An image
 ///   record is not reserved before its decode, and an image larger than the limit or
-///   [`crate::Limits::image_bytes`] is not captured. A capture counts as it grows: in chunks of
-///   whole rows, each charged to the limit before it is allocated, evicting entries. A capture
-///   whose next chunk does not fit beside the other captures in progress is dropped and the image
-///   decoded as without it. A capture that ends early (a stopped or failed decode) may already have
-///   evicted entries. An entry evicted while a render still reads it (a record being served) is
-///   freed when that render drops it.
+///   [`crate::Limits::image_bytes`] is not captured, unless it has no filter. A capture counts as
+///   it grows: in chunks of whole rows, each charged to the limit before it is allocated, evicting
+///   entries. A capture whose next chunk does not fit beside the other captures in progress is
+///   dropped and the image decoded as without it. A capture that ends early (a stopped or failed
+///   decode) may already have evicted entries. An entry evicted while a render still reads it (a
+///   record being served) is freed when that render drops it.
 /// - **Windows and levels.** A page record is kept per page and per options, [`Options::window`],
 ///   [`Options::threads`], [`crate::Limits::memory`], [`crate::Limits::cut_page_bytes`] and
 ///   [`ColorLimits::spots`] aside: every window of one resolution (a zoom level of a viewer) shares
@@ -117,6 +117,16 @@ use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedP
 /// - **Repaired checksums.** An image whose Flate checksum the document repaired (a warning given
 ///   once per object) is not kept, nor offered to an [`ImageRecords`] hook: it is decoded in every
 ///   render.
+/// - **Images without a filter**. The rows of an image stream without a filter (`/Filter` absent,
+///   null, an empty array, or a `/Crypt` that changes nothing) are the document's own bytes, so
+///   its record holds none and points into them: it takes a few hundred bytes and its notes, and
+///   is kept whatever the image's size. It is kept by its object, so two objects of equal bytes
+///   have two records, its data are not hashed, and an [`ImageRecords`] hook is neither asked for
+///   it nor offered it: in a store of [`KeptDocument::with_records`] the first draw of such an
+///   image after the file is opened again is not served. A later draw reads the rows from the
+///   document's [`ifpdf_model::Bytes`], so a file mapped into memory and overwritten in place
+///   changes images already drawn. The record keeps those bytes alone, not the document, and only
+///   while the store or a render in progress holds the record.
 /// - **Contents**. An image record is kept by the image's content, not its object: images of one
 ///   content in several objects share one record and one Flate restart index, decoded once, and
 ///   charged, counted and evicted once. The content is a SHA-256 digest of the image stream's
@@ -125,18 +135,18 @@ use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedP
 ///   less those that name, structure, describe or hide it (`/Name`, `/StructParent`, `/ID`, `/OPI`,
 ///   `/Metadata`, `/OC`, `/AF`, `/Measure`, `/PtData`), with every value they reach (masks, colour
 ///   spaces, profiles, decode parameters) taken by value, never by object number; a private key is
-///   left out. An image is kept by its object instead when a stream it reaches (a mask, an
-///   alternate image, a colour profile) has data in an external file, when its colour space is a
-///   name other than a device family (a space of the current resources), when what it reaches
-///   loops, nests over 32 levels or fails to parse, or when the bytes the store hashes would pass
-///   64 MiB plus 4 × the encoded bytes of the images keyed ([`KeptStats::key_bytes`]). An image
-///   whose record cannot be kept (larger than the limit or [`crate::Limits::image_bytes`]) keeps
-///   only its Flate restart index, by its object. The digest is computed at an image's first draw
-///   through the store, outside the store's lock; the store remembers it per image, and the digest
-///   of every indirect array, dictionary and stream it reached. These tables count in
-///   [`KeptStats::held`], not in [`KeptStats::items`], and are dropped whole when the other entries
-///   are gone and the limit is still passed. A store of limit 0 keys by object.
-///
+///   left out. An image is kept by its object instead when it has no filter, when a stream it
+///   reaches (a mask, an alternate image, a colour profile) has data in an external file, when its
+///   colour space is a name other than a device family (a space of the current resources), when
+///   what it reaches loops, nests over 32 levels or fails to parse, or when the bytes the store
+///   hashes would pass 64 MiB plus 4 × the encoded bytes of the images keyed
+///   ([`KeptStats::key_bytes`]). An image with a filter whose record cannot be kept (larger than
+///   the limit or [`crate::Limits::image_bytes`]) keeps only its Flate restart index, by its
+///   object. The digest is computed at an image's first draw through the store, outside the store's
+///   lock; the store remembers it per image, and the digest of every indirect array, dictionary and
+///   stream it reached. These tables count in [`KeptStats::held`], not in [`KeptStats::items`], and
+///   are dropped whole when the other entries are gone and the limit is still passed. A store of
+///   limit 0 keys by object.
 /// - **Records outside the process**. A store made by [`KeptDocument::with_records`] keeps decoded
 ///   image records past its memory and the process through the embedder's [`ImageRecords`]. When a
 ///   draw reads an image (its rows, a DCT or JPX image's window, its profile header) that the
@@ -147,15 +157,16 @@ use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedP
 ///   offered to the hook at once, sharing its rows (no copy); a stopped, failed or cancelled
 ///   decode, or one of a repaired checksum, offers nothing, nor does a record served from memory or
 ///   from the hook. Only images keyed by their content are asked and offered: not one kept by its
-///   object, an inline image, one with data in an external file, one whose record is not kept
-///   (larger than the limit or [`crate::Limits::image_bytes`]), nor any of a store of limit 0. A
-///   key names the record format, the content, the row slicing, mask role and limits, the opened
-///   image's layout, whether the document repairs checksums and the engine
-///   ([`crate::records_identity`]); a get checks the format, the key, the sizes, the length and a
-///   CRC-32 before the record is served. The hook's calls run on the render's threads, never under
-///   the store's lock. A render through the hook gives the plates, warnings, repairs, counters and
-///   refusals of a fresh render; [`KeptStats::records_asked`], [`KeptStats::records_read`],
-///   [`KeptStats::records_rejected`] and [`KeptStats::records_put`] count the calls.
+///   object (one without a filter among them), an inline image, one with data in an external file,
+///   one whose record is not kept (larger than the limit or [`crate::Limits::image_bytes`]), nor
+///   any of a store of limit 0. A key names the record format, the content, the row slicing, mask
+///   role and limits, the opened image's layout, whether the document repairs checksums and the
+///   engine ([`crate::records_identity`]); a get checks the format, the key, the sizes, the length
+///   and a CRC-32 before the record is served. The hook's calls run on the render's threads, never
+///   under the store's lock. A render through the hook gives the plates, warnings, repairs,
+///   counters and refusals of a fresh render; [`KeptStats::records_asked`],
+///   [`KeptStats::records_read`], [`KeptStats::records_rejected`] and [`KeptStats::records_put`]
+///   count the calls.
 /// - **Threads.** A clone shares the store. Renders of one store may run at once on several
 ///   threads; the store is locked only to look up, put and evict. No render waits for another: two
 ///   that draw an image the store misses at once each decode it.
@@ -277,7 +288,8 @@ pub struct KeptStats {
     pub images: u64,
     /// The token bytes hashed to key image records by their contents: dictionaries, data and the
     /// values they reach. Per store at most 64 MiB plus 4 × the encoded bytes of the image streams
-    /// keyed; an image whose key would pass it is kept by its object.
+    /// keyed; an image whose key would pass it is kept by its object. Nothing is hashed for an
+    /// image without a filter: it is kept by its object.
     pub key_bytes: u64,
     /// The asks of the hook of image records ([`KeptDocument::with_records`]): its `get` calls.
     ///
@@ -704,9 +716,10 @@ impl KeptDocument {
     }
 
     /// The source of the image record of the image stream `id`: its content, else its object.
-    /// `keepable`: the record fits the limit and [`crate::Limits::image_bytes`]. The store is
-    /// locked only to look up and put rows: the walk hashes outside the lock, and a row already
-    /// there wins.
+    /// `keepable`: the record holds rows and fits the limit and [`crate::Limits::image_bytes`];
+    /// false for an image without a filter. The store is locked only to look up and put rows: the
+    /// walk hashes outside the lock, and a row already there wins.
+    ///
     pub(crate) fn source(&self, id: ObjId, keepable: bool) -> Source {
         if !keepable || self.0.limit == 0 {
             return Source::Object(id);
@@ -1745,7 +1758,8 @@ mod charge_tests {
     use crate::{ImageFilter, Options};
 
     /// A one-page PDF of 72 × 72 pt drawing one DeviceGray 8-bit image of `side` × `side` samples
-    /// over the whole page.
+    /// over the whole page, under `/ASCIIHexDecode`: a record of an image without a filter has no
+    /// rows to capture.
     fn gray_page(side: u32) -> Arc<Document> {
         let stream = |dict: &str, data: &[u8]| {
             [
@@ -1755,8 +1769,9 @@ mod charge_tests {
             ]
             .concat()
         };
-        let samples: Vec<u8> = (0..side * side)
-            .map(|i| (i as u8).wrapping_mul(37))
+        let samples: String = (0..side * side)
+            .map(|i| format!("{:02x}", (i as u8).wrapping_mul(37)))
+            .chain([">".to_string()])
             .collect();
         let objects = [
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -1768,9 +1783,9 @@ mod charge_tests {
             stream(
                 &format!(
                     "/Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace \
-                     /DeviceGray /BitsPerComponent 8"
+                     /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode"
                 ),
-                &samples,
+                samples.as_bytes(),
             ),
         ];
         let mut pdf = b"%PDF-1.7\n".to_vec();

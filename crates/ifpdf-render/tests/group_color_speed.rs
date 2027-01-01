@@ -3,7 +3,7 @@
 //! release, one at a time; gs — one process each:
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-render --test group_color_speed -- --ignored --nocapture --test-threads=1
+//! cargo test --release -p ifpdf-render --features probes --test group_color_speed -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! The time is the best of three runs; the gs keys are as in `transparency_speed.rs`. Twice as slow

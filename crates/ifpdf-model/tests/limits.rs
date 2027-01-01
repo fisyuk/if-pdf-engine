@@ -1,5 +1,5 @@
-//! A6: time on heavy trees. The tests are `#[ignore]`, run: `cargo test --release -p ifpdf-model --
-//! --ignored <name>`.
+//! A6: time on heavy trees. The tests are `#[ignore]`, run: `cargo test --release -p ifpdf-model
+//! --features probes --test limits -- --ignored <name>`.
 use std::time::{Duration, Instant};
 
 use ifpdf_cos::testing::{Builder, Row};

@@ -1,7 +1,7 @@
 //! Limits and bombs of layers and annotations. `#[ignore]`, release, one at a time:
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-render --test r11_bombs -- --ignored --nocapture --test-threads=1
+//! cargo test --release -p ifpdf-render --features probes --test r11_bombs -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! The times of a ratio are the least of `cpu_time::ROUNDS` thread-CPU samples ([`least`]).

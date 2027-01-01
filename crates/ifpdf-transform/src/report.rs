@@ -129,7 +129,10 @@ pub struct Report {
     /// the Indexed table streams and the bases of the composite spaces):
     /// not 0 means the caller writes with `strip_unreachable: true`.
     pub removed_refs: usize,
-    /// Warnings by code, then by text.
+    /// Warnings by code, then by text. Among them `transform.uncalled` for what no page shows and
+    /// was left out or stays as written, and one for each damaged profile that a conversion read:
+    /// `pdf.content` with the profile streams of the file, `render.profile` for the destination and
+    /// the sources of [`crate::ColorTarget`].
     pub warnings: Vec<Warning>,
     /// The `BlackPaint` step.
     pub black: crate::black::BlackReport,

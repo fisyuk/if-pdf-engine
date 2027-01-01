@@ -206,6 +206,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `ShadeSpace::clamp` and `ShadeSpace::entry` give the ranges a shading colour is clamped
   to and those of an Indexed table entry; `ShadeSpace::is_leaf` and `ShadeSpace::is_lab`
   say what the numbers of the space are.
+- `DeviceLink::damage`: what is missing in a damaged device link profile, which is read
+  without it.
+- `Converter::image_entry` gives the colour of an `Indexed` image entry from components of
+  the base space, also components between those of two entries.
 
 #### ifpdf-conform
 
@@ -1498,8 +1502,6 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `-dVectorBlackPt=0`, `-dTextBlackPt=0` or `-dImageBlackPt=0`, and under
   `/UseBlackPtComp /OFF`. A default command line has compensation on and gives the plates it
   gave.
-- Not covered yet: a conversion by `-sColorConversionStrategy` uses a damaged ICC profile
-  without a warning, and the device link of `-sDeviceLinkProfile` is not checked.
 - `ifpdf info` no longer reports `transparency` for `/CA` or `/ca` of an annotation that has
   an appearance stream, where ISO 32000-2, Table 166 gives the keys no use; without `/AP`
   it still does.
@@ -1523,6 +1525,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   that leads to two objects in turn, no longer ends with `pdf.limit` at the item limit. The
   report lists the names of the space at each image, so with thousands of images it can take
   more than a gigabyte of memory.
+- A conversion by `-sColorConversionStrategy` converts more of what no page shows: named
+  spaces (ICCBased, CalGray, CalRGB, Lab, and Separation over one of these or a Device
+  space), images, shadings, shading patterns and tiling patterns in the `/D`, `/R` and other
+  `/N` appearances of annotations, in annotations that do not print, in patterns, glyphs,
+  icons and forms that nothing paints. Objects that `transform.uncalled` listed as "not
+  converted in full" for these are converted now.
 - Under `-dPDFX=1`, `=3` and `-dPDFA=1` a transparent page becomes an image before the image keys
   run, where the output condition is known: `-dColorImageResolution`, `-dPDFSETTINGS` and the other
   image keys now act on it, as at a version below 1.4 and as in Ghostscript. An annotation without
@@ -1658,6 +1666,17 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   past a limit and is not read; `ifpdf info` notes the limit. So is a packet whose `rdf:RDF`
   elements lie inside properties, when its properties, read once for each `rdf:RDF` around
   them, come to more than 1114112 values or 67108864 bytes of names and values.
+- An `Indexed` image of up to 8 bits over an `ICCBased` or `Lab` base, with
+  `/Interpolate true`, the default `/Decode` and no stream `/Mask`, is now smoothed. Before,
+  it was drawn without smoothing, with a `pdf.by_standard` note. Over `ICCBased` it matches
+  Ghostscript within one level (measured on `tiff32nc` and `tiffsep`), except where the
+  profile cannot be used and the `/Alternate` is not a Device space: there Ghostscript paints
+  through a Device space, as it does without `/Interpolate`. Over `Lab` it is the picture of
+  the same image without `Indexed`; Ghostscript can draw it otherwise.
+- Such an image now takes longer to draw, most on `tiffsep`: about as long as the same image
+  over `DeviceRGB`.
+- A page rendered in several passes under a memory limit no longer keeps a copy of an image
+  without a filter between the passes. The output is the same.
 
 #### ifpdf-blend
 
@@ -2559,6 +2578,14 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   its conversion. Transparency groups and soft masks inside the page come on top, as images,
   fonts, colours and the caches do. Before, it named the plates alone, and a caller that raised
   `memory` to that number was refused again.
+- `KeptDocument` keeps no copy of the rows of an image without a filter: its record points
+  into the bytes the document was opened from, takes little memory and is kept whatever the
+  size of the image. If those bytes are a mapped file that is overwritten in place, the
+  change reaches images already drawn.
+- Such an image is kept by its object, not by its content: two image objects with equal bytes
+  have two records.
+- An `ImageRecords` hook is no longer asked for or offered an image without a filter. The
+  first draw of such an image after the file is opened again is not served by the hook.
 - A small window of a page with transparency and many large areas of a tall tiling pattern, from
   about a hundred on, can now be refused with `render.limit` (`work`), as the whole page already
   was.
@@ -3201,6 +3228,26 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - Messages: a control character in the name or URL of an external file, or in the version
   of the header, is written as `#` and two hexadecimal digits, and a name or URL of an
   external file longer than 1,024 bytes is cut and followed by its length.
+- A conversion by `-sColorConversionStrategy` no longer refuses a file for an object that no
+  page shows, such as the rollover of a button. What it cannot convert there stays as
+  written, with what it draws, and is named by `transform.uncalled`. The run still stops there
+  only at the limits of work and memory, or where what such an object shares with other content
+  cannot be kept apart. The black paint keys leave such an appearance as written.
+- A conversion by `-sColorConversionStrategy` no longer ends with exit code 0 where a page paints
+  a pattern, a Type 3 font, a printed appearance or an alternate image for printing that cannot
+  be read and that it cannot convert, also in a layer that is off. `transform.uncalled` listed it
+  as an object that no page shows, or nothing did; the run stops with `transform.not_ready` now,
+  and so it does for what such an object paints in turn. The same holds for an image without
+  data that a soft mask draws too, also where the page draws it only through a pattern, a glyph,
+  a form or an appearance without `/Resources`: whether the run stopped depended on the order of
+  the objects and on what else the page names. In such a place an image that has an alternate for
+  printing is converted too, and a form that cannot be read stops the run.
+  `-difPDFKeepUnconverted=true` leaves such an object as written, with a warning.
+- A conversion by a damaged ICC profile is no longer silent: `pdf.content` names the damaged
+  ICCBased profiles of the file that it read, one that does not open included, and
+  `render.profile` a damaged profile of the options, once a run. The colours are as before.
+- A damaged device link of `-sDeviceLinkProfile` gives one `render.profile` a run. The
+  plates are as before.
 - An annotation that does not print and stays on a flattened page was empty, without a message,
   where its appearance took a name from the page through two references, through its own
   `/Resources` that is null or undefined, or through a form, a pattern or a Type 3 glyph inside
@@ -3796,6 +3843,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - On the 8- and 16-bit outputs an `output.write` error met while a page is written has the text
   `"<file name>": <reason>` and the flag `sink_write`, as an error at the commit does; before, its
   text named only the page. The 1-bit outputs already did so.
+- A damaged device link profile adds one `render.profile` warning a run.
 - `tiffsep` and the other separation devices: a page whose passes each interpret it again, and
   whose passes would add up to more than `operators`, `content_work`, `bytes` or `decoded`, is
   refused before the raster instead of in the middle of it, with the same code `render.limit`
@@ -3838,6 +3886,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `pdfwrite -sColorConversionStrategy=CMYK`, and the library with `Overprint::Visible`: under
   overprint mode 1, a path with a stencil mask painted inside its construction could be converted
   to a wrong colour in `DeviceN` with a zero tone. The run now stops (`transform.not_ready`).
+- `run` no longer returns an error for what no page shows and it cannot convert: it leaves
+  it as written and names it in `Report::warnings` and `Report::uncalled_kept`.
+  `Report::warnings` also has `pdf.content` and `render.profile` for damaged profiles.
 - A spot colour with a DeviceRGB alternate, converted to process inside a soft mask under a
   broken CalRGB `/DefaultRGB` for a CMYK or gray target, is converted from DeviceRGB; before, it
   was written with the numbers of a white or empty colour.

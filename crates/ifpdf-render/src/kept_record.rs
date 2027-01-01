@@ -84,11 +84,12 @@ pub fn records_identity() -> [u8; 32] {
 ///
 /// The store asks [`ImageRecords::get`] when a draw reads an image its memory does not hold, and
 /// offers [`ImageRecords::put`] each record it decodes whole; [`ImageRecords::reject`] names a
-/// record `get` gave that is damaged or of another key. The three calls run on the render's
-/// threads, synchronously, never under the store's lock; one hook may serve any number of stores
-/// and documents (a key names no document or object). The store never assumes a put kept, never
-/// orders puts, and renders as fresh whatever `get` gives: a missing, short or damaged record is a
-/// miss, and the image is decoded and offered again.
+/// record `get` gave that is damaged or of another key. An image without a filter is the exception:
+/// the store keeps it by its object, and it is neither asked for nor offered. The three calls run
+/// on the render's threads, synchronously, never under the store's lock; one hook may serve any
+/// number of stores and documents (a key names no document or object). The store never assumes a
+/// put kept, never orders puts, and renders as fresh whatever `get` gives: a missing, short or
+/// damaged record is a miss, and the image is decoded and offered again.
 ///
 /// A record with the right key and a valid checksum is served: the checksum guards against
 /// damage, not forgery. Keep the folder of records writable by the embedder only.
@@ -138,7 +139,8 @@ pub fn records_identity() -> [u8; 32] {
 /// #         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] \
 /// #           /Resources << /XObject << /Im 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
 /// #         b"<< /Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray \
-/// #           /BitsPerComponent 8 /Length 16 >>\nstream\n0123456789abcdef\nendstream".to_vec(),
+/// #           /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 33 >>\nstream\n\
+/// #           30313233343536373839616263646566>\nendstream".to_vec(),
 /// #         [format!("<< /Length {} >>\nstream\n", content.len()).as_bytes(), content,
 /// #          b"\nendstream"].concat(),
 /// #     ];

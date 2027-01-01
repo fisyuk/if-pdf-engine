@@ -95,6 +95,23 @@ fn refused(name: &str, mut doc: Document, plan: &Plan, code: &str, kind: &str, p
     assert_eq!(saved(&doc), before, "{name}: the document is changed");
 }
 
+/// The run ends, the stream `num`, which no print shows, stays as written and is named.
+fn held(name: &str, mut doc: Document, plan: &Plan, num: u32) -> Document {
+    let object = |doc: &Document| {
+        let found = doc.get(ifpdf_model::ObjId { num, r#gen: 0 }).expect("get");
+        format!("{:?}", found.expect("object").body)
+    };
+    let before = object(&doc);
+    let report = run(&mut doc, plan, &Limits::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(object(&doc), before, "{name}");
+    let place = format!("obj {num} 0");
+    let named = |w: &ifpdf_transform::Warning| {
+        w.message.starts_with("not converted in full") && w.places == [place.as_str()]
+    };
+    assert!(report.warnings.iter().any(named), "{name}: {report}");
+    doc
+}
+
 /// `run` passes; the page's `/Group` dictionary and the object of form 5 (if any) are the old ones.
 fn passed(name: &str, mut doc: Document, plan: &Plan) -> Document {
     let group = |doc: &Document| {
@@ -839,20 +856,13 @@ fn replace_reports_grpopm_and_grpdev() {
 const DOWN: &str = "/Annots [<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] /F 4 /AP << /D << /On 5 0 R >> >> >>]";
 
 /// A form without a call (`lexical.rs`) with `/Group` — by the value of `blend`, as in the pass:
-/// `None` — a refusal, `Replace` — `/CS`, `Keep` — T6 (a) along the chain of walk groups.
+/// `None` — left as written, `Replace` — `/CS`, `Keep` — T6 (a) along the chain of walk groups.
 ///
 #[test]
 fn uncalled_form_group_by_blend() {
     let unused = |group: &str| one(DOWN, b"", vec![form(group, RGB_FILL), icc(PSO, 4)]);
     let rgb = "/I true /CS /DeviceRGB";
-    refused(
-        "uncalled None",
-        unused(rgb),
-        &plan(Model::Cmyk, None),
-        code::GROUP_SPACE,
-        "group /CS",
-        "obj 5 0",
-    );
+    held("uncalled None", unused(rgb), &plan(Model::Cmyk, None), 5);
     let mut doc = unused(rgb);
     run(
         &mut doc,
@@ -862,13 +872,11 @@ fn uncalled_form_group_by_blend() {
     .expect("uncalled Replace");
     assert_eq!(body(&doc, 5), ("DeviceCMYK".to_string(), false));
     assert!(names(&doc, 5).contains(&b"k".to_vec()), "form conversion");
-    refused(
+    held(
         "uncalled Keep under PSO",
         unused("/I true /CS [/ICCBased 6 0 R]"),
         &plan(Model::Cmyk, Some(Blend::Keep)),
-        code::GROUP_SPACE,
-        "Keep: CIE group",
-        "obj 5 0",
+        5,
     );
     // Without `/I` — without a space: `Keep` converts.
     let mut doc = unused("/CS [/ICCBased 6 0 R]");
@@ -898,14 +906,8 @@ fn uncalled_form_group_behind_a_chain() {
         )
     };
     for group in ["6 0 R", "7 0 R"] {
-        refused(
-            group,
-            unused(group),
-            &plan(Model::Cmyk, None),
-            code::GROUP_SPACE,
-            "group /CS",
-            "obj 5 0",
-        );
+        let doc = held(group, unused(group), &plan(Model::Cmyk, None), 5);
+        assert_eq!(body(&doc, 6), ("DeviceRGB".to_string(), false), "{group}");
         let mut doc = unused(group);
         let replace = plan(Model::Cmyk, Some(Blend::Replace));
         run(&mut doc, &replace, &Limits::default()).expect(group);

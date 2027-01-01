@@ -1056,41 +1056,262 @@ fn other_document_ignored() {
     assert_eq!(kept.stats(), before);
 }
 
-/// A raw image (no filter, so `ifpdf-image` does not hold its declared size to `image_bytes`) that
-/// declares 16 MiB of rows over `limits.image_bytes` and carries 3 rows. The kept render equals
-/// fresh and the store holds nothing for it (no record reserved for its size).
+/// A page of 18 × 18 pt filled by a gray image of 4,096 × 4,096 samples without a filter whose
+/// stream holds `data`; the stream behind it in the file goes on with bytes of no white.
+fn short_raw_page(data: &[u8]) -> Arc<Document> {
+    let mut pdf = Pdf::new("0 0 18 18", "q 18 0 0 18 0 0 cm /A Do Q");
+    pdf.resources = "/XObject << /A 5 0 R >>".into();
+    pdf.objects = vec![
+        stream(
+            "/Type /XObject /Subtype /Image /Width 4096 /Height 4096 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            data,
+        ),
+        stream("", &vec![0x55; 64 * 4096]),
+    ];
+    open(pdf.bytes())
+}
+
+/// A raw image that declares 16 MiB of rows over `limits.image_bytes` and carries four at most has
+/// a record all the same, for it holds none of them. Drawn again from it, one sample to a pixel
+/// too, the image is the fresh one: the rows end with the data, not in the stream behind, and the
+/// last row counts where the end of line before `endstream` completes it.
+///
 #[test]
-fn short_stream_of_a_huge_image_not_held() {
-    let side = 4096u32;
+fn short_stream_of_a_huge_image_ends_with_its_data() {
+    let row = 4096usize;
+    for (name, len) in [
+        ("three rows and a half", 7 * row / 2),
+        ("a byte short of four", 4 * row - 1),
+    ] {
+        let doc = short_raw_page(&samples(len, 4));
+        let mut options = Options::new(72);
+        options.limits.image_bytes = 1 << 20;
+        let mut close = options.clone();
+        close.ppi = 16384;
+        close.window = Some(Window {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 8,
+        });
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        same(&doc, &kept, &options).expect("renders");
+        same(&doc, &kept, &close).expect("renders");
+        same(&doc, &kept, &options).expect("renders");
+        assert_eq!(kept.stats().image_misses, 1, "{name}: {:?}", kept.stats());
+    }
+}
+
+/// A Flate image of 500 declared rows whose data give three: the record holds the three, not a
+/// chunk of rows that never came.
+#[test]
+fn short_stream_holds_the_rows_it_gives() {
+    let row = 4096usize;
+    let parms = "/Width 4096 /Height 500 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter \
+                 /FlateDecode";
+    let doc = one_image_page(parms, &zlib(&samples(3 * row, 4)));
+    let kept = KeptDocument::new(doc.clone(), u64::MAX);
+    same(&doc, &kept, &Options::new(72)).expect("renders");
+    let stats = kept.stats();
+    assert_eq!(stats.items - stats.census, 1, "{stats:?}");
+    assert!(stats.held < 2 * 3 * row as u64, "{stats:?}");
+}
+
+/// A DeviceCMYK image of 512 × 512 samples (1,048,576 bytes of rows) with the entries `filter`
+/// over `data`.
+fn cmyk_page(filter: &str, data: &[u8]) -> Pdf {
     let mut pdf = Pdf::new("0 0 72 72", "q 72 0 0 72 0 0 cm /A Do Q");
     pdf.resources = "/XObject << /A 5 0 R >>".into();
     pdf.objects = vec![stream(
         &format!(
-            "/Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceGray \
-             /BitsPerComponent 8"
+            "/Type /XObject /Subtype /Image /Width 512 /Height 512 /ColorSpace /DeviceCMYK \
+             /BitsPerComponent 8 {filter}"
         ),
-        &samples(3 * side as usize, 4),
+        data,
     )];
-    let doc = open(pdf.bytes());
+    pdf
+}
+
+/// An image without a filter has a record that serves the next level and holds no rows, in the
+/// store and between the passes; so has one whose only filter is a `/Crypt` that changes nothing.
+///
+#[test]
+fn image_without_a_filter_held_without_its_rows() {
+    let data = samples(512 * 512 * 4, 5);
+    let rows = data.len() as u64;
+    let drawn = |filter: &str, data: &[u8]| {
+        let doc = open(cmyk_page(filter, data).bytes());
+        let kept = KeptDocument::new(doc.clone(), u64::MAX);
+        for ppi in [72, 150] {
+            same(&doc, &kept, &Options::new(ppi)).expect("renders");
+        }
+        let stats = kept.stats();
+        assert_eq!(
+            (stats.image_misses, stats.hits),
+            (1, 1),
+            "{filter}: {stats:?}"
+        );
+        let mut passes = Options::new(72);
+        passes.pass_rows = 10;
+        let page = doc.page(1).unwrap().unwrap();
+        let (result, _, _) = render_rows_measured(&doc, &page, &passes, &mut |_, _| Ok(()));
+        (stats.held, result.expect("renders").spent.memory)
+    };
+    let (flate, flate_passes) = drawn("/Filter /FlateDecode", &zlib(&data));
+    for filter in ["", "/Filter /Crypt"] {
+        let (held, passes) = drawn(filter, &data);
+        assert!(
+            held + 1_000_000 <= flate,
+            "{filter}: held {held}, Flate {flate}"
+        );
+        assert_eq!(
+            passes + rows,
+            flate_passes,
+            "{filter}: the memory of the passes"
+        );
+    }
+}
+
+/// Between the passes, a record of an image without a filter holds no memory. So a refusal by
+/// `memory` after it ends the pass, which is not repeated at the same number of rows as it is
+/// after a record that could be dropped; and neither `limits.image_bytes` nor `limits.memory`
+/// keeps the image from being read once for all passes.
+#[test]
+fn pass_record_of_an_image_without_a_filter_takes_no_memory() {
+    let jpeg = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/dct_rgb_restart_444.jpg"
+    ))
+    .expect("the DCT fixture");
+    let (w, h) = jpeg_size(&jpeg);
+    let gray = samples(8 * 8, 4);
+    // The image under test, then a JPEG whose samples are the most memory of the page.
+    let drawn = |filter: &str, data: &[u8], memory: u64| {
+        let mut pdf = Pdf::new("0 0 18 18", "q 18 0 0 18 0 0 cm /A Do /B Do Q");
+        pdf.resources = "/XObject << /A 5 0 R /B 6 0 R >>".into();
+        pdf.objects = vec![
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray \
+                     /BitsPerComponent 8 {filter}"
+                ),
+                data,
+            ),
+            stream(
+                &format!(
+                    "/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB \
+                     /BitsPerComponent 8 /Filter /DCTDecode"
+                ),
+                &jpeg,
+            ),
+        ];
+        let doc = open(pdf.bytes());
+        let page = doc.page(1).unwrap().unwrap();
+        let mut options = Options::new(72);
+        options.threads = 1;
+        options.pass_rows = 1;
+        options.limits.memory = memory;
+        let (result, _, content) = render_rows_measured(&doc, &page, &options, &mut |_, _| Ok(()));
+        (result, content.operators)
+    };
+    // The most memory the page is refused at, by halving.
+    let (mut low, mut least) = (0, Options::new(72).limits.memory);
+    while least - low > 1 {
+        let mid = low + (least - low) / 2;
+        match drawn("", &gray, mid).0 {
+            Ok(_) => least = mid,
+            Err(_) => low = mid,
+        }
+    }
+    let refused = |filter: &str, data: &[u8]| {
+        let (result, operators) = drawn(filter, data, low);
+        let error = result.expect_err("less memory than the page takes");
+        assert!(
+            matches!(error, ifpdf_render::Error::Limit { what: "memory", .. }),
+            "{filter}: {error:?}"
+        );
+        operators
+    };
+    let once = refused("", &gray);
+    let flate = refused("/Filter /FlateDecode", &zlib(&gray));
+    assert_eq!(2 * once, flate, "the passes up to the refusal");
+
+    // 16 MiB of rows declared, past both limits.
+    let doc = short_raw_page(&samples(4 * 4096, 4));
+    let page = doc.page(1).unwrap().unwrap();
     let mut options = Options::new(72);
+    options.pass_rows = 6;
+    let drawn = |options: &Options| {
+        let (result, actual, _) = render_rows_measured(&doc, &page, options, &mut |_, _| Ok(()));
+        let spent = result.expect("renders").spent;
+        assert_eq!(actual.image_work, spent.image_work, "read once");
+        spent.memory
+    };
+    options.limits.memory = drawn(&options);
     options.limits.image_bytes = 1 << 20;
-    assert!(u64::from(side * side) > options.limits.image_bytes);
-    let kept = KeptDocument::new(doc.clone(), u64::MAX);
-    same(&doc, &kept, &options).expect("renders");
+    assert!(options.limits.memory < 4096 * 4096);
+    drawn(&options);
+}
+
+//
+struct FileBytes(Vec<u8>);
+
+impl AsRef<[u8]> for FileBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// A hook that keeps every record it is given, as it is given.
+#[derive(Default)]
+struct Keeper(std::sync::Mutex<Vec<ifpdf_render::ImageRecord>>);
+
+impl ifpdf_render::ImageRecords for Keeper {
+    fn get(&self, _: &ifpdf_render::RecordKey) -> Option<Box<dyn AsRef<[u8]> + Send + Sync>> {
+        None
+    }
+
+    fn put(&self, _: &ifpdf_render::RecordKey, record: ifpdf_render::ImageRecord) {
+        self.0.lock().unwrap().push(record);
+    }
+
+    fn reject(&self, _: &ifpdf_render::RecordKey, _: ifpdf_render::Rejected) {}
+}
+
+/// The document's bytes, which a record of an image without a filter points into, are free once
+/// the store, the document and the renders are gone, though what the renders returned and the
+/// store's hook live on.
+#[test]
+fn document_bytes_free_after_the_store() {
+    let owner = Arc::new(FileBytes(cmyk_page("", &samples(512 * 512 * 4, 5)).bytes()));
+    let bytes = Arc::downgrade(&owner);
+    let doc = Document::open(Bytes::from_owner(owner), &Limits::default()).expect("the file opens");
+    let doc = Arc::new(doc);
+    let hook = Arc::new(Keeper::default());
+    let kept = KeptDocument::with_records(doc.clone(), u64::MAX, hook.clone());
+    let mut options = Options::new(72);
+    options.kept = Some(kept.clone());
+    options.threads = 4;
+    let whole = render(&doc, &doc.page(1).unwrap().unwrap(), &options).expect("renders");
+    options.pass_rows = 10;
+    let passes = render_rows_measured(
+        &doc,
+        &doc.page(1).unwrap().unwrap(),
+        &options,
+        &mut |_, _| Ok(()),
+    );
+    passes.0.as_ref().expect("renders");
     let stats = kept.stats();
-    assert_eq!(stats.items - stats.census, 0, "{stats:?}");
-    options.ppi = 150;
-    same(&doc, &kept, &options).expect("renders");
-    assert_eq!(kept.stats().held, stats.held, "{:?}", kept.stats());
-    // The size within `image_bytes`: the record holds the 3 rows, not a chunk of rows that never
-    // came.
-    options.limits.image_bytes = 1 << 30;
-    let before = kept.stats();
-    same(&doc, &kept, &options).expect("renders");
-    let after = kept.stats();
-    assert_eq!(after.items, before.items + 1, "{after:?}");
-    let grown = after.held - before.held;
-    assert!(grown < 2 * u64::from(3 * side), "{grown} bytes held");
+    assert_eq!((stats.image_misses, stats.hits), (1, 1), "{stats:?}");
+    assert!(bytes.upgrade().is_some());
+    drop((kept, options, doc));
+    assert!(
+        bytes.upgrade().is_none(),
+        "the document's bytes are still held"
+    );
+    assert_eq!(stats.records_put, 0, "{stats:?}");
+    drop((whole, passes, hook));
 }
 
 /// Removes a test's temporary folder when the test ends, also when an assertion fails first.
@@ -2719,8 +2940,8 @@ fn record_rows(bytes: &[u8]) -> usize {
 
 /// T1's page, 144 × 432 pt, in draw order: `W`, an 8 × 16 Flate gray image whose decode warns (top
 /// left); `V`, an object of `W`'s content (top right); `D`, a DCT image (below them); `S`, a Flate
-/// CMYK image with an `/SMask` (bottom left); `I`, an `ICCBased` `/N 3` image without `/Decode`
-/// (bottom right). With the DCT image's size.
+/// CMYK image with a Flate `/SMask` (bottom left); `I`, a Flate `ICCBased` `/N 3` image without
+/// `/Decode` (bottom right). With the DCT image's size.
 fn records_page() -> (Vec<u8>, (u32, u32)) {
     let jpeg = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -2758,13 +2979,13 @@ fn records_page() -> (Vec<u8>, (u32, u32)) {
         ),
         stream(
             "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace [/ICCBased 11 0 R] \
-             /BitsPerComponent 8",
-            &samples(16 * 16 * 3, 3),
+             /BitsPerComponent 8 /Filter /FlateDecode",
+            &zlib(&samples(16 * 16 * 3, 3)),
         ),
         stream(
             "/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceGray \
-             /BitsPerComponent 8",
-            &samples(256, 9),
+             /BitsPerComponent 8 /Filter /FlateDecode",
+            &zlib(&samples(256, 9)),
         ),
         stream("/N 3", WIDE),
     ];

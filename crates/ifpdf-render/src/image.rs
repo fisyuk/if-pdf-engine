@@ -174,9 +174,9 @@ const JPX_GRAY_SPACE: &str = "image: by the standard (ISO 32000-2 §7.4.9): a JP
 /// A JPX `colr` 18 image on a page with `/DefaultRGB`, which gs substitutes.
 const JPX_SYCC_DEFAULT: &str = "image: by the standard (ISO 32000-2 §8.6.5.6, §7.4.9): a JPX colr 18 (sYCC) image is not replaced by /DefaultRGB, which replaces DeviceRGB only";
 /// The `pdf.by_standard` note of an image drawn without its `/Interpolate`: a 16-bit `Indexed`
-/// image; an `Indexed` image over a Lab or ICCBased base and a stencil mask in the compositor, its
-/// smoothing by the document filter too.
-const INTERPOLATE_OFF: &str = "image: by the standard (ISO 32000-2 §8.9.5.3, Table 87: /Interpolate is a hint): a 16-bit Indexed image, an Indexed image over a Lab or ICCBased base or an ImageMask in the compositor drawn without interpolation";
+/// image, and a stencil mask in the compositor, its smoothing by the document filter too.
+///
+const INTERPOLATE_OFF: &str = "image: by the standard (ISO 32000-2 §8.9.5.3, Table 87: /Interpolate is a hint): a 16-bit Indexed image or an ImageMask in the compositor drawn without interpolation";
 
 /// A record of the divergence of the `Indexed` index of an image from gs.
 ///
@@ -211,6 +211,11 @@ pub(crate) const CHUNK: usize = 16 << 20;
 /// the capacity of the rows it can still take: row `y` is in chunk `y / per` at offset `(y % per)
 /// × row_bytes`. A whole record holds `row_bytes × count` bytes of rows, with no spare capacity
 /// and no growth copy.
+///
+/// The rows of an image XObject without a filter are the stream's own bytes, one after another, so
+/// its record holds none: it points into the document's buffer. It keeps the `Bytes` of the stream
+/// alone, never the document or the store, and is never given to a hook ([`Reader::capture`]).
+///
 pub(crate) struct Kept {
     chunks: Vec<Vec<u8>>,
     row_bytes: usize,
@@ -228,6 +233,9 @@ pub(crate) struct Kept {
     /// The bytes of a record an embedder's hook gave and the offset of its row 0: its rows
     /// are served from them, never copied, and `chunks` is empty.
     read: Option<(crate::kept_record::Buffer, usize)>,
+    /// The buffer of the stream's data and the offset of row 0 in it, for an image without a
+    /// filter ([`ifpdf_image::Opened::own_rows`]); `chunks` is empty.
+    own: Option<(ifpdf_model::Bytes, usize)>,
 }
 
 /// The profile header's answer of a reading ([`ifpdf_image::Opened::header_answer`]) and the
@@ -281,6 +289,16 @@ impl Kept {
             answer: None,
             needs: Needs::default(),
             read: None,
+            own: None,
+        }
+    }
+
+    /// An empty record of an image of `height` rows of `row_bytes` bytes that lie in `buffer` from
+    /// `at` on: it counts the rows the decode gives and copies none.
+    fn pointing(row_bytes: usize, height: u32, own: (ifpdf_model::Bytes, usize)) -> Kept {
+        Kept {
+            own: Some(own),
+            ..Kept::new(row_bytes, height, CHUNK)
         }
     }
 
@@ -311,6 +329,7 @@ impl Kept {
             answer,
             needs,
             read: Some((buffer, head)),
+            own: None,
         }
     }
 
@@ -321,7 +340,8 @@ impl Kept {
             .map_or(0, |_| (self.count as usize).saturating_mul(self.row_bytes))
     }
 
-    /// The rows in order, as held: each chunk's rows, or the rows of a hook's record.
+    /// The rows in order, as held: each chunk's rows, or the rows of a hook's record. None of a
+    /// record that points into the document, which no encoder gets.
     ///
     pub(crate) fn parts(&self) -> impl Iterator<Item = &[u8]> {
         let read = self.read.as_ref().map(|(buffer, at)| {
@@ -378,10 +398,20 @@ impl Kept {
 
     /// Append the next row. A new chunk of `b` bytes is allocated only once `grow(b)` grants it.
     /// False, the row not kept: `grow` refused, or the row is past the image's height or not of
-    /// its row size (a decode gives neither).
+    /// its row size (a decode gives neither). A record that points into the document counts the
+    /// row and asks for nothing.
     fn push(&mut self, data: &[u8], grow: impl FnOnce(u64) -> bool) -> bool {
         if self.count >= self.height || data.len() != self.row_bytes {
             return false;
+        }
+        if self.own.is_some() {
+            self.count += 1;
+            debug_assert!(
+                self.row(self.count - 1) == Some(data),
+                "row {} is not the stream's own",
+                self.count - 1
+            );
+            return true;
         }
         let at = self.count as usize % self.per;
         if at == 0 {
@@ -400,14 +430,18 @@ impl Kept {
         true
     }
 
-    /// Row `y` of the record.
+    /// Row `y` of the record; none past its count, where a hook's buffer or the document's goes on.
     fn row(&self, y: u32) -> Option<&[u8]> {
-        if let Some((buffer, at)) = &self.read {
+        let flat: Option<(&[u8], usize)> = match (&self.read, &self.own) {
+            (Some((buffer, at)), _) => Some(((**buffer).as_ref(), *at)),
+            (None, Some((buffer, at))) => Some((buffer, *at)),
+            (None, None) => None,
+        };
+        if let Some((bytes, at)) = flat {
             if y >= self.count {
                 return None;
             }
-            let start = (y as usize).checked_mul(self.row_bytes)?.checked_add(*at)?;
-            let bytes: &[u8] = (**buffer).as_ref();
+            let start = (y as usize).checked_mul(self.row_bytes)?.checked_add(at)?;
             return bytes.get(start..start.checked_add(self.row_bytes)?);
         }
         let y = y as usize;
@@ -427,7 +461,8 @@ impl Kept {
     }
 
     /// The bytes of the record in the store: its rows and its notes. A hook's record counts its
-    /// whole buffer as its rows.
+    /// whole buffer as its rows; one that points into the document has none, for the buffer is the
+    /// document's.
     pub(crate) fn bytes(&self) -> u64 {
         let notes = &self.notes;
         let texts: usize = [
@@ -455,11 +490,16 @@ impl Kept {
 
     /// The bytes the store charges for the record: its row chunks as the allocator's blocks, its
     /// notes as [`Kept::bytes`] counts them. A hook's record: the rows of its buffer's length and its
-    /// notes, as a decoded record of those rows.
+    /// notes, as a decoded record of those rows. A record that points into the document: its own
+    /// block and its notes.
     pub(crate) fn held(&self) -> u64 {
         let rows: usize = self.chunks.iter().map(Vec::capacity).sum();
         let chunks = self.chunks.iter().map(crate::kept::vec_block).sum::<u64>();
-        self.bytes() - rows as u64 + chunks
+        let own = match self.own {
+            Some(_) => crate::kept::arc_block::<Kept>(),
+            None => 0,
+        };
+        self.bytes() - rows as u64 + chunks + own
     }
 }
 
@@ -477,7 +517,8 @@ pub(crate) struct Cache {
     filling: bool,
     /// After a `memory` refusal with the cache occupied: not filled until the end of the page.
     closed: bool,
-    /// The cache held memory in this pass: a record or decompression into a record.
+    /// The cache held memory in this pass: a record or decompression into a record. A record that
+    /// points into the document holds none.
     used: bool,
     /// The `image_work` count read from the cache during the pass (not decompressed anew).
     pub(crate) replayed: u64,
@@ -503,8 +544,10 @@ impl Cache {
     }
 
     /// The cache held memory in the pass: a `memory` refusal — reset and repeat with the same R.
+    /// By its memory, not its entries: where all of them point into the document, a repeat with
+    /// the same R would be refused again.
     pub(crate) fn used(&self) -> bool {
-        self.used || !self.entries.is_empty()
+        self.used || self.memory > 0
     }
 
     /// The reset after a `memory` refusal: the records entirely, not filled until the end of the
@@ -543,7 +586,9 @@ pub(crate) struct Reader<'a> {
     /// record it is not reserved before the decode: it grows by one chunk at the first row of each
     /// chunk, of at most the larger of [`CHUNK`] bytes and one row, charged to the store before it
     /// is allocated, so a broken file that declares a huge image and gives few rows allocates one
-    /// chunk for it. An image past the store limit or `limits.image_bytes` is not captured.
+    /// chunk for it. An image past the store limit or `limits.image_bytes` is not captured. The
+    /// capture of an image without a filter points into the document instead: no bound, no charge,
+    /// any size, and no hook gets it, since the image is keyed by its object.
     ///
     capture: Option<Kept>,
     /// The capture's charge to the store: each chunk is charged before it is allocated. It stays
@@ -616,6 +661,9 @@ impl<'a> Reader<'a> {
     /// others — as is. A record — if the cache is being filled, 'cache + image' is no more than
     /// `image_bytes` and the record fits into `memory`.
     ///
+    /// The records of a stream without a filter, of the pass and of the store, point into the
+    /// document: they hold no rows, and no bound applies to them.
+    ///
     /// With the store of kept page parts: an XObject stream with any codec and without `/F`,
     /// asked after the pass record missed; `mask` — the stream is decoded as a mask (the opacity
     /// channel of JPX data too: with its layout, whose space no `/SMask` has, it is told from
@@ -679,8 +727,11 @@ impl<'a> Reader<'a> {
         if let Some(kept) = dev.kept.clone().filter(|_| !reader.external) {
             let need = (layout.row_bytes as u64).saturating_mul(u64::from(layout.height));
             let bound = kept.limit().min(dev.limits.image_bytes);
+            // Kept by its object, so nothing is hashed and no hook is asked or offered.
+            //
+            let own = reader.opened.own_rows();
             let key = crate::kept::ImageKey {
-                source: kept.source(id, need <= bound),
+                source: kept.source(id, own.is_none() && need <= bound),
                 row_bytes: layout.row_bytes,
                 height: layout.height,
                 mask,
@@ -708,9 +759,15 @@ impl<'a> Reader<'a> {
                         Some(_) => {}
                         None => reader.opened.build_index(),
                     }
-                    if reader.record.is_none() && need <= bound {
-                        reader.capture = Some(Kept::new(layout.row_bytes, layout.height, CHUNK));
-                        reader.charge = Some(kept.charge());
+                    if reader.record.is_none() {
+                        if let Some(own) = own {
+                            reader.capture =
+                                Some(Kept::pointing(layout.row_bytes, layout.height, own));
+                        } else if need <= bound {
+                            reader.capture =
+                                Some(Kept::new(layout.row_bytes, layout.height, CHUNK));
+                            reader.charge = Some(kept.charge());
+                        }
                     }
                 }
             }
@@ -783,7 +840,17 @@ impl<'a> Reader<'a> {
             reader.ready = Some(Arc::clone(kept));
             return;
         }
-        if !cache.filling || cache.closed || !fits {
+        if !cache.filling || cache.closed {
+            return;
+        }
+        // A record that points into the document takes no memory, so it reserves none and leaves
+        // `Cache::used` alone.
+        if let Some(own) = reader.opened.own_rows().filter(|_| !reader.external) {
+            reader.key = Some(key);
+            reader.record = Some(Kept::pointing(layout.row_bytes, layout.height, own));
+            return;
+        }
+        if !fits {
             return;
         }
         if cache.memory.saturating_add(need) > image_bytes {
@@ -3077,12 +3144,13 @@ fn draw_opened(
     };
     let interp = filters(&placement).filter(|_| asked);
     // `/Interpolate` is a hint (ISO 32000-2 8.9.5.3, Table 87: a "should"): the kinds the filter
-    // has no model for are drawn without it, by the standard: a 16-bit `Indexed` image and an
-    // `Indexed` image over a Lab or ICCBased base (a record byte is scaled to the range of the
-    // base component, ISO 32000-1 §8.6.6.3, and the filter output is in [0, 1]); `gray: KOnly`
-    // replaces such a base by DeviceGray, which the filter draws, and `Options::icc_cmyk` one by
-    // DeviceCMYK.
+    // has no model for are drawn without it, by the standard: a 16-bit `Indexed` image.
+    //
     let indexed16 = matches!(*space, ColorSpace::Indexed { .. }) && layout.bits > 8;
+    // An `Indexed` image over a Lab or ICCBased base: a byte of an entry is scaled to the range of
+    // the base component (ISO 32000-2, 8.6.6.3), and the filter output is in [0, 1], so the
+    // converter takes it as an entry. `gray: KOnly` replaces such a base by DeviceGray, and
+    // `Options::icc_cmyk` one by DeviceCMYK: their numbers are plain.
     let ranged_base = match (&interp, &*space) {
         (Some(_), ColorSpace::Indexed { base, .. })
             if matches!(**base, ColorSpace::Lab(_) | ColorSpace::IccBased { .. }) =>
@@ -3091,7 +3159,7 @@ fn draw_opened(
         }
         _ => false,
     };
-    let switched = interp.is_some() && (indexed16 || ranged_base);
+    let switched = interp.is_some() && indexed16;
     if switched {
         push(&mut dev.images.notes.standard, INTERPOLATE_OFF.into());
     }
@@ -3225,16 +3293,19 @@ fn draw_opened(
             lookup,
         } = &*space
         {
-            // A Lab or ICCBased base not replaced by DeviceGray has no filter here (`ranged_base`
-            // above). The record number is the sample itself (§4.4 item 1, measured at the default
+            // The record number is the sample itself (§4.4 item 1, measured at the default
             // /Decode); another /Decode has no filter here ([`uninterpolated`]).
             let Some(palette) = palette(dev, base, *hival, lookup, image.short_table())? else {
                 return Ok(());
             };
-            // The palette before the filter: the numbers are the base components.
+            // The palette before the filter: the numbers are the base components, over a Lab or
+            // ICCBased base (`ranged_base` above) as an entry of the table has them.
             let mut colors = Colors::new(
                 dev,
-                Arc::new((**base).clone()),
+                match ranged_base {
+                    true => Arc::clone(&space),
+                    false => Arc::new((**base).clone()),
+                },
                 intent,
                 state.overprint.fill,
                 &layout,
@@ -3242,6 +3313,8 @@ fn draw_opened(
                 false,
                 marked,
             )?;
+            colors.padded = ranged_base && image.short_table();
+            colors.entry = ranged_base;
             colors.screen = screen;
             return interpolated(
                 dev,
@@ -5562,6 +5635,9 @@ struct Colors {
     mask16: Option<u8>,
     /// The image's mark of a short Indexed table ([`Converter::image`]).
     padded: bool,
+    /// The space is an Indexed one and the numbers are the components of an entry, not an index
+    /// ([`Converter::image_entry`]): the draw converts them on its own thread alone.
+    entry: bool,
     /// The space is a default one applied in a soft mask ([`Image::default_in_mask`]): the
     /// converter works under [`Converter::with_default_mark`].
     default_in_mask: bool,
@@ -5937,6 +6013,7 @@ impl Colors {
             scratch: vec![0.0; comps],
             mask16: mask16.then_some(layout.bits),
             padded: false,
+            entry: false,
             default_in_mask: marked,
             // Set by the caller: [`screen_value`] of the image.
             screen: ScreenValue::Solid,
@@ -5966,6 +6043,7 @@ impl Colors {
             scratch: vec![0.0; comps],
             mask16: self.mask16,
             padded: self.padded,
+            entry: self.entry,
             default_in_mask: self.default_in_mask,
             screen: self.screen,
             plates: self.plates,
@@ -6125,6 +6203,19 @@ impl InkSource for Device<'_> {
             Some(converter) if colors.exact => {
                 converter.with_default_mark(marked, |converter| {
                     converter.image_exact(
+                        &colors.space,
+                        &colors.scratch,
+                        colors.intent,
+                        colors.flag,
+                        0,
+                        colors.padded,
+                        &mut colors.ink,
+                    )
+                })?
+            }
+            Some(converter) if colors.entry => {
+                converter.with_default_mark(marked, |converter| {
+                    converter.image_entry(
                         &colors.space,
                         &colors.scratch,
                         colors.intent,

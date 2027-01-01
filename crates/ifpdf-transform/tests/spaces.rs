@@ -1897,6 +1897,18 @@ fn tint_refusals() {
             assert_eq!(data(&after), data(&make()), "{name}");
             continue;
         }
+        if name == "поток без вызовов" {
+            // No print shows it: it stops no run and is converted (D2).
+            let mut after = make();
+            let report = run(&mut after, &plan(), &Limits::default()).expect(name);
+            let form = |doc: &Document| {
+                let form = doc.get(ObjId { num: 5, r#gen: 0 }).expect("get");
+                format!("{:?}", form.expect("form").body)
+            };
+            assert_ne!(form(&after), form(&make()), "{name}");
+            assert_eq!(report.uncalled_kept, 0, "{name}: {report}");
+            continue;
+        }
         refused(name, &make, &Limits::default(), code::NOT_READY, kind);
     }
 }

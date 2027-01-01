@@ -853,6 +853,9 @@ impl Job<'_> {
 
         // 5. Page by page.
         let device_link = s.device_link.as_deref().map(link::open).transpose()?;
+        if let Some(warning) = device_link.as_ref().and_then(link::damaged) {
+            notes.add(None, &warning);
+        }
         // The 16-bit rows of `tiffsep1` are the screen input, with the codes of 8-bit plate
         // bytes.
         let screen_input = matches!(s.onebit, Some(OneBit::Plates { .. }));

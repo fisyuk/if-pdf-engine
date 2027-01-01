@@ -128,6 +128,13 @@ fn files_of(
     objects: &[Vec<u8>],
     options: &Options,
 ) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    Ok(separated(engine, objects, options)?.1)
+}
+
+/// The warnings of a run and its files.
+type Run = (Vec<(&'static str, String)>, Vec<(String, Vec<u8>)>);
+
+fn separated(engine: &Separate, objects: &[Vec<u8>], options: &Options) -> Result<Run, Error> {
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, object) in objects.iter().enumerate() {
@@ -156,15 +163,54 @@ fn files_of(
     )
     .unwrap();
     let sink = Recorder::default();
-    engine.run(&doc, options, &sink, Resources::default())?;
+    let done = engine.run(&doc, options, &sink, Resources::default())?;
     let names = sink.names.lock().unwrap().clone();
-    Ok(names
-        .into_iter()
-        .map(|name| {
-            let bytes = sink.sink.take(&name).unwrap_or_default();
-            (name, bytes)
-        })
-        .collect())
+    let files = names.into_iter().map(|name| {
+        let bytes = sink.sink.take(&name).unwrap_or_default();
+        (name, bytes)
+    });
+    Ok((done.warnings, files.collect()))
+}
+
+/// A device link with a size field over its bytes is told once for two pages, and the plates are
+/// those of the whole link, of which nothing is told.
+#[test]
+fn damaged_device_link_is_told_once() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/link_swap.icc");
+    let whole = std::fs::read(path).expect("link");
+    let mut cut = whole.clone();
+    let size = u32::try_from(whole.len() + 400).expect("size");
+    cut[..4].copy_from_slice(&size.to_be_bytes());
+    let page =
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 5 0 R /Resources << >> >>";
+    let content = "1 0.5 0 0.2 k 0 0 5 5 re f";
+    let content = format!(
+        "<< /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    );
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+        page,
+        page,
+        &content,
+    ];
+    let objects = objects.map(|object| object.as_bytes().to_vec());
+    let of = |link: Vec<u8>| {
+        let options = Options {
+            ppi: 72,
+            device_link: Some(link.into()),
+            ..Options::default()
+        };
+        let (mut told, files) = separated(&Separate::default(), &objects, &options).expect("run");
+        told.retain(|(code, _)| *code == "render.profile");
+        (told, files)
+    };
+    let ((none, plates), (told, same)) = (of(whole), of(cut));
+    assert!(none.is_empty(), "{none:?}");
+    let text = |(_, text): &(_, String)| text.starts_with("the device link profile is damaged, ");
+    assert!(told.len() == 1 && told.iter().all(text), "{told:?}");
+    assert!(!plates.is_empty() && plates == same);
 }
 
 /// `resolution: Some([300, 300])` and `ppi = 300` — the same bytes (`tiffsep`, `psdcmyk16`,

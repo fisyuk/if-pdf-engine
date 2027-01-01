@@ -317,7 +317,7 @@ fn cut_capture_dropped_at_bound() {
     options.kept = Some(kept.clone());
     render(&doc, &page, &options).expect("the render that keeps its record");
     let stats = kept.stats();
-    let record = stats.held - stats.prepared_held - (w * h * 4) as u64;
+    let record = stats.held - stats.prepared_held;
     eprintln!("the record {record}");
     assert!(stats.pages == 1 && record >= 32 << 20, "{stats:?}");
     options.kept = None;

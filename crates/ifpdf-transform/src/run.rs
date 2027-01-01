@@ -78,16 +78,18 @@ pub struct Limits {
     /// Work: operators and events of the walk over all streams; a stream read outside the run of
     /// the pages also counts one for each 64 encoded and one for each 64 decoded bytes.
     /// Telling apart the results of tint functions that several rendering intents need counts one
-    /// for each byte of their samples; comparing the samples of converted tint functions to find
-    /// equal ones counts one for each 64 bytes. What no page shows is converted within half of the
-    /// work that is left when it begins; a pass that such an object ends in a refusal is made again
-    /// without it and does not count. Where a pass names them all, that half holds for the passes
-    /// together.
+    /// for each byte of their samples; comparing the samples of converted tint functions to find equal
+    /// ones counts one for each 64 bytes. Each result of a tint function and each use of a shading that
+    /// a stream is compared with counts one. What no page shows is converted within half of the work
+    /// that is left when it begins; a pass that such an object ends in a refusal is made again without
+    /// it and does not count. Where a pass names them all, that half holds for the passes together.
+    ///
     pub work: u64,
     /// New bytes (streams and objects) that `commit` writes. The streams edited in place do not count against it.
     /// Before that the walk counts against it what it keeps for them: the converted tables and
     /// functions, each `cs`/`CS` through a resource name with its values and paintings, and the colour
-    /// profiles of JPX images without `/ColorSpace`, each once.
+    /// profiles of JPX images without `/ColorSpace`, each once. What it keeps for the streams and
+    /// images that nothing calls counts together, apart from the pages.
     pub memory: usize,
     /// Nesting depth of forms (forms in forms): for the lexical walk and for the called forms
     /// of the walk (`pdf.limit` 'form nesting'). `ifpdf-content` itself allows deeper: this limit
@@ -763,8 +765,12 @@ fn prepare(
         })
         .collect();
     let ink_objects = std::rc::Rc::new(ink_objects);
-    let mut round = |unconverted: &Unconverted, spent: u64, black_spent: u64, naming| {
+    let mut round = |unconverted: &Unconverted,
+                     spent: u64,
+                     black_spent: u64,
+                     naming: crate::calls::Naming<'_>| {
         let mut report = Report::default();
+        colors.damaged.clear();
         // The `BlackPaint` step goes first: the conversion does not see the paintings of its class.
         //
         let mut black = plan.black.as_ref().map(|options| {
@@ -826,6 +832,8 @@ fn prepare(
         if let Some(text) = colors.gray_error.take() {
             return Err(Error::new(code::NOT_READY, text));
         }
+        // No other round helps a page.
+        out.page_refused = !out.refusals.is_empty();
         uncalled(
             doc,
             &interpreter,
@@ -839,7 +847,7 @@ fn prepare(
         )?;
         if let Some(black) = black.as_mut() {
             // Before the rule of the entries: its writes are uses of them too.
-            black.uncalled(limits, Some(&out.extra), &out.named)?;
+            black.uncalled(limits, Some(&out.extra), &out.named, naming.held)?;
             for (entry, value) in std::mem::take(&mut black.out.defaults) {
                 out.default_used(&mut colors, entry, &value);
             }
@@ -908,25 +916,66 @@ fn prepare(
         Ok::<_, Error>((out, prepared, report, black, holders))
     };
     // A stream that no page shows does not refuse the file: a round that tried one and ended in a
-    // refusal is made again, once, from the same counts of work, with all of them named.
-    let mut all = false;
+    // refusal is made again, once, from the same counts of work, with all of them named. Nor does a
+    // stream of the walks, which no print shows: it is held in the round after the one that refused
+    // it. A refusal that names none is that of a try, if there was one, else of some stream of the
+    // walks: the last round holds them all.
+    let mut stage = Turn::First;
+    let (mut held, mut roots) = (BTreeSet::new(), BTreeSet::new());
+    let mut today: Option<Error> = None;
     let (tried, used) = (std::cell::Cell::new(false), std::cell::Cell::new(0));
     let (mut out, mut prepared, mut report, mut black) = loop {
         tried.set(false);
         let naming = crate::calls::Naming {
-            all,
+            all: matches!(stage, Turn::All | Turn::Last),
             tried: &tried,
             used: &used,
+            held: &held,
         };
         let made = round(&unconverted, spent, black_spent, naming);
         let refused = made
             .as_ref()
             .map_or(true, |(out, ..)| refusal(out).is_err());
-        if refused && tried.get() && !all {
-            all = true;
+        let next = match &made {
+            _ if !refused => None,
+            // A limit stays an error.
+            Ok((out, ..))
+                if !plan.keep_unconverted
+                    && !out.page_refused
+                    && !out.refusals.contains_key(code::LIMIT) =>
+            {
+                roots.extend(out.roots.iter().copied());
+                if matches!(stage, Turn::First | Turn::All) {
+                    today = refusal(out).err();
+                }
+                match stage {
+                    Turn::First if !out.refused_roots.is_empty() => {
+                        held.clone_from(&out.refused_roots);
+                        Some(Turn::Held)
+                    }
+                    Turn::First if out.tried => Some(Turn::All),
+                    Turn::Last => None,
+                    _ if roots.is_empty() => None,
+                    _ => {
+                        held.append(&mut roots);
+                        Some(Turn::Last)
+                    }
+                }
+            }
+            _ => (tried.get() && stage == Turn::First).then_some(Turn::All),
+        };
+        if let Some(next) = next {
+            stage = next;
             continue;
         }
         let (out, prepared, report, black, holders) = made?;
+        // A held stream would find the edits of the page in what they share.
+        if out.gave_up
+            && !held.is_empty()
+            && let Some(today) = today.take()
+        {
+            return Err(today);
+        }
         if !plan.keep_unconverted {
             refusal(&out)?;
             break (out, prepared, report, black);
@@ -979,6 +1028,14 @@ fn prepare(
                 .iter()
                 .map(|id| format!("obj {} {}", id.num, id.r#gen))
                 .collect(),
+        });
+    }
+    report.warnings.extend(damaged_sources(target));
+    for (message, places) in std::mem::take(&mut colors.damaged) {
+        report.warnings.push(Warning {
+            code: code::CONTENT.to_string(),
+            message,
+            places: places.into_iter().collect(),
         });
     }
     // Each lifted refusal is a warning with its own code.
@@ -1253,6 +1310,18 @@ fn black_alone(
         report,
         ..Prepared::default()
     })
+}
+
+/// The rounds over the streams that no page shows, in the order they are made: at most three.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    First,
+    /// The roots of the walks that the first round refused are held.
+    Held,
+    /// No stream is tried.
+    All,
+    /// Nor is a root walked.
+    Last,
 }
 
 /// [`decide`] over the uses of a try, whose edits nobody writes.
@@ -1849,6 +1918,7 @@ fn uncalled<'d>(
     // from two pages with different `/Default*` — `transform.context` (T9).
     let mut by_page: Vec<PageStreams> = Vec::new();
     let mut unentered: BTreeSet<ObjId> = BTreeSet::new();
+    let mut lost: BTreeSet<crate::pass::ValueAt> = BTreeSet::new();
     let mut shown_on: BTreeMap<ObjId, BTreeSet<usize>> = BTreeMap::new();
     for (number, signature) in (1..=doc.page_count()).zip(pages) {
         let Some(page) = doc.page(number) else {
@@ -1865,11 +1935,13 @@ fn uncalled<'d>(
             crate::calls::icons(doc, dict, &mut own);
         })?;
         let current = views.iter().filter(|view| view.current);
-        own.extend(
-            current
-                .map(|view| view.id)
-                .filter(|id| !out.entered.contains(id)),
-        );
+        let current = current.filter(|view| !out.entered.contains(&view.id));
+        for view in current {
+            own.insert(view.id);
+            if crate::calls::left_out(doc, out, view) {
+                lost.insert((view.id, Vec::new()));
+            }
+        }
         for id in &own {
             shown_on.entry(*id).or_default().insert(*signature);
         }
@@ -1887,12 +1959,32 @@ fn uncalled<'d>(
             keys.entry(*id).or_default().insert(*signature);
         }
     }
+    out.lost.append(&mut lost);
+    out.keep_unread();
+    // First what the pages call: a walk of what no page shows does not take its forms from it.
+    let forms: Vec<(ObjId, BTreeSet<usize>)> = out
+        .shown
+        .iter()
+        .filter(|(id, _)| out.unread(**id) && lexical::is_form(doc, **id))
+        .map(|(id, signatures)| (*id, signatures.clone()))
+        .collect();
+    out.walk_shown = true;
+    for (id, on) in &forms {
+        crate::calls::walk(
+            doc, colors, out, report, limits, &mut seen, signatures, *id, on,
+        );
+    }
+    out.walk_shown = false;
     for (signature, defaults, streams) in by_page {
         out.signature = signature;
         for (kind, id) in streams {
             if out.entered.contains(&id) || !done.insert(id) {
                 continue;
             }
+            if naming.held.contains(&id) {
+                continue;
+            }
+            let before = out.refused;
             if keys.get(&id).is_some_and(|k| k.len() > 1) {
                 out.refuse(
                     code::CONTEXT,
@@ -1900,6 +1992,7 @@ fn uncalled<'d>(
                     format!("obj {} {}", id.num, id.r#gen),
                     Unit::Stream(id),
                 );
+                out.root(id, before, true);
                 continue;
             }
             let u = &mut report.uncalled;
@@ -1909,7 +2002,7 @@ fn uncalled<'d>(
                 "roll" => u.rollover += 1,
                 _ => u.unselected += 1,
             }
-            lexical::walk(
+            let answer = lexical::walk(
                 doc,
                 colors,
                 out,
@@ -1923,6 +2016,7 @@ fn uncalled<'d>(
                 limits,
                 &mut seen,
             );
+            out.root(id, before, answer.refused);
         }
     }
     crate::calls::Calls {
@@ -1932,6 +2026,7 @@ fn uncalled<'d>(
         out,
         report,
         limits,
+        walked: forms.into_iter().map(|(id, _)| id).collect(),
         seen: &mut seen,
         signatures,
         unentered,
@@ -2703,6 +2798,39 @@ fn drop_output_intents(edit: &mut PageEdit<'_>, pages: &[usize]) -> Result<(), i
         })?;
     }
     Ok(())
+}
+
+/// The damaged profiles of the options, read or not, each once by its first place, in the words of
+/// the drawing.
+fn damaged_sources(target: &ColorTarget) -> Vec<Warning> {
+    let sources = &target.sources;
+    let slots = [
+        ("output", &target.destination),
+        ("DeviceCMYK", &sources.cmyk),
+        ("DeviceRGB", &sources.rgb),
+        ("DeviceGray", &sources.gray),
+    ];
+    let mut told: Vec<&[u8]> = Vec::new();
+    let mut found = Vec::new();
+    for (slot, bytes) in slots {
+        let Some(damage) = ifpdf_icc::damage(bytes) else {
+            continue;
+        };
+        if told.contains(&&bytes[..]) {
+            continue;
+        }
+        told.push(bytes);
+        found.push(Warning {
+            code: "render.profile".to_string(),
+            message: format!(
+                "the {slot} profile is damaged, {damage} (ICC.1:2022, 7.2.2, 7.3.4, 7.3.5): read \
+                 without what is missing; colours may come from the table of another rendering \
+                 intent"
+            ),
+            places: Vec::new(),
+        });
+    }
+    found
 }
 
 /// The destination profile: the ICC header (ICC.1:2022 §7.2) — class `prtr` (§7.2.5), data colour

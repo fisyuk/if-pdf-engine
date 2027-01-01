@@ -3,7 +3,7 @@
 //!
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-render --test image_bombs -- --ignored --test-threads=1
+//! cargo test --release -p ifpdf-render --features probes --test image_bombs -- --ignored --test-threads=1
 //! ```
 //!
 //! The heap peak — by a counting allocator per thread (as `ifpdf-image/tests/bombs.rs`): at most K

@@ -1,7 +1,7 @@
 //! Limits, bombs, memory. `#[ignore]`, release, one at a time:
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-separate --test bombs --no-run
+//! cargo test --release -p ifpdf-separate --features probes --test bombs --no-run
 //! /usr/bin/time -l <binary> --ignored --exact <test> --nocapture
 //! ```
 //!

@@ -382,6 +382,7 @@ impl ImageFork {
                         exact: converter.exact,
                         shade_raw: true,
                         sample: converter.sample,
+                        entry: false,
                     });
                     last.components.clear();
                     last.components.extend(bits());
@@ -890,6 +891,7 @@ impl Converter<'_> {
             shade_raw: false,
             exact: self.exact,
             sample: self.sample,
+            entry: false,
             exact_out: None,
             icc_depth: 0,
             lab_d50: self.lab_d50,

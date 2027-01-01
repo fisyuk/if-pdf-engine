@@ -13,6 +13,7 @@
 //! takes the 8-bit link of its bytes and stays codes.
 //!
 
+use ifpdf_model::Warning;
 use ifpdf_plates::Screen;
 use ifpdf_render::{DeviceLink, DeviceLinkError, Plates, Samples};
 
@@ -22,6 +23,21 @@ use crate::Error;
 pub(crate) fn open(bytes: &[u8]) -> Result<DeviceLink, Error> {
     ifpdf_render::device_link(bytes)
         .map_err(|error| Error::new("separate.ticket", format!("device_link: {error}")))
+}
+
+/// The warning of a link whose profile is damaged: once a run, as of the other profiles that the
+/// caller gives.
+pub(crate) fn damaged(link: &DeviceLink) -> Option<Warning> {
+    let damage = link.damage()?;
+    Some(Warning {
+        code: "render.profile",
+        text: format!(
+            "the device link profile is damaged, {damage} (ICC.1:2022, 7.2.2, 7.3.4, 7.3.5): read \
+             without what is missing; colours may come from the table of another rendering intent"
+        ),
+        object: None,
+        offset: None,
+    })
 }
 
 fn internal(text: String) -> Error {

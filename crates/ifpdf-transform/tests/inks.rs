@@ -1188,7 +1188,8 @@ fn small_inks_limits_refused() {
 #[test]
 fn non_printing_annotation_under_default() {
     // A non-printing annotation (a walk without calls): a spot colourant with a DeviceGray output
-    // under its own `/DefaultGray` — a refusal; without `/DefaultGray` — conversion.
+    // under its own `/DefaultGray` is left by the conversion and named: the inks step alone writes
+    // it, as without `/DefaultGray`, where the conversion has nothing to do.
     let make = |defaults: &str| {
         doc(
             "/Annots [5 0 R]",
@@ -1208,19 +1209,22 @@ fn non_printing_annotation_under_default() {
             ],
         )
     };
-    let report = ran(make(""), &plan(Some(target(P, P))))
-        .0
-        .expect("no defaults");
+    let content = |d: &Document| {
+        let form = d.value(ObjId { num: 6, r#gen: 0 }).expect("value");
+        form.expect("form").stream().expect("stream").data.to_vec()
+    };
+    let mut plain = make("");
+    let report = run(&mut plain, &plan(Some(target(P, P))), &Limits::default());
+    let report = report.expect("no defaults");
     assert_eq!(report.inks.as_ref().map(|i| i.definitions), Some(1));
-    let d = make("/DefaultGray [/ICCBased 7 0 R]");
-    let before = saved(&d);
-    let (result, after) = ran(d, &plan(Some(target(P, P))));
-    let error = result.expect_err("under /DefaultGray");
-    assert_eq!(
-        (error.code.as_str(), error.message.as_str()),
-        (code::NOT_READY, "not supported yet: inks under /Default*")
-    );
-    assert_eq!(after, before);
+    assert!(report.warnings.iter().all(|w| w.places != ["obj 6 0"]));
+    let mut d = make("/DefaultGray [/ICCBased 7 0 R]");
+    let report = run(&mut d, &plan(Some(target(P, P))), &Limits::default()).expect("held");
+    assert_eq!(content(&d), content(&plain));
+    let named = |w: &ifpdf_transform::Warning| {
+        w.message.starts_with("not converted in full") && w.places == ["obj 6 0"]
+    };
+    assert!(report.warnings.iter().any(named), "{report}");
 }
 
 fn inks_outcome() -> String {

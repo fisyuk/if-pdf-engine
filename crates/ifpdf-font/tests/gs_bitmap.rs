@@ -2,8 +2,8 @@
 //! `tiffsep` through the `gsref` library, pixel by pixel (threshold 127). The cases —
 //! `tests/gs_bitmap.tsv`.
 //!
-//! `cargo test -p ifpdf-font --test gs_bitmap -- --ignored --nocapture`; macOS only (the gs
-//! reference), `PDFE_GSREF_SKIP=1` — skipped.
+//! `cargo test -p ifpdf-font --features probes --test gs_bitmap -- --ignored --nocapture`; macOS
+//! only (the gs reference), `PDFE_GSREF_SKIP=1` — skipped.
 
 mod common;
 #[path = "gs_bitmap/shared.rs"]
@@ -128,7 +128,7 @@ fn spec(case: &Case) -> (FontSpec, bool) {
 }
 
 #[test]
-#[ignore = "gs reference: cargo test -p ifpdf-font --test gs_bitmap -- --ignored"]
+#[ignore = "gs reference: cargo test -p ifpdf-font --features probes --test gs_bitmap -- --ignored"]
 fn gs_bitmap() {
     if !cfg!(target_os = "macos") || std::env::var_os("PDFE_GSREF_SKIP").is_some_and(|v| v == "1") {
         eprintln!("gs_bitmap: skipped");

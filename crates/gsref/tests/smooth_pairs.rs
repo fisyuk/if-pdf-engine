@@ -13,8 +13,8 @@
 //!
 //!
 //! Run: `GSREF_SMOOTH_PAIRS=<list> GSREF_SMOOTH_OUT=<result.tsv> GSREF_SMOOTH_BITS=8,16 cargo test
-//! --release -p gsref --test smooth_pairs -- --ignored`. Rollbacks for the measurement:
-//! `GSREF_SMOOTH_SOURCE=shade` — a source without an edge for all types; `GSREF_SMOOTH_T=<T>`,
+//! --release -p gsref --features probes --test smooth_pairs -- --ignored`. Rollbacks for the
+//! measurement: `GSREF_SMOOTH_SOURCE=shade` — a source without an edge for all types; `GSREF_SMOOTH_T=<T>`,
 //! `GSREF_SMOOTH_PER=<N>` and `GSREF_SMOOTH_SPOT=<N>` — the threshold, the tolerance and the
 //! largest blob in the tolerance instead of decisions (B), (A) and (1). `GSREF_SMOOTH_JOBS` —
 //! parallel tasks (gs and comparison), 1 by default.

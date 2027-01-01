@@ -1,7 +1,7 @@
 //! `/DefaultRGB` bombs. `#[ignore]`, release, one at a time:
 //!
 //! ```sh
-//! cargo test --release -p ifpdf-render --test default_rgb_bombs -- --ignored --nocapture --test-threads=1
+//! cargo test --release -p ifpdf-render --features probes --test default_rgb_bombs -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! The counting allocator and the peak formula — as `shading_bombs.rs`: for `Ok` the peak is at

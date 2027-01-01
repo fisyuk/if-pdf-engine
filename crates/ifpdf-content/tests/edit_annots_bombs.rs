@@ -1,8 +1,9 @@
 //! Bombs of the annotations operation: 10⁵ annotations on one page and 10⁴ pages of 10 each: the
 //! time is linear (the ratio of time to N for two sizes ≤ 2.5); `/Annots` is a reference to an
 //! array of 10⁶ `null`; a `/Parent` loop among popups; 0 panics. Release only, one at a time:
-//! `cargo test --release -p ifpdf-content --test edit_annots_bombs -- --ignored --exact <name>`;
-//! the peak memory is `/usr/bin/time -l` on the test binary with the same filter.
+//! `cargo test --release -p ifpdf-content --features probes --test edit_annots_bombs -- --ignored
+//! --exact <name>`; the peak memory is `/usr/bin/time -l` on the test binary with the same filter.
+//!
 //!
 #[path = "../../ifpdf-cos/tests/cpu_time/mod.rs"]
 mod cpu_time;

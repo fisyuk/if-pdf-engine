@@ -567,12 +567,12 @@ what the engine did; what Ghostscript does is listed on this page.
   shows through (measured).
   - Where the engine cannot write such a colour so, the run stops with `transform.not_ready` and
     names the object: a page without a resource dictionary, a resource dictionary shared with a
-    mask, an appearance or a form that the page does not show without a resource dictionary of its
-    own. `-difPDFKeepUnconverted=true` leaves the object as written. With `-dBlackText` or
+    mask. `-difPDFKeepUnconverted=true` leaves the object as written. With `-dBlackText` or
     `-dBlackVector` the run can also stop so at a form that inherits such a colour and in which
-    the switch paints black. Other content that no page shows (patterns and glyphs that nothing
-    paints, forms with an empty `/BBox`, template pages) does not stop the run: it stays as
-    written, with `transform.uncalled`.
+    the switch paints black. Content that no page shows (the `/D`, `/R` and other `/N` appearances
+    of annotations, annotations that do not print, patterns and glyphs that nothing paints, forms
+    with an empty `/BBox`, template pages) does not stop the run: it stays as written, with
+    `transform.uncalled`.
 - 1-bit devices, the halftone and transfer of the file (ISO 32000-2, 10.5, 10.6.5.1,
   3.15):
   - `/HT` in an ExtGState is ignored: the device's default screen stays. Ghostscript
@@ -1041,12 +1041,14 @@ what the engine did; what Ghostscript does is listed on this page.
 - A damaged ICC profile that still links: its end is cut off, or its tag table points outside it
   or to nothing (ICC.1:2022, 7.2.2, 7.3.4, 7.3.5). The engine reads it without what is missing and
   so gives the plates of Ghostscript (measured), which may come from the table of another
-  rendering intent; Ghostscript says nothing, the engine warns where it draws pages:
-  `pdf.content` for an ICCBased profile of the file, `render.profile` for a profile of the options
-  (the output profile, those of DeviceCMYK, DeviceRGB and DeviceGray, the proof profile, the
-  output profile of an object kind), once for each page. A conversion by
-  `-sColorConversionStrategy` uses a damaged profile too and gives neither warning. The device link
-  of `-sDeviceLinkProfile` is not checked. Bytes after the profile are no damage.
+  rendering intent; Ghostscript says nothing, the engine warns: `pdf.content` for an ICCBased
+  profile of the file, `render.profile` for a profile of the options (the output profile, those of
+  DeviceCMYK, DeviceRGB and DeviceGray, the proof profile, the output profile of an object kind,
+  the device link of `-sDeviceLinkProfile`). Where pages are drawn it warns once for each page, of
+  the device link once a run; a conversion by `-sColorConversionStrategy` warns once a run and
+  names the profiles of the file that it read, a profile that does not open included. With
+  `-dOverrideICC` the conversion does not read them and does not name them. Bytes after the profile
+  are no damage.
 - An ICCBased colour space whose `/Alternate` does not parse: the engine reads it as
   without `/Alternate` (ISO 32000-2, 8.6.5.5, Table 65), as Ghostscript does; with a
   profile it does not use, a fill takes the device space of `/N`, as in Ghostscript; an
@@ -2009,17 +2011,22 @@ what the engine did; what Ghostscript does is listed on this page.
 - Colour spaces and image keys by ISO 32000-2 where Ghostscript differs:
   - `/Interpolate` is a hint (8.9.5.3): with a stream `/Mask` or an Indexed non-default
     `/Decode` the image is drawn without interpolation, where Ghostscript interpolates. So
-    is an Indexed image over a Lab or ICCBased base, and a stencil mask where transparency
+    are a 16-bit Indexed image and a stencil mask where transparency
     is composited, each with a `pdf.by_standard` note; before, both were left out
     (`unmodelled`). On the 1-bit devices (`tiffsep1`, `pngmono`) such a mask has no note:
-    Ghostscript draws it there as with `-dNOINTERPOLATE` too.
+    Ghostscript draws it there as with `-dNOINTERPOLATE` too. An Indexed image of up to 8 bits
+    over a Lab base is interpolated between its entries, each taken into the `/Range` of the
+    base (8.6.6.3). Where that range of a* or b*, given in order, is other than -128 to 127
+    (the default, -100 to 100, included), the image has a `pdf.by_standard` note, and on the
+    plates Ghostscript takes the entries into other numbers.
   - The standard names no order of the filter and the colour conversion. As in Ghostscript, on
     the RGB and gray devices and on `tiff32nc` and `tiff64nc`, and on every device directly in
     the content of a luminosity soft mask, an image of up to 8 bits a component that the filter
     enlarges to more rows than it has is converted first, and its colours are filtered in 8-bit
     levels of the device or of the isolated group. A reduced image, a Separation or DeviceN
     image and every other image on the plates is filtered first, in its own components, and converted
-    after.
+    after. A 16-bit image is always filtered first, where Ghostscript converts it first if it is
+    enlarged to more rows.
   - An image placed on a slant is drawn without the filter of `/Interpolate`, as Ghostscript
     draws it (measured).
   - An 8-bit level is not always the nearest to the value: 1 %, 5 % and 50 % of an ink are 2, 12
@@ -2071,6 +2078,9 @@ what the engine did; what Ghostscript does is listed on this page.
   every type under `Options::gs_mode` are laid as in Ghostscript. An image that fills the cell of
   a turned lattice laid so can leave single pixels unpainted between the tiles: it paints only
   the pixels whose centres lie inside it, and each tile stands on whole pixels.
+- Text in render modes 2 and 6 with a tiling pattern as the fill: the fill covers the area of
+  mode 0, not that of a plain colour in these modes, so along the outline it is missing under a
+  stroke that overprints or is transparent. Ghostscript paints it there (measured).
 - A tiling pattern painted at `/ca` or `/CA` other than 1 under a soft mask in the Normal blend
   mode, whose cell names `/ca`, `/CA` or `/SMask` in its resources without using it, or paints
   with a `/BM` of its own (ISO 32000-2, 11.6.7, 8.7.3.1): a cell starts with `ca` 1 and its tiles
@@ -2207,21 +2217,29 @@ what the engine did; what Ghostscript does is listed on this page.
   `/ebook` the engine leaves it out too, with `transform.uncalled`, but keeps and converts
   one that something else refers to (a structure element, `/PieceInfo`) and the `/D`, `/R`
   and other `/N` appearances of annotations, which Ghostscript does not write for a widget and
-  writes unconverted for a stamp with `/N` states (measured, 10.08.0). In a document with
-  template pages the engine leaves nothing out, as a template can paint whatever its resources
-  name.
+  writes unconverted for a stamp with `/N` states (measured, 10.08.0). One of these that it cannot
+  convert in full, or that draws what it cannot, stays as written with what it draws and is named
+  by the same code; the page is converted. In a document with template pages the engine leaves
+  nothing out, as a template can paint whatever its resources name.
 - What a layer that is off hides is converted by `pdfwrite` as if the layer were on, the
   appearance of an annotation with its own `/OC` included; Ghostscript converts such an
   appearance too, but not where `/N` is a dictionary of states (measured on a stamp, 10.08.0).
   `-dBlackText` and `-dBlackVector` reach hidden content too, with or without a conversion.
-  Hidden content can stop the run as visible content does.
+  Hidden content can stop the run as visible content does: what cannot be converted stops it
+  also in a layer that is off.
 - What no page shows and a viewer or an edit can still paint stays in the output of `pdfwrite`
   and is converted: a tiling pattern that nothing paints, a Type 3 glyph that no text shows, a
   form or an appearance whose `/BBox` has no width or height, a button icon (`/MK`), the
   overlay of a redaction (`/RO`), the appearances of `/Names /AP` and the images of
-  `/Alternates`. One that cannot be converted in full stays as written, and so do an unpainted
-  shading pattern and the template pages of `/Names /Templates`; `transform.uncalled` names
-  them. The black paint keys leave all of these as they are, but for a called form of no area.
+  `/Alternates`. One that cannot be converted in full stays as written, and so do a shading
+  pattern that nothing paints and the template pages of `/Names /Templates`; `transform.uncalled`
+  names them. Not converted there, nor in the appearances above, are inline images, Type 3 text,
+  Indexed and DeviceN spaces, an ICCBased space whose profile does not open, uncoloured
+  patterns, anything under a `/Default*` space, a tiling pattern painted by a form that is drawn
+  under a changed rendering intent, colour or overprint setting, and a shading or a tint function
+  that the page uses under another rendering intent.
+  The black paint keys leave all of these as they are, but for a called form of no area. They
+  also leave an appearance as written where the conversion cannot convert it.
   Ghostscript leaves out the patterns and glyphs that nothing paints, and writes no icon,
   overlay, named appearance, template page or `/Alternates` image (measured, 10.08.0); a form
   whose `/BBox` has no height it does not write, and the appearance of a stamp with such a box
@@ -2229,8 +2247,10 @@ what the engine did; what Ghostscript does is listed on this page.
 - An image that the content draws and whose external file (`/F`) gives no data cannot be
   converted: where a colour conversion of `pdfwrite` would change it, the run stops with
   `transform.not_ready`, which names the objects, and Ghostscript writes the file without the
-  image (measured, 10.08.0). With `-difPDFKeepUnconverted=true` the image is left as written,
-  with a warning.
+  image (measured, 10.08.0). The run stops in the same way at a form, a pattern, a Type 3 font
+  or a printed appearance that a page paints, also in a layer that is off, and whose dictionary
+  cannot be read, where the conversion cannot convert what it holds or what that paints in turn.
+  With `-difPDFKeepUnconverted=true` the object is left as written, with a warning.
 - `-dPrinted=false` together with `-dBlackText` or `-dBlackVector` on the raster devices is
   refused (`switch.unsupported`) where the print and the screen draw another page: the black
   step edits the annotations of a print. The two work together on a page with no annotation
