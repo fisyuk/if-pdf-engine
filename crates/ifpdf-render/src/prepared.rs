@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use ifpdf_content::{
     Clip, Color, ColorOwned, ColorSpace, Flow, Font, GState, GStateOwned, Glyph, Lookup, Operator,
@@ -18,6 +18,7 @@ use ifpdf_model::{Name, Object, Omitted, Repaired, Resources};
 use crate::device::{AreaRecord, CullFacts, Device, Nodes, OpKind, OpName, Run, Site, site_bytes};
 use crate::kept::Charge;
 use crate::kept::{arc_block, block, block_of, vec_block as block_vec};
+use crate::live::Live;
 
 /// The bytes a recording asks its store for at a time.
 const CHUNK: u64 = 1 << 20;
@@ -78,8 +79,11 @@ pub(crate) enum Call {
         tiling: Box<TilingOwned>,
         answer: Option<usize>,
     },
+    /// `next`: the tiles of the next area of the show ([`Device::tiles_next`]), not more of the one
+    /// before.
     TilesAgain {
         answer: Option<usize>,
+        next: bool,
     },
     Tile {
         index: usize,
@@ -360,9 +364,10 @@ pub(crate) struct Recorder<'a, 'r, 'd> {
     /// The page's resources: the device reads none of an event's, and the recording render
     /// binds its calls as a replay does.
     resources: &'a Resources<'r>,
-    /// The nodes the device sees, as a replay's ([`Local`]), and the last state bound.
+    /// The nodes the device sees, as a replay's ([`Local`]), and the last state bound: held, for
+    /// once the store refuses the page nothing else holds it, and the next state may take its place.
     local: Local,
-    bound: Option<(*const GStateOwned, GState<'r>)>,
+    bound: Option<(Arc<GStateOwned>, GState<'r>)>,
     calls: Vec<Call>,
     /// The heap bytes of the kept calls beside the list itself.
     heap: u64,
@@ -370,10 +375,9 @@ pub(crate) struct Recorder<'a, 'r, 'd> {
     charged: u64,
     /// The last state kept: equal consecutive states share it.
     last: Option<Arc<GStateOwned>>,
-    /// The walk's live clip nodes and soft masks by address: the node (weak, so that its address
-    /// stays its own) and the record's copy.
-    clips: HashMap<usize, (Weak<Clip>, Arc<Clip>)>,
-    masks: HashMap<usize, (Weak<SoftMask>, Arc<SoftMask>)>,
+    /// The record's copies of the walk's live clip nodes and soft masks.
+    clips: Live<Clip, Arc<Clip>>,
+    masks: Live<SoftMask, Arc<SoftMask>>,
     deaths: Vec<(usize, Dead)>,
     repairs: Vec<(usize, Repaired)>,
     omits: Vec<(usize, Omitted)>,
@@ -413,8 +417,8 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
             charge: Some(charge),
             charged: 0,
             last: None,
-            clips: HashMap::new(),
-            masks: HashMap::new(),
+            clips: Live::new(),
+            masks: Live::new(),
             deaths: Vec::new(),
             repairs: Vec::new(),
             omits: Vec::new(),
@@ -428,10 +432,10 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         let areas = self.device.take_areas();
         // The nodes alive at the end die with the walk.
         let end = self.calls.len();
-        for (_, (_, copy)) in self.clips.drain() {
+        for copy in std::mem::replace(&mut self.clips, Live::new()).into_values() {
             self.deaths.push((end, Dead::Clip(address(&copy))));
         }
-        for (_, (_, copy)) in self.masks.drain() {
+        for copy in std::mem::replace(&mut self.masks, Live::new()).into_values() {
             self.deaths.push((end, Dead::Mask(address(&copy))));
         }
         crate::kept::fit(&mut self.calls);
@@ -467,24 +471,13 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         self.sweep();
     }
 
-    /// The nodes of the walk dropped since the last call die before the next one.
+    /// The nodes of the walk dropped since the last call die before the next one: those that a
+    /// sweep meets ([`Live::sweep`]).
     fn sweep(&mut self) {
         let next = self.calls.len();
         let mut dead = Vec::new();
-        self.clips.retain(|_, (node, copy)| {
-            let alive = node.strong_count() > 0;
-            if !alive {
-                dead.push(Dead::Clip(address(copy)));
-            }
-            alive
-        });
-        self.masks.retain(|_, (mask, copy)| {
-            let alive = mask.strong_count() > 0;
-            if !alive {
-                dead.push(Dead::Mask(address(copy)));
-            }
-            alive
-        });
+        (self.clips).sweep(|_, copy| dead.push(Dead::Clip(address(&copy))));
+        (self.masks).sweep(|_, copy| dead.push(Dead::Mask(address(&copy))));
         if dead.is_empty() {
             return;
         }
@@ -501,11 +494,11 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
     /// the nodes of [`Local`].
     fn bind(&mut self, owned: &Arc<GStateOwned>) -> GState<'r> {
         match &self.bound {
-            Some((at, state)) if std::ptr::eq(*at, Arc::as_ptr(owned)) => state.clone(),
+            Some((last, state)) if Arc::ptr_eq(last, owned) => state.clone(),
             _ => {
                 let mut state = owned.bind(self.resources);
                 self.local.state(&mut state, owned);
-                self.bound = Some((Arc::as_ptr(owned), state.clone()));
+                self.bound = Some((Arc::clone(owned), state.clone()));
                 state
             }
         }
@@ -518,7 +511,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
         let mut chain = Vec::new();
         let mut current = Arc::clone(node);
         let mut top = loop {
-            if let Some((_, copy)) = self.clips.get(&address(&current)) {
+            if let Some(copy) = self.clips.of(&current) {
                 break Some(Arc::clone(copy));
             }
             let parent = current.parent().cloned();
@@ -542,8 +535,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
             self.heap = self
                 .heap
                 .saturating_add(arc_block::<Clip>() + WATCHED + held);
-            let entry = (Arc::downgrade(&original), Arc::clone(&copy));
-            self.clips.insert(address(&original), entry);
+            (self.clips).push(Arc::downgrade(&original), Arc::clone(&copy));
             top = Some(copy);
         }
         top.unwrap_or_else(|| Arc::clone(node))
@@ -551,13 +543,12 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
 
     /// The record's copy of the walk's soft mask `mask`.
     fn mask(&mut self, mask: &Arc<SoftMask>) -> Arc<SoftMask> {
-        if let Some((_, copy)) = self.masks.get(&address(mask)) {
+        if let Some(copy) = self.masks.of(mask) {
             return Arc::clone(copy);
         }
         let copy = Arc::new((**mask).clone());
         self.heap = self.heap.saturating_add(arc_block::<SoftMask>() + WATCHED);
-        let entry = (Arc::downgrade(mask), Arc::clone(&copy));
-        self.masks.insert(address(mask), entry);
+        (self.masks).push(Arc::downgrade(mask), Arc::clone(&copy));
         copy
     }
 
@@ -714,10 +705,9 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
             && self.copied(&last.clip, &state.clip)
             && match (&last.soft_mask, &state.soft_mask) {
                 (None, None) => true,
-                (Some(copy), Some(mask)) => self
-                    .masks
-                    .get(&address(mask))
-                    .is_some_and(|(_, held)| Arc::ptr_eq(held, copy)),
+                (Some(copy), Some(mask)) => {
+                    (self.masks.of(mask)).is_some_and(|held| Arc::ptr_eq(held, copy))
+                }
                 _ => false,
             }
             && same_state(last, state)
@@ -770,7 +760,7 @@ impl<'a, 'r, 'd> Recorder<'a, 'r, 'd> {
 impl Recorder<'_, '_, '_> {
     /// `copy` is the record's copy of the walk's clip node `node`.
     fn copied(&self, copy: &Arc<Clip>, node: &Arc<Clip>) -> bool {
-        (self.clips.get(&address(node))).is_some_and(|(_, held)| Arc::ptr_eq(held, copy))
+        (self.clips.of(node)).is_some_and(|held| Arc::ptr_eq(held, copy))
     }
 }
 
@@ -1051,7 +1041,8 @@ impl<'r> Sink for Recorder<'_, 'r, '_> {
         }
         self.sweep();
         let answer = self.device.tiles_again();
-        self.keep(Call::TilesAgain { answer }, 0);
+        let next = self.device.tiles_next();
+        self.keep(Call::TilesAgain { answer, next }, 0);
         self.visited(false);
         answer
     }
@@ -1083,12 +1074,20 @@ pub(crate) enum Replayed {
     Done,
     /// The cancel flag was set.
     Cancelled,
+    /// A tiling fill went another way than in the recorded walk, without an error: the calls that
+    /// follow are not those of this window, and what the device holds is no render.
+    Departed,
 }
 
 /// Replay `calls` to `device` in order, each state and drawing bound to the page's
 /// `resources`. The answers of the queries are compared with the recorded ones in debug
 /// builds; the walk took the recorded ones, and the replay follows the walk.
 ///
+///
+/// The answers on tiles choose the calls that follow and depend on what is left of
+/// [`crate::Limits::work`], which the window decides, so every build compares them. Where one
+/// differs the replay ends before the next call: with the device's error, as the walk would have,
+/// or as [`Replayed::Departed`].
 ///
 /// The spans that follow one another and whose boxes all miss the window are passed in one run
 /// (`whole` false): the device takes what they leave of its state at once ([`Device::pass_run`]),
@@ -1179,6 +1178,7 @@ pub(crate) fn replay<'r>(
         }
         #[cfg(debug_assertions)]
         check.before(here, device);
+        let mut same = true;
         let flow = match call {
             Call::Quiet => device.operator_stateless(None),
             Call::Named(name) => device.operator_stateless(Some(*name)),
@@ -1243,18 +1243,15 @@ pub(crate) fn replay<'r>(
                 Flow::Continue
             }
             Call::Tiles { tiling, answer } => {
-                let now = device.tiles(&tiling.tiling());
-                debug_assert_eq!(now, *answer);
+                same = device.tiles(&tiling.tiling()) == *answer;
                 Flow::Continue
             }
-            Call::TilesAgain { answer } => {
-                let now = device.tiles_again();
-                debug_assert_eq!(now, *answer);
+            Call::TilesAgain { answer, next } => {
+                same = device.tiles_again() == *answer && device.tiles_next() == *next;
                 Flow::Continue
             }
             Call::Tile { index, answer } => {
-                let now = device.tile(*index);
-                debug_assert_eq!(now, *answer);
+                same = device.tile(*index) == *answer;
                 Flow::Continue
             }
             Call::Marked {
@@ -1269,6 +1266,12 @@ pub(crate) fn replay<'r>(
         };
         // The device stopped the run (an error): the walk would have ended here.
         if flow == Flow::Stop {
+            break;
+        }
+        if !same {
+            if !device.stopped() {
+                ended = Replayed::Departed;
+            }
             break;
         }
         #[cfg(debug_assertions)]
@@ -1608,36 +1611,74 @@ fn paint_bytes(paint: &PaintOwned) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ifpdf_model::{Bytes, Document, Limits, Painted};
 
-    use super::{Calls, Charge, Omitted, Recorder, Repaired};
+    use super::{Call, Calls, Charge, Omitted, Recorder, Repaired, Replayed, replay};
+    use crate::device::Device;
     use crate::kept::KeptDocument;
+
+    /// The page of a document, its interpreter, a charge of a store and a maker of devices.
+    pub(crate) type Stage<'s, 'd> = (
+        &'s ifpdf_model::Page<'d>,
+        &'s ifpdf_content::Interpreter<'d>,
+        Charge,
+        &'s dyn Fn() -> Device<'d>,
+    );
 
     /// Tells a recorder under a store of `limit` bytes the records of `tell`, no call between
     /// them, then finishes it.
     fn recorded(limit: u64, tell: impl Fn(&mut Recorder<'_, '_, '_>)) -> Option<(Calls, Charge)> {
-        let objects = [
+        let page = ["<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 4] >>".to_owned()];
+        staged(limit, &page, false, |(page, _, charge, device)| {
+            let mut device = device();
+            let mut recorder = Recorder::new(&mut device, page.resources(), charge);
+            tell(&mut recorder);
+            recorder.finish()
+        })
+    }
+
+    /// Runs `run` on the document whose objects from 3, the page, on are `objects`; `composing`: its
+    /// devices have a compositor.
+    pub(crate) fn staged<R>(
+        limit: u64,
+        objects: &[String],
+        composing: bool,
+        run: impl FnOnce(Stage<'_, '_>) -> R,
+    ) -> R {
+        staged_in(limit, objects, composing, &crate::Options::new(72), run)
+    }
+
+    /// [`staged`] under the options `options`.
+    pub(crate) fn staged_in<R>(
+        limit: u64,
+        objects: &[String],
+        composing: bool,
+        options: &crate::Options,
+        run: impl FnOnce(Stage<'_, '_>) -> R,
+    ) -> R {
+        let first = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 4] >>",
-        ];
+        ]
+        .map(str::to_owned);
+        let objects = [&first[..], objects].concat();
+        let size = objects.len() + 1;
         let mut pdf = String::from("%PDF-1.7\n");
-        let mut table = String::from("xref\n0 4\n0000000000 65535 f \n");
+        let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
         for (k, body) in objects.iter().enumerate() {
             table.push_str(&format!("{:010} 00000 n \n", pdf.len()));
             pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", k + 1));
         }
         let start = pdf.len();
         pdf.push_str(&format!(
-            "{table}trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+            "{table}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
         ));
         let doc = Document::open(Bytes::from(pdf.into_bytes()), &Limits::default()).unwrap();
         let doc = std::sync::Arc::new(doc);
         let kept = KeptDocument::new(doc.clone(), limit);
         let page = doc.page(1).unwrap().unwrap();
-        let options = crate::Options::new(72);
-        let layout = crate::geometry::layout(&page, &options).unwrap().value;
+        let layout = crate::geometry::layout(&page, options).unwrap().value;
         let interpreter = ifpdf_content::Interpreter::new(
             &doc,
             ifpdf_content::Options {
@@ -1662,22 +1703,167 @@ mod tests {
             icc_cmyk: ifpdf_color::IccCmyk::Convert,
             color_gs: ifpdf_color::ColorGs::NONE,
         };
-        let mut device = crate::device::Device::new(
-            &doc,
-            &layout,
-            &options,
-            &planes,
-            &color,
-            None,
+        let library = ifpdf_font::Library::new(&options.fonts.limits().freetype).unwrap();
+        let device = || {
+            let library = composing.then_some(&library);
+            let pass = crate::Pass::default();
+            Device::new(
+                &doc, &layout, options, &planes, &color, library, composing, false, &pass, None,
+            )
+            .unwrap()
+        };
+        run((&page, &interpreter, kept.charge(), &device))
+    }
+
+    /// The tiles of the next area of a show are not more tiles of the one before, equal as the
+    /// counts may be: where the recorded walk went the other way, the replay ends.
+    #[test]
+    fn next_area_is_not_more_tiles() {
+        let stream = |keys: &str, data: &str| {
+            format!(
+                "<< {keys} /Length {} >>\nstream\n{data}\nendstream",
+                data.len()
+            )
+        };
+        let objects = [
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 90 60] /Contents 4 0 R /Resources << \
+             /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> \
+             /ExtGState << /G << /ca 0.5 /TK false >> >> /Pattern << /P 5 0 R >> >> >>"
+                .to_owned(),
+            stream(
+                "",
+                "/G gs /Pattern cs /P scn BT /F 50 Tf 5 10 Td -15 Tc (HH) Tj ET",
+            ),
+            stream(
+                "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 90 60] /XStep 90 \
+                 /YStep 60 /Resources << >>",
+                "1 0 0 0 k 0 0 90 60 re f",
+            ),
+        ];
+        staged(
+            u64::MAX,
+            &objects,
+            true,
+            |(page, interpreter, charge, device)| {
+                let mut first = device();
+                let mut recorder = Recorder::new(&mut first, page.resources(), charge);
+                interpreter.run_measured(page, &mut recorder).0.unwrap();
+                let (mut calls, _charge) = recorder.finish().expect("the store holds the page");
+                let again = |calls: &mut Calls| {
+                    let next = calls.calls.iter_mut().filter_map(|call| match call {
+                        Call::TilesAgain { answer, next } => answer.map(|_| next),
+                        _ => None,
+                    });
+                    next.map(|next| std::mem::replace(next, false))
+                        .collect::<Vec<_>>()
+                };
+                let ended = |calls: &Calls| {
+                    let never = ifpdf_host::Cancel::default();
+                    replay(calls, &mut device(), page.resources(), &never, true)
+                };
+                assert_eq!(ended(&calls), Replayed::Done);
+                assert_eq!(again(&mut calls), [true], "one overlap, one area more");
+                assert_eq!(ended(&calls), Replayed::Departed);
+            },
+        );
+    }
+
+    /// `sh` paints in the space of its own event: what the colour cache knows by its address is
+    /// the event's `Arc`, held.
+    #[test]
+    fn sh_keeps_the_space_of_its_event() {
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 4] /Contents 4 0 R /Resources << \
+             /Shading << /S << /ShadingType 2 /ColorSpace [/Separation /Spot /DeviceCMYK << \
+             /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 0 0] /N 1 >>] /Coords [0 0 4 0] \
+             /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> >> >>";
+        let objects = [
+            page.to_owned(),
+            "<< /Length 5 >>\nstream\n/S sh\nendstream".to_owned(),
+        ];
+        staged(
+            u64::MAX,
+            &objects,
             false,
-            false,
-            &crate::Pass::default(),
-            None,
-        )
-        .unwrap();
-        let mut recorder = Recorder::new(&mut device, page.resources(), kept.charge());
-        tell(&mut recorder);
-        recorder.finish()
+            |(page, interpreter, charge, device)| {
+                let mut device = device();
+                let mut recorder = Recorder::new(&mut device, page.resources(), charge);
+                interpreter.run_measured(page, &mut recorder).0.unwrap();
+                let (calls, _charge) = recorder.finish().expect("the store holds the page");
+                let space = calls.calls.iter().find_map(|call| match call {
+                    Call::Paint { paint, .. } => match &paint.kind {
+                        ifpdf_content::PaintKindOwned::Shading { space, .. } => Some(space.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                let space = space.expect("the event of `sh`");
+                drop(calls);
+                let held = std::sync::Arc::strong_count(&space);
+                drop(device);
+                assert_eq!(std::sync::Arc::strong_count(&space), 1);
+                assert!(held > 1, "the cache of the device holds another");
+            },
+        );
+    }
+
+    /// The recorder knows the state last bound by its address, so it holds that state once the store
+    /// refuses the page too: a freed place could be the next state's, painted as this one.
+    #[test]
+    fn state_last_bound_outlives_a_refusal() {
+        let objects = [
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 4] /Contents 4 0 R >>".to_owned(),
+            "<< /Length 22 >>\nstream\n1 0 0 0 k 0 0 4 4 re f\nendstream".to_owned(),
+        ];
+        let painted = |(page, interpreter, charge, device): Stage<'_, '_>| {
+            let mut device = device();
+            let mut recorder = Recorder::new(&mut device, page.resources(), charge);
+            interpreter.run_measured(page, &mut recorder).0.unwrap();
+            let (calls, _charge) = recorder.finish().expect("the store holds the page");
+            calls.calls.iter().find_map(|call| match call {
+                Call::Paint { state, .. } => Some(std::sync::Arc::clone(state)),
+                _ => None,
+            })
+        };
+        let painted = staged(u64::MAX, &objects, false, painted).expect("the event of `f`");
+        staged(0, &objects, false, |(page, _, charge, device)| {
+            let mut device = device();
+            let mut recorder = Recorder::new(&mut device, page.resources(), charge);
+            let (owned, heap) = recorder.state(&painted.bind(page.resources()));
+            drop(recorder.bind(&owned));
+            let bound = std::sync::Arc::downgrade(&owned);
+            drop(owned);
+            recorder.keep(Call::Quiet, heap);
+            assert!(!recorder.keeping(), "the store refuses the page");
+            assert!(bound.strong_count() > 0, "its address is free");
+        });
+    }
+
+    /// A repair of the compositor is kept once, however often it is met.
+    #[test]
+    fn repair_of_a_mask_is_kept_once() {
+        let content = "/G gs ".repeat(1000);
+        let objects = [
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 4] /Contents 4 0 R /Resources << \
+             /ExtGState << /G << /SMask << /S /Alpha /G 5 0 R >> >> >> >> >>"
+                .to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 4 4] /Length 0 >>\nstream\n\nendstream"
+                .to_owned(),
+        ];
+        staged(
+            u64::MAX,
+            &objects,
+            true,
+            |(page, interpreter, _, device)| {
+                let mut device = device();
+                interpreter.run_measured(page, &mut device).0.unwrap();
+                let compose = device.compose.as_ref().expect("a compositor");
+                assert_eq!(compose.repairs.len(), 1, "{:?}", compose.repairs.first());
+            },
+        );
     }
 
     /// The records of a page are charged as they come, no call between them: a store that holds

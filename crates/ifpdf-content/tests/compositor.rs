@@ -7,9 +7,9 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{build, stream};
-use ifpdf_content::Limits;
-use ifpdf_content::compositor::{Walked, overprint, signs_and_gs};
-use ifpdf_model::{Bytes, Document};
+use ifpdf_content::compositor::{Walked, cell_sign, overprint, signs_and_gs};
+use ifpdf_content::{AnnotationChoice, Limits};
+use ifpdf_model::{Bytes, Document, ObjId};
 
 /// The page: `V` in a row stands for the value; its object, the last of a chain, is 20, 21 or 22.
 struct Row {
@@ -401,4 +401,46 @@ fn overprint_over_a_limit_is_taken_as_present() {
         assert_eq!(of(8), None, "{shared}");
         assert_eq!(of(7), Some((1, true)), "{shared}");
     }
+}
+
+/// A shared sub-dictionary is counted as written at each holder, its entries that lead nowhere
+/// too, for a page and for a pattern cell.
+#[test]
+fn entries_that_lead_nowhere_are_counted() {
+    let states: String = (0..1000).map(|at| format!("/G{at} 99 0 R ")).collect();
+    let forms: String = (0..5)
+        .map(|at| format!("/X{at} {} 0 R ", 10 + at))
+        .collect();
+    let resources = format!("/Resources << /XObject << {forms} >> >>");
+    let mut objects = BTreeMap::from([
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+        (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+        (
+            3,
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] {resources} >>").into_bytes(),
+        ),
+        (
+            4,
+            stream(format!("/PatternType 1 {resources}").as_bytes(), b""),
+        ),
+        (20, format!("<< {states} >>").into_bytes()),
+    ]);
+    for at in 10..15 {
+        let keys =
+            b"/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /ExtGState 20 0 R >>";
+        objects.insert(at, stream(keys, b""));
+    }
+    let doc = Document::open(
+        Bytes::from(build(&objects, b"")),
+        &ifpdf_model::Limits::default(),
+    )
+    .expect("file");
+    let page = doc.page(1).expect("page").expect("page 1");
+    let limits = Limits::default();
+    let (walked, _) = signs_and_gs(&doc, &page, AnnotationChoice::None, false, &limits)
+        .expect("within the limits");
+    assert!(!walked.found && walked.items >= 5000, "{walked:?}");
+    let cell = doc.value(ObjId::new(4, 0)).expect("read").expect("cell");
+    let (found, items) = cell_sign(&doc, &cell, false, &limits);
+    assert!(!found && items >= 5000, "{items}");
 }

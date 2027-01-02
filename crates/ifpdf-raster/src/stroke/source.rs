@@ -5,16 +5,20 @@
 use super::dash::{Dasher, Pattern};
 use std::cell::{Cell, RefCell};
 
-use super::geom::{Matrix, P, miter_bound, trunc};
+use super::geom::{Matrix, P, len, miter_bound, sub, trunc};
 use super::grid::{Bands, Grid, Line, Placer, Places, Points};
 use super::walk::{Ctx, Marks, Search, Step, Steps, Stream, Walker};
-use super::{Gradient, Join, Kind, STROKE_WIDTH, Stroke, StrokeKinds, StrokeWork};
+use super::{Cap, Gradient, Join, Kind, STROKE_WIDTH, Stroke, StrokeKinds, StrokeWork};
 use crate::fill::Variant;
 use crate::fixed::{FIXED_LIMIT, to_fixed};
 use crate::flatten;
 use crate::limits::{Error, Limits, Need};
 use crate::path::{DPoint, Item, Path};
 use crate::region::Runs;
+
+/// What takes the chords of a dashed stroke's curves before they are looked at or walked over
+/// ([`super::stroke_marks_charged`]); its error ends the stroke.
+pub(crate) type Pay<'p> = &'p mut dyn FnMut(u64) -> Result<(), Error>;
 
 /// A subpath element in `fixed`.
 #[derive(Clone, Copy, Debug)]
@@ -50,10 +54,288 @@ pub(crate) struct Flat {
     f: i64,
     ex: i64,
     ey: i64,
+    /// The cut ends of an outline; `None`: the renderer's own depth.
+    ends: Option<Ends>,
+}
+
+/// The cut ends of the pieces of an outline. A piece is cut square to its chord, the stroke square
+/// to the curve, both in user space: how far the one goes beyond the other is read from the points
+/// the stroker makes at a depth. Lengths are in 1/256 of a unit of user space; what goes along a
+/// direction there is taken to the page by the stretch of that direction.
+struct Ends {
+    matrix: Matrix,
+    /// Half the line width.
+    h: f64,
+    butt: bool,
+    dashed: bool,
+    /// Whether a curve may be split further than the renderer does ([`Flat::search`]).
+    search: bool,
+    /// The points made past the renderer's depths.
+    made: Cell<u64>,
+}
+
+/// A direction in user space: its unit vector and how much longer it is on the page.
+#[derive(Clone, Copy)]
+struct Way {
+    u: [f64; 2],
+    stretch: f64,
+}
+
+impl Way {
+    fn dot(self, v: [f64; 2]) -> f64 {
+        self.u[0] * v[0] + self.u[1] * v[1]
+    }
+
+    /// The sine of the angle between two directions, 1 from a right angle on.
+    fn sin(self, other: Way) -> f64 {
+        if self.dot(other.u) <= 0.0 {
+            return 1.0;
+        }
+        (self.u[0] * other.u[1] - self.u[1] * other.u[0]).abs()
+    }
+}
+
+/// A point the stroker makes of a curve, with the curve's direction there (`None`: none).
+struct Vertex {
+    at: P,
+    way: Option<Way>,
+}
+
+/// A chord between two of them that is not a point: its direction, and its length in user space.
+struct Chord<'v> {
+    from: &'v Vertex,
+    to: &'v Vertex,
+    way: Way,
+    length: f64,
+}
+
+/// What a curve in the chords of one depth goes beyond the stroke, in `fixed`.
+struct Over {
+    /// The largest term.
+    all: f64,
+    /// Of each chord of a dashed curve, where a dash may begin or end on it.
+    chords: Vec<f64>,
+}
+
+/// The depth goes this far past the renderer's...
+const DEEPER: u32 = 3;
+/// ...and not past this one.
+const DEEPEST: u32 = 8;
+/// The shortest chord of a deeper split, in `fixed`: a pixel. The direction of a shorter one is
+/// noise.
+const SHORTEST: f64 = 256.0;
+/// The most chords the search for the depths may look into in one stroke, each curve taken at the
+/// deepest it may reach. The shallower depths together come to as many again, and the search runs
+/// at the count, at the walk and where a dash is carried over the start: at most some six times this
+/// many points, about 12 ns each, so some 10 ms.
+const SEARCH: u64 = 1 << 17;
+/// The pixels in the tolerance of an outline at which every stroke can be made: with more of them
+/// [`stroke_depths`] tells whether they serve this one.
+const PIXELS: i64 = 4;
+
+/// The deepest depth a curve of the renderer's depth `least` may be split to.
+fn deepest(least: u32) -> u32 {
+    least.max(DEEPEST.min(least.saturating_add(DEEPER)))
+}
+
+/// The halves of a curve, by the midpoints of [`flatten::exact`].
+fn halves([p0, p1, p2, p3]: [P; 4]) -> [[P; 4]; 2] {
+    let mid = |a: P, b: P| ((a.0 + b.0 + 1) >> 1, (a.1 + b.1 + 1) >> 1);
+    let (a, b, c) = (mid(p0, p1), mid(p1, p2), mid(p2, p3));
+    let (d, e) = (mid(a, b), mid(b, c));
+    let m = mid(d, e);
+    [[p0, a, d, m], [m, e, c, p3]]
+}
+
+impl Ends {
+    /// The ends of `s` that the chords of a curve move: of round ones, none.
+    fn new(s: &Stroke<'_>, matrix: &Matrix, hw: f32, dashed: bool) -> Option<Ends> {
+        let cut = matches!(s.cap, Cap::Butt | Cap::Square) && hw > 0.0;
+        cut.then_some(Ends {
+            matrix: *matrix,
+            h: f64::from(hw) * 256.0,
+            butt: s.cap == Cap::Butt,
+            dashed,
+            search: false,
+            made: Cell::new(0),
+        })
+    }
+
+    fn user(&self, (x, y): (f64, f64)) -> [f64; 2] {
+        let (x, y) = self.matrix.inverse(x, y);
+        [x, y]
+    }
+
+    fn way(&self, v: (f64, f64)) -> Option<Way> {
+        let u = self.user(v);
+        let length = len(u[0], u[1]);
+        (length > 0.0 && length.is_finite()).then(|| Way {
+            u: [u[0] / length, u[1] / length],
+            stretch: len(v.0, v.1) / length,
+        })
+    }
+
+    fn between(&self, a: P, b: P) -> [f64; 2] {
+        let d = sub(b, a);
+        self.user((d.0 as f64, d.1 as f64))
+    }
+
+    /// The direction of the first leg from `p` on that is not zero.
+    fn leg(&self, [p, others @ ..]: [P; 4], back: bool) -> Option<Way> {
+        let to = others.into_iter().find(|q| *q != p)?;
+        let d = if back { sub(p, to) } else { sub(to, p) };
+        self.way((d.0 as f64, d.1 as f64))
+    }
+
+    /// The points [`flatten::exact`] makes of `p` in 2^`k` chords, without its start.
+    fn vertices(&self, p: &[P; 4], k: i32, out: &mut Vec<Vertex>) {
+        let [p0, p1, p2, p3] = *p;
+        let (first, last) = (
+            self.leg([p0, p1, p2, p3], false),
+            self.leg([p3, p2, p1, p0], true),
+        );
+        if k < 0 {
+            out.push(Vertex { at: p3, way: last });
+            return;
+        }
+        // It halves a long curve first, by the same midpoints; its count tells where.
+        if k > 10 || flatten::exact_count(p, k) != (1 << k) + 2 {
+            for half in halves(*p) {
+                self.vertices(&half, k - 1, out);
+            }
+            return;
+        }
+        // The derivative over 3, by the legs.
+        let n = f64::from(1u32 << k);
+        let at = |i: f64| {
+            let (s, r) = (i / n, 1.0 - i / n);
+            let (a, b, c) = (sub(p1, p0), sub(p2, p1), sub(p3, p2));
+            let axis = |a: i64, b: i64, c: i64| {
+                a as f64 * r * r + 2.0 * b as f64 * r * s + c as f64 * s * s
+            };
+            self.way((axis(a.0, b.0, c.0), axis(a.1, b.1, c.1)))
+        };
+        // The point on the tangent of each end comes beside it.
+        let mut i = 0.0;
+        flatten::exact(p, k, &mut |q| {
+            let way = if i == 0.0 {
+                first
+            } else if i >= n {
+                last
+            } else {
+                at(i)
+            };
+            out.push(Vertex { at: q, way });
+            i += 1.0;
+        });
+    }
+
+    /// The points of `p` in 2^`k` chords, its start among them.
+    fn points(&self, p: &[P; 4], k: u32) -> Vec<Vertex> {
+        let [p0, p1, p2, p3] = *p;
+        let way = self.leg([p0, p1, p2, p3], false);
+        let mut points = vec![Vertex { at: p0, way }];
+        self.vertices(p, k as i32, &mut points);
+        points
+    }
+
+    /// What the chords between `points` go beyond the stroke.
+    fn over(&self, points: &[Vertex]) -> Over {
+        let pairs = points.iter().zip(points.iter().skip(1));
+        let chords: Vec<Option<Chord<'_>>> = pairs.map(|(a, b)| self.chord(a, b)).collect();
+        // A zero leg (`v`, `y`) makes a step without length, which is no piece.
+        let pieces = || chords.iter().flatten();
+        let mut over = Over {
+            all: 0.0,
+            chords: Vec::new(),
+        };
+        // At each end of the curve: a piece reaches back by the turn of its corner, less how far on
+        // it begins. The cap of a square end covers the second piece.
+        let count = match (self.butt, self.dashed) {
+            (true, _) => 2,
+            (false, false) => 1,
+            (false, true) => 0,
+        };
+        let back = |end: Option<&Vertex>, near: &Vertex, chord: &Chord<'_>, sign: f64| {
+            let (end, along) = end.and_then(|end| Some((end, end.way?)))?;
+            let on = along.dot(self.between(end.at, near.at)) * sign;
+            Some((self.h * along.sin(chord.way) - on) * along.stretch)
+        };
+        let starts = pieces().take(count);
+        let starts = starts.filter_map(|chord| back(points.first(), chord.from, chord, 1.0));
+        let stops = pieces().rev().take(count);
+        let stops = stops.filter_map(|chord| back(points.last(), chord.to, chord, -1.0));
+        over.all = starts.chain(stops).fold(over.all, f64::max);
+        if self.dashed {
+            let past = |chord: &Chord<'_>| {
+                // At a cusp the curve has no direction: a right angle.
+                let end = |v: &Vertex| match v.way {
+                    Some(way) => self.h * way.sin(chord.way) * way.stretch,
+                    None => self.h * chord.way.stretch,
+                };
+                end(chord.from).max(end(chord.to))
+            };
+            let all = chords.iter().map(|chord| chord.as_ref().map_or(0.0, past));
+            over.chords.extend(all);
+            over.all = over.chords.iter().copied().fold(over.all, f64::max);
+        }
+        // Where the pen is wider than the curve's radius near an end, its corner runs on by up to
+        // half a chord.
+        let near = |v: &Vertex| {
+            let ends = [points.first(), points.last()];
+            ends.into_iter().flatten().any(|end| {
+                let d = self.between(end.at, v.at);
+                len(d[0], d[1]) <= self.h
+            })
+        };
+        for (a, b) in pieces().zip(pieces().skip(1)) {
+            let long = if a.length > b.length { a } else { b };
+            let turn = len(a.way.u[0] - b.way.u[0], a.way.u[1] - b.way.u[1]);
+            if self.h * turn > long.length && near(b.from) {
+                over.all = over.all.max(long.length * long.way.stretch / 2.0);
+            }
+        }
+        over
+    }
+
+    /// The chord from `from` to `to`; `None`: they are one point.
+    fn chord<'v>(&self, from: &'v Vertex, to: &'v Vertex) -> Option<Chord<'v>> {
+        let (d, v) = (sub(to.at, from.at), self.between(from.at, to.at));
+        Some(Chord {
+            from,
+            to,
+            way: self.way((d.0 as f64, d.1 as f64))?,
+            length: len(v[0], v[1]),
+        })
+    }
+
+    /// The depth of `p` and what is left there: the first from the renderer's `least` on with at
+    /// most `most` beyond the stroke, within the bounds of the depth.
+    fn depth(&self, p: &[P; 4], least: u32, most: f64) -> (u32, Over) {
+        let last = if self.search { deepest(least) } else { least };
+        let mut k = least;
+        let mut over = self.over(&self.points(p, k));
+        while over.all > most && k < last {
+            let points = self.points(p, k + 1);
+            self.made.set(self.made.get() + points.len() as u64);
+            let chords = points.iter().zip(points.iter().skip(1));
+            let inner = points.len().saturating_sub(3);
+            let short = chords.skip(1).take(inner).any(|(a, b)| {
+                let d = sub(b.at, a.at);
+                len(d.0 as f64, d.1 as f64) < SHORTEST
+            });
+            if short {
+                break;
+            }
+            k += 1;
+            over = self.over(&points);
+        }
+        (k, over)
+    }
 }
 
 impl Flat {
-    fn new(m: &Matrix, hw: f32, tolerance: i64) -> Flat {
+    fn new(m: &Matrix, hw: f32, tolerance: i64, ends: Option<Ends>) -> Flat {
         // The sum, products and truncation — in `double` from the f32 elements of the matrix and
         // `hw`: the measurement Z5, gs refuted the model's reading (a sum in f32).
         //
@@ -64,11 +346,82 @@ impl Flat {
             f: tolerance,
             ex: band(m.xx, m.yx),
             ey: band(m.xy, m.yy),
+            ends,
         }
     }
 
-    /// k of a stroke curve (§9.1).
-    fn samples(&self, p: &[P; 4]) -> u32 {
+    /// The depth of a stroke curve: `k` of §9.1 ([`Flat::samples`]), for an outline at least that
+    /// ([`Ends::depth`]). No point is made where the curve cannot go deeper.
+    fn depth(&self, p: &[P; 4], k: u32) -> u32 {
+        match &self.ends {
+            Some(ends) if ends.search && k < deepest(k) => ends.depth(p, k, self.f as f64).0,
+            _ => k,
+        }
+    }
+
+    /// Whether the depths of `path` may be looked for, from the control points alone; otherwise every
+    /// curve keeps the renderer's depth. So it is with more chords to look into than [`SEARCH`], and
+    /// where the segments, in the dashes `pattern` too, could pass `left`: a stroke the
+    /// renderer's depth keeps within the limit does not meet it for being split further. And so it
+    /// is where the pixels are finer than [`PIXELS`] and a curve is flatter than they let the rule of
+    /// §9.1 see ([`Flat::too_fine`]).
+    fn search(
+        &self,
+        path: &Path,
+        matrix: &Matrix,
+        pattern: Option<&Pattern<'_>>,
+        left: u64,
+    ) -> bool {
+        let (mut chords, mut segments) = (0u64, 0.0);
+        // At most the segments of `n` chords along `points`, as the count and the dash charge them.
+        // The dash passes a closed subpath twice. The points beside the ends of a curve make its
+        // chords longer than its control polygon by less than half.
+        let most = |points: &[P], n: u64| {
+            let n = n as f64;
+            let Some(pattern) = pattern else {
+                return n;
+            };
+            let legs = points.iter().zip(points.iter().skip(1));
+            let legs = legs.map(|(a, b)| sub(*b, *a));
+            let legs = legs.map(|d| matrix.inverse(d.0 as f64, d.1 as f64));
+            let length = legs.map(|(x, y)| len(x, y)).sum::<f64>() / 256.0;
+            n + 2.0 * pattern.most(1.5 * length, n)
+        };
+        for part in &path.subpaths {
+            let start = fix(part.start);
+            let mut at = start;
+            for item in &part.items {
+                match *item {
+                    Item::Line(q) => {
+                        let q = fix(q);
+                        segments += most(&[at, q], 1);
+                        at = q;
+                    }
+                    Item::Curve(a, b, c) => {
+                        let p = [at, fix(a), fix(b), fix(c)];
+                        if self.too_fine(&p) {
+                            return false;
+                        }
+                        let least = self.samples(&p);
+                        let k = self.ends.as_ref().map_or(least, |_| deepest(least));
+                        chords = chords.saturating_add(1u64.checked_shl(k).unwrap_or(u64::MAX));
+                        if chords > SEARCH {
+                            return false;
+                        }
+                        segments += most(&p, flatten::exact_count(&p, k as i32));
+                        at = p[3];
+                    }
+                }
+            }
+            if part.closed {
+                segments += most(&[at, start], 1);
+            }
+        }
+        segments <= left as f64
+    }
+
+    /// The sides of the box of a stroke curve.
+    fn sides(p: &[P; 4]) -> (i64, i64) {
         let span = |axis: fn(&P) -> i64| {
             let (lo, hi) = p
                 .iter()
@@ -76,27 +429,82 @@ impl Flat {
                 .fold((i64::MAX, i64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
             hi - lo
         };
-        let (ex, ey) = (span(|q| q.0), span(|q| q.1));
+        (span(|q| q.0), span(|q| q.1))
+    }
+
+    /// The tolerance of a stroke curve (§9.1); `None`: the curve is a point.
+    fn part(&self, p: &[P; 4]) -> Option<i64> {
+        let (ex, ey) = Flat::sides(p);
         if ex == 0 && ey == 0 {
-            return 0;
+            return None;
         }
         let part = |e: i64, band: i64| {
             (i128::from(self.f) * i128::from(e) / (i128::from(e) + i128::from(band))) as i64
         };
-        let f = if ex == 0 {
+        Some(if ex == 0 {
             part(ey, self.ey)
         } else if ey == 0 {
             part(ex, self.ex)
         } else {
             part(ex, self.ex).min(part(ey, self.ey))
+        })
+    }
+
+    /// Whether the pixels are finer than [`PIXELS`] and show a side of the curve's box that they
+    /// would round away there, or leave nothing of its tolerance: beside a wide pen its depth then
+    /// follows its length in pixels, not its shape, and a straight line written as a curve comes to
+    /// millions of chords.
+    fn too_fine(&self, p: &[P; 4]) -> bool {
+        let step = self.f / (PIXELS * 256);
+        let (ex, ey) = Flat::sides(p);
+        step > 1
+            && self.ex.max(self.ey) > 0
+            && ([ex, ey].into_iter().any(|e| (1..step).contains(&e)) || self.part(p) == Some(0))
+    }
+
+    /// k of a stroke curve (§9.1).
+    fn samples(&self, p: &[P; 4]) -> u32 {
+        self.part(p).map_or(0, |f| flatten::split_depth(p, f))
+    }
+
+    /// The segments of a stroke curve at the limit remainder `left` ([`curve_pieces`]), paid to `pay`
+    /// before a point of the curve is made: those of the renderer's depth, then what a deeper one
+    /// adds.
+    fn curve_count(
+        &self,
+        p: &[P; 4],
+        left: u64,
+        pay: &mut Option<Pay<'_>>,
+    ) -> Result<Result<u64, u64>, Error> {
+        let least = self.samples(p);
+        let Some(pay) = pay else {
+            return Ok(curve_pieces(p, self.depth(p, least), left));
         };
-        flatten::split_depth(p, f)
+        let first = match curve_pieces(p, least, left) {
+            Ok(first) => first,
+            more => return Ok(more),
+        };
+        pay(first)?;
+        let k = self.depth(p, least);
+        if k == least {
+            return Ok(Ok(first));
+        }
+        let all = curve_pieces(p, k, left);
+        if let Ok(all) = all {
+            pay(all.saturating_sub(first))?;
+        }
+        Ok(all)
     }
 
     /// The segments of a flattened subpath with the closing — before generation (R14), at the limit
-    /// remainder `left`. More than the remainder — a lower bound greater than `left` without a full
-    /// count (see [`curve_pieces`]).
-    pub(crate) fn count(&self, view: &View<'_>, left: u64) -> u64 {
+    /// remainder `left`; those of its curves go to `pay` first. More than the remainder — a lower
+    /// bound greater than `left` without a full count (see [`curve_pieces`]).
+    pub(crate) fn count(
+        &self,
+        view: &View<'_>,
+        left: u64,
+        pay: &mut Option<Pay<'_>>,
+    ) -> Result<u64, Error> {
         let mut total: u64 = u64::from(view.closed);
         let mut at = view.start;
         for item in view.items() {
@@ -108,9 +516,9 @@ impl Flat {
                 FItem::Curve(a, b, c) => {
                     let p = [at, a, b, c];
                     at = c;
-                    match curve_pieces(&p, self.samples(&p), left) {
+                    match self.curve_count(&p, left, pay)? {
                         Ok(n) => n,
-                        Err(lower) => return total.saturating_add(lower),
+                        Err(lower) => return Ok(total.saturating_add(lower)),
                     }
                 }
             };
@@ -118,10 +526,10 @@ impl Flat {
             // The sum is already greater than the remainder — do not count further.
             //
             if total > left {
-                return total;
+                return Ok(total);
             }
         }
-        total
+        Ok(total)
     }
 
     /// The subpath segments in order: the end, 'not first', the closing one (§9.2: for a curve
@@ -137,6 +545,7 @@ impl Flat {
                         nf: false,
                         close: false,
                         line: places.next(at, q),
+                        over: 0,
                     })?;
                     at = q;
                 }
@@ -152,6 +561,7 @@ impl Flat {
                 nf: false,
                 close: true,
                 line: places.next(at, view.start),
+                over: 0,
             })?;
         }
         Ok(())
@@ -159,18 +569,49 @@ impl Flat {
 
     /// The segments of a flattened curve: 'first' is only the first (§9.2).
     fn curve(&self, p: &[P; 4], out: &mut Steps<'_>) -> Result<(), Error> {
-        let mut first = true;
+        self.chords(p, self.samples(p), false, out)
+    }
+
+    /// [`Flat::curve`] at the renderer's depth `k`; `on`: the curve has begun before `p`.
+    fn chords(&self, p: &[P; 4], k: u32, on: bool, out: &mut Steps<'_>) -> Result<(), Error> {
+        let (k, over) = match &self.ends {
+            // The points of so long a curve are not held at once to tell what it leaves: its halves
+            // have the same.
+            Some(_) if 1u64.checked_shl(k).is_none_or(|n| n > SEARCH) => {
+                let [a, b] = halves(*p);
+                self.chords(&a, k - 1, on, out)?;
+                return self.chords(&b, k - 1, true, out);
+            }
+            Some(ends) => {
+                let (k, over) = ends.depth(p, k, self.f as f64);
+                (k, Some(over))
+            }
+            None => (k, None),
+        };
+        // What the chord `i` leaves: of a solid line its curve's all, of a dashed one that of the
+        // chord and its neighbours.
+        let left = |i: usize| {
+            let over = over.as_ref()?;
+            if over.chords.is_empty() {
+                return Some(over.all.ceil() as i64);
+            }
+            let near = over.chords.iter().skip(i.saturating_sub(1));
+            let near = near.take(if i == 0 { 2 } else { 3 });
+            Some(near.copied().fold(0.0, f64::max).ceil() as i64)
+        };
+        let mut i = 0;
         let mut failed = Ok(());
-        flatten::exact(p, self.samples(p) as i32, &mut |q| {
+        flatten::exact(p, k as i32, &mut |q| {
             if failed.is_ok() {
                 failed = out(Step {
                     e: q,
-                    nf: !first,
+                    nf: on || i > 0,
                     close: false,
                     line: None,
+                    over: left(i).unwrap_or(0),
                 });
             }
-            first = false;
+            i += 1;
         });
         failed
     }
@@ -185,7 +626,8 @@ pub(super) fn half(width: f32) -> f32 {
 /// `window` — the rows of the painting fills and, with its columns, the pieces and thin segments
 /// the stroke builds, `cut` — what it left out, accumulated. `marks` — the marks entry
 /// ([`super::stroke_marks`]): no clip test, no fill; each piece and thin segment goes to its
-/// callback.
+/// callback. `pay` — what the chords of the curves are paid to where a dash may leave them
+/// without a piece.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     path: &Path,
@@ -195,6 +637,7 @@ pub(crate) fn run(
     (window, cut): (crate::fill::Held, &mut crate::fill::RowCut),
     search: Option<Search<'_>>,
     marks: Option<Marks<'_>>,
+    pay: Option<Pay<'_>>,
     out: &mut dyn FnMut(&Runs) -> Result<(), Error>,
 ) -> Result<(), Error> {
     spent.thin_frame = None;
@@ -254,7 +697,6 @@ pub(crate) fn run(
         placer: None,
         bands: Cell::new(Bands::default()),
     };
-    let flat = Flat::new(&matrix, hw, tolerance);
     let beyond = path.subpaths.iter().any(|sub| {
         !inside(sub.start)
             || sub.items.iter().any(|item| match *item {
@@ -303,6 +745,18 @@ pub(crate) fn run(
     let pattern = s.dash.as_ref().and_then(Pattern::new);
     let small = pattern.as_ref().is_some_and(|p| p.small(&matrix, hw));
     let pattern = if small && s.gs { None } else { pattern };
+    let ends = match marks {
+        Some((_, Some(_), _)) => Ends::new(s, &matrix, hw, pattern.is_some()),
+        _ => None,
+    };
+    let mut flat = Flat::new(&matrix, hw, tolerance, ends);
+    let left = s.limits.segments.saturating_sub(spent.segments);
+    // A path with a point beyond the range is cut and counted another way; no outline has one.
+    let deeper =
+        flat.ends.is_some() && !beyond && flat.search(path, &matrix, pattern.as_ref(), left);
+    if let Some(ends) = &mut flat.ends {
+        ends.search = deeper;
+    }
     ctx.placer =
         grid.map(|grid| Placer::new(&grid, &matrix, (hw, side), ctx.thin, pattern.is_some()));
     // A stroke that is not placed ends the touching lines, as its segments erase the memory of §5.4.
@@ -317,6 +771,8 @@ pub(crate) fn run(
     if hw > 0.0 && matrix.thin_everywhere(hw, 1) && !thin_as_gs {
         ctx.differs.set(ctx.differs.get().with(Kind::Thin));
     }
+    // A solid stroke pays by its pieces, a thin one by its segments.
+    let pay = pay.filter(|_| pattern.is_some() && !ctx.thin);
     let work_start = spent.fill.total();
     let result = strokes(
         path,
@@ -330,8 +786,10 @@ pub(crate) fn run(
         gradient,
         spent,
         marks,
+        pay,
         out,
     );
+    spent.depths = (spent.depths).saturating_add(flat.ends.map_or(0, |ends| ends.made.get()));
     gradient.bands = ctx.bands.get();
     spent.gradient_after += std::mem::take(&mut gradient.bands.after);
     cut.add(ctx.cut.get());
@@ -404,6 +862,27 @@ pub(crate) fn run(
     out(&runs)
 }
 
+/// Whether [`super::stroke_marks`] may split the curves of an outline further than the renderer
+/// does, known before it makes a point. Otherwise every curve keeps the renderer's depth, since the
+/// chords to look into or the segments could be too many ([`Flat::search`]): with more than four
+/// pixels in the tolerance ([`Stroke::flatness`]) the stroke is then better made with four, which
+/// give fewer segments.
+pub fn stroke_depths(path: &Path, s: &Stroke<'_>) -> bool {
+    let m = path.matrix();
+    if m.iter().any(|v| !v.is_finite()) {
+        return true;
+    }
+    let (matrix, hw) = (Matrix::new(&m), half(s.width));
+    let pattern = s.dash.as_ref().and_then(Pattern::new);
+    let small = pattern.as_ref().is_some_and(|p| p.small(&matrix, hw));
+    let pattern = pattern.filter(|_| !(small && s.gs));
+    let ends = Ends::new(s, &matrix, hw, pattern.is_some());
+    let numbers = s.dash.as_ref().map_or(0, |dash| dash.array.len() as u64);
+    let left = s.limits.segments.saturating_sub(numbers);
+    let flat = Flat::new(&matrix, hw, flatten::tolerance(s.flatness), ends);
+    flat.search(path, &matrix, pattern.as_ref(), left)
+}
+
 /// The stroke subpaths — to the stroker, through the dash if it is set.
 #[allow(clippy::too_many_arguments)]
 fn strokes(
@@ -418,11 +897,12 @@ fn strokes(
     gradient: &mut Gradient,
     spent: &mut StrokeWork,
     marks: Option<Marks<'_>>,
+    mut pay: Option<Pay<'_>>,
     out: &mut dyn FnMut(&Runs) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let matrix = ctx.matrix;
     // The callback's lifetime shortened to the walker's (`&mut dyn` is invariant in it).
-    let marks = marks.map(|(window, give)| -> Marks<'_> { (window, give) });
+    let marks = marks.map(|(window, left, give)| -> Marks<'_> { (window, left, give) });
     let mut walker = Walker::new(ctx, gradient, spent, out, marks);
     let mut dasher;
     let stream: &mut dyn Stream = match pattern {
@@ -455,7 +935,7 @@ fn strokes(
                 items: &sub.items,
                 places: places(fix),
             };
-            subpath(&view, flat, s.limits.segments, stream)?;
+            subpath(&view, flat, s.limits.segments, &mut pay, stream)?;
             continue;
         }
         let cut = Cut::new(s, reach, tolerance);
@@ -463,7 +943,8 @@ fn strokes(
         // points of distant curves outside the box; then two passes as a stream, without a copy.
         //
         let left = stream.left(s.limits.segments);
-        stream.charge(cut.count(sub, flat, left), s.limits.segments)?;
+        let count = cut.count(sub, flat, left, &mut pay)?;
+        stream.charge(count, s.limits.segments)?;
         let scan = cut.scan(sub)?;
         // The dash of a cut path begins at the cut: such a subpath is not placed whole.
         let places = match pattern {
@@ -501,9 +982,15 @@ fn curve_pieces(p: &[P; 4], k: u32, left: u64) -> Result<u64, u64> {
 }
 
 /// One subpath: the segment count, then the pass; the dash carry — by a repeated walk.
-fn subpath(view: &View<'_>, flat: &Flat, limit: u64, stream: &mut dyn Stream) -> Result<(), Error> {
+fn subpath(
+    view: &View<'_>,
+    flat: &Flat,
+    limit: u64,
+    pay: &mut Option<Pay<'_>>,
+    stream: &mut dyn Stream,
+) -> Result<(), Error> {
     let left = stream.left(limit);
-    stream.charge(flat.count(view, left), limit)?;
+    stream.charge(flat.count(view, left, pay)?, limit)?;
     stream.open(view.start, view.closed);
     flat.walk(view, &mut |step| stream.push(step))?;
     stream.close(&mut |out| flat.walk(view, out))
@@ -793,7 +1280,13 @@ impl Cut {
     /// The limit remainder is `left`: more than it — a lower bound without a full count
     /// ([`curve_pieces`]).
     ///
-    fn count(&self, sub: &crate::path::Subpath, flat: &Flat, left: u64) -> u64 {
+    fn count(
+        &self,
+        sub: &crate::path::Subpath,
+        flat: &Flat,
+        left: u64,
+        pay: &mut Option<Pay<'_>>,
+    ) -> Result<u64, Error> {
         let mut total = u64::from(sub.closed);
         let mut at = sanitize(sub.start);
         for item in &sub.items {
@@ -806,12 +1299,16 @@ impl Cut {
                     let (a, b, c) = (sanitize(a), sanitize(b), sanitize(c));
                     let n = if [at, a, b, c].iter().all(|p| self.contains(*p)) {
                         let p = [wide_fixed(at), wide_fixed(a), wide_fixed(b), wide_fixed(c)];
-                        match curve_pieces(&p, flat.samples(&p), left) {
+                        match flat.curve_count(&p, left, pay)? {
                             Ok(n) => n,
-                            Err(lower) => return total.saturating_add(lower),
+                            Err(lower) => return Ok(total.saturating_add(lower)),
                         }
                     } else {
-                        1u64 << flatten::far_samples(&[at, a, b, c], self.tolerance)
+                        let n = 1u64 << flatten::far_samples(&[at, a, b, c], self.tolerance);
+                        if let Some(pay) = pay {
+                            pay(n)?;
+                        }
+                        n
                     };
                     at = c;
                     n
@@ -820,10 +1317,10 @@ impl Cut {
             total = total.saturating_add(n);
             // The sum is already greater than the remainder — do not count further.
             if total > left {
-                return total;
+                return Ok(total);
             }
         }
-        total
+        Ok(total)
     }
 
     /// The first pass: whether the subpath is cut, where the piece from the start ends, whether the
@@ -995,6 +1492,7 @@ fn feed(
             nf: false,
             close,
             line: el.line,
+            over: 0,
         }),
     }
 }
@@ -1024,11 +1522,113 @@ mod tests {
             closed: true,
         };
         let m = Matrix::new(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-        let flat = Flat::new(&m, 0.5, 256);
+        let flat = Flat::new(&m, 0.5, 256, None);
         let scan = cut.scan(&sub).unwrap();
         assert!(scan.cut && scan.open);
         assert_eq!(scan.head, Some(0));
         // The count — all elements with the closing one, outside the box too.
-        assert_eq!(cut.count(&sub, &flat, u64::MAX), 4);
+        assert_eq!(cut.count(&sub, &flat, u64::MAX, &mut None).unwrap(), 4);
+    }
+
+    /// What `stroke_marks` makes of `curves` curves under a pen of 600 px, all but the first away
+    /// from it, in an outline of a tolerance of four pixels or as the renderer does.
+    #[derive(Debug, PartialEq)]
+    struct Made {
+        marks: Vec<crate::stroke::record::Mark>,
+        segments: u64,
+        told: i64,
+        searched: u64,
+    }
+
+    fn made(curves: usize, dash: Option<&[f32]>, outline: bool) -> Made {
+        let mut path = Path::new([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        path.move_to(0.0, 0.0);
+        for i in 0..curves {
+            // Quarter circles of 400 px, on and on.
+            let (x, y) = (400.0 * i as f64, 400.0 * i as f64);
+            path.curve_to(x + 221.0, y, x + 400.0, y + 179.0, x + 400.0, y + 400.0);
+        }
+        let clip = crate::Area::Rect(crate::PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: 1,
+            y1: 1,
+        });
+        let frame = crate::Frame::new(1, 1).unwrap();
+        let limits = crate::StrokeLimits::default();
+        let s = Stroke {
+            width: 600.0,
+            cap: Cap::Butt,
+            join: Join::Bevel,
+            miter: 10.0,
+            dash: dash.map(|array| super::super::Dash { array, phase: 0.0 }),
+            adjust: false,
+            gs_adjust: false,
+            gs: false,
+            glyph: false,
+            output_pixel: 1,
+            grid: None,
+            flatness: PIXELS as f64,
+            variant: Variant::Opaque,
+            reflected: false,
+            clip: &clip,
+            frame: &frame,
+            fill_limits: &Limits::default(),
+            limits: &limits,
+        };
+        let (mut marks, mut told) = (Vec::new(), 0);
+        let mut spent = StrokeWork::default();
+        // The box of the first curve, grown by half the pen.
+        let window = Some([-77_000, -77_000, 180_000, 180_000]);
+        let left = outline.then_some(&mut told);
+        super::super::stroke_marks(&path, &s, window, left, &mut spent, &mut |mark| {
+            marks.push(mark);
+            Ok(())
+        })
+        .unwrap();
+        Made {
+            marks,
+            segments: spent.segments,
+            told,
+            searched: spent.depths,
+        }
+    }
+
+    /// The search for the depths of an outline's curves is bounded for the whole stroke, before a
+    /// point of it is made. Up to the bound a curve is made as it is alone; past it the stroke has
+    /// the renderer's segments, however many curves, and tells more.
+    #[test]
+    fn the_search_for_the_depths_is_bounded() {
+        let first: &[f32] = &[300.0, 1.0e9];
+        let p = [
+            (0, 0),
+            (221 * 256, 0),
+            (400 * 256, 179 * 256),
+            (400 * 256, 400 * 256),
+        ];
+        let m = Matrix::new(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let least = Flat::new(&m, 300.0, PIXELS * 256, None).samples(&p);
+        let most = (SEARCH >> deepest(least)) as usize;
+        for dash in [Some(first), None] {
+            let (half, full) = (made(most / 2, dash, true), made(most, dash, true));
+            assert!(half.searched > 0 && full.searched > half.searched);
+            assert!(
+                full.searched <= 6 * (SEARCH + 2 * most as u64),
+                "{}",
+                full.searched
+            );
+            let (over, twice) = (made(most + 1, dash, true), made(2 * most, dash, true));
+            assert_eq!((over.searched, twice.searched), (0, 0));
+            for (made, curves) in [(&over, most + 1), (&twice, 2 * most)] {
+                assert_eq!(made.segments, self::made(curves, dash, false).segments);
+            }
+            assert!(over.told > full.told, "{} and {}", over.told, full.told);
+            if dash.is_some() {
+                // One dash, on the first curve.
+                let alone = made(1, dash, true);
+                assert_eq!((&full.marks, full.told), (&alone.marks, alone.told));
+                assert_eq!((&over.marks, over.told), (&twice.marks, twice.told));
+            }
+        }
     }
 }

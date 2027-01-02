@@ -276,7 +276,9 @@ fn shrunk(mut doc: Document) -> u64 {
 }
 
 /// The operators beside an inline image that changes are read one by one, before the writing and
-/// after it: a run takes for them what the edit of the stream alone takes. Catches: a list of them.
+/// after it: beside what the edit of the stream alone takes, a run takes for them no more than
+/// their text, 2 bytes for each. A list of them takes at least 16 bytes for each. The difference is
+/// compared and not the ratio, which grows when the edit takes less. Catches: a list of them.
 #[test]
 fn operators_are_not_held() {
     let run = |count: usize| {
@@ -301,11 +303,12 @@ fn operators_are_not_held() {
         assert_eq!(images, 1);
         (alone, whole)
     };
-    let (one, two) = (run(100_000), run(200_000));
+    const MORE: usize = 100_000;
+    let (one, two) = (run(MORE), run(2 * MORE));
     println!("operators: the edit alone and the run {one:?}, then {two:?}");
     let (alone, whole) = (two.0 - one.0, two.1 - one.1);
     assert!(
-        whole * 4 < alone * 5,
+        whole.saturating_sub(alone) < 4 * MORE,
         "{alone} bytes of the edit, {whole} of the run"
     );
 }

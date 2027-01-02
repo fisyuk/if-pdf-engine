@@ -2,14 +2,17 @@
 //! attributes they inherit and the page the document opens at. The document in memory is not
 //! edited.
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ifpdf_cos::{
-    Body, Dict, Error, ErrorKind, Inherited, Linear, LinearPage, LinearShared, Name, ObjId, Object,
+    Body, Error, ErrorKind, Inherited, Linear, LinearPage, LinearShared, Name, ObjId, Object,
+    Parsed,
 };
 
 use crate::document::Document;
 use crate::page_tree::{Inheritable, TreeEntry};
+use crate::value::{Step, Value};
 
 const ATTRIBUTES: [Inheritable; 4] = [
     Inheritable::Resources,
@@ -28,7 +31,7 @@ pub(crate) fn plan(doc: &Document) -> Result<Result<Linear, String>, Error> {
     }
 }
 
-fn pages(doc: &Document) -> Result<Linear, Error> {
+pub(crate) fn pages(doc: &Document) -> Result<Linear, Error> {
     let tree = doc.page_tree();
     let mut linear = Linear::default();
     // The values by their nodes: each is read once, however many pages take it.
@@ -94,60 +97,75 @@ struct Opening<'a> {
     left: Cell<usize>,
 }
 
-/// The value of an indirect object; the reader's own limit bounds the chain.
-fn resolved(opening: &Opening<'_>, value: &Object) -> Option<Object> {
-    let mut value = value.clone();
-    for _ in 0..32 {
-        let Object::Ref(id) = value else {
-            return Some(value);
-        };
-        let parsed = opening.doc.get(id).ok()??;
-        let left = opening.left.get().checked_sub(parsed.items + 1);
-        opening.left.set(left.unwrap_or(0));
-        left?;
-        value = match &parsed.body {
-            Body::Object(object) => object.clone(),
+/// The value of an indirect object where it lies, as every value below; the reader's own limit
+/// bounds the chain. Nothing is copied: a name and an array may be the value of any number of keys
+/// and nodes.
+fn resolved(opening: &Opening<'_>, value: Value) -> Option<Value> {
+    let Object::Ref(id) = value.object()? else {
+        return Some(value);
+    };
+    let mut id = *id;
+    for _ in 0..31 {
+        let parsed = opening.read(id)?;
+        match &parsed.body {
+            Body::Object(Object::Ref(next)) => id = *next,
+            Body::Object(_) => return Some(Value::whole(parsed, id)),
             Body::Stream(_) => return None,
-        };
+        }
     }
+    opening.read(id)?;
     None
 }
 
-fn dict(doc: &Opening<'_>, value: Option<&Object>) -> Option<Dict> {
-    match resolved(doc, value?)? {
-        Object::Dict(dict) => Some(dict),
-        _ => None,
+impl Opening<'_> {
+    /// The object `id`, counted.
+    fn read(&self, id: ObjId) -> Option<Arc<Parsed>> {
+        let parsed = self.doc.get(id).ok()??;
+        self.charge(parsed.items + 1)?;
+        Some(parsed)
     }
+
+    /// Count `items`; `None`: more than is left, and nothing is.
+    fn charge(&self, items: usize) -> Option<()> {
+        let left = self.left.get().checked_sub(items);
+        self.left.set(left.unwrap_or(0));
+        left.map(|_| ())
+    }
+}
+
+/// The dictionary `value` is or refers to.
+fn dict(doc: &Opening<'_>, value: Option<Value>) -> Option<Value> {
+    resolved(doc, value?).filter(|value| value.dict().is_some())
 }
 
 /// The page of the explicit destination of `/OpenAction`, by itself or in a `GoTo` action, a named
 /// one by its name (F.3.7). `None`: another action, or no such page.
 fn opens_at(doc: &Opening<'_>, pages: &BTreeMap<ObjId, usize>) -> Option<usize> {
-    let catalog = doc.doc.catalog();
-    let mut destination = resolved(doc, catalog.get(b"OpenAction")?)?;
-    if let Object::Dict(action) = &destination {
-        let kind = resolved(doc, action.get(b"S")?)?;
-        if kind.as_name() != Some(b"GoTo") {
+    let catalog = doc.doc.catalog_value();
+    let mut destination = resolved(doc, catalog.key(b"OpenAction")?)?;
+    if destination.dict().is_some() {
+        let kind = resolved(doc, destination.key(b"S")?)?;
+        if kind.object().and_then(Object::as_name) != Some(b"GoTo") {
             return None;
         }
-        destination = resolved(doc, action.get(b"D")?)?;
+        destination = resolved(doc, destination.key(b"D")?)?;
     }
-    let named = match &destination {
+    let named = match destination.object()? {
         Object::Name(name) => {
-            let names = dict(doc, catalog.get(b"Dests"))?;
-            Some(resolved(doc, names.get(name.as_bytes())?)?)
+            let names = dict(doc, catalog.key(b"Dests"))?;
+            Some(resolved(doc, names.key(name.as_bytes())?)?)
         }
         Object::Str(name) => {
-            let names = dict(doc, catalog.get(b"Names"))?;
-            Some(in_name_tree(doc, names.get(b"Dests")?, name)?)
+            let names = dict(doc, catalog.key(b"Names"))?;
+            Some(in_name_tree(doc, names.key(b"Dests")?, name)?)
         }
         _ => None,
     };
     destination = named.unwrap_or(destination);
-    if let Object::Dict(holder) = &destination {
-        destination = resolved(doc, holder.get(b"D")?)?;
+    if destination.dict().is_some() {
+        destination = resolved(doc, destination.key(b"D")?)?;
     }
-    match destination {
+    match destination.object()? {
         Object::Array(items) => match items.first() {
             Some(Object::Ref(id)) => pages.get(id).copied(),
             _ => None,
@@ -157,36 +175,76 @@ fn opens_at(doc: &Opening<'_>, pages: &BTreeMap<ObjId, usize>) -> Option<usize> 
 }
 
 /// The value of `name` in a name tree (7.9.6): the leaves are read in order, a node once.
-fn in_name_tree(doc: &Opening<'_>, root: &Object, name: &[u8]) -> Option<Object> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut stack = vec![root.clone()];
-    while let Some(node) = stack.pop() {
-        if let Object::Ref(id) = node
-            && !seen.insert(id)
+///
+/// An array of pairs is gone through once, and a key behind a reference is compared once, by the
+/// object at the end of its chain. What a repeat would read is counted all the same: the search ends
+/// where it ended without this memory.
+fn in_name_tree(doc: &Opening<'_>, root: Value, name: &[u8]) -> Option<Value> {
+    let mut seen = BTreeSet::new();
+    // The keys that are not the name, and the arrays without it, by their place in the object
+    // that holds them, with what their keys cost.
+    let mut others = BTreeSet::new();
+    let mut passed: BTreeMap<(ObjId, Vec<Step>), usize> = BTreeMap::new();
+    let mut next = Some(root);
+    // The `/Kids` arrays, each with the number of its next item.
+    let mut stack: Vec<(Value, usize)> = Vec::new();
+    loop {
+        let Some(node) = next.take() else {
+            let (kids, index) = stack.last_mut()?;
+            next = kids.item(*index);
+            *index += 1;
+            if next.is_none() {
+                stack.pop();
+            }
+            continue;
+        };
+        if let Some(Object::Ref(id)) = node.object()
+            && !seen.insert(*id)
         {
             continue;
         }
-        let Some(node) = dict(doc, Some(&node)) else {
+        let Some(node) = dict(doc, Some(node)) else {
             continue;
         };
-        if let Some(Object::Array(pairs)) =
-            node.get(b"Names").and_then(|names| resolved(doc, names))
+        if let Some(array) = node.key(b"Names").and_then(|names| resolved(doc, names))
+            && let Some(Object::Array(pairs)) = array.object()
         {
-            for [key, value] in pairs.as_chunks::<2>().0 {
+            let place = (array.holder(), array.path().to_vec());
+            if let Some(cost) = passed.get(&place) {
+                doc.charge(*cost);
                 if doc.left.get() == 0 {
                     return None;
                 }
-                if matches!(resolved(doc, key), Some(Object::Str(key)) if key == name) {
-                    return resolved(doc, value);
+            } else {
+                let before = doc.left.get();
+                for index in (0..pairs.len() / 2).map(|pair| 2 * pair) {
+                    if doc.left.get() == 0 {
+                        return None;
+                    }
+                    let Some(key) = resolved(doc, array.item(index)?) else {
+                        continue;
+                    };
+                    let end = key.id();
+                    if end.is_some_and(|end| others.contains(&end)) {
+                        continue;
+                    }
+                    if let Some(Object::Str(key)) = key.object() {
+                        #[cfg(test)]
+                        crate::steps::copied(key.len());
+                        if key == name {
+                            return resolved(doc, array.item(index + 1)?);
+                        }
+                    }
+                    others.extend(end);
                 }
+                passed.insert(place, before - doc.left.get());
             }
         }
-        if let Some(Object::Array(mut kids)) =
-            node.get(b"Kids").and_then(|kids| resolved(doc, kids))
-        {
-            kids.reverse();
-            stack.append(&mut kids);
+        if let Some(kids) = node.key(b"Kids").and_then(|kids| resolved(doc, kids)) {
+            stack.push((kids, 0));
         }
     }
-    None
 }
+
+#[cfg(test)]
+mod tests;

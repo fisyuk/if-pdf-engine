@@ -11,7 +11,8 @@ use crate::color::{ColorSpace, Derived, Src};
 use crate::colorants::{cmyk_space, colorant, components, nchannel};
 use crate::font::Refusal;
 use crate::image::{DictNote, NoteKind};
-use crate::read::{Bridge, Reads, number, resolve};
+use crate::memo::Memo;
+use crate::read::{Bridge, FREE, Reads, number, resolve};
 use crate::run::{Level, Run};
 use crate::state::Group;
 
@@ -1046,6 +1047,7 @@ pub(crate) fn shading_refusal(reads: &mut dyn Reads, node: Node) -> Result<Shadi
 
 /// Whether the members 1… of an array of `len` members are all numbers.
 fn numbers_after(reads: &mut dyn Reads, node: &Node, len: usize) -> Result<bool, Error> {
+    again(reads, node)?;
     for index in 1..len {
         let item = node.item(reads, index)?;
         if !item.is_some_and(|item| item.object().and_then(number).is_some()) {
@@ -1270,13 +1272,18 @@ fn alternate_and_tint(
 
 /// The numbers of the array under `key` of the dictionary node `dict`, as the converter reads them:
 /// `None` where the key is absent or its value is not an array of numbers.
-fn dict_numbers(reads: &mut dyn Reads, dict: &Node, key: &[u8]) -> Result<Option<Vec<f32>>, Error> {
+pub(crate) fn dict_numbers(
+    reads: &mut dyn Reads,
+    dict: &Node,
+    key: &[u8],
+) -> Result<Option<Vec<f32>>, Error> {
     let Some(array) = dict_get(reads, dict, key)? else {
         return Ok(None);
     };
     if !matches!(array.object(), Some(Object::Array(_))) {
         return Ok(None);
     }
+    again(reads, &array)?;
     let mut out = Vec::with_capacity(array.len().min(16));
     for index in 0..array.len() {
         match array
@@ -1292,11 +1299,15 @@ fn dict_numbers(reads: &mut dyn Reads, dict: &Node, key: &[u8]) -> Result<Option
 
 /// The fault of the dictionary `dict` of a CalRGB (`rgb`) or CalGray space by
 /// [`crate::cal_check`], read here as the converter reads it.
-fn cal_dict_fault(
+pub(crate) fn cal_dict_fault(
     reads: &mut dyn Reads,
     dict: &Node,
     rgb: bool,
 ) -> Result<Option<CalFault>, Error> {
+    #[cfg(test)]
+    if let Node::File(value) = dict {
+        crate::memo::look("cal", value.holder(), None);
+    }
     let white = dict_numbers(reads, dict, b"WhitePoint")?;
     let black = dict_numbers(reads, dict, b"BlackPoint")?;
     let (gamma, matrix) = if rgb {
@@ -1317,21 +1328,41 @@ fn cal_dict_fault(
     .err())
 }
 
-/// The fault of a parsed CalRGB or CalGray space ([`cal_dict_fault`]); `None` for another space.
-pub(crate) fn cal_fault(
-    reads: &mut dyn Reads,
-    space: &ColorSpace,
-) -> Result<Option<CalFault>, Error> {
-    let (src, rgb) = match space {
-        ColorSpace::CalRGB(src) => (src, true),
-        ColorSpace::CalGray(src) => (src, false),
-        _ => return Ok(None),
-    };
-    let dict = match src {
+/// The dictionary of a CalRGB (`true`) or CalGray space; `None` for another space.
+fn cal_dict(space: &ColorSpace) -> Option<(Node, bool)> {
+    match space {
+        ColorSpace::CalRGB(src) => Some((src_node(src), true)),
+        ColorSpace::CalGray(src) => Some((src_node(src), false)),
+        _ => None,
+    }
+}
+
+/// The node of a dictionary a parsed space keeps.
+fn src_node(src: &Src) -> Node {
+    match src {
         Src::Value(value) => Node::File(value.clone()),
         Src::Inline(object) => Node::Inline(object.clone()),
-    };
-    cal_dict_fault(reads, &dict, rgb)
+    }
+}
+
+/// The fault of a parsed CalRGB or CalGray space ([`cal_dict_fault`]); `None` for another space.
+fn cal_fault(reads: &mut dyn Reads, space: &ColorSpace) -> Result<Option<CalFault>, Error> {
+    match cal_dict(space) {
+        Some((dict, rgb)) => cal_dict_fault(reads, &dict, rgb),
+        None => Ok(None),
+    }
+}
+
+/// [`cal_fault`] of a space that is painted in: its dictionary is read once a run
+/// ([`Memo::cal_fault`]).
+pub(crate) fn cal_painted(
+    memo: &mut Memo<'_>,
+    space: &ColorSpace,
+) -> Result<Option<CalFault>, Error> {
+    match cal_dict(space) {
+        Some((dict, rgb)) => memo.cal_fault(&dict, rgb),
+        None => Ok(None),
+    }
 }
 
 /// The fault ([`cal_fault`]) of the space the colours of the default space `space` go to: its own,
@@ -1367,14 +1398,11 @@ pub(crate) fn cal_gray(space: &ColorSpace) -> Option<&Src> {
 
 /// Whether the CalGray of `space` ([`cal_gray`]) lacks `/WhitePoint` and has no fault that leaves
 /// the object out.
-pub(crate) fn no_white(reads: &mut dyn Reads, space: &ColorSpace) -> Result<bool, Error> {
-    let dict = match cal_gray(space) {
-        Some(Src::Value(value)) => Node::File(value.clone()),
-        Some(Src::Inline(object)) => Node::Inline(object.clone()),
-        None => return Ok(false),
-    };
-    Ok(dict_numbers(reads, &dict, b"WhitePoint")?.is_none()
-        && cal_dict_fault(reads, &dict, false)?.is_none())
+pub(crate) fn no_white(memo: &mut Memo<'_>, space: &ColorSpace) -> Result<bool, Error> {
+    match cal_gray(space) {
+        Some(src) => memo.no_white(&src_node(src)),
+        None => Ok(false),
+    }
 }
 
 /// The fault of the CalRGB or CalGray array `space` (`[/CalRGB << … >>]`), unparsed; `None` for
@@ -1466,6 +1494,14 @@ fn charge_list(reads: &mut dyn Reads, list: &Node, free: usize) -> Result<(), Er
     match elements.saturating_sub(free) {
         0 => Ok(()),
         past => reads.walked(past),
+    }
+}
+
+/// [`Reads::again`] for a list of a space: only a value of the file, as [`charge_list`].
+fn again(reads: &mut dyn Reads, list: &Node) -> Result<(), Error> {
+    match list {
+        Node::File(value) => reads.again(value, list.len(), FREE),
+        Node::Inline(_) => Ok(()),
     }
 }
 

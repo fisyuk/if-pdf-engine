@@ -18,7 +18,7 @@
 //! The verbs are as for [`super::Rewrite`]: [`prepare`] on `&Document` (the choice, all checks and
 //! refusals), [`Prepared::commit`] in the caller's transaction without refusals except memory and
 //! limits, [`apply`] both in one `edit_pages`. On an error the document is as before.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::sync::Arc;
 
 use ifpdf_cos::write::content::{Operand, Ops};
@@ -1009,7 +1009,7 @@ impl Item {
 }
 
 /// An annotation dictionary: what the selection needs.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Entry {
     /// `None`: absent or not a name, under a plan where the type decides nothing.
     subtype: Option<Name>,
@@ -1042,15 +1042,38 @@ struct PageItems {
     /// The object number of the page; `None` is a direct dictionary in `/Kids`.
     id: Option<ObjId>,
     items: Arc<Vec<Item>>,
+    popups: Arc<BTreeMap<ObjId, usize>>,
+}
+
+/// The elements of an `/Annots` array and what depends on them alone, found once with
+/// them.
+struct List {
+    items: Arc<Vec<Item>>,
+    /// The first annotation for each `/Popup`.
+    popups: Arc<BTreeMap<ObjId, usize>>,
+    /// The elements that are no annotation.
+    others: usize,
 }
 
 /// The `/Annots` lists of a call, read once each: a list by the place of its array, the object at
 /// the end of the reference chain or, for a direct array, the page object.
 #[derive(Default)]
 struct Arrays {
-    lists: BTreeMap<ObjId, Arc<Vec<Item>>>,
+    lists: BTreeMap<ObjId, Arc<List>>,
+    /// The subtypes of the annotations by number (the T9 parents).
+    subtypes: BTreeMap<ObjId, Name>,
+    /// The large objects read for an element or a `/Parent` (`Store::heavy`), which
+    /// may not stay in the cache of values: the entry, and whether it is a dictionary.
+    large: BTreeMap<ObjId, Option<Entry>>,
+    parents: BTreeMap<ObjId, bool>,
     /// `/Subtype` decides nothing ([`entry`]).
     typeless: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The elements of `/Annots` that the passes of [`prepare_within`] looked at.
+    static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The charge of the row of fates of `items`, kept until the edit.
@@ -1121,12 +1144,12 @@ fn prepare_within(
         return Ok(Prepared::default());
     }
     let popup = Name::new("Popup");
-    // Pass 1: the raw elements of all pages; the annotation subtypes by number (the T9 parents).
+    // Pass 1: the raw elements of all pages. The row of fates of each page is charged here, before a
+    // loop over what the pages share: all later loops are over the rows.
     let mut pages = Vec::with_capacity(doc.page_count());
-    let mut subtypes: BTreeMap<ObjId, Name> = BTreeMap::new();
     let mut occurrences: BTreeMap<ObjId, usize> = BTreeMap::new();
     let mut others = 0usize;
-    let mut held = Held::new(limits.held);
+    let mut held = Held::new(&limits);
     let mut arrays = Arrays {
         // `/Subtype` decides nothing when no type is kept or flattened.
         typeless: plan.keep == Types::None && plan.stamp == Types::None,
@@ -1141,20 +1164,17 @@ fn prepare_within(
             *occurrences.entry(id).or_default() += 1;
         }
         let annots = page.dict().and_then(|page| page.get(b"Annots"));
-        let items = arrays.raw_items(doc, annots, (number, id, holder), &mut held)?;
-        for item in items.iter() {
-            match (&item.entry, item.id) {
-                (Some(entry), Some(id)) => {
-                    if let Some(subtype) = &entry.subtype {
-                        subtypes.insert(id, subtype.clone());
-                    }
-                }
-                (None, _) => others += 1,
-                _ => {}
-            }
-        }
-        pages.push(PageItems { number, id, items });
+        let list = arrays.raw_items(doc, annots, (number, id, holder), &mut held)?;
+        row_charge(&list.items, id, &mut held).map_err(|failure| on_page(failure, number))?;
+        others = others.saturating_add(list.others);
+        pages.push(PageItems {
+            number,
+            id,
+            items: Arc::clone(&list.items),
+            popups: Arc::clone(&list.popups),
+        });
     }
+    let subtypes = arrays.subtypes;
     // Pass 2: the fates by T1 with T9; the candidates are by the model of their own page.
     let mut fates: Vec<Vec<Fate>> = Vec::with_capacity(pages.len());
     let mut refusals = Refusals::default();
@@ -1164,16 +1184,10 @@ fn prepare_within(
     ctx.gauge = gauge.map(|gauge| gauge as &mut dyn Sink);
     let mut stamping: Vec<(usize, Vec<Call>)> = Vec::new();
     for page in &pages {
-        let mut by_popup: BTreeMap<ObjId, usize> = BTreeMap::new();
-        for (index, item) in page.items.iter().enumerate() {
-            if let Some(target) = item.entry.as_ref().and_then(|entry| entry.popup) {
-                by_popup.entry(target).or_insert(index);
-            }
-        }
-        row_charge(&page.items, page.id, &mut held)
-            .map_err(|failure| on_page(failure, page.number))?;
         let mut row = Vec::with_capacity(page.items.len());
         for item in page.items.iter() {
+            #[cfg(test)]
+            LOOKED.set(LOOKED.get() + 1);
             let Some(entry) = &item.entry else {
                 row.push(Fate::Other);
                 continue;
@@ -1191,7 +1205,7 @@ fn prepare_within(
                     Some(parent) => subtypes.get(&parent),
                     None => item
                         .id
-                        .and_then(|me| by_popup.get(&me))
+                        .and_then(|me| page.popups.get(&me))
                         .and_then(|at| page.items.get(*at))
                         .and_then(|other| other.entry.as_ref())
                         .and_then(|other| other.subtype.as_ref()),
@@ -1373,7 +1387,7 @@ fn prepare_within(
     {
         prepared.acroform = doc.store().root();
         report.acroform_removed = prepared.acroform.is_some();
-        if let Object::Dict(acro) = &acro {
+        if let Some(acro) = acro.dict() {
             let warnings = acroform_warnings(doc, acro, &report);
             report.warnings.extend(warnings);
         }
@@ -1711,11 +1725,16 @@ fn page_for_drawing<'g>(
     }
     let annots = page.dict().and_then(|page| page.get(b"Annots"));
     let held = run.names.held();
-    let items = run
+    let list = run
         .arrays
         .raw_items(doc, annots, (number, id, holder), held)?;
-    row_charge(&items, id, held)?;
-    let page = PageItems { number, id, items };
+    row_charge(&list.items, id, held)?;
+    let page = PageItems {
+        number,
+        id,
+        items: Arc::clone(&list.items),
+        popups: Arc::clone(&list.popups),
+    };
     let mut row: Vec<Fate> = page
         .items
         .iter()
@@ -1808,22 +1827,117 @@ fn end_or(doc: &Document, id: ObjId) -> Result<ObjId, Error> {
     Ok(end_of(doc, id)?.unwrap_or(id))
 }
 
+/// A value that is there ([`present`]), borrowed from its dictionary or from the parsed object: a
+/// question copies nothing.
+enum Present<'o> {
+    Direct(&'o Object),
+    Object(ifpdf_model::Value),
+    /// A chain that loops: a key that is there, of no type. For [`asked`] a large object too.
+    Untyped,
+}
+
+impl Present<'_> {
+    /// The object; `None` for a stream and a value of no type.
+    fn object(&self) -> Option<&Object> {
+        match self {
+            Present::Direct(object) => Some(object),
+            Present::Object(value) => value.object(),
+            Present::Untyped => None,
+        }
+    }
+
+    /// The dictionary, that of a stream too.
+    fn dict(&self) -> Option<&Dict> {
+        match self {
+            Present::Direct(object) => object.as_dict(),
+            Present::Object(value) => value.dict(),
+            Present::Untyped => None,
+        }
+    }
+
+    /// The items read for it.
+    fn items(&self) -> usize {
+        match self {
+            Present::Object(value) => value.items(),
+            _ => 0,
+        }
+    }
+}
+
 /// A value: a reference is followed to the end of its chain; `null` and a missing object give
-/// `None` (ISO 32000-2, 7.3.10); a stream gives its dictionary; a chain that loops gives the
-/// reference itself: a key that is there, of no type.
-fn present(doc: &Document, object: Option<&Object>) -> Result<Option<Object>, Error> {
-    Ok(match object {
-        None | Some(Object::Null) => None,
-        Some(Object::Ref(id)) => match doc.get(end_or(doc, *id)?)? {
-            None => None,
-            Some(parsed) => match &parsed.body {
-                Body::Object(Object::Null) => None,
-                Body::Object(object) => Some(object.clone()),
-                Body::Stream(stream) => Some(Object::Dict(stream.dict.clone())),
-            },
+/// `None` (ISO 32000-2, 7.3.10); a stream gives its dictionary; a chain that loops is a key that is
+/// there, of no type.
+fn present<'o>(doc: &Document, object: Option<&'o Object>) -> Result<Option<Present<'o>>, Error> {
+    let found = match object {
+        None => return Ok(None),
+        Some(Object::Ref(id)) => match end_of(doc, *id)? {
+            Some(end) => doc.value(end)?.map(Present::Object),
+            None => Some(Present::Untyped),
         },
-        Some(other) => Some(other.clone()),
-    })
+        Some(object) => Some(Present::Direct(object)),
+    };
+    Ok(found.filter(|found| !matches!(found.object(), Some(Object::Null))))
+}
+
+/// [`present`] for a question that a name, a number or presence answers: an object read before and
+/// found large (`Store::heavy`) is there and is neither, and is not parsed again.
+fn asked<'o>(doc: &Document, object: Option<&'o Object>) -> Result<Option<Present<'o>>, Error> {
+    if let Some(Object::Ref(id)) = object
+        && let Some(end) = end_of(doc, *id)?
+        && doc.store().heavy(end)
+    {
+        return Ok(Some(Present::Untyped));
+    }
+    present(doc, object)
+}
+
+/// The category dictionary `category` of `resources`; one behind a reference is read once into
+/// `read`, for `1 + items` of the steps `work`. Past them, `Limit`.
+fn names_in<'r>(
+    doc: &Document,
+    resources: &'r Dict,
+    category: Category,
+    read: &'r mut BTreeMap<Category, Result<Option<Present<'static>>, Error>>,
+    work: &mut u64,
+) -> Result<Option<&'r Dict>, Error> {
+    match resources.get(super::category_key(category)) {
+        Some(Object::Dict(names)) => Ok(Some(names)),
+        Some(reference @ Object::Ref(_)) => {
+            if let btree_map::Entry::Vacant(slot) = read.entry(category) {
+                let found = present(doc, Some(&reference.clone())).map(|found| match found {
+                    Some(Present::Object(value)) => Some(Present::Object(value)),
+                    _ => None,
+                });
+                let items = found.as_ref().ok().and_then(Option::as_ref);
+                let items = items.map_or(0, Present::items);
+                slot.insert(found);
+                spend(work, 1 + items)?;
+            }
+            match read.get(&category) {
+                Some(Ok(found)) => Ok(found.as_ref().and_then(Present::dict)),
+                Some(Err(failure)) => Err(failure.clone()),
+                None => Ok(None),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `steps` of `work`; past it `Limit`, and ever after.
+fn spend(work: &mut u64, steps: usize) -> Result<(), Error> {
+    match work.checked_sub(steps as u64) {
+        Some(left) => {
+            *work = left;
+            Ok(())
+        }
+        None => {
+            *work = 0;
+            Err(Error::new(
+                ErrorKind::Limit,
+                "the walk of /DR is over its limit of work",
+            ))
+        }
+    }
 }
 
 impl Arrays {
@@ -1836,7 +1950,7 @@ impl Arrays {
         annots: Option<&Object>,
         page: (usize, Option<ObjId>, ObjId),
         held: &mut Held,
-    ) -> Result<Arc<Vec<Item>>, Error> {
+    ) -> Result<Arc<List>, Error> {
         let (number, id, holder) = page;
         let place = match annots {
             Some(Object::Ref(target)) => Some(end_or(doc, *target)?),
@@ -1849,128 +1963,163 @@ impl Arrays {
             Some(_) => None,
             None => Some(held),
         };
-        let items = raw_items(doc, annots, holder, number, self.typeless, charge)?;
-        let items = Arc::new(items);
-        if let Some(place) = place {
-            self.lists.insert(place, Arc::clone(&items));
-        }
-        Ok(items)
-    }
-}
-
-/// The `/Annots` elements of a page, raw: the subtype is a name (missing or not a name gives
-/// `annots.subtype`, but with `typeless`, where the type decides nothing: no subtype); a
-/// non-dictionary is an element without an entry, a reference chain that loops too. `/Annots`
-/// `null`, or a reference to a `null` or undefined object, is no annotations (§7.3.7, §7.3.10);
-/// `/Annots` of another type, or a chain that loops, gives `annots.malformed`. With `charge`
-/// the elements are charged to it and keep no object.
-fn raw_items(
-    doc: &Document,
-    annots: Option<&Object>,
-    holder: ObjId,
-    number: usize,
-    typeless: bool,
-    charge: Option<&mut Held>,
-) -> Result<Vec<Item>, Error> {
-    let bad = |what: &str| {
-        error(
-            ErrorKind::Malformed,
-            "annots.malformed",
-            Some(holder),
-            format!("page {number}: {what}"),
-        )
-    };
-    let parsed;
-    let items: &[Object] = match annots {
-        None | Some(Object::Null) => return Ok(Vec::new()),
-        Some(Object::Array(items)) => items,
-        Some(Object::Ref(id)) => {
-            parsed = doc.get(end_or(doc, *id)?)?;
-            match parsed.as_deref().map(|parsed| &parsed.body) {
-                None | Some(Body::Object(Object::Null)) => return Ok(Vec::new()),
-                Some(Body::Object(Object::Array(items))) => items,
-                _ => return Err(bad("/Annots is not an array")),
+        let items = self.read_items(doc, annots, holder, number, charge)?;
+        let mut popups = BTreeMap::new();
+        let mut others = 0;
+        for (index, item) in items.iter().enumerate() {
+            #[cfg(test)]
+            LOOKED.set(LOOKED.get() + 1);
+            let Some(entry) = &item.entry else {
+                others += 1;
+                continue;
+            };
+            if let Some(popup) = entry.popup {
+                popups.entry(popup).or_insert(index);
+            }
+            if let (Some(id), Some(subtype)) = (item.id, &entry.subtype) {
+                self.subtypes.insert(id, subtype.clone());
             }
         }
-        Some(_) => return Err(bad("/Annots is not an array")),
-    };
-    let written = charge.is_none();
-    if let Some(held) = charge {
-        held.charge(size_of::<Item>().saturating_mul(items.len()), Some(holder))?;
+        let list = Arc::new(List {
+            items: Arc::new(items),
+            popups: Arc::new(popups),
+            others,
+        });
+        if let Some(place) = place {
+            self.lists.insert(place, Arc::clone(&list));
+        }
+        Ok(list)
     }
-    let mut out = Vec::with_capacity(items.len());
-    for object in items {
-        let id = object
-            .as_ref_id()
-            .map(|target| end_or(doc, target))
-            .transpose()?;
-        let entry = match object {
-            Object::Ref(_) => match id.map(|id| doc.get(id)).transpose()?.flatten() {
-                Some(parsed) => match &parsed.body {
-                    Body::Object(Object::Dict(dict)) => {
-                        Some(entry(doc, dict, id, number, typeless)?)
+
+    /// The `/Annots` elements of a page, raw: the subtype is a name (missing or not a name gives
+    /// `annots.subtype`, but with `typeless`, where the type decides nothing: no subtype); a
+    /// non-dictionary is an element without an entry, a reference chain that loops too. `/Annots`
+    /// `null`, or a reference to a `null` or undefined object, is no annotations (§7.3.7, §7.3.10);
+    /// `/Annots` of another type, or a chain that loops, gives `annots.malformed`. With `charge`
+    /// the elements are charged to it and keep no object.
+    fn read_items(
+        &mut self,
+        doc: &Document,
+        annots: Option<&Object>,
+        holder: ObjId,
+        number: usize,
+        charge: Option<&mut Held>,
+    ) -> Result<Vec<Item>, Error> {
+        let bad = |what: &str| {
+            error(
+                ErrorKind::Malformed,
+                "annots.malformed",
+                Some(holder),
+                format!("page {number}: {what}"),
+            )
+        };
+        let parsed;
+        let items: &[Object] = match annots {
+            None | Some(Object::Null) => return Ok(Vec::new()),
+            Some(Object::Array(items)) => items,
+            Some(Object::Ref(id)) => {
+                parsed = doc.get(end_or(doc, *id)?)?;
+                match parsed.as_deref().map(|parsed| &parsed.body) {
+                    None | Some(Body::Object(Object::Null)) => return Ok(Vec::new()),
+                    Some(Body::Object(Object::Array(items))) => items,
+                    _ => return Err(bad("/Annots is not an array")),
+                }
+            }
+            Some(_) => return Err(bad("/Annots is not an array")),
+        };
+        let written = charge.is_none();
+        if let Some(held) = charge {
+            held.charge(size_of::<Item>().saturating_mul(items.len()), Some(holder))?;
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for object in items {
+            let id = object
+                .as_ref_id()
+                .map(|target| end_or(doc, target))
+                .transpose()?;
+            let entry = match (object, id) {
+                (Object::Ref(_), Some(id)) => match self.large.get(&id) {
+                    Some(known) => known.clone(),
+                    None => {
+                        let parsed = doc.get(id)?;
+                        let found = match parsed.as_deref().map(|parsed| &parsed.body) {
+                            Some(Body::Object(Object::Dict(dict))) => {
+                                Some(self.entry(doc, dict, Some(id), number)?)
+                            }
+                            _ => None,
+                        };
+                        if doc.store().heavy(id) {
+                            self.large.insert(id, found.clone());
+                        }
+                        found
                     }
-                    _ => None,
                 },
-                None => None,
-            },
-            Object::Dict(dict) => Some(entry(doc, dict, Some(holder), number, typeless)?),
+                (Object::Dict(dict), _) => Some(self.entry(doc, dict, Some(holder), number)?),
+                _ => None,
+            };
+            out.push(Item {
+                object: written.then(|| object.clone()),
+                id,
+                entry,
+            });
+        }
+        Ok(out)
+    }
+
+    /// An entry of an annotation dictionary: `/Subtype`, `/Parent`, `/Popup`; with `typeless` a
+    /// `/Subtype` absent or not a name is no subtype.
+    fn entry(
+        &mut self,
+        doc: &Document,
+        dict: &Dict,
+        place: Option<ObjId>,
+        number: usize,
+    ) -> Result<Entry, Error> {
+        let subtype = asked(doc, dict.get(b"Subtype"))?;
+        let subtype = match subtype.as_ref().and_then(Present::object) {
+            Some(Object::Name(name)) => Some(name.clone()),
+            _ if self.typeless => None,
+            _ => {
+                return Err(error(
+                    ErrorKind::Malformed,
+                    "annots.subtype",
+                    place,
+                    format!(
+                        "page {number}: an annotation has no /Subtype or it is not a name (Table 166)"
+                    ),
+                ));
+            }
+        };
+        let parent = match dict.get(b"Parent") {
+            Some(Object::Ref(parent)) => {
+                let parent = end_or(doc, *parent)?;
+                let found = match self.parents.get(&parent) {
+                    Some(known) => *known,
+                    None => {
+                        let parsed = doc.get(parent)?;
+                        let body = parsed.as_deref().map(|parsed| &parsed.body);
+                        let found = matches!(body, Some(Body::Object(Object::Dict(_))));
+                        if doc.store().heavy(parent) {
+                            self.parents.insert(parent, found);
+                        }
+                        found
+                    }
+                };
+                found.then_some(parent)
+            }
             _ => None,
         };
-        out.push(Item {
-            object: written.then(|| object.clone()),
-            id,
-            entry,
-        });
+        let popup = dict
+            .get(b"Popup")
+            .and_then(Object::as_ref_id)
+            .map(|popup| end_or(doc, popup))
+            .transpose()?;
+        Ok(Entry {
+            subtype,
+            parent,
+            popup,
+        })
     }
-    Ok(out)
-}
-
-/// An entry of an annotation dictionary: `/Subtype`, `/Parent`, `/Popup`; with `typeless` a
-/// `/Subtype` absent or not a name is no subtype.
-fn entry(
-    doc: &Document,
-    dict: &Dict,
-    place: Option<ObjId>,
-    number: usize,
-    typeless: bool,
-) -> Result<Entry, Error> {
-    let subtype = match present(doc, dict.get(b"Subtype"))? {
-        Some(Object::Name(name)) => Some(name),
-        _ if typeless => None,
-        _ => {
-            return Err(error(
-                ErrorKind::Malformed,
-                "annots.subtype",
-                place,
-                format!(
-                    "page {number}: an annotation has no /Subtype or it is not a name (Table 166)"
-                ),
-            ));
-        }
-    };
-    let parent = match dict.get(b"Parent") {
-        Some(Object::Ref(parent)) => {
-            let parent = end_or(doc, *parent)?;
-            match doc.get(parent)? {
-                Some(parsed) if matches!(&parsed.body, Body::Object(Object::Dict(_))) => {
-                    Some(parent)
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-    let popup = dict
-        .get(b"Popup")
-        .and_then(Object::as_ref_id)
-        .map(|popup| end_or(doc, popup))
-        .transpose()?;
-    Ok(Entry {
-        subtype,
-        parent,
-        popup,
-    })
 }
 
 /// Common to the pages: the interpreter and the layers (on demand), the counters of the warnings
@@ -1990,6 +2139,10 @@ struct Context<'d, 'g> {
     subtype: BTreeSet<ObjId>,
     /// `/AcroForm /DR` (T5): `None` means not read.
     dr: Option<Option<Dict>>,
+    /// Its category dictionaries behind references, held for the call, and the steps left for the
+    /// reads of this count: an eighth of `Limits::work`. Past them nothing more is counted.
+    dr_names: BTreeMap<Category, Result<Option<Present<'static>>, Error>>,
+    dr_work: u64,
     /// Appearances already checked for names only from `/DR`: a shared appearance is parsed once.
     dr_seen: BTreeMap<ObjId, bool>,
     dr_count: usize,
@@ -2036,6 +2189,8 @@ impl<'d, 'g> Context<'d, 'g> {
             trapnet: 0,
             subtype: BTreeSet::new(),
             dr: None,
+            dr_names: BTreeMap::new(),
+            dr_work: super::limits(doc).work / 8,
             dr_seen: BTreeMap::new(),
             dr_count: 0,
             boxed: BTreeSet::new(),
@@ -2091,14 +2246,11 @@ impl<'d, 'g> Context<'d, 'g> {
     fn dr_only_read(&mut self, appearance: ObjId) -> Result<bool, Error> {
         if self.dr.is_none() {
             let acro = present(self.doc, self.doc.catalog().get(b"AcroForm")).unwrap_or(None);
-            let dr = match &acro {
-                Some(Object::Dict(acro)) => match present(self.doc, acro.get(b"DR")) {
-                    Ok(Some(Object::Dict(dr))) => Some(dr),
-                    _ => None,
-                },
-                _ => None,
-            };
-            self.dr = Some(dr);
+            let dr = acro
+                .as_ref()
+                .and_then(Present::dict)
+                .and_then(|acro| present(self.doc, acro.get(b"DR")).unwrap_or(None));
+            self.dr = Some(dr.as_ref().and_then(Present::dict).cloned());
         }
         let Some(Some(dr)) = &self.dr else {
             return Ok(false);
@@ -2106,40 +2258,49 @@ impl<'d, 'g> Context<'d, 'g> {
         if let Some(seen) = self.dr_seen.get(&appearance) {
             return Ok(*seen);
         }
-        let Some(parsed) = self.doc.get(appearance)? else {
+        if self.dr_work == 0 {
+            return Ok(false);
+        }
+        let Some(value) = self.doc.value(appearance)? else {
             return Ok(false);
         };
-        let Body::Stream(stream) = &parsed.body else {
+        spend(&mut self.dr_work, 1 + value.items())?;
+        let Some(stream) = value.stream() else {
             return Ok(false);
         };
-        let own = match present(self.doc, stream.dict.get(b"Resources"))? {
-            Some(Object::Dict(own)) => own,
+        let own = present(self.doc, stream.dict.get(b"Resources"))?;
+        let none = Dict::default();
+        let own = match &own {
+            Some(own) => {
+                spend(&mut self.dr_work, 1 + own.items())?;
+                own.dict().unwrap_or(&none)
+            }
             // Without `/Resources` the appearance takes the page's (§7.8.3), which differ per
             // page while this count is kept per appearance: not counted.
             None => {
                 self.dr_seen.insert(appearance, false);
                 return Ok(false);
             }
-            _ => Dict::default(),
         };
         let Ok(bytes) = self.budget.decode(self.doc, stream, appearance) else {
             self.dr_seen.insert(appearance, false);
             return Ok(false);
         };
-        let scan = super::scan_buffer(self.doc, &bytes, &own);
+        let scan = super::buffer_names(self.doc, &bytes, own, super::limits(self.doc).held)?;
+        let mut read = BTreeMap::new();
         let mut found = false;
         for use_ in &scan.names {
             if use_.category == Category::Properties {
                 continue;
             }
-            let key = super::category_key(use_.category);
-            let has = |dict: &Dict| -> Result<bool, Error> {
-                Ok(match present(self.doc, dict.get(key))? {
-                    Some(Object::Dict(names)) => names.contains_key(use_.name.as_bytes()),
-                    _ => false,
-                })
-            };
-            if !has(&own)? && has(dr)? {
+            let (category, name) = (use_.category, use_.name.as_bytes());
+            let work = &mut self.dr_work;
+            let names = names_in(self.doc, own, category, &mut read, work)?;
+            if names.is_some_and(|names| names.contains_key(name)) {
+                continue;
+            }
+            let names = names_in(self.doc, dr, category, &mut self.dr_names, work)?;
+            if names.is_some_and(|names| names.contains_key(name)) {
                 found = true;
                 break;
             }
@@ -2258,8 +2419,9 @@ impl<'d, 'g> Context<'d, 'g> {
 /// `/CA` or `/ca` is a number other than 1.
 fn translucent(doc: &Document, dict: &Dict) -> Result<bool, Error> {
     for key in [&b"CA"[..], b"ca"] {
-        let value = match present(doc, dict.get(key))? {
-            Some(Object::Int(value)) => value as f64,
+        let value = asked(doc, dict.get(key))?;
+        let value = match value.as_ref().and_then(Present::object) {
+            Some(Object::Int(value)) => *value as f64,
             Some(Object::Real(value)) => value.value(),
             _ => continue,
         };
@@ -2458,8 +2620,8 @@ fn boxless(doc: &Document, annotation: &Annotation) -> Result<Option<ObjId>, Err
     let (Some(id), Some(dict)) = (value.id(), value.dict()) else {
         return Ok(None);
     };
-    let boxless = present(doc, dict.get(b"BBox"))?.is_none()
-        && present(doc, dict.get(b"Resources"))?.is_some();
+    let boxless =
+        asked(doc, dict.get(b"BBox"))?.is_none() && asked(doc, dict.get(b"Resources"))?.is_some();
     Ok(boxless.then_some(id))
 }
 
@@ -2954,7 +3116,7 @@ mod tests {
         prepare_within,
     };
     use super::{
-        Arrays, Context, Drawn, Fate, PageItems, Purpose, Refusals, choose, intersects,
+        Arrays, Context, Drawn, Fate, LOOKED, PageItems, Purpose, Refusals, choose, intersects,
         page_value_of,
     };
     use ifpdf_model::{Bytes, Dict, Document, ErrorKind, Limits, Name, ObjId, Object, Rect};
@@ -2970,11 +3132,16 @@ mod tests {
         budget: Option<usize>,
     ) -> Result<Vec<String>, Error> {
         let page = page_value_of(doc, number)?;
-        let mut held = Held::new(super::super::limits(doc).held);
+        let mut held = Held::new(&super::super::limits(doc));
         let (id, place) = (page.id(), (number, page.id(), page.holder()));
         let annots = page.dict().and_then(|page| page.get(b"Annots"));
-        let items = Arrays::default().raw_items(doc, annots, place, &mut held)?;
-        let page = PageItems { number, id, items };
+        let list = Arrays::default().raw_items(doc, annots, place, &mut held)?;
+        let page = PageItems {
+            number,
+            id,
+            items: Arc::clone(&list.items),
+            popups: Arc::clone(&list.popups),
+        };
         let mut row = vec![Fate::Candidate; page.items.len()];
         let mut budget = Budget::new(budget.unwrap_or(super::super::limits(doc).decoded));
         let mut ctx = Context::new(doc, &mut budget);
@@ -3255,7 +3422,11 @@ mod tests {
         };
         let (one, own) = (shared(["4 0 R", "4 0 R"]), shared(["4 0 R", "5 0 R"]));
         let lists = |doc: &Document| {
-            let (mut arrays, mut held) = (Arrays::default(), Held::new(0));
+            let nothing = crate::Limits {
+                held: 0,
+                ..crate::Limits::default()
+            };
+            let (mut arrays, mut held) = (Arrays::default(), Held::new(&nothing));
             [1, 2, 3, 4].map(|number| {
                 let page = page_value_of(doc, number).expect("the page");
                 let annots = page.dict().and_then(|page| page.get(b"Annots"));
@@ -3294,6 +3465,32 @@ mod tests {
                 .is_some_and(|dict: &Dict| !dict.contains_key(b"Popup"))
         };
         assert!(left.len() == 1 && left.iter().all(bare), "{left:?}");
+    }
+
+    /// The fates of the pages are charged before the elements are looked at: 1,000 pages over one
+    /// `/Annots` of 1,000 are over a budget of 100,000 at the hundred and first page.
+    #[test]
+    fn the_rows_of_fates_are_charged_first() {
+        const N: usize = 1_000;
+        let annot = "<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] >>";
+        let mut rest = vec![annot.to_string(), format!("[{}]", "3 0 R ".repeat(N))];
+        rest.extend(vec![page("/Annots 4 0 R"); N]);
+        let kids: Vec<String> = (5..5 + N).map(|number| format!("{number} 0 R")).collect();
+        let doc = tree(&kids, &rest);
+        let plan = Annotations {
+            keep: Types::None,
+            stamp: Types::None,
+            purpose: Purpose::Print,
+        };
+        let limits = crate::Limits {
+            held: 100_000,
+            ..super::super::limits(&doc)
+        };
+        let before = LOOKED.get();
+        let error = prepare_within(&doc, &plan, None, limits).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Limit, "{error}");
+        let looked = LOOKED.get() - before;
+        assert!(looked <= 100_000 + N, "{looked}");
     }
 
     /// The `annots.order` grid answers as the enumeration of all pairs with the kept ones

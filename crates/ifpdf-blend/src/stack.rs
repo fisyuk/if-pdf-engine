@@ -85,7 +85,7 @@ pub trait Convert<S = u8> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mask<D: Depth = D8> {
     frame: Rect,
-    rows: Vec<Option<Box<[D::S]>>>,
+    rows: Blocks<Option<Box<[D::S]>>>,
     untouched: D::S,
     outside: D::S,
     bytes: u64,
@@ -97,9 +97,8 @@ impl<D: Depth> Mask<D> {
         if !self.frame.contains(x, y) {
             return self.outside;
         }
-        let row = (y - self.frame.y0) as usize;
-        match self.rows.get(row) {
-            Some(Some(r)) => r
+        match self.rows.row(y - self.frame.y0) {
+            Some(r) => r
                 .get((x - self.frame.x0) as usize)
                 .copied()
                 .unwrap_or(self.untouched),
@@ -246,19 +245,126 @@ enum Init<S> {
 }
 
 /// Rows of the finished mask (`None` — the row is not touched).
-type MaskRows<S> = Vec<Option<Box<[S]>>>;
+type MaskRows<S> = Blocks<Option<Box<[S]>>>;
 
 struct Row<S> {
     data: Box<[S]>,
     lo: u32,
     hi: u32,
+    /// What lies under the level in this row.
+    beneath: Beneath,
+}
+
+/// Where a level takes the initial content of a row from. Nothing below an open level changes, so
+/// the row keeps the answer of the one walk that made it ([`beneath`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beneath {
+    /// Zeros: colourant 0, alpha 0.
+    Nothing,
+    /// The initial content of the level with this index.
+    Initial(u32),
+    /// The row of the level with this index.
+    Row(u32),
+}
+
+/// What the rows of a frame hold, by blocks of [`BLOCK`] rows, the last one shorter. A block is made
+/// for the first row that needs it, the table for the first block: a frame that nothing touches
+/// costs nothing for its height.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Blocks<T> {
+    table: Vec<Option<Box<[T]>>>,
+    /// Rows of the frame.
+    height: u32,
+}
+
+/// The rows of a block: the bits of a column of one are a word.
+const BLOCK: u32 = 64;
+
+impl<T> Blocks<T> {
+    fn new(height: u32) -> Blocks<T> {
+        Blocks {
+            table: Vec::new(),
+            height,
+        }
+    }
+
+    /// No block is made.
+    fn is_empty(&self) -> bool {
+        self.table.is_empty()
+    }
+
+    fn block(&self, row: u32) -> Option<&[T]> {
+        self.table.get((row / BLOCK) as usize)?.as_deref()
+    }
+
+    /// The block of `row`, a row of the frame, made where it is not: `len` values of `fill` for the
+    /// rows it holds. What is made goes to `work` before its allocation, and to `bytes`.
+    fn make(
+        &mut self,
+        row: u32,
+        len: impl Fn(u32) -> u64,
+        fill: impl FnMut() -> T,
+        (bytes, work): (&mut u64, &mut Work),
+    ) -> Result<&mut [T], Error> {
+        let mut count = |n: u64| {
+            work.alloc(n)?;
+            *bytes += n;
+            Ok(())
+        };
+        if self.table.is_empty() {
+            let blocks = self.height.div_ceil(BLOCK);
+            count(u64::from(blocks) * std::mem::size_of::<Option<Box<[T]>>>() as u64)?;
+            self.table = filled(blocks as usize, || None)?;
+        }
+        let first = row - row % BLOCK;
+        let Some(slot) = self.table.get_mut((row / BLOCK) as usize) else {
+            return Err(Error::Order("a row outside its frame"));
+        };
+        let block = match slot.take() {
+            Some(block) => block,
+            None => {
+                let len = len(BLOCK.min(self.height - first));
+                count(len.saturating_mul(std::mem::size_of::<T>() as u64))?;
+                filled(usize::try_from(len).unwrap_or(usize::MAX), fill)?.into_boxed_slice()
+            }
+        };
+        Ok(slot.insert(block))
+    }
+}
+
+impl<T> Blocks<Option<T>> {
+    fn row(&self, row: u32) -> Option<&T> {
+        self.block(row)?.get((row % BLOCK) as usize)?.as_ref()
+    }
+
+    fn row_mut(&mut self, row: u32) -> Option<&mut T> {
+        let block = self.table.get_mut((row / BLOCK) as usize)?.as_mut()?;
+        block.get_mut((row % BLOCK) as usize)?.as_mut()
+    }
+
+    fn put(&mut self, row: u32, value: T, count: (&mut u64, &mut Work)) -> Result<(), Error> {
+        let block = self.make(row, u64::from, || None, count)?;
+        if let Some(slot) = block.get_mut((row % BLOCK) as usize) {
+            *slot = Some(value);
+        }
+        Ok(())
+    }
+
+    /// The rows there are, from the top.
+    fn rows(&self) -> impl Iterator<Item = (u32, &T)> {
+        let blocks = (0..).step_by(BLOCK as usize).zip(&self.table);
+        blocks
+            .filter_map(|(first, block)| Some((first..).zip(block.as_deref()?)))
+            .flatten()
+            .filter_map(|(row, value)| Some((row, value.as_ref()?)))
+    }
 }
 
 enum Store<S> {
     /// Full planes (page).
     Planes(Vec<Vec<S>>),
     /// Rows by touch (groups, masks).
-    Rows(Vec<Option<Row<S>>>),
+    Rows(Blocks<Option<Row<S>>>),
 }
 
 struct Level<D: Depth> {
@@ -290,37 +396,41 @@ struct Level<D: Depth> {
     cover: Option<Rect>,
     /// A bit for each pixel of the frame, set where its object paints it in part
     /// ([`Stack::mark_noted`]); empty until the first.
-    part: Vec<u64>,
+    part: Blocks<u64>,
 }
 
 impl<D: Depth> Level<D> {
+    /// The word of the block of row `y` and the bit in it that a pixel has in [`Level::part`].
     fn part_at(&self, x: u32, y: u32) -> Option<(usize, u64)> {
-        let (dx, dy) = (u64::from(x - self.frame.x0), u64::from(y - self.frame.y0));
-        let at = dy * u64::from(self.frame.width()) + dx;
+        let (dx, dy) = (x - self.frame.x0, (y - self.frame.y0) % BLOCK);
+        let at = u64::from(dy) * u64::from(self.frame.width()) + u64::from(dx);
         Some((usize::try_from(at / 64).ok()?, 1 << (at % 64)))
     }
 
     /// Note the pixels [x0, x1) of row y, which lie in the frame, as painted in part.
     fn note_part(&mut self, y: u32, (x0, x1): (u32, u32), work: &mut Work) -> Result<(), Error> {
-        if self.part.is_empty() {
-            let words = self.frame.area().div_ceil(64);
-            work.alloc(8 * words)?;
-            self.bytes += 8 * words;
-            self.part = zeros(usize::try_from(words).unwrap_or(usize::MAX))?;
-        }
+        let width = u64::from(self.frame.width());
+        let words = |rows: u32| (u64::from(rows) * width).div_ceil(64);
+        let count = (&mut self.bytes, work);
+        let mut part = std::mem::replace(&mut self.part, Blocks::new(self.frame.height()));
+        let block = part.make(y - self.frame.y0, words, || 0, count)?;
         for x in x0..x1 {
             if let Some((at, bit)) = self.part_at(x, y)
-                && let Some(word) = self.part.get_mut(at)
+                && let Some(word) = block.get_mut(at)
             {
                 *word |= bit;
             }
         }
+        self.part = part;
         Ok(())
     }
 
     fn in_part(&self, x: u32, y: u32) -> bool {
+        let Some(block) = self.part.block(y - self.frame.y0) else {
+            return false;
+        };
         self.part_at(x, y)
-            .and_then(|(at, bit)| Some(self.part.get(at)? & bit != 0))
+            .and_then(|(at, bit)| Some(block.get(at)? & bit != 0))
             .unwrap_or(false)
     }
 
@@ -344,7 +454,7 @@ impl<D: Depth> Level<D> {
     fn has_row(&self, y: u32) -> bool {
         match &self.store {
             Store::Planes(_) => true,
-            Store::Rows(rows) => matches!(rows.get((y - self.frame.y0) as usize), Some(Some(_))),
+            Store::Rows(rows) => rows.row(y - self.frame.y0).is_some(),
         }
     }
 
@@ -358,7 +468,7 @@ impl<D: Depth> Level<D> {
                 planes.iter_mut().map(|p| p.get_mut(yy * w..(yy + 1) * w)),
             ),
             Store::Rows(rows) => {
-                let row = rows.get_mut(yy)?.as_mut()?;
+                let row = rows.row_mut(y - self.frame.y0)?;
                 let planes = row.data.chunks_exact_mut(w.max(1));
                 PlaneSet::collect(planes.len(), planes.map(Some))
             }
@@ -371,13 +481,13 @@ impl<D: Depth> Level<D> {
         let yy = (y.checked_sub(self.frame.y0)?) as usize;
         match &self.store {
             Store::Planes(planes) => planes.get(p)?.get(yy * w..(yy + 1) * w),
-            Store::Rows(rows) => rows.get(yy)?.as_ref()?.data.get(p * w..(p + 1) * w),
+            Store::Rows(rows) => (rows.row(y - self.frame.y0)?.data).get(p * w..(p + 1) * w),
         }
     }
 
     fn touch(&mut self, y: u32, lo: u32, hi: u32) {
         if let Store::Rows(rows) = &mut self.store
-            && let Some(Some(row)) = rows.get_mut((y - self.frame.y0) as usize)
+            && let Some(row) = rows.row_mut(y - self.frame.y0)
         {
             if row.lo >= row.hi {
                 row.lo = lo;
@@ -457,68 +567,88 @@ impl<S: Sample> Strip<S> {
     }
 }
 
-/// Read the initial content of level `idx` in a row span (colour and alpha).
-fn read_initial<D: Depth>(levels: &[Level<D>], idx: usize, y: u32, x0: u32, out: &mut Strip<D::S>) {
-    let Some(level) = levels.get(idx) else {
+/// The levels of a walk ([`beneath`]) that the price of a row covers; each past them counts one
+/// sample, for a level takes about 1 ns.
+const LEVELS: u64 = 64;
+
+/// Where row `y` of a level over `below` starts from, by its `init`, and the levels walked to it:
+/// the nearest one that has the row or an initial content of its own.
+fn beneath<D: Depth>(below: &[Level<D>], init: Init<D::S>, y: u32) -> (Beneath, u64) {
+    let mut init = init;
+    let mut walked = 0;
+    for (at, level) in below.iter().enumerate().rev() {
+        // With the rows made since its opening, or as it was at it.
+        let now = match init {
+            Init::Parent => true,
+            Init::ParentInitial => false,
+            Init::Zero | Init::Gray(_) => break,
+        };
+        walked += 1;
+        #[cfg(test)]
+        tests::WALKED.with(|n| n.set(n.get() + 1));
+        if now && (y < level.frame.y0 || y >= level.frame.y1) {
+            break;
+        }
+        if now && level.has_row(y) {
+            return (Beneath::Row(at as u32), walked);
+        }
+        if let Init::Gray(_) = level.init {
+            return (Beneath::Initial(at as u32), walked);
+        }
+        init = level.init;
+    }
+    (Beneath::Nothing, walked)
+}
+
+/// Read what [`beneath`] found, in a row span of zeros (colour and alpha).
+fn read_beneath<D: Depth>(
+    below: &[Level<D>],
+    beneath: Beneath,
+    (y, x0): (u32, u32),
+    out: &mut Strip<D::S>,
+) {
+    let (at, row) = match beneath {
+        Beneath::Nothing => return,
+        Beneath::Initial(at) => (at, false),
+        Beneath::Row(at) => (at, true),
+    };
+    let Some(level) = below.get(at as usize) else {
         return;
     };
-    match level.init {
-        Init::Zero => out.data.fill(D::S::default()),
-        Init::Gray(g) => {
-            out.data.fill(D::S::default());
-            let n = level.channels();
-            let (lo, hi) = clip(level.frame, y, x0, out.len);
-            out.plane_mut(0)
-                .get_mut(lo..hi)
-                .into_iter()
-                .flatten()
-                .for_each(|v| *v = g);
-            out.plane_mut(n)
-                .get_mut(lo..hi)
-                .into_iter()
-                .flatten()
-                .for_each(|v| *v = D::S::MAX);
-        }
-        Init::Parent => {
-            if let Some(i) = idx.checked_sub(1) {
-                read_effective(levels, i, y, x0, out);
-            }
-        }
-        Init::ParentInitial => {
-            if let Some(i) = idx.checked_sub(1) {
-                read_initial(levels, i, y, x0, out);
-            }
+    if !row {
+        read_gray(level, y, x0, out);
+        return;
+    }
+    let (lo, hi) = clip(level.frame, y, x0, out.len);
+    let off = (x0 + lo as u32 - level.frame.x0) as usize;
+    // The row of a group is one piece of memory: it is found once for its planes.
+    let w = level.frame.width() as usize;
+    let held = match &level.store {
+        Store::Planes(_) => None,
+        Store::Rows(rows) => rows.row(y - level.frame.y0),
+    };
+    for p in 0..=level.channels() {
+        let src = match held {
+            Some(row) => row.data.get(p * w..(p + 1) * w),
+            None => level.row_plane(y, p),
+        };
+        if let (Some(src), Some(dst)) = (src, out.plane_mut(p).get_mut(lo..hi))
+            && let Some(src) = src.get(off..off + (hi - lo))
+        {
+            dst.copy_from_slice(src);
         }
     }
 }
 
-/// Read the current content of level `idx` (with created rows or the initial one).
-fn read_effective<D: Depth>(
-    levels: &[Level<D>],
-    idx: usize,
-    y: u32,
-    x0: u32,
-    out: &mut Strip<D::S>,
-) {
-    let Some(level) = levels.get(idx) else {
+/// The gray initial content of a mask in a row span of zeros.
+fn read_gray<D: Depth>(level: &Level<D>, y: u32, x0: u32, out: &mut Strip<D::S>) {
+    let Init::Gray(g) = level.init else {
         return;
     };
-    if y < level.frame.y0 || y >= level.frame.y1 {
-        out.data.fill(D::S::default());
-        return;
-    }
-    if !level.has_row(y) {
-        read_initial(levels, idx, y, x0, out);
-        return;
-    }
-    out.data.fill(D::S::default());
     let (lo, hi) = clip(level.frame, y, x0, out.len);
-    let off = (x0 + lo as u32 - level.frame.x0) as usize;
-    for p in 0..=level.channels() {
-        if let (Some(src), Some(dst)) = (level.row_plane(y, p), out.plane_mut(p).get_mut(lo..hi))
-            && let Some(src) = src.get(off..off + (hi - lo))
-        {
-            dst.copy_from_slice(src);
+    for (plane, value) in [(0, g), (level.channels(), D::S::MAX)] {
+        if let Some(plane) = out.plane_mut(plane).get_mut(lo..hi) {
+            plane.fill(value);
         }
     }
 }
@@ -535,10 +665,6 @@ fn clip(frame: Rect, y: u32, x0: u32, len: usize) -> (usize, usize) {
     } else {
         ((a - x0) as usize, (b - x0) as usize)
     }
-}
-
-fn row_index_bytes<S>(height: u32) -> u64 {
-    u64::from(height) * std::mem::size_of::<Option<Row<S>>>() as u64
 }
 
 /// Bytes for `samples` samples of depth `D`.
@@ -620,7 +746,7 @@ impl<D: Depth> Stack<D> {
             glyph: false,
             alpha_shape: false,
             cover: None,
-            part: Vec::new(),
+            part: Blocks::new(page.height()),
         };
         Ok(Stack {
             page,
@@ -740,12 +866,7 @@ impl<D: Depth> Stack<D> {
         let bd = if top.knockout && !top.isolated {
             let s = &mut self.backdrop;
             s.reset(n + 1, len)?;
-            match top.init {
-                Init::Parent => read_effective(below, below.len().wrapping_sub(1), y, ax0, s),
-                Init::ParentInitial => read_initial(below, below.len().wrapping_sub(1), y, ax0, s),
-                Init::Zero => {}
-                Init::Gray(_) => {}
-            }
+            read_initial(below, top, y, ax0, s);
             Some(&self.backdrop)
         } else {
             None
@@ -1106,13 +1227,13 @@ impl<D: Depth> Stack<D> {
             shape: parent.shape || parent.knockout,
             ag: !p.isolated,
             init,
-            store: Store::Rows(Vec::new()),
+            store: Store::Rows(Blocks::new(frame.height())),
             bytes: 0,
             after_mask: false,
             glyph: false,
             alpha_shape: false,
             cover: None,
-            part: Vec::new(),
+            part: Blocks::new(frame.height()),
         };
         self.push_level(level, work)
     }
@@ -1165,11 +1286,7 @@ impl<D: Depth> Stack<D> {
         }
     }
 
-    fn push_level(&mut self, mut level: Level<D>, work: &mut Work) -> Result<(), Error> {
-        let index = row_index_bytes::<D::S>(level.frame.height());
-        work.alloc(index)?;
-        level.bytes = index;
-        level.store = Store::Rows(filled(level.frame.height() as usize, || None)?);
+    fn push_level(&mut self, level: Level<D>, work: &mut Work) -> Result<(), Error> {
         self.levels.push(level);
         if !self.rules.lazy {
             let rules = self.rules;
@@ -1366,8 +1483,8 @@ impl<D: Depth> Stack<D> {
         // held of the parent.
         let mut spans = Vec::new();
         let mut twice = false;
-        for (y, row) in (g.frame.y0..).zip(rows) {
-            let Some(row) = row else { continue };
+        for (yy, row) in rows.rows() {
+            let y = g.frame.y0 + yy;
             if row.lo >= row.hi || masks.is_none() && g.part.is_empty() {
                 continue;
             }
@@ -1411,12 +1528,10 @@ impl<D: Depth> Stack<D> {
             // Two compositions, and each paints all of the group: every pixel of it is put back
             // between them, not only those whose opacities differ.
             spans.clear();
-            for (y, row) in (g.frame.y0..).zip(rows) {
-                if let Some(row) = row
-                    && row.lo < row.hi
-                {
+            for (yy, row) in rows.rows() {
+                if row.lo < row.hi {
                     reserve(&mut spans, 1)?;
-                    spans.push((y, (g.frame.x0 + row.lo, g.frame.x0 + row.hi)));
+                    spans.push((g.frame.y0 + yy, (g.frame.x0 + row.lo, g.frame.x0 + row.hi)));
                 }
             }
         }
@@ -1637,12 +1752,11 @@ impl<D: Depth> Stack<D> {
             skip_zero: rules.gs_ko_iso_zero || g.alpha_shape,
             zero: 0,
         };
-        for (yy, row) in rows.iter().enumerate() {
-            let Some(row) = row else { continue };
+        for (yy, row) in rows.rows() {
             if row.lo >= row.hi {
                 continue;
             }
-            let y = g.frame.y0 + yy as u32;
+            let y = g.frame.y0 + yy;
             let ax0 = g.frame.x0 + row.lo;
             let len = (row.hi - row.lo) as usize;
             let samples = (g.planes() + parent.planes()) as u64 + mode_price(params.mode);
@@ -1695,7 +1809,7 @@ impl<D: Depth> Stack<D> {
             };
             let bd = if parent.knockout {
                 self.backdrop.reset(n + 1, len)?;
-                read_initial_of(below, parent, y, ax0, &mut self.backdrop);
+                read_initial(below, parent, y, ax0, &mut self.backdrop);
                 Some(&self.backdrop)
             } else {
                 None
@@ -1996,13 +2110,13 @@ impl<D: Depth> Stack<D> {
             shape: false,
             ag: false,
             init,
-            store: Store::Rows(Vec::new()),
+            store: Store::Rows(Blocks::new(frame.height())),
             bytes: 0,
             after_mask: false,
             glyph: false,
             alpha_shape: false,
             cover: None,
-            part: Vec::new(),
+            part: Blocks::new(frame.height()),
         };
         self.push_level(level, work)
     }
@@ -2044,17 +2158,9 @@ impl<D: Depth> Stack<D> {
         // end (R12: area × 2 at build).
         let mut bytes = 0u64;
         let built = (|| -> Result<MaskRows<D::S>, Error> {
-            let index = row_index_bytes::<D::S>(level.frame.height());
-            work.alloc(index)?;
-            bytes += index;
-            let mut out_rows = Vec::new();
+            let mut out_rows = Blocks::new(level.frame.height());
             if let Store::Rows(rows) = &level.store {
-                reserve(&mut out_rows, rows.len())?;
-                for row in rows {
-                    let Some(row) = row else {
-                        out_rows.push(None);
-                        continue;
-                    };
+                for (yy, row) in rows.rows() {
                     work.spend_row(2 * w as u64)?;
                     work.alloc(sample_bytes::<D>(w as u64))?;
                     bytes += sample_bytes::<D>(w as u64);
@@ -2064,7 +2170,7 @@ impl<D: Depth> Stack<D> {
                         let a = row.data.get(w + i).copied().unwrap_or_default();
                         *v = t(value(g, a));
                     }
-                    out_rows.push(Some(vals));
+                    out_rows.put(yy, vals, (&mut bytes, &mut *work))?;
                 }
             }
             Ok(out_rows)
@@ -2305,34 +2411,20 @@ impl<D: Depth> Stack<D> {
     }
 }
 
-/// Initial content of the parent (knockout snapshot) in a row span.
-fn read_initial_of<D: Depth>(
+/// Initial content of `top` (knockout snapshot) in a span of zeros of a row that is made.
+fn read_initial<D: Depth>(
     below: &[Level<D>],
-    parent: &Level<D>,
+    top: &Level<D>,
     y: u32,
     x0: u32,
     out: &mut Strip<D::S>,
 ) {
-    match parent.init {
-        Init::Zero => out.data.fill(D::S::default()),
-        Init::Gray(g) => {
-            out.data.fill(D::S::default());
-            let n = parent.channels();
-            let (lo, hi) = clip(parent.frame, y, x0, out.len);
-            out.plane_mut(0)
-                .get_mut(lo..hi)
-                .into_iter()
-                .flatten()
-                .for_each(|v| *v = g);
-            out.plane_mut(n)
-                .get_mut(lo..hi)
-                .into_iter()
-                .flatten()
-                .for_each(|v| *v = D::S::MAX);
-        }
-        Init::Parent => read_effective(below, below.len().wrapping_sub(1), y, x0, out),
-        Init::ParentInitial => read_initial(below, below.len().wrapping_sub(1), y, x0, out),
-    }
+    let beneath = match &top.store {
+        Store::Rows(rows) => rows.row(y - top.frame.y0).map(|row| row.beneath),
+        Store::Planes(_) => None,
+    };
+    read_beneath(below, beneath.unwrap_or(Beneath::Nothing), (y, x0), out);
+    read_gray(top, y, x0, out);
 }
 
 /// What a pixel counts for the mode `mode` beside its samples.
@@ -2354,16 +2446,17 @@ fn ensure_row<D: Depth>(
     let Store::Rows(rows) = &top.store else {
         return Ok(());
     };
-    let yy = (y - top.frame.y0) as usize;
-    if matches!(rows.get(yy), Some(Some(_))) || rows.get(yy).is_none() {
+    let yy = y - top.frame.y0;
+    if yy >= rows.height || rows.row(yy).is_some() {
         return Ok(());
     }
+    let (beneath, walked) = beneath(below, top.init, y);
     let w = top.frame.width() as usize;
     let planes = top.planes();
     let samples = (w * planes) as u64;
     let bytes = sample_bytes::<D>(samples);
     work.alloc(bytes)?;
-    work.spend_row(samples)?;
+    work.spend_row(samples.saturating_add(walked.saturating_sub(LEVELS)))?;
     top.bytes += bytes;
     let n = top.channels();
     // The strip is filled in the buffer of the row itself: a small group (a pattern tile) is mostly
@@ -2372,34 +2465,22 @@ fn ensure_row<D: Depth>(
     reserve(&mut data, w.saturating_mul(planes))?;
     data.resize((n + 1) * w, D::S::default());
     let mut strip = Strip { data, len: w };
-    match top.init {
-        Init::Zero => {}
-        Init::Gray(_) => read_initial_of(&[], top, y, top.frame.x0, &mut strip),
-        Init::Parent => read_effective(
-            below,
-            below.len().wrapping_sub(1),
-            y,
-            top.frame.x0,
-            &mut strip,
-        ),
-        Init::ParentInitial => read_initial(
-            below,
-            below.len().wrapping_sub(1),
-            y,
-            top.frame.x0,
-            &mut strip,
-        ),
-    }
+    read_beneath(below, beneath, (y, top.frame.x0), &mut strip);
+    read_gray(top, y, top.frame.x0, &mut strip);
     let mut data = strip.data;
     data.resize(w * planes, D::S::default());
     let data = data.into_boxed_slice();
     let _ = rules;
-    if let Store::Rows(rows) = &mut top.store
-        && let Some(slot) = rows.get_mut(yy)
-    {
-        *slot = Some(Row { data, lo: 0, hi: 0 });
+    let row = Row {
+        data,
+        lo: 0,
+        hi: 0,
+        beneath,
+    };
+    match &mut top.store {
+        Store::Rows(rows) => rows.put(yy, row, (&mut top.bytes, work)),
+        Store::Planes(_) => Ok(()),
     }
-    Ok(())
 }
 
 /// O7 at a skipped 'outside shape' pixel: gs at 16 bits writes π into the parent's alpha
@@ -2423,7 +2504,7 @@ fn mask_skip_px<S: Sample>(alpha: &mut S, pi: S, rules: &Rules, differs: &mut [u
 fn outside_cover<D: Depth>(
     page: Option<Rect>,
     g: &Level<D>,
-    rows: &[Option<Row<D::S>>],
+    rows: &Blocks<Option<Row<D::S>>>,
     below: &[Level<D>],
     parent: &mut Level<D>,
     mask: &Mask<D>,
@@ -2432,13 +2513,9 @@ fn outside_cover<D: Depth>(
     ctx: &mut Ctx<D>,
     work: &mut Work,
 ) -> Result<(), Error> {
-    fn touched<S>(row: &Option<Row<S>>) -> Option<&Row<S>> {
-        row.as_ref().filter(|r| r.lo < r.hi)
-    }
     let mut cover: Option<(u32, u32, u32, u32)> = None;
-    for (yy, row) in rows.iter().enumerate() {
-        let Some(row) = touched(row) else { continue };
-        let y = g.frame.y0 + yy as u32;
+    for (yy, row) in rows.rows().filter(|(_, row)| row.lo < row.hi) {
+        let y = g.frame.y0 + yy;
         let (x0, x1) = (g.frame.x0 + row.lo, g.frame.x0 + row.hi);
         cover = Some(match cover {
             None => (x0, y, x1, y + 1),
@@ -2456,7 +2533,7 @@ fn outside_cover<D: Depth>(
     }
     let n = parent.channels();
     for y in cover.y0..cover.y1 {
-        let (lo, hi) = match rows.get((y - g.frame.y0) as usize).and_then(touched) {
+        let (lo, hi) = match rows.row(y - g.frame.y0).filter(|row| row.lo < row.hi) {
             Some(row) => (g.frame.x0 + row.lo, g.frame.x0 + row.hi),
             None => (cover.x1, cover.x1),
         };
@@ -3270,6 +3347,11 @@ fn compose_knockout<D: Depth>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The steps of [`beneath`].
+        pub(super) static WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
     use crate::stack::Source;
 
     struct Lcg(u64);
@@ -4418,5 +4500,105 @@ mod tests {
         );
         // `/AIS true`: π is the shape of the group, no full knockout.
         assert_eq!(run_case(Rules::ENGINE, true, (0.5, true), 0.0), (before, 0));
+    }
+
+    const CMYK: Layout = Layout {
+        process: 4,
+        spots: 0,
+    };
+    const KNOCKOUT: Params = Params {
+        isolated: false,
+        knockout: true,
+        alpha: 255,
+        mode: Mode::Normal,
+    };
+    const GRAY: Source = Source {
+        ink: Ink::Const(&[9, 9, 9, 9]),
+        alpha: 128,
+        shape: 255,
+        mode: Mode::Normal,
+        overprint: None,
+    };
+
+    /// A stack on the page `frame`, as the render makes it.
+    fn lazy(frame: Rect) -> (Stack, Work) {
+        let mut work = Work::new(u64::MAX, u64::MAX);
+        let stack = Stack::with_rules(frame, CMYK, None, Rules::ENGINE, &mut work);
+        (stack.expect("a stack"), work)
+    }
+
+    /// A frame costs by the blocks of rows that something touched, not by its height: nothing for
+    /// 1,000 empty groups and masks, two blocks for a row in the first and in the last one, one
+    /// block of bits for a pixel noted as painted in part.
+    #[test]
+    fn rows_are_made_by_blocks() {
+        fn made<T>(blocks: &Blocks<T>) -> usize {
+            blocks.table.iter().flatten().count()
+        }
+        let frame = Rect::new(0, 0, 100, 10_000);
+        let (mut stack, mut work) = lazy(frame);
+        let before = (work.memory, work.peak, work.pixels);
+        for _ in 0..1000 {
+            stack.push_group(frame, KNOCKOUT, None, &mut work).unwrap();
+            stack.pop_group(None, None, &mut work).unwrap();
+            stack.push_mask(frame, None, &mut work).unwrap();
+            let mask = stack.pop_mask(true, &[0; 256], &mut work).unwrap();
+            assert!(mask.rows.is_empty());
+            assert_eq!(mask.bytes(), 0);
+        }
+        assert_eq!((work.memory, work.peak, work.pixels), before);
+
+        stack.push_group(frame, KNOCKOUT, None, &mut work).unwrap();
+        for y in [3, 9_999] {
+            stack.mark(y, 0, 100, &GRAY, &mut work).unwrap();
+        }
+        let top = stack.levels.last().unwrap();
+        let Store::Rows(rows) = &top.store else {
+            panic!("rows by touch");
+        };
+        assert_eq!(made(rows), 2);
+        let found: Vec<u32> = rows.rows().map(|(row, _)| row).collect();
+        assert_eq!(found, [3, 9_999]);
+        assert_eq!(top.bytes, work.memory - before.0);
+
+        let held = work.memory;
+        stack.mark_noted(3, 5, 6, &GRAY, &mut work).unwrap();
+        let top = stack.levels.last().unwrap();
+        assert_eq!(made(&top.part), 1);
+        // The table and the bits of 64 rows of 100 pixels.
+        assert_eq!(work.memory - held, 157 * 16 + 64 * 100 / 8);
+        let noted = (0..100).filter(|&x| top.in_part(x, 3));
+        assert_eq!(noted.collect::<Vec<_>>(), [5]);
+        assert!(!top.in_part(5, 9_999));
+        stack.pop_group(None, None, &mut work).unwrap();
+        assert_eq!(work.memory, before.0);
+    }
+
+    /// A row in `levels` nested knockout groups is walked to its backdrop once, whatever the number
+    /// of marks, and each level past the first 64 counts 1.
+    #[test]
+    fn the_backdrop_of_a_row_is_found_once() {
+        let marked = |levels: usize, rows: u32, marks: usize| {
+            let frame = Rect::new(0, 0, 4, 4);
+            let (mut stack, mut work) = lazy(frame);
+            for _ in 0..levels {
+                stack.push_group(frame, KNOCKOUT, None, &mut work).unwrap();
+            }
+            let before = (WALKED.get(), work.pixels);
+            for _ in 0..marks {
+                for y in 0..rows {
+                    stack.mark(y, 0, 4, &GRAY, &mut work).unwrap();
+                }
+            }
+            (WALKED.get() - before.0, work.pixels - before.1)
+        };
+        for rows in [1, 2] {
+            let few = marked(2, rows, 1).1;
+            assert_eq!(marked(64, rows, 1).1, few);
+            assert_eq!(marked(65, rows, 1).1, few + u64::from(rows));
+        }
+        let (steps, pixels) = marked(1000, 1, 1000);
+        assert_eq!(steps, 1000);
+        assert_eq!(pixels, marked(2, 1, 1000).1 + 936);
     }
 }

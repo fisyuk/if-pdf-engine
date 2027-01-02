@@ -23,7 +23,7 @@ mod thin;
 mod walk;
 
 pub use grid::Grid;
-pub use source::stroke_reaches;
+pub use source::{stroke_depths, stroke_reaches};
 
 use crate::fill::{Held, RowCut, Rows};
 use crate::guard::Frame;
@@ -257,6 +257,9 @@ pub struct StrokeWork {
     pub segments: u64,
     /// Piece edges (an estimate before the fill).
     pub edges: u64,
+    /// The points made to look for the depths of an outline's curves past the renderer's
+    /// ([`stroke_marks`]); counted where the stroke ends in an error too.
+    pub depths: u64,
     /// Painted pieces.
     pub pieces: u64,
     /// Pixels of thin segments inside the clip box (before drawing).
@@ -320,7 +323,7 @@ pub fn stroke_rows(
     window: (Held, &mut RowCut),
     out: &mut dyn FnMut(&Runs) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    source::run(path, s, memory, spent, window, None, None, out)
+    source::run(path, s, memory, spent, window, None, None, None, out)
 }
 
 /// Whether the uncut [`stroke_area`] of `path` holds a span, for a stroke known to hold none in
@@ -407,6 +410,7 @@ fn search(
         (rows.map(|rows| (rows, (i32::MIN, i32::MAX))), &mut cut),
         Some(ask),
         None,
+        None,
         out,
     )?;
     let mut work = spent.fill;
@@ -426,12 +430,51 @@ fn search(
 /// ([`Stroke::variant`] is not read); [`Stroke::clip`] is not read (no clip test and no thin
 /// pixels: `stroke_thin_pixels` is not charged); the recognizer memory starts empty. An error of
 /// `out` ends the stroke with that error.
+///
+/// `left`: `None`, the pieces are the renderer's own, whose union has its overhang at the cut ends
+/// and its holes. `Some`, they are those of an outline that keeps the tolerance of
+/// [`Stroke::flatness`]: a curve is split until its cut ends keep it, within bounds, and what they
+/// go beyond the stroke at most, in `fixed`, is written there when it is more than the value it
+/// has; where the search for that depth would look into too many chords ([`stroke_depths`]) every
+/// curve keeps the renderer's depth, and what is written tells what that leaves; between the chords
+/// of a curve the pen's turn is filled (ISO 32000-2, 8.5.3.2); a dash of length 0 with butt ends is
+/// a thin segment across the path, not a piece.
 pub fn stroke_marks(
     path: &Path,
     s: &Stroke<'_>,
     window: Option<[i64; 4]>,
+    left: Option<&mut i64>,
     spent: &mut StrokeWork,
     out: &mut dyn FnMut(record::Mark) -> Result<(), Error>,
+) -> Result<(), Error> {
+    marks(path, s, (window, left, out), None, spent)
+}
+
+/// [`stroke_marks`] that tells the work of a dashed stroke's gaps: `chords` takes the number of
+/// chords of each curve, before the curve is looked at for its depth and before the dash walks over
+/// it, whether a dash falls on it or not. It hears nothing of a stroke without a dash, whose every
+/// chord is a piece ([`StrokeWork::edges`]), nor of one of width 0, whose every chord is a segment
+/// ([`StrokeWork::segments`]), nor of the numbers of the dash. An error of `chords` ends the stroke
+/// with that error.
+pub fn stroke_marks_charged(
+    path: &Path,
+    s: &Stroke<'_>,
+    window: Option<[i64; 4]>,
+    left: Option<&mut i64>,
+    chords: &mut dyn FnMut(u64) -> Result<(), Error>,
+    spent: &mut StrokeWork,
+    out: &mut dyn FnMut(record::Mark) -> Result<(), Error>,
+) -> Result<(), Error> {
+    marks(path, s, (window, left, out), Some(chords), spent)
+}
+
+/// [`stroke_marks`] and [`stroke_marks_charged`].
+fn marks(
+    path: &Path,
+    s: &Stroke<'_>,
+    marks: walk::Marks<'_>,
+    pay: Option<source::Pay<'_>>,
+    spent: &mut StrokeWork,
 ) -> Result<(), Error> {
     let s = Stroke {
         variant: crate::Variant::Opaque,
@@ -444,7 +487,8 @@ pub fn stroke_marks(
         spent,
         (None, &mut RowCut::default()),
         None,
-        Some((window, out)),
+        Some(marks),
+        pay,
         &mut |_| Ok(()),
     )
 }

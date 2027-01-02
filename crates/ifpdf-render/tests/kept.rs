@@ -3566,3 +3566,38 @@ fn a_complex_clip_served_is_paid_as_built() {
         }
     }
 }
+
+/// A store that holds no more of the page drops what it kept between two paints; the next paint
+/// has its own colour all the same, not that of the one before it. Paths of 1,024 segments fill
+/// the store at another paint for each limit.
+#[test]
+fn a_paint_after_the_store_is_full_has_its_own_colour() {
+    let mut content = String::new();
+    for k in 0..180 {
+        let x = (k % 18) * 4;
+        let y = (k / 18) * 7;
+        content += if k % 2 == 0 {
+            "1 0 0 0 k "
+        } else {
+            "0 0 0 1 k "
+        };
+        content += &format!("{x} {y} m ");
+        for s in 0..1022 {
+            content += &format!("{} {} l ", x + 3 * (s % 2), y + 5 * (s / 2 % 2));
+        }
+        content += &format!("{x} {y} 3 5 re f ");
+    }
+    let doc = open(Pdf::new("0 0 72 72", &content).bytes());
+    for limit in 2..6 {
+        let kept = KeptDocument::new(doc.clone(), limit << 20);
+        // Only a render of a window records the calls of the page.
+        let mut options = Options::new(72);
+        options.window = Some(Window {
+            x: 0,
+            y: 0,
+            width: 72,
+            height: 71,
+        });
+        same(&doc, &kept, &options).expect("renders");
+    }
+}

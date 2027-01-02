@@ -568,6 +568,30 @@ pub(crate) fn under(out: &mut Outline, s: &Seg, next: &Seg, r0: bool) -> Result<
     }
 }
 
+/// What the pen sweeps between two chords of one curve on the inside of the turn: where its inner
+/// corner goes back by more than the piece is long, the two pieces leave a triangle between them
+/// open, from the vertex to both inner corners. One more subpath, wound as the piece.
+pub(crate) fn swept(out: &mut Outline, s: &Seg, next: &Seg) {
+    let cross = |a: P, b: P| i128::from(a.0) * i128::from(b.1) - i128::from(b.0) * i128::from(a.1);
+    let (e, p, p2) = (s.e, s.p, next.p);
+    let (back, along) = (sub(p2, p), sub(e, s.o));
+    let turn = cross(p, p2);
+    if turn == 0 || dot(back, back) <= dot(along, along) {
+        return;
+    }
+    // Whether the piece, `o + p`, `o - p`, then along, is wound as the curve turns: then `+p` is the
+    // side it turns to.
+    let same = (turn > 0) == (cross(along, p) > 0);
+    out.move_to(e);
+    if same {
+        out.line_to(add(e, p));
+        out.line_to(add(next.o, p2));
+    } else {
+        out.line_to(sub(next.o, p2));
+        out.line_to(sub(e, p));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

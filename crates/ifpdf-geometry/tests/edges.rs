@@ -795,3 +795,546 @@ fn a_fill_left_out_costs_no_budget() {
     assert!(matches!(answer, Answer::Done { .. }), "{answer:?}");
     assert_eq!(parts, [Part::Stroke]);
 }
+
+//
+const FINE: f64 = 0.014_173_2;
+
+/// The quarter circle of radius 2 from `(102, 100)` to `(100, 102)`.
+const QUARTER: &str = "102 100 m 102 101.1045694997 101.1045694997 102 100 102 c";
+
+/// The outlines of the strokes of a page with `content`, without a budget.
+#[derive(Debug)]
+struct Outline {
+    edges: Vec<Edge>,
+    /// The largest [`Hit::tolerance`].
+    told: f64,
+}
+
+impl Outline {
+    fn of(content: &str, t: f64) -> Outline {
+        let doc = support::with_content(content);
+        let page = doc.page(1).expect("page 1").expect("page");
+        let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+        let mut query = Query::default();
+        query.region = Region::Page;
+        query.strokes = StrokeAs::Outline;
+        query.tolerance = t;
+        query.budget = None;
+        let (mut edges, mut told) = (Vec::new(), 0.0f64);
+        let answer = geometry
+            .edges(&query, &mut |hit: Hit<'_>| {
+                told = told.max(hit.tolerance);
+                edges.extend(hit.edges);
+                Flow::Continue
+            })
+            .expect("a query");
+        assert!(matches!(answer, Answer::Done { .. }), "{answer:?}");
+        // Below the page's floor the tolerance is the floor.
+        let raised = |w: &ifpdf_geometry::Warning| w.code == "geometry.tolerance";
+        assert!(answer.warnings().iter().all(raised), "{answer:?}");
+        Outline { edges, told }
+    }
+
+    /// The rings; every other edge is a line of a stroke without area.
+    fn rings(&self) -> Vec<&[[f64; 2]]> {
+        let rings = self.edges.iter().filter_map(|edge| match edge {
+            Edge::Line {
+                points,
+                closed: true,
+            } => Some(points.as_slice()),
+            _ => None,
+        });
+        rings.collect()
+    }
+
+    fn lines(&self) -> Vec<&[[f64; 2]]> {
+        let lines = self.edges.iter().filter_map(|edge| match edge {
+            Edge::Hairline { points } => Some(points.as_slice()),
+            _ => None,
+        });
+        lines.collect()
+    }
+
+    fn sides(&self) -> Vec<Segment> {
+        let sides = |ring: &[[f64; 2]]| segments(&(ring.to_vec(), true));
+        self.rings().into_iter().flat_map(sides).collect()
+    }
+
+    /// The area under the winding of the rings, holes negative.
+    fn area(&self) -> f64 {
+        let o = self.edges.first().map_or([0.0; 2], |_| self.sides()[0].0);
+        let twice = |(a, b): Segment| (a[0] - o[0]) * (b[1] - o[1]) - (b[0] - o[0]) * (a[1] - o[1]);
+        self.sides().into_iter().map(twice).sum::<f64>() / 2.0
+    }
+
+    fn perimeter(&self) -> f64 {
+        let length = |(a, b): Segment| (b[0] - a[0]).hypot(b[1] - a[1]);
+        self.sides().into_iter().map(length).sum()
+    }
+
+    /// How far a point of the rings lies outside those of `other`.
+    fn outside(&self, other: &Outline) -> f64 {
+        let sides = other.sides();
+        let inside = |p: [f64; 2]| {
+            let crossed = |&&(a, b): &&Segment| {
+                (a[1] > p[1]) != (b[1] > p[1])
+                    && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+            };
+            sides.iter().filter(crossed).count() % 2 == 1
+        };
+        let off = |p: &[f64; 2]| {
+            let near = sides.iter().map(|&side| to_segment(*p, side));
+            near.fold(f64::INFINITY, f64::min)
+        };
+        let points = self.rings().into_iter().flatten();
+        points.filter(|&&p| !inside(p)).map(off).fold(0.0, f64::max)
+    }
+}
+
+/// An outline goes no farther beyond the cut ends of its stroke than it tells. What the stroke is:
+/// its outline at a 64th of the tolerance. One row per rule of the depth: the turn of a curve at
+/// its end, dashes, a curve that turns only near its end, one whose last control point is its end,
+/// and unequal scales.
+#[test]
+fn a_cut_end_keeps_the_tolerance() {
+    for (content, most) in [
+        (format!("3 w {QUARTER} S"), 1.0),
+        (format!("3 w [0.6 0.4] 0 d {QUARTER} S"), 1.0),
+        ("3 w 100 100 m 102 100 105 103 112 110 c S".to_owned(), 1.0),
+        (
+            "6.8725 w 96.7127 107.273 m 94.1832 90.8011 98.9199 97.4312 y S".to_owned(),
+            2.0,
+        ),
+        (
+            "20 0 0 1 100 100 cm 2 w [0.55 0.3] 0 d 0 0 m 1.755 0 3.452 0.98 4.330 2.5 c S"
+                .to_owned(),
+            5.0,
+        ),
+    ] {
+        let (outline, fine) = (
+            Outline::of(&content, FINE),
+            Outline::of(&content, FINE / 64.0),
+        );
+        let off = outline.outside(&fine);
+        assert!(
+            off <= outline.told + fine.told && outline.told <= most * FINE,
+            "{content}: {} t outside, told {} t, the fine one {} t",
+            off / FINE,
+            outline.told / FINE,
+            fine.told / FINE
+        );
+    }
+    let dashes = Outline::of(&format!("3 w [0.6 0.4] 0 d {QUARTER} S"), FINE);
+    assert_eq!(dashes.rings().len(), 4);
+    // A half circle that ends on y 100, going down.
+    let half = "3 w 102 100 m 102 101.1045694997 101.1045694997 102 100 102 c \
+                98.8954305003 102 98 101.1045694997 98 100 c S";
+    let low = Outline::of(half, FINE).sides().into_iter().map(|s| s.0[1]);
+    let low = low.fold(f64::INFINITY, f64::min);
+    assert!(
+        low >= 100.0 - FINE,
+        "{} t beyond the cut",
+        (100.0 - low) / FINE
+    );
+}
+
+/// A pen wider than the curve sweeps what its chords leave open at the centre of curvature (ISO
+/// 32000-2, 8.5.3.2); at a corner between two lines only the notch on the outside is filled
+/// (8.4.3.4).
+#[test]
+fn a_wide_pen_leaves_no_hole() {
+    let turn = Outline::of(&format!("10 w {QUARTER} S"), FINE);
+    assert_eq!(turn.rings().len(), 1, "{turn:?}");
+    let want = std::f64::consts::FRAC_PI_4 * (7.0 * 7.0 + 3.0 * 3.0);
+    let off = (turn.area() - want).abs() / turn.perimeter();
+    assert!(off <= FINE, "{} for {want}", turn.area());
+    // Two pieces of 1 by 10, which meet in the square of 1 by 5 by the corner and hold 15 of its
+    // 25, and the bevel's triangle of 12.5 on the outside.
+    let corner = Outline::of("10 w 2 j 100 100 m 101 100 l 101 101 l S", FINE);
+    assert!((corner.area() - 31.5).abs() < 1.0e-3, "{}", corner.area());
+}
+
+/// The pieces of a stroke that share a corner share it in the outline too. A line round a
+/// rectangle with rounded corners has an outer and an inner boundary, no crack between them.
+#[test]
+fn pieces_meet_on_one_grid() {
+    let round = "1.0 w 43.40 32.5 m 107.30 32.5 l 109.79 32.5 111.80 34.51 111.80 37.00 c \
+                 111.80 54.90 l 111.80 57.39 109.79 59.40 107.30 59.40 c 43.40 59.40 l \
+                 40.91 59.40 38.9 57.39 38.9 54.90 c 38.9 37.00 l \
+                 38.9 34.51 40.91 32.5 43.40 32.5 c h S";
+    let outline = Outline::of(round, 0.1);
+    assert_eq!(outline.rings().len(), 2, "{outline:?}");
+}
+
+/// A stroke whose box is just under a power of two long, or just under what its tolerance lets the
+/// grid hold, is found: the two pixels round the box need room on the grid too.
+#[test]
+fn a_stroke_as_long_as_its_grid_is_found() {
+    for (content, t) in [
+        // Far longer than the page, so the tolerance comes from the stroke's box.
+        ("0 w -1000.3 100 m 3095.7 100 l S", 0.000_5),
+        ("1 w 2 j -1000.3 100 m 3094.2857 100 l S", 0.000_5),
+        // The tolerance asked for, 8 pixels of the stroker in it.
+        ("0 w -100 100 m 1947.9995 100 l S", 0.003_906_249_5),
+    ] {
+        assert!(!Outline::of(content, t).edges.is_empty(), "{content}");
+    }
+}
+
+/// The finer chords of a curve stop before their directions are noise: near a cusp the outline
+/// would lose area. The area is that at a 64th of the tolerance.
+#[test]
+fn a_curve_near_a_cusp_keeps_its_area() {
+    let cusp = "3 w [100 1] 0 d 100 100 m 110 106 100.2 106 109.8 100 c S";
+    let area = Outline::of(cusp, 0.1).area();
+    assert!((area - 39.02).abs() <= 0.5, "{area}");
+}
+
+/// Where the depth is bounded the outline tells how far it may lie, and the work and the points
+/// stay bounded.
+#[test]
+fn a_capped_curve_tells_its_tolerance() {
+    let content = format!("40 w {QUARTER} S");
+    let doc = support::with_content(&content);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    let mut query = Query::default();
+    query.strokes = StrokeAs::Outline;
+    query.tolerance = FINE;
+    query.budget = Some(ifpdf_geometry::DEFAULT_BUDGET);
+    let answer = geometry.edges(&query, &mut |_| Flow::Continue);
+    let answer = answer.expect("a query");
+    assert!(matches!(answer, Answer::Done { .. }), "{answer:?}");
+    let outline = Outline::of(&content, FINE);
+    assert!(outline.told > FINE, "{}", outline.told);
+    let points = outline.sides().len();
+    assert!(points <= 1_200, "{points} points");
+}
+
+/// The caps of a dash of length 0 are painted, along the path (ISO 32000-2, 8.5.3.2): butt ends
+/// as the line across it, round ones as a disc, square ones as a square.
+#[test]
+fn a_dash_of_no_length() {
+    for (path, along) in [
+        ("100 100 m 117 100 l", [1.0, 0.0]),
+        ("100 100 m 110.2 113.6 l", [0.6, 0.8]),
+    ] {
+        let at = |cap: u32| Outline::of(&format!("3 w {cap} J [0 5] 0 d {path} S"), FINE);
+        let centre = |k: usize| {
+            let far = 5.0 * k as f64;
+            [100.0 + far * along[0], 100.0 + far * along[1]]
+        };
+        let butt = at(0);
+        let lines = butt.lines();
+        assert_eq!((lines.len(), butt.edges.len()), (4, 4), "{butt:?}");
+        for (k, line) in lines.iter().enumerate() {
+            let &[a, b] = *line else {
+                panic!("{line:?} of {path}");
+            };
+            let (c, d) = (centre(k), [b[0] - a[0], b[1] - a[1]]);
+            // Its middle on the path, 3 pt long, no part of it along the path.
+            let middle = [(a[0] + b[0]) / 2.0 - c[0], (a[1] + b[1]) / 2.0 - c[1]];
+            let (long, skew) = (d[0].hypot(d[1]), d[0] * along[0] + d[1] * along[1]);
+            assert!(
+                middle[0].hypot(middle[1]) <= FINE
+                    && (long - 3.0).abs() <= FINE
+                    && skew.abs() <= FINE,
+                "{line:?} of {path}"
+            );
+        }
+        for (cap, area) in [(1, std::f64::consts::PI * 2.25), (2, 9.0)] {
+            let caps = at(cap);
+            assert_eq!((caps.rings().len(), caps.edges.len()), (4, 4), "{caps:?}");
+            let off = (caps.area() - 4.0 * area).abs() / caps.perimeter();
+            assert!(off <= FINE, "{} of {path}, cap {cap}", caps.area());
+        }
+    }
+    // Dashes at 0, 2 to 6, 9 and 11 to 15.
+    let mixed = Outline::of("3 w [0 2 4 3] 0 d 100 100 m 116 100 l S", FINE);
+    assert_eq!((mixed.lines().len(), mixed.rings().len()), (2, 2));
+
+    // Every dash is work, outside the region too. The region is within the reach of the stroke,
+    // 15 pt by its miter limit: farther out the stroker is not asked at all.
+    let content = "3 w [0 0.001] 0 d 100 100 m 250 100 l S";
+    let doc = support::with_content(content);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    let mut query = Query::default();
+    query.region = Region::Rect([0.0, 0.0, 300.0, 90.0]);
+    query.strokes = StrokeAs::Outline;
+    query.tolerance = FINE;
+    query.budget = Some(10_000);
+    let answer = geometry.edges(&query, &mut |_| Flow::Continue);
+    assert!(matches!(answer, Ok(Answer::GaveUp { .. })), "{answer:?}");
+}
+
+/// A line of width 0 along a side of a rectangular clip is in the clip, whatever the rounding
+/// of the stroker; one that only touches the side, or lies beside it, is not.
+#[test]
+fn a_thin_line_on_a_side_of_a_clip() {
+    let lines = |rest: &str| {
+        let content = format!("20 20 13.58 13.58 re W n 0 w {rest} S");
+        let outline = Outline::of(&content, FINE);
+        let lines: Vec<_> = outline.lines().iter().map(|l| l.to_vec()).collect();
+        assert_eq!(lines.len(), outline.edges.len(), "{content}");
+        lines
+    };
+    for (path, want) in [
+        ("20 15 m 20 50 l", [[20.0, 20.0], [20.0, 33.58]]),
+        ("33.58 15 m 33.58 50 l", [[33.58, 20.0], [33.58, 33.58]]),
+        ("15 20 m 50 20 l", [[20.0, 20.0], [33.58, 20.0]]),
+        ("15 33.58 m 50 33.58 l", [[20.0, 33.58], [33.58, 33.58]]),
+    ] {
+        let found = lines(path);
+        let near = |p: &[f64; 2], q: &[f64; 2]| {
+            (p[0] - q[0]).abs() <= 1.0e-4 && (p[1] - q[1]).abs() <= 1.0e-4
+        };
+        let same = |line: &Vec<[f64; 2]>| {
+            line.len() == 2 && line.iter().zip(&want).all(|(p, q)| near(p, q))
+        };
+        assert!(
+            found.len() == 1 && found.iter().all(same),
+            "{path}: {found:?}"
+        );
+    }
+    for path in [
+        "10 25 m 20 25 l",
+        "33.58 25 m 50 25 l",
+        "25 10 m 25 20 l",
+        "25 33.58 m 25 50 l",
+        // 2 t outside.
+        "19.9716 15 m 19.9716 50 l",
+        "33.6084 15 m 33.6084 50 l",
+    ] {
+        assert_eq!(lines(path), Vec::<Vec<[f64; 2]>>::new(), "{path}");
+    }
+    let dots = lines("[0 5] 0 d 22 25 m 33 25 l");
+    assert_eq!(dots.len(), 3, "{dots:?}");
+}
+
+/// Stroked text under a `Tm` without an inverse is not on the page: the object stays in the
+/// list, its stroke is not found and nothing is said to be left out.
+#[test]
+fn text_without_an_inverse_has_no_stroke() {
+    let content = "BT /F 20 Tf 1 Tr 2 w 1 1 0 0 40 40 Tm (AB) Tj ET 100 200 10 10 re f";
+    let doc = support::with_content(content);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    let text = &geometry.objects()[0];
+    assert!(text.kind == Kind::Text && text.stroke.is_some(), "{text:?}");
+    for strokes in [StrokeAs::Outline, StrokeAs::Path] {
+        let (found, answer) = hits(&geometry, Region::Page, strokes, FINE);
+        assert_eq!(found.keys().collect::<Vec<_>>(), [&(1, 0)]);
+        assert_eq!(answer.warnings(), []);
+    }
+}
+
+/// `first` and then `more` curves of 50 pt, on and back within a square beside it.
+fn and_curves(first: &str, more: usize) -> String {
+    let mut content = first.to_owned();
+    for i in 0..more {
+        let (from, to) = if i % 2 == 0 { (200, 250) } else { (250, 200) };
+        content += &format!(" {from} 200 {to} 200 {to} 250 c");
+    }
+    content + " S"
+}
+
+/// Where the curves are too many to look for the depth of each, the stroke has the renderer's
+/// depth and tells what that leaves: here the far end of a dash on the first curve. The stroke
+/// itself is that curve alone at a 64th of the tolerance.
+#[test]
+fn a_stroke_of_many_curves_tells_its_tolerance() {
+    let dash = format!("3 w [1.5 100000000] 0 d {QUARTER}");
+    let fine = Outline::of(&format!("{dash} S"), FINE / 64.0);
+    // 256 chords each at the deepest, in a bound of 2^17.
+    let (few, many) = (and_curves(&dash, 400), and_curves(&dash, 600));
+    let few = Outline::of(&few, FINE);
+    assert!(few.told <= FINE && few.outside(&fine) <= FINE + fine.told);
+    // A closed path that ends in a gap: the dash at its start is cut there, and the carry of the
+    // dash over the start finds it. Curves that are a point each pass the bound.
+    let pen = "1 0 0 1 200 200 cm 18.2998 0 0 1 0 0 cm 2 j 0.5760 w [0.225 0.108] 0 d";
+    let rest = "0.5531 -0.3657 -0.3482 -0.4875 v h S";
+    let start = "0.2360 -0.4834";
+    let closed = Outline::of(&format!("{pen} {start} m {rest}"), FINE / 64.0);
+    let points = format!("{start} {start} {start} c ").repeat(16_500);
+    let points = format!("{pen} {start} m {points}{rest}");
+    for (content, fine) in [(many, fine), (points, closed)] {
+        let many = Outline::of(&content, FINE);
+        let off = many.outside(&fine);
+        assert!(
+            off > FINE && off <= many.told + fine.told,
+            "{} t outside, told {} t",
+            off / FINE,
+            many.told / FINE
+        );
+    }
+}
+
+/// A stroke whose segments the renderer's depth keeps within the stroker's limit does not meet it
+/// for the cut ends of its curves, in `edges` and in the box of the page. Each segment is charged
+/// for every number of the dash.
+#[test]
+fn finer_curves_do_not_reach_the_limit_of_segments() {
+    let gaps = " 1".repeat(998);
+    let content = and_curves(&format!("20 w [1 100000000{gaps}] 0 d 200 200 m"), 400);
+    assert_eq!(Outline::of(&content, FINE).rings().len(), 1);
+    let doc = support::with_content(&content);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry =
+        PageGeometry::for_extent(&doc, &page, &Options::default()).expect("a prepared page");
+    let region = [0.0, 0.0, 400.0, 300.0];
+    let extent = geometry.extent(&mut ifpdf_geometry::ExtentQuery {
+        region,
+        lines: region,
+        tolerance: FINE,
+        white: &mut |_, _| false,
+        cancel: ifpdf_host::Cancel::new(),
+    });
+    assert!(extent.expect("a box").bounds.is_some());
+}
+
+/// An ordinary page of thin curves, whose cut ends keep the tolerance as they are, pays for no
+/// search: a small region has its answer within the default budget.
+#[test]
+fn curves_that_need_no_search_pay_for_none() {
+    let mut content = String::from("0.5 w");
+    // 60 slanted waves, so the box of each meets the region.
+    for row in 0..60 {
+        let at = |i: f64, off: f64| (4.0 * i, 5.0 * f64::from(row) - 190.0 + 3.0 * i + off);
+        let (x, y) = at(0.0, 0.0);
+        content += &format!(" {x} {y} m");
+        for i in 0..100 {
+            let i = f64::from(i);
+            for (x, y) in [at(i + 0.25, 4.0), at(i + 0.75, -4.0), at(i + 1.0, 0.0)] {
+                content += &format!(" {x} {y}");
+            }
+            content += " c";
+        }
+        content += " S";
+    }
+    let doc = support::with_content(&content);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    let mut query = Query::default();
+    query.region = Region::Rect([100.0, 100.0, 110.0, 110.0]);
+    query.strokes = StrokeAs::Outline;
+    query.tolerance = 0.1;
+    query.budget = Some(ifpdf_geometry::DEFAULT_BUDGET);
+    let answer = geometry.edges(&query, &mut |_| Flow::Continue);
+    let answer = answer.expect("a query");
+    assert!(matches!(answer, Answer::Done { .. }), "{answer:?}");
+}
+
+/// The points the search for the depths makes are charged, past a free part: a small budget gives
+/// up, though the one dash of the stroke would cost it little. The default budget holds it.
+///
+#[test]
+fn the_search_for_the_depths_is_charged() {
+    let content = and_curves("20 w [1 100000000] 0 d 200 200 m", 500);
+    let doc = support::with_content(&content);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    let ask = |budget: u64| {
+        let mut query = Query::default();
+        query.region = Region::Page;
+        query.strokes = StrokeAs::Outline;
+        query.tolerance = FINE;
+        query.budget = Some(budget);
+        let answer = geometry.edges(&query, &mut |_| Flow::Continue);
+        answer.expect("a query")
+    };
+    assert!(matches!(ask(100_000), Answer::GaveUp { .. }));
+    assert!(matches!(
+        ask(ifpdf_geometry::DEFAULT_BUDGET),
+        Answer::Done { .. }
+    ));
+}
+
+/// The answer of a page of `content`, its strokes as outlines, within `budget`.
+fn within(content: &str, budget: Option<u64>) -> Answer {
+    let doc = support::with_content(content);
+    let page = doc.page(1).expect("page 1").expect("page");
+    let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+    let mut query = Query::default();
+    query.region = Region::Page;
+    query.strokes = StrokeAs::Outline;
+    query.tolerance = FINE;
+    query.budget = budget;
+    let answer = geometry.edges(&query, &mut |_| Flow::Continue);
+    answer.expect("a query")
+}
+
+/// `strokes` strokes of ten quarter circles of 50 pt each under the pen `pen`, and the same with the
+/// curves' points joined by lines.
+fn curves_and_lines(pen: &str, strokes: usize) -> [String; 2] {
+    let turn = |item: [&str; 3]| {
+        let points = "200 227.6 222.4 250 250 250 222.4 250 200 227.6 200 200";
+        let points: Vec<&str> = points.split(' ').collect();
+        let points = points.chunks(2).zip(item.into_iter().cycle());
+        points
+            .map(|(p, end)| format!("{} {end}", p.join(" ")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let path = |turn: String| format!("200 200 m {}S ", (turn + " ").repeat(5));
+    let (curves, lines) = (path(turn(["", "", "c"])), path(turn(["l"; 3])));
+    [curves, lines].map(|path| format!("20 w {pen} {}", path.repeat(strokes)))
+}
+
+/// The walk over the chords of a dashed stroke's curves is charged, in a gap too, where no piece
+/// tells of it: a unit a chord, so twice the strokes cost twice. A quarter circle of radius r
+/// within t takes at least pi/2 / sqrt(8 t / r) chords. A dash over all of the path costs as much
+/// more than the stroke without a dash, which its pieces charge already. Butt and square caps have
+/// the depths of their curves looked for, round caps do not: the chords a deeper depth adds are paid too.
+#[test]
+fn a_dashed_stroke_pays_for_its_gaps() {
+    let chords = |pen: &str, strokes: usize| {
+        let [curves, lines] = curves_and_lines(pen, strokes).map(|c| within(&c, None).work());
+        curves - lines
+    };
+    let least = std::f64::consts::FRAC_PI_2 / (8.0 * FINE / 50.0).sqrt();
+    let caps = ["0 J", "1 J", "2 J"].map(|cap| {
+        let gap = format!("{cap} [1 100000000] 10 d");
+        // So few that the search for the depths stays within its free part.
+        let once = chords(&gap, 4);
+        assert!(once as f64 >= 40.0 * least, "{cap}: {once}");
+        assert_eq!(chords(&gap, 8), 2 * once, "{cap}");
+        once
+    });
+    let [butt, round, square] = caps;
+    assert!(butt > round && square > round, "{caps:?}");
+    let of = |pen: &str| within(&curves_and_lines(pen, 10)[0], None).work();
+    let more = of("1 J [100000000 1] 0 d") - of("1 J");
+    assert_eq!(more, chords("1 J [1 100000000] 10 d", 10));
+}
+
+/// Many strokes that lie in a gap of their dash end within a small budget. Round caps: the depths
+/// of their curves are not looked for, which has a charge of its own.
+#[test]
+fn many_strokes_in_a_gap_give_up() {
+    let [curves, lines] = curves_and_lines("1 J [1 100000000] 10 d", 100);
+    let budget = Some(20_000);
+    assert!(matches!(within(&lines, budget), Answer::Done { .. }));
+    assert!(matches!(within(&curves, budget), Answer::GaveUp { .. }));
+}
+
+/// A straight line written as a curve, its control points off it by less than the finest steps of
+/// the stroker show at its fewest pixels, costs what a line does. Beside the pen nothing was left
+/// of the curve's tolerance at the finer steps, and it came to thousands of chords.
+#[test]
+fn a_straight_curve_is_a_line() {
+    for dash in ["", "[100 50] 0 d", "1 J"] {
+        let content = format!("1 w {dash} 20 50 m 22 50.000005 24 50 26 50 c S");
+        let doc = support::with_content(&content);
+        let page = doc.page(1).expect("page 1").expect("page");
+        let geometry = PageGeometry::new(&doc, &page, &Options::default()).expect("a walk");
+        let mut query = Query::default();
+        query.region = Region::Page;
+        query.strokes = StrokeAs::Outline;
+        query.tolerance = FINE;
+        query.budget = Some(10_000);
+        let answer = geometry.edges(&query, &mut |_| Flow::Continue);
+        let answer = answer.expect("a query");
+        assert!(matches!(answer, Answer::Done { .. }), "{dash}: {answer:?}");
+    }
+}

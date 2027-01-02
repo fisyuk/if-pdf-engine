@@ -2150,3 +2150,121 @@ fn p1b_deterministic_in_two_processes() {
         .expect("the result of the second process");
     assert_eq!(theirs, p1b_outcome());
 }
+
+/// What `value` holds, with the references followed.
+fn deep(doc: &Document, value: &Object) -> String {
+    match value {
+        Object::Ref(id) => match &doc.get(*id).expect("get").expect("object").body {
+            Body::Object(object) => deep(doc, object),
+            Body::Stream(stream) => {
+                format!(
+                    "{} {:?}",
+                    deep(doc, &Object::Dict(stream.dict.clone())),
+                    &stream.data[..]
+                )
+            }
+        },
+        Object::Array(items) => items.iter().map(|v| deep(doc, v) + " ").collect(),
+        Object::Dict(dict) => (dict.iter())
+            .map(|(key, v)| format!("{key:?} {} ", deep(doc, v)))
+            .collect(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// A font written in the `/Font` of a page has resources of its own; what they name as the page
+/// does is another thing. The page and the glyph look as before, and each dictionary gets what it
+/// gets in the same file with the font in an object of its own.
+#[test]
+fn resources_of_a_font_written_in_the_page() {
+    let shading = |color: &str, end: &str| {
+        format!(
+            "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 8 0] /Extend [true true] \
+             /Function << /FunctionType 2 /Domain [0 1] /C0 [{color}] /C1 [{end}] /N 1 >> >>"
+        )
+    };
+    let font = format!(
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 8 8] /FontMatrix [1 0 0 1 0 0] \
+         /FirstChar 97 /LastChar 97 /Widths [8] /Encoding << /Differences [97 /a] >> \
+         /CharProcs << /a 7 0 R >> /Resources << /ColorSpace << /C [/ICCBased 6 0 R] >> \
+         /Shading << /S {} >> >> >>",
+        shading("0 0 1", "0 0.2 1")
+    );
+    let make = |direct: bool| {
+        let named = if direct { font.as_str() } else { "8 0 R" };
+        doc(
+            &format!(
+                "/Resources << /ColorSpace << /C [/ICCBased 5 0 R] >> /Shading << /S {} >> \
+                 /Font << /T {named} >> >>",
+                shading("1 0 0", "1 0.2 0")
+            ),
+            b"/C cs 1 0 0 sc 0 0 4 2 re f q 0 2 4 2 re W n /S sh Q \
+              BT /T 1 Tf 1 0 0 1 0 4 Tm (a) Tj ET",
+            vec![
+                icc("ifpdf-color/profiles/sRGB.icc", 3),
+                icc(WIDE, 3),
+                stream(
+                    "",
+                    b"8 0 d0 /C cs 1 0 0 sc 0 0 4 2 re f q 0 2 4 2 re W n /S sh Q",
+                ),
+                font.clone().into_bytes(),
+            ],
+        )
+    };
+    let after = [false, true].map(|direct| {
+        converted(
+            &format!("direct {direct}"),
+            &|| make(direct),
+            &[ifpdf_render::Bits::Eight],
+        );
+        let mut doc = make(direct);
+        run(&mut doc, &plan(), &Limits::default()).expect("run");
+        let at = |object: &Object, path: &[&str]| {
+            path.iter().fold(object.clone(), |object, key| {
+                let object = resolve(&doc, &object).expect("resolve").expect("object");
+                object
+                    .as_dict()
+                    .and_then(|d| d.get(key.as_bytes()))
+                    .expect(key)
+                    .clone()
+            })
+        };
+        let page = at(&object(&doc, 3), &["Resources"]);
+        let font = at(&page, &["Font", "T", "Resources"]);
+        [&page, &font].map(|dict| {
+            [["ColorSpace", "C"], ["Shading", "S"]].map(|path| deep(&doc, &at(dict, &path)))
+        })
+    });
+    let [apart, direct] = after;
+    assert_eq!(direct, apart);
+    assert_ne!(direct[0], direct[1]);
+}
+
+/// `9 /I cs` selects `/I`, as the interpreter reads it, for the conversion and for the spot colour
+/// step.
+#[test]
+fn a_space_after_an_operand_too_many() {
+    let of = |space: &str, content: &str, inks: bool, more: &str| {
+        let mut plan = plan();
+        if inks {
+            plan.inks = Some(ifpdf_inks::Convert {
+                inks: vec!["*".to_string()],
+                ..Default::default()
+            });
+        }
+        let mut doc = doc(
+            &format!("/Resources << /ColorSpace << /I {space} >> >>"),
+            format!("{more}{content} 0 0 8 8 re f").as_bytes(),
+            vec![icc("ifpdf-color/profiles/sRGB.icc", 3)],
+        );
+        run(&mut doc, &plan, &Limits::default()).expect("run");
+        plates(&doc, &plan, ifpdf_render::Bits::Eight)
+    };
+    for (space, content, inks) in [
+        ("[/ICCBased 5 0 R]", "/I cs 1 0 0 sc", false),
+        (SPOT_RGB, "/I cs 1 scn", true),
+    ] {
+        let [with, without] = ["9 ", ""].map(|more| of(space, content, inks, more));
+        assert!(with == without, "{content}");
+    }
+}

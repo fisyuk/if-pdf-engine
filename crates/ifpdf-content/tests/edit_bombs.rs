@@ -10,6 +10,7 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use ifpdf_content::edit::annots::{self, Annotations, Purpose, Types, unlink};
 use ifpdf_content::edit::{Rewrite, Scope, isolate, plan_pages, resolve_dict, taken_names};
 use ifpdf_content::{Pos, Span, StreamRef};
 use ifpdf_cos::testing::zlib;
@@ -626,4 +627,281 @@ fn two_overlays_on_1000_pages_over_20000_forms() {
             .to_vec();
         println!("overlays\tround {round}\tplan {planned:.3} s\tedit {spent:.3} s");
     }
+}
+
+//
+fn times() -> u32 {
+    let times = std::env::var("S476_TIMES").ok();
+    times.map_or(1, |times| times.parse().expect("S476_TIMES is a number"))
+}
+
+/// `count` texts of `text(k)`.
+fn each(count: u32, text: impl Fn(u32) -> String) -> String {
+    (0..count).map(text).collect()
+}
+
+fn stream(dict: &str, data: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    stream_into(&mut out, dict, data.as_bytes());
+    out
+}
+
+/// A document of `pages` pages with the entries `page(k)`. The object `n` of `objects` is numbered
+/// 3 + `n`, and after them stand `repeated` times the body `body(k)`; then the pages.
+fn sharing(
+    root: &str,
+    objects: &[Vec<u8>],
+    (repeated, body): (u32, &dyn Fn(u32) -> Vec<u8>),
+    (pages, page): (u32, &dyn Fn(u32) -> String),
+) -> Document {
+    let fixed = 3 + objects.len() as u32;
+    let first = fixed + repeated;
+    let bytes = file(first - 1 + pages, |number, out| match number {
+        1 => out.extend_from_slice(format!("<< /Type /Catalog /Pages 2 0 R {root} >>").as_bytes()),
+        2 => {
+            let kids = each(pages, |k| format!("{} 0 R ", first + k));
+            let node = format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>");
+            out.extend_from_slice(node.as_bytes());
+        }
+        n if n < fixed => out.extend_from_slice(&objects[n as usize - 3]),
+        n if n < first => out.extend_from_slice(&body(n - fixed)),
+        n => {
+            let entries = page(n - first);
+            let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] {entries} >>");
+            out.extend_from_slice(page.as_bytes());
+        }
+    });
+    open(bytes)
+}
+
+/// Runs the edit `run`, prints its time and its outcome, which is `Ok` or `Limit`.
+fn timed(label: &str, run: impl FnOnce() -> Result<(), ifpdf_model::Error>) {
+    let start = Instant::now();
+    let done = run();
+    let spent = start.elapsed().as_secs_f64();
+    let outcome = match &done {
+        Ok(()) => "ok",
+        Err(error) => &error.message,
+    };
+    println!("{label} x{}\t{spent:.3} s\t{outcome}", times());
+    if let Err(error) = done {
+        assert_eq!(error.kind, ErrorKind::Limit, "{error:?}");
+    }
+}
+
+fn first_token(doc: &Document, id: u32) -> Result<(), ifpdf_model::Error> {
+    let mut rewrite = Rewrite::new();
+    let span = Span {
+        from: part(id, 0),
+        to: part(id, 1),
+    };
+    rewrite.replace(Scope::Object, span, b"b".to_vec());
+    rewrite.prepare(doc).map(|_| ())
+}
+
+fn drawn(doc: &Document, stamp: Types) -> Result<(), ifpdf_model::Error> {
+    let plan = Annotations {
+        keep: Types::None,
+        stamp,
+        purpose: Purpose::Print,
+    };
+    annots::prepare(doc, &plan, &EditOptions::default()).map(|_| ())
+}
+
+const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 9 9]";
+
+/// Pages over one `/Contents` of 10⁵ parts, page 1 edited.
+#[test]
+#[ignore = "M1: release, one by one"]
+fn m1_pages_over_one_list_of_parts() {
+    const PARTS: u32 = 100_000;
+    let list = format!("[{}]", each(PARTS, |k| format!("{} 0 R ", 4 + k)));
+    let doc = sharing(
+        "",
+        &[list.into_bytes()],
+        (PARTS, &|_| stream("", "a")),
+        (500 * times(), &|_| "/Contents 3 0 R".into()),
+    );
+    timed("m1", || first_token(&doc, 4));
+}
+
+/// Pages over one `/XObject` of 3,000 forms, page 1 edited.
+#[test]
+#[ignore = "M2: release, one by one"]
+fn m2_pages_over_many_forms() {
+    const FORMS: u32 = 3_000;
+    let list = format!("<< {} >>", each(FORMS, |k| format!("/X{k} {} 0 R ", 5 + k)));
+    let doc = sharing(
+        "",
+        &[stream("", "a"), list.into_bytes()],
+        (FORMS, &|_| stream(FORM, "")),
+        (3_000 * times(), &|_| {
+            "/Contents 3 0 R /Resources << /XObject 4 0 R >>".into()
+        }),
+    );
+    timed("m2", || first_token(&doc, 3));
+}
+
+/// Pages over one `/Annots` of 10⁵, the annotations drawn into the pages.
+#[test]
+#[ignore = "M3: release, one by one"]
+fn m3_pages_over_one_list_of_annotations() {
+    let annot = "<< /Type /Annot /Subtype /Stamp /F 4 /Rect [0 0 9 9] /AP << /N 3 0 R >> >>";
+    let list = format!("[{}]", "4 0 R ".repeat(100_000));
+    let doc = sharing(
+        "",
+        &[stream(FORM, ""), annot.into(), list.into_bytes()],
+        (0, &|_| Vec::new()),
+        (100 * times(), &|_| "/Annots 5 0 R".into()),
+    );
+    timed("m3", || drawn(&doc, Types::All));
+}
+
+/// A stream of short tokens, 2²⁴ bytes and with `S476_TIMES=8` 2²⁷: a plan and an edit.
+///
+#[test]
+#[ignore = "M4: release, one by one"]
+fn m4_a_stream_of_tokens() {
+    let data = zlib(&b"a ".repeat((1 << 23) * times() as usize));
+    let mut content = Vec::new();
+    stream_into(&mut content, "/Filter /FlateDecode", &data);
+    let doc = sharing(
+        "",
+        &[content],
+        (0, &|_| Vec::new()),
+        (1, &|_| "/Contents 3 0 R".into()),
+    );
+    timed("m4 plan", || plan_pages(&doc, &[1], true, true).map(|_| ()));
+    timed("m4 edit", || first_token(&doc, 3));
+}
+
+/// Annotations whose `/Subtype` is one array of 10⁵; an appearance that uses a name of such a
+/// dictionary beside a `/DR`.
+#[test]
+#[ignore = "M5: release, one by one"]
+fn m5_questions_over_one_large_object() {
+    let nulls = "null ".repeat(100_000);
+    let annot = "<< /Type /Annot /Subtype 3 0 R /Rect [0 0 9 9] >> ";
+    let typed = sharing(
+        "",
+        &[format!("[{nulls}]").into_bytes()],
+        (0, &|_| Vec::new()),
+        (1, &|_| {
+            format!("/Annots [{}]", annot.repeat(10_000 * times() as usize))
+        }),
+    );
+    timed("m5 subtype", || drawn(&typed, Types::None));
+    let look = format!("{FORM} /Resources << /ExtGState 4 0 R >>");
+    let annot = "<< /Type /Annot /Subtype /Stamp /F 4 /Rect [0 0 9 9] /AP << /N 3 0 R >> >>";
+    let named = sharing(
+        "/AcroForm << /DR << /ExtGState << /b << >> >> >> >>",
+        &[
+            stream(&look, &"/a gs ".repeat(10_000 * times() as usize)),
+            format!("<< /a << /LW 1 >> /z [{nulls}] >>").into_bytes(),
+        ],
+        (0, &|_| Vec::new()),
+        (1, &|_| format!("/Annots [{annot}]")),
+    );
+    timed("m5 names", || drawn(&named, Types::All));
+}
+
+/// `unlink` of pages over one array of 3,000, and of fields over one `/Kids` of 10⁵.
+#[test]
+#[ignore = "M6: release, one by one"]
+fn m6_links_over_one_array() {
+    const ITEMS: u32 = 3_000;
+    let gone = |doc: &Document| unlink(doc, &[(1, ObjId::new(3, 0))]).map(|_| ());
+    let list = format!("[3 0 R {}]", each(ITEMS, |k| format!("{} 0 R ", 5 + k)));
+    let pages = sharing(
+        "",
+        &[
+            b"<< /Type /Annot /Subtype /Popup /Rect [0 0 9 9] >>".to_vec(),
+            list.into_bytes(),
+        ],
+        (ITEMS, &|_| b"<< /Type /Annot /Subtype /Link >>".to_vec()),
+        (3_000 * times(), &|_| "/Annots 4 0 R".into()),
+    );
+    timed("m6 pages", || gone(&pages));
+    let nodes = 10_000 * times();
+    let fields = each(nodes, |k| format!("{} 0 R ", 5 + k));
+    let kids = sharing(
+        &format!("/AcroForm << /Fields [3 0 R {fields}] >>"),
+        &[
+            b"<< /Type /Annot /Subtype /Widget /Rect [0 0 9 9] >>".to_vec(),
+            format!("[{}]", "null ".repeat(100_000)).into_bytes(),
+        ],
+        (nodes, &|_| b"<< /Kids 4 0 R >>".to_vec()),
+        (1, &|_| "/Annots [3 0 R]".into()),
+    );
+    timed("m6 kids", || gone(&kids));
+}
+
+/// An entry walked, a name lent, a state of an appearance.
+///
+#[test]
+#[ignore = "M7: release, one by one"]
+fn m7_prices_of_work() {
+    const FORMS: u32 = 100_000;
+    const NAMES: u32 = 20_000;
+    let pages = 100 * times();
+    let all: Vec<usize> = (1..=pages as usize).collect();
+    let unlike = |k| format!("/Resources << /XObject 4 0 R /Font << /F{k} null >> >>");
+    let list = format!("<< {} >>", each(FORMS, |k| format!("/X{k} 3 0 R ")));
+    let walks = sharing(
+        "",
+        &[stream(FORM, ""), list.into_bytes()],
+        (0, &|_| Vec::new()),
+        (pages, &unlike),
+    );
+    timed("m7 walks", || {
+        plan_pages(&walks, &all, true, true).map(|_| ())
+    });
+    let names = each(NAMES, |k| format!("/N{k} gs "));
+    let stamp = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP << /N 3 0 R >> >>";
+    let loans = sharing(
+        "",
+        &[stream(FORM, &names), b"<< /X 3 0 R >>".to_vec()],
+        (0, &|_| Vec::new()),
+        (pages, &|k| format!("{} /Annots [{stamp}]", unlike(k))),
+    );
+    timed("m7 loans", || {
+        plan_pages(&loans, &all, true, true).map(|_| ())
+    });
+    let states = each(10_000, |k| format!("/S{k} 3 0 R "));
+    let annot = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP 4 0 R >> ";
+    let looks = sharing(
+        "",
+        &[
+            stream(FORM, ""),
+            format!("<< /N << {states} >> >>").into_bytes(),
+        ],
+        (0, &|_| Vec::new()),
+        (1, &|_| {
+            format!("/Annots [{}]", annot.repeat(pages as usize))
+        }),
+    );
+    timed("m7 states", || {
+        plan_pages(&looks, &[1], true, true).map(|_| ())
+    });
+}
+
+/// A page with a stream of 20 MB, edited in 1,000 places.
+#[test]
+#[ignore = "O2: release, one by one"]
+fn o2_a_large_stream_with_1000_edits() {
+    const UNIT: &[u8] = b"0.5 0 0 rg 10.25 20.5 30 40 re f\n";
+    const UNITS: usize = 20_000_000 / UNIT.len();
+    let mut doc = open(one_page(&UNIT.repeat(UNITS)));
+    let mut rewrite = Rewrite::new();
+    for k in 0..1_000 {
+        let at = k * (UNITS / 1_000) * UNIT.len();
+        let span = Span {
+            from: part(4, at),
+            to: part(4, at + 3),
+        };
+        rewrite.replace(Scope::Object, span, b"0.25".to_vec());
+    }
+    timed("o2", || {
+        rewrite.apply(&mut doc, &EditOptions::default()).map(|_| ())
+    });
 }

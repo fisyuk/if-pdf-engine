@@ -191,3 +191,49 @@ fn unseen_paints() {
         &[b"<< /Type /OCG /Name (off) >>".to_vec()],
     );
 }
+
+/// A line of width 0 along a side of a rectangular clip is in the clip; one that only touches
+/// the side, or lies beside it, is not.
+#[test]
+fn a_thin_line_on_a_side_of_a_clip() {
+    let at = |rest: &str| {
+        let content = format!("20 20 13.58 13.58 re W n 0 G 0 w {rest} S");
+        measure(&content, "", &[]).0
+    };
+    for (path, want) in [
+        ("20 15 m 20 50 l", [20.0, 20.0, 20.0, 33.58]),
+        ("33.58 15 m 33.58 50 l", [33.58, 20.0, 33.58, 33.58]),
+        ("15 20 m 50 20 l", [20.0, 20.0, 33.58, 20.0]),
+        ("15 33.58 m 50 33.58 l", [20.0, 33.58, 33.58, 33.58]),
+        ("[0 5] 0 d 22 25 m 33 25 l", [22.0, 25.0, 32.0, 25.0]),
+    ] {
+        let found = at(path);
+        let near = found.is_some_and(|b| b.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-4));
+        assert!(near, "{path}: {found:?}, not {want:?}");
+    }
+    for path in [
+        "10 25 m 20 25 l",
+        "33.58 25 m 50 25 l",
+        "25 10 m 25 20 l",
+        "25 33.58 m 25 50 l",
+        // Twice the tolerance outside.
+        "19.98 15 m 19.98 50 l",
+        "33.6 15 m 33.6 50 l",
+    ] {
+        assert_eq!(at(path), None, "{path}");
+    }
+    // A clip without width is a pixel wide (ISO 32000-2, 10.7.4): a line across it leaves a point.
+    let across = "50 20 0 60 re W n 0 G 0 w 20 50 m 90 50 l S";
+    check(across, "", &[], [50.0, 50.0, 50.0, 50.0]);
+}
+
+/// Stroked text under a `Tm` without an inverse is not on the page.
+#[test]
+fn text_without_an_inverse_has_no_stroke() {
+    let font = "/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>";
+    nothing(
+        "BT /F 20 Tf 1 Tr 2 w 1 1 0 0 60 40 Tm (AB) Tj ET",
+        font,
+        &[],
+    );
+}

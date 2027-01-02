@@ -10,6 +10,17 @@ use super::{
 };
 use crate::events::Span;
 
+/// A side of an operator that paints with two colours (`B`, `b`, a text in the modes 2 and 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// What the operator fills, in the colour for filling.
+    Fill,
+    /// What the operator strokes, in the colour for stroking.
+    Stroke,
+    /// The whole operator.
+    Both,
+}
+
 /// A list of chosen operators and objects of a document: a converter that takes one changes these
 /// and nothing else.
 ///
@@ -23,15 +34,27 @@ use crate::events::Span;
 /// converter take the list from the document anew.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Selection {
-    operators: BTreeSet<(ObjId, u64)>,
+    operators: BTreeMap<(ObjId, u64), Side>,
     objects: BTreeSet<ObjId>,
 }
 
 impl Selection {
-    /// Adds the operator that begins where `span` does.
+    /// Adds the operator that begins where `span` does, with both sides.
     pub fn add_operator(&mut self, span: Span) {
+        self.add_side(span, Side::Both);
+    }
+
+    /// Adds one side of the operator that begins where `span` does; the two sides together are
+    /// [`Side::Both`]. Only a converter of colour asks for the side.
+    pub fn add_side(&mut self, span: Span, side: Side) {
         self.operators
-            .insert((span.from.stream.id(), span.from.offset));
+            .entry((span.from.stream.id(), span.from.offset))
+            .and_modify(|known| {
+                if *known != side {
+                    *known = Side::Both;
+                }
+            })
+            .or_insert(side);
     }
 
     /// Adds an indirect object.
@@ -41,7 +64,12 @@ impl Selection {
 
     /// Whether the operator that begins at `offset` of the decoded stream `stream` is in the list.
     pub fn has_operator(&self, stream: ObjId, offset: u64) -> bool {
-        self.operators.contains(&(stream, offset))
+        self.operators.contains_key(&(stream, offset))
+    }
+
+    /// The side of the operator that is in the list; `None` for one that is not.
+    pub fn side(&self, stream: ObjId, offset: u64) -> Option<Side> {
+        self.operators.get(&(stream, offset)).copied()
     }
 
     /// Whether the object is in the list.
@@ -51,7 +79,7 @@ impl Selection {
 
     /// The operators of the list, each as its stream and offset, in ascending order.
     pub fn operators(&self) -> impl Iterator<Item = (ObjId, u64)> + '_ {
-        self.operators.iter().copied()
+        self.operators.keys().copied()
     }
 
     /// The objects of the list in ascending order.

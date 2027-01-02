@@ -11,10 +11,13 @@ use ifpdf_content::{
     Sink, Span, StreamRef,
 };
 use ifpdf_font::{Fonts, Format, Outline, Refusal};
-use ifpdf_model::{Body, Category, Dict, Document, Name, ObjId, Object, Rect, Value};
+use ifpdf_model::{Body, Category, Chain, Dict, Document, Name, ObjId, Object, Rect, Step, Value};
 
 use crate::seen::{Seen, seen};
-use crate::write::{StateFont, extent, numbers, state_font};
+use crate::write::{
+    DictRef, SetFont, StateFont, copy_weight, dict_at, dict_in, end, extent, numbers, set_font,
+    stream_holder,
+};
 use crate::{Error, Invisible, Place, Report, TextPaths, Unembedded, codes};
 
 pub(crate) mod chosen;
@@ -109,7 +112,46 @@ pub(crate) enum FormKey {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum T3Key {
     Object(ObjId),
-    Direct(ObjId, Vec<u8>),
+    Direct(ObjId, Name),
+}
+
+/// Values of the document by their places: the object and the way in it ([`Value::path`]).
+#[derive(Default)]
+pub(crate) struct Places(BTreeMap<ObjId, BTreeSet<Vec<Step>>>);
+
+/// The charge of a remembered place, or of what is kept by one, without the bytes beside it.
+const PLACE: usize = 128;
+
+impl Places {
+    pub fn has(&self, value: &Value) -> bool {
+        let paths = self.0.get(&value.holder());
+        paths.is_some_and(|paths| paths.contains(value.path()))
+    }
+
+    fn insert(&mut self, value: &Value) {
+        let paths = self.0.entry(value.holder()).or_default();
+        paths.insert(value.path().to_vec());
+    }
+}
+
+/// What a Type 3 font brings into its forms: read once for it, one for all of them.
+#[derive(Debug)]
+pub(crate) struct Type3Source {
+    /// The `/FontMatrix` of the font as is, past its reference.
+    pub matrix: Object,
+    /// The `/Resources` of the font: a reference, a direct dictionary (one new object per font) or
+    /// none.
+    pub resources: Option<Object>,
+}
+
+/// A Type 3 font over the document, by its place. Not its [`Value`]: that keeps the whole object it lies
+/// in, past the cache of the store.
+#[derive(Default)]
+pub(crate) struct Type3Font {
+    /// For a font written directly, what [`direct_name`] has found.
+    name: Option<Option<Name>>,
+    /// `Some(None)`: no `/FontMatrix`.
+    source: Option<Option<Arc<Type3Source>>>,
 }
 
 /// A lexical pass over a `CharProcs` stream: the `d1` box (normalized; `None` is `d0`) and the
@@ -126,11 +168,7 @@ pub(crate) struct Lex {
 pub(crate) struct Type3Form {
     pub font: T3Key,
     pub proc: ObjId,
-    /// The `FontMatrix` of the font as is.
-    pub matrix: Object,
-    /// The `/Resources` of the font: a reference, a direct dictionary (one new object per font) or
-    /// none.
-    pub resources: Option<Object>,
+    pub source: Arc<Type3Source>,
     pub lex: Arc<Lex>,
     /// A stroke is among the paints of a `d1` glyph: its `/BBox` holds the drawing box too.
     pub strokes: bool,
@@ -190,12 +228,16 @@ pub(crate) struct Collected {
     pub t3_facts: BTreeMap<ObjId, Facts>,
     /// Fonts that the `/Font` of an ExtGState has set (ISO 32000-2, Table 57).
     pub gs_fonts: BTreeSet<StateFont>,
+    /// The places of those among them that are written directly.
+    pub gs_places: Places,
+    /// The Type 3 fonts shown, by the place of each.
+    pub t3_fonts: BTreeMap<ObjId, BTreeMap<Vec<Step>, Type3Font>>,
     /// Type 3 fonts with a warning [`codes::KNOCKOUT`].
     pub t3_told: BTreeSet<T3Key>,
     /// Comparisons of glyph boxes over the document ([`BOX_PAIRS_ALL`]).
     pub pairs: usize,
-    /// Comparisons of pieces of the variants of a place, and the segments and points of the outlines
-    /// shown inside a Type 3 glyph, at each show ([`COMPARED`]).
+    /// Comparisons of pieces of the variants of a place, the segments and points of the outlines shown
+    /// inside a Type 3 glyph, at each show, and what [`direct_name`] passes ([`COMPARED`]).
     pub compared: usize,
     /// Values read for the line keys of a `gs` after `d1` ([`RESOLVED`]).
     pub resolved: usize,
@@ -229,10 +271,174 @@ impl Collected {
         }
         Ok(())
     }
+
+    /// The page `page` runs the stream `stream`.
+    fn ran(&mut self, stream: ObjId, page: usize, limits: &crate::Limits) -> Result<(), Error> {
+        if !has(&self.pages, stream, page) {
+            self.charge(PAIR, limits)?;
+            self.pages.entry(stream).or_default().insert(page);
+        }
+        Ok(())
+    }
+
+    /// The stream `stream` is a part of the `/Contents` of the page `page`.
+    fn part(&mut self, stream: ObjId, page: usize, limits: &crate::Limits) -> Result<(), Error> {
+        if !has(&self.contents, stream, page) {
+            self.charge(PAIR, limits)?;
+            self.contents.entry(stream).or_default().insert(page);
+        }
+        Ok(())
+    }
+
+    /// What is kept of the Type 3 font `font`, a new record counted.
+    fn t3_font(&mut self, font: &Value, limits: &crate::Limits) -> Result<&mut Type3Font, Error> {
+        let (holder, path) = (font.holder(), font.path());
+        let known = self.t3_fonts.get(&holder);
+        if !known.is_some_and(|fonts| fonts.contains_key(path)) {
+            self.charge(PLACE, limits)?;
+        }
+        let fonts = self.t3_fonts.entry(holder).or_default();
+        Ok(fonts.entry(path.to_vec()).or_default())
+    }
 }
 
-/// What the font said of a glyph, by the font and the code; of a refusal the text.
-type Asked<T> = HashMap<(usize, u32), Result<T, Arc<str>>>;
+/// The charge of a page in [`Collected::pages`] or [`Collected::contents`].
+const PAIR: usize = 24;
+
+fn has(of: &BTreeMap<ObjId, BTreeSet<usize>>, stream: ObjId, page: usize) -> bool {
+    of.get(&stream).is_some_and(|pages| pages.contains(&page))
+}
+
+/// `steps` more in the counter `compared` that [`COMPARED`] bounds.
+pub(crate) fn compare(compared: &mut usize, steps: usize) -> Result<(), Error> {
+    *compared = compared.saturating_add(steps);
+    if *compared > COMPARED {
+        return Err(Error::limit("comparisons", COMPARED as u64));
+    }
+    Ok(())
+}
+
+/// The array items and the pairs of `dict`, at any depth, and the long names and strings there by 64
+/// bytes: what a comparison with it passes at most.
+fn compared_items(dict: &Dict) -> usize {
+    let mut sum = 0usize;
+    let mut stack = vec![dict];
+    let mut arrays: Vec<&[Object]> = Vec::new();
+    loop {
+        let value = |o: &Object| match o {
+            Object::Name(name) => name.as_bytes().len() / 64,
+            Object::Str(bytes) => bytes.len() / 64,
+            Object::Real(real) => real.lexeme().len() / 64,
+            _ => 0,
+        };
+        if let Some(dict) = stack.pop() {
+            sum = sum.saturating_add(dict.len());
+            for (name, o) in dict.iter() {
+                sum = sum.saturating_add(name.as_bytes().len() / 64 + value(o));
+                match o {
+                    Object::Dict(dict) => stack.push(dict),
+                    Object::Array(items) => arrays.push(items),
+                    _ => {}
+                }
+            }
+        } else if let Some(items) = arrays.pop() {
+            sum = sum.saturating_add(items.len());
+            for o in items {
+                sum = sum.saturating_add(value(o));
+                match o {
+                    Object::Dict(dict) => stack.push(dict),
+                    Object::Array(items) => arrays.push(items),
+                    _ => {}
+                }
+            }
+        } else {
+            return sum;
+        }
+    }
+}
+
+/// Name of the direct font dictionary `want` in the first of `dicts` that has one equal to it: the last
+/// `Tf` is not restored by `Q`. Equal dictionaries give equal `/Resources`, merging their keys is
+/// harmless. `None` means not found. Each entry passed is a step of `compared`, and one that can be
+/// equal as many more as `want` has items.
+fn direct_name(
+    want: &Dict,
+    dicts: &[Option<DictRef<'_>>],
+    compared: &mut usize,
+) -> Result<Option<Name>, Error> {
+    let items = compared_items(want);
+    for dict in dicts.iter().flatten() {
+        for (name, value) in dict.iter() {
+            compare(compared, 1)?;
+            if let Object::Dict(found) = value
+                && found.len() == want.len()
+            {
+                compare(compared, items)?;
+                if found == want {
+                    return Ok(Some(name.clone()));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The `/Font` of a dictionary.
+fn fonts_in<'a>(doc: &Document, of: Option<&'a Dict>) -> Option<DictRef<'a>> {
+    dict_at(doc, of?.get(b"Font")?)
+}
+
+/// What the font said of a glyph, by the code; of a refusal the text.
+type Asked<T> = HashMap<u32, Result<T, Arc<str>>>;
+
+/// Why the outlines of a font are not its own.
+#[derive(Clone, Copy)]
+enum StandIn {
+    /// The font has no program in the file.
+    Absent,
+    /// It has one that is not read, as gs does not read it ([`ifpdf_font::Program::unread`]).
+    Unread(&'static str),
+}
+
+/// What is known of a font of the page.
+struct OfFont {
+    /// Its address is the key: no other font takes it while this one is held.
+    _font: Arc<Font>,
+    outlines: Asked<Option<Arc<Outline>>>,
+    /// Whether a glyph of a clip without an outline is one under a FontMatrix without an inverse.
+    flat: Asked<bool>,
+    stands_in: Option<StandIn>,
+    /// The warning of it was given.
+    told: bool,
+}
+
+/// The fonts of a page by their addresses.
+#[derive(Default)]
+struct OfFonts(HashMap<usize, OfFont>);
+
+impl OfFonts {
+    fn of(&mut self, font: &Arc<Font>, fonts: &mut Fonts<'_, '_>) -> &mut OfFont {
+        let key = Arc::as_ptr(font) as *const () as usize;
+        self.0.entry(key).or_insert_with(|| {
+            let stands_in = if font.embedded {
+                // A program that cannot be opened at all is the refusal of its first glyph.
+                let program = fonts.program(font).ok();
+                program
+                    .and_then(|program| program.unread)
+                    .map(StandIn::Unread)
+            } else {
+                Some(StandIn::Absent)
+            };
+            OfFont {
+                _font: Arc::clone(font),
+                outlines: HashMap::new(),
+                flat: HashMap::new(),
+                stands_in,
+                told: false,
+            }
+        })
+    }
+}
 
 pub(crate) struct Pass<'d, 'l, 'c> {
     pub doc: &'d Document,
@@ -248,9 +454,7 @@ pub(crate) struct Pass<'d, 'l, 'c> {
     draws: Vec<Draw>,
     /// Glyphs in `draws`.
     drawn: usize,
-    outlines: Asked<Option<Arc<Outline>>>,
-    /// Whether a glyph of a clip without an outline is one under a FontMatrix without an inverse.
-    flat: Asked<bool>,
+    of_fonts: OfFonts,
     /// Whether the stream has its own `/Resources`; if not (form, cell, appearance without them), a
     /// path in place instead of `Do` (T3).
     own: BTreeMap<ObjId, bool>,
@@ -259,7 +463,6 @@ pub(crate) struct Pass<'d, 'l, 'c> {
     xobject: Option<ObjId>,
     /// The ExtGState that a `gs` has found.
     extgstate: Option<Value>,
-    substituted: BTreeSet<usize>,
     pub objects: Vec<(ObjId, u64, u64)>,
     open: Option<(ObjId, u64)>,
     /// State of the calling streams (`enter` saves, `leave` restores): the draws of an unfinished
@@ -575,26 +778,33 @@ fn sides(paint: &Paint<'_>) -> (bool, bool) {
     }
 }
 
-/// What `f` reads in the ExtGState `v`, a dictionary or a reference to one.
-fn state_dict<R>(doc: &Document, v: &Value, f: impl FnOnce(&Dict) -> R) -> Option<R> {
-    let Some(Object::Ref(id)) = v.object() else {
-        return v.dict().map(f);
-    };
-    let Ok(ifpdf_model::Chain::End(end)) = doc.follow(*id) else {
-        return None;
-    };
-    match &doc.get(end).ok()??.body {
-        Body::Object(Object::Dict(d)) => Some(f(d)),
-        _ => None,
+/// The ExtGState `v`, past its reference where it is one.
+fn state_value(doc: &Document, v: Value) -> Option<Value> {
+    match v.object() {
+        Some(Object::Ref(id)) => doc.value(end(doc, *id)?).ok()?,
+        _ => Some(v),
     }
 }
 
-/// The font in the `/Font` of an ExtGState as it is written.
-fn font_item(doc: &Document, state: &Dict) -> Option<Object> {
-    match ifpdf_content::edit::resolve(doc, state.get(b"Font")?).ok()?? {
-        Object::Array(a) => a.first().cloned(),
-        _ => None,
-    }
+/// Whether the ExtGState `state` sets the font `font`: its object, or the very dictionary written in
+/// the `/Font` array there.
+fn sets_font(doc: &Document, state: &Value, font: &Value) -> bool {
+    let set = |set: SetFont<'_>| match set {
+        SetFont::Object(id) => Some(font.id() == Some(id)),
+        SetFont::Direct(Some(array), _) => {
+            Some(font.holder() == array && font.path() == [Step::Index(0)])
+        }
+        SetFont::Direct(None, _) => {
+            let inside = font.path().strip_prefix(state.path());
+            let item = |path: &[Step]| {
+                matches!(path, [Step::Key(key), Step::Index(0)]
+                    if key.name().as_bytes() == b"Font")
+            };
+            Some(font.holder() == state.holder() && inside.is_some_and(item))
+        }
+    };
+    let found = state.dict().and_then(|dict| set_font(doc, dict, set));
+    found == Some(true)
 }
 
 /// An image with an `/SMask` stream or, of a JPX, `/SMaskInData` above 0 (ISO 32000-2 Table 87, Q.4),
@@ -919,12 +1129,43 @@ fn d1_state(dict: &Dict, mut out: Line<'_>) -> Result<Option<Vec<u8>>, Refused> 
 }
 
 /// A resource category in a pass over a glyph: its dictionary and each name in it are read once.
-#[derive(Default)]
-struct Named {
-    category: OnceCell<Option<Dict>>,
+struct Named<'a> {
+    category: Entries<'a>,
     /// The bytes that stand in place of the operator with the name; `None`: it stays. A name that
     /// refuses the glyph ends the pass.
     names: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+}
+
+/// The dictionary `key` of the resources `of` a glyph, read when it is asked.
+struct Entries<'a> {
+    doc: &'a Document,
+    of: Option<&'a Dict>,
+    key: &'static [u8],
+    dict: OnceCell<Option<DictRef<'a>>>,
+}
+
+impl<'a> Named<'a> {
+    fn new(doc: &'a Document, of: Option<&'a Dict>, key: &'static [u8]) -> Self {
+        let dict = OnceCell::new();
+        Named {
+            category: Entries { doc, of, key, dict },
+            names: BTreeMap::new(),
+        }
+    }
+}
+
+impl Entries<'_> {
+    /// The resource `name` that is a dictionary or a stream, with its object if it is one.
+    fn get(&self, name: &[u8]) -> Option<(Option<ObjId>, DictRef<'_>)> {
+        let read = || dict_at(self.doc, self.of?.get(self.key)?);
+        match self.dict.get_or_init(read).as_ref()?.get(name)? {
+            Object::Ref(id) => {
+                let end = end(self.doc, *id)?;
+                Some((Some(end), dict_in(self.doc, end)?))
+            }
+            found => Some((None, dict_at(self.doc, found)?)),
+        }
+    }
 }
 
 /// What stands against `Do` of the form `form` after `d1`: an operator that names a resource or
@@ -1160,13 +1401,11 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             error: None,
             draws: Vec::new(),
             drawn: 0,
-            outlines: HashMap::new(),
-            flat: HashMap::new(),
+            of_fonts: OfFonts::default(),
             own: BTreeMap::new(),
             text: None,
             xobject: None,
             extgstate: None,
-            substituted: BTreeSet::new(),
             objects: Vec::new(),
             open: None,
             callers: Vec::new(),
@@ -1229,8 +1468,8 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         Ok(())
     }
 
-    /// Whether the stream of a show has its own `/Resources` (the `/Contents` parts take the
-    /// resources of the page).
+    /// Whether the stream of a show has its own `/Resources`, by the rule by which the forms are
+    /// entered (the `/Contents` parts take the resources of the page).
     fn own_resources(&mut self, stream: Option<StreamRef>) -> bool {
         let Some(stream) = stream else {
             return true;
@@ -1244,7 +1483,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             .entry(stream.id())
             .or_insert_with(|| match doc.get(stream.id()) {
                 Ok(Some(p)) => match &p.body {
-                    Body::Stream(s) => s.dict.contains_key(b"Resources"),
+                    Body::Stream(_) => stream_holder(doc, stream.id(), None).is_some(),
                     Body::Object(_) => true,
                 },
                 _ => true,
@@ -1274,9 +1513,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
     }
 
     fn outline(&mut self, font: &Arc<Font>, code: u32) -> Result<Option<Arc<Outline>>, Error> {
-        let key = (Arc::as_ptr(font) as *const () as usize, code);
         let again = |why: &Arc<str>| Error::new(codes::FONT, &**why);
-        if let Some(known) = self.outlines.get(&key) {
+        let known = self.of_fonts.of(font, &mut self.fonts);
+        if let Some(known) = known.outlines.get(&code) {
             return known.clone().map_err(|why| again(&why));
         }
         #[cfg(test)]
@@ -1288,7 +1527,8 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             Err(r) => {
                 let why = self.refused(r)?;
                 let error = again(&why);
-                self.outlines.insert(key, Err(why));
+                let known = self.of_fonts.of(font, &mut self.fonts);
+                known.outlines.insert(code, Err(why));
                 return Err(error);
             }
         };
@@ -1300,7 +1540,8 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 return Err(Error::limit("segments", self.limits.segments as u64));
             }
         }
-        self.outlines.insert(key, Ok(o.clone()));
+        let known = self.of_fonts.of(font, &mut self.fonts);
+        known.outlines.insert(code, Ok(o.clone()));
         Ok(o)
     }
 
@@ -1309,15 +1550,16 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         if self.outline(font, code)?.is_some() {
             return Ok(false);
         }
-        let key = (Arc::as_ptr(font) as *const () as usize, code);
-        if let Some(known) = self.flat.get(&key) {
+        let known = self.of_fonts.of(font, &mut self.fonts);
+        if let Some(known) = known.flat.get(&code) {
             return known.clone().map_err(|why| Error::new(codes::FONT, &*why));
         }
         let flat = match self.fonts.flat_outline(font, code) {
             Ok(flat) => Ok(flat),
             Err(r) => Err(self.refused(r)?),
         };
-        self.flat.insert(key, flat.clone());
+        let known = self.of_fonts.of(font, &mut self.fonts);
+        known.flat.insert(code, flat.clone());
         flat.map_err(|why| Error::new(codes::FONT, &*why))
     }
 
@@ -1342,30 +1584,73 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         *self.report.glyphs.entry((kind, mode)).or_default() += n;
     }
 
-    /// Name of the direct dictionary of font `font` in `/Font` of its holder, by equality of the
-    /// dictionary: the last `Tf` is not restored by `Q`. Equal dictionaries give equal
-    /// `/Resources`, merging their keys is harmless. `None` means not found.
-    fn direct_name(&self, font: &Font) -> Option<Vec<u8>> {
+    /// The key of a Type 3 font: its object, or the holder and the name of its dictionary, looked for
+    /// once. Where it has none, that of the last `Tf` is taken.
+    fn t3_key(&mut self, font: &Font) -> Result<T3Key, Error> {
+        if let Some(id) = font.value.id() {
+            return Ok(T3Key::Object(id));
+        }
+        let holder = font.value.holder();
+        let name = match &self.out.t3_font(&font.value, self.limits)?.name {
+            Some(name) => name.clone(),
+            None => {
+                let doc = self.doc;
+                let in_holder = dict_in(doc, holder);
+                let of = in_holder.as_deref();
+                let resources = of
+                    .and_then(|d| d.get(b"Resources"))
+                    .and_then(|o| dict_at(doc, o));
+                let name = match font.value.dict() {
+                    Some(want) => direct_name(
+                        want,
+                        &[
+                            fonts_in(doc, resources.as_deref()),
+                            fonts_in(doc, of),
+                            of.map(DictRef::Direct),
+                        ],
+                        &mut self.out.compared,
+                    )?,
+                    None => None,
+                };
+                self.out.t3_font(&font.value, self.limits)?.name = Some(name.clone());
+                name
+            }
+        };
+        let name = name.unwrap_or_else(|| Name::new(self.font_name.clone()));
+        Ok(T3Key::Direct(holder, name))
+    }
+
+    /// The `/FontMatrix` and the `/Resources` of a Type 3 font for its forms; `None` without the first.
+    fn t3_source(&mut self, font: &Font) -> Result<Option<Arc<Type3Source>>, Error> {
+        if let Some(source) = &self.out.t3_font(&font.value, self.limits)?.source {
+            return Ok(source.clone());
+        }
         let doc = self.doc;
-        let want = font.value.dict()?;
-        let holder = crate::write::get_dict(doc, &Object::Ref(font.value.holder()))?;
-        let fonts_of =
-            |d: &ifpdf_model::Dict| d.get(b"Font").and_then(|f| crate::write::get_dict(doc, f));
-        let res = holder
-            .get(b"Resources")
-            .and_then(|r| crate::write::get_dict(doc, r));
-        [
-            res.as_ref().and_then(fonts_of),
-            fonts_of(&holder),
-            Some(holder.clone()),
-        ]
-        .iter()
-        .flatten()
-        .find_map(|m| {
-            m.iter().find_map(|(k, v)| {
-                matches!(v, Object::Dict(d) if d == want).then(|| k.as_bytes().to_vec())
+        let dict = font.value.dict();
+        let matrix = dict.and_then(|d| d.get(b"FontMatrix"));
+        let parsed = match matrix {
+            Some(Object::Ref(id)) => match doc.follow(*id).map_err(|e| Error::model(&e))? {
+                Chain::End(end) => doc.get(end).map_err(|e| Error::model(&e))?,
+                Chain::Loop(_) => None,
+            },
+            _ => None,
+        };
+        let matrix = match (matrix, parsed.as_deref().map(|p| &p.body)) {
+            (Some(Object::Ref(_)), Some(Body::Object(object))) => Some(object),
+            (Some(Object::Ref(_)), _) => None,
+            (matrix, _) => matrix,
+        };
+        let matrix = matrix.filter(|o| !matches!(o, Object::Null));
+        let resources = dict.and_then(|d| d.get(b"Resources"));
+        self.charge(copy_weight(matrix.into_iter().chain(resources)))?;
+        let source = matrix.map(|matrix| {
+            Arc::new(Type3Source {
+                matrix: matrix.clone(),
+                resources: resources.cloned(),
             })
-        })
+        });
+        self.out.t3_font(&font.value, self.limits)?.source = Some(source.clone());
+        Ok(source)
     }
 
     /// Lexical pass over the `CharProcs` stream `proc` of font `font`: the first operator, names
@@ -1408,22 +1693,10 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         let page = self.page;
         let limit = self.limits.memory;
         let res_obj = font.value.dict().and_then(|d| d.get(b"Resources"));
-        let res = res_obj.and_then(|r| crate::write::get_dict(doc, r));
-        let entry = |read: &Named, cat: &[u8], name: &[u8]| {
-            let category = || crate::write::get_dict(doc, res.as_ref()?.get(cat)?);
-            match read.category.get_or_init(category).as_ref()?.get(name)? {
-                Object::Ref(id) => match doc.follow(*id) {
-                    Ok(ifpdf_model::Chain::End(end)) => Some(Object::Ref(end)),
-                    _ => None,
-                },
-                found => Some(found.clone()),
-            }
-        };
-        let lookup = |read: &Named, cat: &[u8], name: &[u8]| {
-            crate::write::get_dict(doc, &entry(read, cat, name)?)
-        };
-        let (mut states, mut xobjects, mut shadings) =
-            (Named::default(), Named::default(), Named::default());
+        let res = res_obj.and_then(|r| dict_at(doc, r));
+        let named = |key: &'static [u8]| Named::new(doc, res.as_deref(), key);
+        let mut states = named(b"ExtGState");
+        let (mut xobjects, mut shadings) = (named(b"XObject"), named(b"Shading"));
         let at = |o: Option<&OpRecord>, why: &str| {
             Error::at(
                 codes::NOT_READY,
@@ -1446,7 +1719,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             }
             Ok(())
         };
-        let keep = |read: &mut Named, name: &[u8], instead: Option<Vec<u8>>| {
+        let keep = |read: &mut Named<'_>, name: &[u8], instead: Option<Vec<u8>>| {
             charge(name.len() + instead.as_ref().map_or(0, Vec::len))?;
             read.names.insert(name.to_vec(), instead);
             Ok(())
@@ -1521,7 +1794,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                         let absent = || refuse("a name not in /Resources".into());
                         let name = name.ok_or_else(absent)?;
                         if !states.names.contains_key(name) {
-                            let state = lookup(&states, b"ExtGState", name).ok_or_else(absent)?;
+                            let (_, state) = states.category.get(name).ok_or_else(absent)?;
                             let out = Line {
                                 doc,
                                 bytes: Vec::new(),
@@ -1533,6 +1806,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                                 Refused::Limit(e) => e,
                                 Refused::Key(why) => refuse(why),
                             })?;
+                            drop(state);
                             keep(&mut states, name, line)?;
                         }
                         if let Some(Some(line)) = states.names.get(name) {
@@ -1553,14 +1827,13 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                         if let Some(name) = name
                             && !xobjects.names.contains_key(name)
                         {
-                            let x = lookup(&xobjects, b"XObject", name);
+                            let x = xobjects.category.get(name);
                             let is = |x: &Dict, kind: &[u8]| {
                                 x.get(b"Subtype").and_then(Object::as_name) == Some(kind)
                             };
                             let stays = match &x {
-                                Some(x) if is(x, b"Form") => {
-                                    let Some(Object::Ref(id)) = entry(&xobjects, b"XObject", name)
-                                    else {
+                                Some((id, x)) if is(x, b"Form") => {
+                                    let Some(id) = *id else {
                                         return Err(at(
                                             Some(o),
                                             "d1: Do of a form that is no object",
@@ -1597,9 +1870,12 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                                         }
                                     }
                                 }
-                                Some(x) => matches!(x.get(b"ImageMask"), Some(Object::Bool(true))),
+                                Some((_, x)) => {
+                                    matches!(x.get(b"ImageMask"), Some(Object::Bool(true)))
+                                }
                                 None => false,
                             };
+                            drop(x);
                             keep(&mut xobjects, name, (!stays).then(Vec::new))?;
                         }
                         let stays =
@@ -1613,7 +1889,8 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 }
             } else if n == b"sh" && name.is_none_or(|name| !shadings.names.contains_key(name)) {
                 let boxed = |name: &&[u8]| {
-                    lookup(&shadings, b"Shading", name).is_some_and(|d| d.contains_key(b"BBox"))
+                    let found = shadings.category.get(name);
+                    found.is_some_and(|(_, d)| d.contains_key(b"BBox"))
                 };
                 let Some(name) = name.filter(boxed) else {
                     return Err(at(
@@ -1758,14 +2035,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         //
         let t3 = match (font.kind, font.type3.as_ref()) {
             (FontKind::Type3, Some(t)) => {
-                let key = match font.value.id() {
-                    Some(id) => T3Key::Object(id),
-                    None => T3Key::Direct(
-                        font.value.holder(),
-                        self.direct_name(font)
-                            .unwrap_or_else(|| self.font_name.clone()),
-                    ),
-                };
+                let key = self.t3_key(font)?;
                 if !matches!(st.text.render, 3 | 7)
                     && let Some(why) = t3_refusal(
                         st.fill.pattern.is_some() || st.stroke.pattern.is_some(),
@@ -1909,26 +2179,34 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             self.report.dropped += n;
             return Ok(());
         }
-        let fkey = Arc::as_ptr(font) as *const () as usize;
-        if !font.embedded {
+        let known = self.of_fonts.of(font, &mut self.fonts);
+        if let Some(stands_in) = known.stands_in {
             match self.plan.unembedded {
                 None => {
+                    let text = match stands_in {
+                        StandIn::Absent => "non-embedded font".to_owned(),
+                        StandIn::Unread(why) => format!("embedded font that is not read ({why})"),
+                    };
                     return Err(Error::at(
                         codes::UNEMBEDDED,
-                        "non-embedded font, the unembedded field is not set",
+                        format!("{text}, the unembedded field is not set"),
                         place(),
                     ));
                 }
+                Some(Unembedded::Substitute) if known.told => {}
                 Some(Unembedded::Substitute) => {
-                    if self.substituted.insert(fkey) {
-                        let name = self.fonts.base_font(font).unwrap_or_default();
-                        self.report.warnings.push(ifpdf_model::Warning {
-                            code: codes::SUBSTITUTED,
-                            text: format!("non-embedded /{name}: substitution outlines"),
-                            object: font.value.id(),
-                            offset: None,
-                        });
-                    }
+                    known.told = true;
+                    let name = self.fonts.base_font(font).unwrap_or_default();
+                    let text = match stands_in {
+                        StandIn::Absent => format!("non-embedded /{name}"),
+                        StandIn::Unread(why) => format!("embedded /{name} is not read ({why})"),
+                    };
+                    self.report.warnings.push(ifpdf_model::Warning {
+                        code: codes::SUBSTITUTED,
+                        text: format!("{text}: substitution outlines"),
+                        object: font.value.id(),
+                        offset: None,
+                    });
                 }
             }
         }
@@ -2284,13 +2562,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
         if let Some(id) = font.value.id() {
             self.out.type3_fonts.insert(id);
         }
-        let dict = font.value.dict();
-        let matrix = match dict.and_then(|d| d.get(b"FontMatrix")) {
-            Some(Object::Ref(r)) => ifpdf_content::edit::resolve(self.doc, &Object::Ref(*r))
-                .map_err(|e| Error::model(&e))?,
-            o => o.cloned(),
-        };
-        let resources = dict.and_then(|d| d.get(b"Resources")).cloned();
+        let source = self.t3_source(font)?;
         let refuse_glyph =
             |why: &str| Error::at(codes::NOT_READY, format!("Type 3 glyph: {why}"), place());
         for g in &d.glyphs {
@@ -2318,7 +2590,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             if let Some(tx) = self.text.as_mut() {
                 tx.transparent |= transparent;
             }
-            let Some(matrix) = matrix.clone() else {
+            let Some(source) = &source else {
                 return Err(refuse("no /FontMatrix"));
             };
             let facts = self.out.t3_facts.get(&proc).copied().unwrap_or_default();
@@ -2390,13 +2662,11 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                     .unwrap_or(EVERYWHERE);
                 self.push_box(b, !transparent && over != [false, false])?;
             }
-            let (font_key, res) = (key.clone(), resources.clone());
             let index = self.form(FormKey::Type3(key.clone(), proc, group), move || {
                 Form::Type3(Type3Form {
-                    font: font_key,
+                    font: key.clone(),
                     proc,
-                    matrix,
-                    resources: res,
+                    source: Arc::clone(source),
                     strokes: facts.strokes,
                     lex,
                     group,
@@ -2430,17 +2700,25 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 .is_some_and(|s| s.opaque(proc))
     }
 
-    /// A font that a `gs` has set; the bytes kept for one without an object are in `Limits::memory`.
-    fn keep_state_font(&mut self, font: StateFont) -> Result<(), Error> {
-        let bytes = match &font {
-            StateFont::Object(_) => 0,
-            StateFont::Direct(bytes) => bytes.len(),
-        };
-        if self.out.gs_fonts.insert(font) {
-            self.out.memory = self.out.memory.saturating_add(bytes);
-            if self.out.memory > self.limits.memory {
-                return Err(Error::limit("memory", self.limits.memory as u64));
+    /// The font `font` that a `gs` has set; what is kept of one without an object, once for its place, is
+    /// in `Limits::memory`.
+    fn keep_state_font(&mut self, font: &Value) -> Result<(), Error> {
+        if let Some(id) = font.id() {
+            self.out.gs_fonts.insert(StateFont::Object(id));
+            return Ok(());
+        }
+        if self.out.gs_places.has(font) {
+            return Ok(());
+        }
+        self.charge(PLACE)?;
+        self.out.gs_places.insert(font);
+        if let Some(font) = font.dict().and_then(StateFont::direct) {
+            if let StateFont::Direct(bytes) = &font
+                && !self.out.gs_fonts.contains(&font)
+            {
+                self.charge(bytes.len())?;
             }
+            self.out.gs_fonts.insert(font);
         }
         Ok(())
     }
@@ -2451,8 +2729,8 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             return;
         }
         let name = match key {
-            T3Key::Object(id) => self.t3_names.get(id),
-            T3Key::Direct(_, name) => Some(name),
+            T3Key::Object(id) => self.t3_names.get(id).map(Vec::as_slice),
+            T3Key::Direct(_, name) => Some(name.as_bytes()),
         };
         let name = match (name, font.value.id()) {
             (Some(name), _) => format!("/{}", String::from_utf8_lossy(name)),
@@ -2539,9 +2817,9 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
     fn operator_inner(&mut self, op: &Operator<'_>) -> Result<(), Error> {
         let stream = op.span.from.stream.id();
         self.out.executed.insert(stream);
-        self.out.pages.entry(stream).or_default().insert(self.page);
+        self.out.ran(stream, self.page, self.limits)?;
         if let ifpdf_content::StreamRef::Contents { id, .. } = op.span.from.stream {
-            self.out.contents.entry(id).or_default().insert(self.page);
+            self.out.part(id, self.page, self.limits)?;
         }
         if let Some(t) = self.text.as_mut()
             && !text_operator(op.name)
@@ -2618,36 +2896,29 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
                 }
             }
             b"gs" => {
-                if let (Some(state), Some(font)) = (self.extgstate.take(), &op.state.text.font) {
-                    let doc = self.doc;
-                    let set = state_dict(doc, &state, |d| (state_font(doc, d), font_item(doc, d)));
-                    match (set, font.value.id()) {
-                        (Some((Some(set), _)), Some(id)) if set == StateFont::Object(id) => {
-                            self.keep_state_font(set)?;
-                        }
-                        // The form of a Type 3 glyph is named by the object of its font.
-                        (Some((_, Some(Object::Dict(d)))), None)
-                            if font.type3.is_some() && Some(&d) == font.value.dict() =>
-                        {
-                            return Err(Error::at(
-                                codes::NOT_READY,
-                                STATE_TYPE3,
-                                self.place(&op.span, op.name),
-                            ));
-                        }
-                        (Some((Some(set), _)), None)
-                            if font.value.dict().and_then(StateFont::direct).as_ref()
-                                == Some(&set) =>
-                        {
-                            self.keep_state_font(set)?;
-                        }
-                        _ => {}
+                if let Some((font, type3)) = self.font_set(op) {
+                    // The form of a Type 3 glyph is named by the object of its font.
+                    if type3 && font.id().is_none() {
+                        return Err(Error::at(
+                            codes::NOT_READY,
+                            STATE_TYPE3,
+                            self.place(&op.span, op.name),
+                        ));
                     }
+                    self.keep_state_font(&font)?;
                 }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// The font that the `gs` of `op` has set, and whether it is a Type 3 font: known by its place, an
+    /// equal one written elsewhere is another.
+    fn font_set(&mut self, op: &Operator<'_>) -> Option<(Value, bool)> {
+        let (state, font) = (self.extgstate.take()?, op.state.text.font.as_ref()?);
+        let state = state_value(self.doc, state)?;
+        sets_font(self.doc, &state, &font.value).then(|| (font.value.clone(), font.type3.is_some()))
     }
 
     fn text_object(&self, op: &Operator<'_>) -> TextObject {
@@ -2754,12 +3025,7 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             return Ok(());
         }
         // The form of a Type 3 glyph is named by the object of its font.
-        let direct = || font.value.dict().and_then(StateFont::direct);
-        if type3
-            && !chosen.state_fonts.is_empty()
-            && font.value.id().is_none()
-            && direct().is_some_and(|font| chosen.state_fonts.contains(&font))
-        {
+        if type3 && font.value.id().is_none() && chosen.state_fonts.has(&font.value) {
             self.refused = Some(Error::new(codes::NOT_READY, STATE_TYPE3));
             return Ok(());
         }
@@ -2795,19 +3061,13 @@ impl<'d, 'l, 'c> Pass<'d, 'l, 'c> {
             b"ET" => return self.end_listed(Some(op)),
             b"Tj" | b"TJ" | b"'" | b"\"" => self.show_listed(op)?,
             b"gs" => {
-                if let (Some(state), Some(font)) = (self.extgstate.take(), &op.state.text.font)
-                    && font.type3.is_some()
-                    && font.value.id().is_none()
-                    && let Some(Some(Object::Dict(set))) =
-                        state_dict(self.doc, &state, |d| font_item(self.doc, d))
-                    && Some(&set) == font.value.dict()
-                    && let Some(StateFont::Direct(bytes)) = StateFont::direct(&set)
+                if let Some((font, true)) = self.font_set(op)
+                    && font.id().is_none()
                     && let Some(chosen) = self.out.chosen.as_mut()
+                    && !chosen.state_fonts.has(&font)
                 {
-                    let held = bytes.len() + size_of::<StateFont>();
-                    if chosen.state_fonts.insert(StateFont::Direct(bytes)) {
-                        self.charge(held)?;
-                    }
+                    chosen.state_fonts.insert(&font);
+                    self.charge(PLACE)?;
                 }
             }
             _ => {}
@@ -3210,8 +3470,10 @@ impl Sink for Pass<'_, '_, '_> {
             && call.quiet == 0
             && let Some((v, _)) = l.found
         {
+            let state = state_value(self.doc, v.clone());
+            let dict = state.as_ref().and_then(Value::dict);
             let has = |keys: &[&[u8]]| {
-                state_dict(self.doc, v, |d| keys.iter().any(|k| d.contains_key(k))).unwrap_or(false)
+                dict.is_some_and(|dict| keys.iter().any(|key| dict.contains_key(key)))
             };
             call.facts.own |= has(&[b"ca", b"CA", b"BM", b"SMask", b"AIS"]);
             call.facts.own_op |= has(&[b"op", b"OP"]);
@@ -3265,20 +3527,20 @@ impl Sink for Pass<'_, '_, '_> {
 mod fd_matrix;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ifpdf_content::edit::{OpTarget, Selection, operators};
     use ifpdf_model::{Bytes, Document, ObjId};
 
     use super::{COMPARED, Chosen, Collected, Pass, fd_matrix, pairs};
     use crate::{Error, Item, Limits, Outcome, Report, TextPaths, Unembedded, codes};
 
-    fn stream(keys: &str, data: &str) -> String {
+    pub(crate) fn stream(keys: &str, data: &str) -> String {
         let length = data.len();
         format!("<< {keys} /Length {length} >>\nstream\n{data}\nendstream")
     }
 
     /// A document of `objects`, numbered from 1; the catalogue is the first.
-    fn document(objects: &[String]) -> Document {
+    pub(crate) fn document(objects: &[String]) -> Document {
         document_within(objects, &Default::default())
     }
 
@@ -3922,5 +4184,34 @@ mod tests {
         assert!(run(vec![(0, 1)], 2).is_err());
         assert!(run(vec![(1, 1)], 2).is_err());
         assert!(run(vec![(0, 1), (1, 1)], 1).is_err());
+    }
+
+    /// The search for the name of a font written directly counts each entry it passes, and of one that
+    /// can be equal the items of the font too.
+    #[test]
+    fn the_search_for_a_direct_font_is_counted() {
+        let numbers: String = (0..1_000).map(|i| format!("/K{i} {i} ")).collect();
+        let font = |matrix: u32| {
+            format!("<< /Subtype /Type3 /FontMatrix [{matrix} 0 0 1 0 0] /Widths [7 8 9] >>")
+        };
+        let (other, own) = (font(2), font(1));
+        let doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [] /Count 0 >>".to_owned(),
+            format!("<< {numbers} /F1 {other} /F2 {own} >>"),
+            own,
+        ]);
+        let of = |num| super::dict_in(&doc, ObjId { num, r#gen: 0 }).unwrap();
+        let mut compared = 5;
+        let name = super::direct_name(&of(4), &[None, Some(of(3))], &mut compared).unwrap();
+        assert_eq!(name.unwrap().as_bytes(), b"F2");
+        // Three pairs, six numbers of the matrix and three widths.
+        assert_eq!(compared, 5 + 1_002 + 2 * 12);
+        let mut compared = COMPARED - 100;
+        let error = super::direct_name(&of(4), &[Some(of(3))], &mut compared).unwrap_err();
+        assert!(
+            error.code == codes::LIMIT && error.text.contains("comparisons"),
+            "{error}"
+        );
     }
 }

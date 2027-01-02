@@ -75,12 +75,13 @@ use crate::{CensusRecord, ColorLimits, KeepBlack, Options, PageRecord, PreparedP
 ///   it; no text show takes a shortcut in place of its glyphs. Of several such renders at once one
 ///   records the prepared page and the others only render: the store holds one growing copy of a
 ///   level, not one per call. [`KeptStats::redone`] counts a served render that took a shading or
-///   image record from the prepared page and then refused. Records of several resolutions live at
-///   once, evicted least recently used first with the other entries. A record whose render left an
-///   object out or cut a draw to its window is not kept when larger than
-///   [`crate::Limits::cut_page_bytes`] ([`KeptStats::cut_pages_dropped`]), and the render stops
-///   collecting it once it passes them; a record of a window that holds the whole page is not
-///   bounded: it serves every repeat of that window.
+///   image record from the prepared page and then refused, or drew a tiling pattern another way
+///   than the render that prepared it. Records of several resolutions live at once, evicted least
+///   recently used first with the other entries. A record whose render left an object out or cut a
+///   draw to its window is not kept when larger than [`crate::Limits::cut_page_bytes`]
+///   ([`KeptStats::cut_pages_dropped`]), and the render stops collecting it once it passes them; a
+///   record of a window that holds the whole page is not bounded: it serves every repeat of that
+///   window.
 ///
 /// - **The ink list.** The census of a page (its inks, features and page group colour space, which
 ///   choose the plates) is kept per page and per options, with [`Options::ppi`], the window and the
@@ -257,7 +258,9 @@ pub struct KeptStats {
     pub units_skipped: u64,
     /// Renders from a prepared page rendered again: the render took a shading or image record from
     /// the prepared page and then refused; the second one takes none, since a fresh render may
-    /// refuse in another order.
+    /// refuse in another order. Also one that near [`crate::Limits::work`] drew the cells of a
+    /// tiling pattern another way than the render that prepared the page: the second one reads the
+    /// content.
     pub redone: u64,
     /// Clip areas those renders took from the prepared page instead of building them: the put
     /// keeps the areas it built over the whole page, rectangles too, within the smaller of 512

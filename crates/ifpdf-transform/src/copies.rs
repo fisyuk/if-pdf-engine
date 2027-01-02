@@ -14,7 +14,9 @@ use ifpdf_model::{
 };
 
 use crate::error::{Error, code};
-use crate::pass::{Collected, EntryDict, PROFILE, ResDict, ShadingAt, Unit};
+use crate::pass::{
+    Collected, EntryDict, PROFILE, Places, ResDict, ShadingAt, Unit, dict_at, lent_at,
+};
 
 /// Resource category keys whose values may be indirect dictionaries of named resources.
 const CATEGORIES: [&[u8]; 7] = [
@@ -64,10 +66,7 @@ impl Copies {
     }
 
     pub(crate) fn dict(&self, dict: ResDict) -> ResDict {
-        ResDict {
-            holder: self.id(dict.holder),
-            indirect: dict.indirect,
-        }
+        dict.moved(self.id(dict.holder))
     }
 
     /// A content edit of a copied stream is kept for the copy (`true`); others go to the
@@ -162,6 +161,7 @@ impl Copies {
 /// place, which [`Collected::gave_up`] tells.
 pub(crate) fn plan_named(
     doc: &Document,
+    places: &Places,
     out: &mut Collected,
     seeds: Seeds,
     next: u32,
@@ -169,7 +169,7 @@ pub(crate) fn plan_named(
 ) -> Result<Copies, Error> {
     let named = std::mem::take(&mut out.originals);
     if named.streams.is_empty() && named.images.is_empty() && named.shadings.is_empty() {
-        return plan(doc, out, seeds, next, work_limit);
+        return plan(doc, places, out, seeds, next, work_limit);
     }
     let before = (out.refusals.clone(), out.units.clone(), out.work);
     let masks = (
@@ -186,7 +186,7 @@ pub(crate) fn plan_named(
     out.mask_spaces.extend(named.spaces);
     out.mask_images.extend(named.images);
     out.mask_shadings.extend(named.shadings);
-    let copies = plan(doc, out, seeds.clone(), next, work_limit);
+    let copies = plan(doc, places, out, seeds.clone(), next, work_limit);
     (
         out.mask_streams,
         out.mask_objs,
@@ -203,7 +203,7 @@ pub(crate) fn plan_named(
     }
     (out.refusals, out.units, out.work) = before;
     out.gave_up = true;
-    plan(doc, out, seeds, next, work_limit)
+    plan(doc, places, out, seeds, next, work_limit)
 }
 
 /// Plan the copies of `seeds` (numbers from `next`); a shared region root or an object
@@ -211,6 +211,7 @@ pub(crate) fn plan_named(
 /// holders counts against `work_limit` (`pdf.limit` past it).
 pub(crate) fn plan(
     doc: &Document,
+    places: &Places,
     out: &mut Collected,
     seeds: Seeds,
     next: u32,
@@ -255,9 +256,10 @@ pub(crate) fn plan(
     }
     for dict in &masked_dicts {
         masked.insert(dict.holder);
-        if let Some(res) = resource_dict(doc, *dict) {
-            masked.extend(subdicts(&res));
-        }
+        places.read(doc, *dict, |res| {
+            masked.extend(subdicts(res));
+            Some(())
+        });
     }
     let mut start: BTreeSet<ObjId> = seeds
         .objects
@@ -268,13 +270,8 @@ pub(crate) fn plan(
         if masked_dicts.contains(&dict) {
             start.insert(dict.holder);
         }
-        if let Some(Object::Ref(id)) = resource_dict(doc, dict)
-            .as_ref()
-            .and_then(|d| d.get(category))
-            && masked.contains(id)
-        {
-            start.insert(*id);
-        }
+        let shared = places.read(doc, dict, |res| res.get(category)?.as_ref_id());
+        start.extend(shared.filter(|id| masked.contains(id)));
     }
     if start.is_empty() {
         return Ok(copies);
@@ -320,7 +317,7 @@ pub(crate) fn plan(
         }
         // One unit per holder and per value visited in it.
         let mut visited = 1u64;
-        let Some(dict) = holder_dict(doc, id) else {
+        let Some(dict) = lent_at(doc, id) else {
             let mut refs = BTreeSet::new();
             if let Ok(Some(parsed)) = doc.get(id)
                 && let Body::Object(object) = &parsed.body
@@ -337,7 +334,7 @@ pub(crate) fn plan(
         }
         spend(&mut out.work, visited)?;
         let own = dict.get(b"Resources").and_then(Object::as_dict);
-        for res in [Some(&dict), own].into_iter().flatten() {
+        for res in [Some(&*dict), own].into_iter().flatten() {
             queue.extend(subdicts(res).filter(|sub| !holds.contains_key(sub)));
         }
         holds.insert(id, refs);
@@ -404,35 +401,13 @@ pub(crate) fn plan(
     Ok(copies)
 }
 
-/// The dictionary of a resource dictionary record: the object itself or the holder's direct
-/// `/Resources`.
-fn resource_dict(doc: &Document, dict: ResDict) -> Option<Dict> {
-    let holder = holder_dict(doc, dict.holder)?;
-    if dict.indirect {
-        Some(holder)
-    } else {
-        holder.get(b"Resources").and_then(Object::as_dict).cloned()
-    }
-}
-
-/// The dictionary of an object: a dictionary or a stream dictionary.
-fn holder_dict(doc: &Document, id: ObjId) -> Option<Dict> {
-    let parsed = doc.get(id).ok()??;
-    match &parsed.body {
-        Body::Object(Object::Dict(dict)) => Some(dict.clone()),
-        Body::Stream(stream) => Some(stream.dict.clone()),
-        Body::Object(_) => None,
-    }
-}
-
 /// The page-tree nodes above a page, by `/Parent` (ISO 32000-2 7.7.3.3, Table 31), nearest
 /// first; a loop or a depth past 64 ends the walk.
 fn parents(doc: &Document, page: Option<ObjId>) -> Vec<ObjId> {
     let mut found: Vec<ObjId> = Vec::new();
     let mut at = page;
     while let Some(id) = at {
-        at = holder_dict(doc, id)
-            .and_then(|dict| dict.get(b"Parent").and_then(Object::as_ref_id))
+        at = dict_at(doc, id, |dict| dict.get(b"Parent")?.as_ref_id())
             .filter(|parent| !found.contains(parent) && Some(*parent) != page && found.len() < 64);
         found.extend(at);
     }

@@ -189,6 +189,34 @@ pub(crate) fn polyline(points: &[[f64; 2]], b: [f64; 4]) -> Parts {
     (pieces, whole)
 }
 
+/// The parts of a thin line within the box `b`, its sides included, where its points lie up to `off`
+/// from the line painted: the line is cut farther out by that and put into the box. Where a longer
+/// line leaves at most 2 `off` it only touches the box: no part, but with `touch`.
+///
+pub(crate) fn thin_line(
+    points: &[[f64; 2]],
+    b: [f64; 4],
+    off: f64,
+    touch: bool,
+) -> Vec<Vec<[f64; 2]>> {
+    if off <= 0.0 {
+        return polyline(points, b).0;
+    }
+    let long = |line: &[[f64; 2]]| {
+        let steps = line.iter().zip(line.iter().skip(1));
+        let length: f64 = steps.map(|(p, q)| (q[0] - p[0]).hypot(q[1] - p[1])).sum();
+        length > 2.0 * off
+    };
+    let touch = touch || !long(points);
+    let mut parts = polyline(points, [b[0] - off, b[1] - off, b[2] + off, b[3] + off]).0;
+    parts.retain(|part| touch || long(part));
+    for [x, y] in parts.iter_mut().flatten() {
+        *x = x.max(b[0]).min(b[2]);
+        *y = y.max(b[1]).min(b[3]);
+    }
+    parts
+}
+
 /// The edges of an area whose box meets `b`, as `(from, to)`.
 fn edges_near(area: &Area, b: [f64; 4]) -> Vec<([f64; 2], [f64; 2])> {
     let mut out = Vec::new();

@@ -80,28 +80,54 @@ fn united<'a>(areas: impl Iterator<Item = &'a Area>) -> Area {
     FloatOverlay::with_subj(&contours).overlay(OverlayRule::Subject, Rule::NonZero)
 }
 
-/// The integer grid [`union`] takes for a set of areas, for unions of parts of it: a vertex once on
-/// the grid stays exact in every later union, and only new crossings are rounded.
-pub(crate) struct Grid(FloatPointAdapter<[f64; 2], i32>);
+/// The integer grid of the pieces of one stroke: the multiples of a part of the stroker's own step
+/// from the stroker's centre. Every corner the stroker gives lies on it exactly, so pieces that
+/// share a corner share it here too; a vertex once on the grid stays exact in every later union,
+/// and only crossings are rounded.
+pub(crate) struct Grid {
+    adapter: FloatPointAdapter<[f64; 2], i32>,
+    /// The box it holds; a point outside is for the caller to cut away ([`crate::cut::contour`]).
+    pub(crate) room: [f64; 4],
+}
 
 impl Grid {
-    /// The grid of the areas; `None`: no ring, or a point [`union`] takes no area with.
-    pub(crate) fn of(areas: &[Area]) -> Option<Grid> {
-        let contours = closed_rings(areas.iter().flatten().flatten());
-        let points = || contours.iter().flat_map(|c| c.iter());
-        if !valid(points()) {
-            return None;
+    /// The finest grid that holds the points up to `half` from `centre` along each axis, the
+    /// stroker's `scale` steps a point, doubled as often as they fit. `None`: numbers out of the
+    /// library's range.
+    pub(crate) fn new(centre: [f64; 2], half: f64, scale: f64) -> Option<Grid> {
+        /// Coordinates of 29 bits, one less than the library's strict bound: the conservative
+        /// number of `FloatPointAdapter`, here without its rounding of `half` to a power of two.
+        const MOST: f64 = (1u32 << 29) as f64;
+        const BITS: u32 = 30;
+        let mut fine = scale;
+        while half > 0.0 && fine > 0.0 && half * fine * 2.0 <= MOST {
+            fine *= 2.0;
         }
-        let rect = FloatRect::with_iter(points()).ok()??;
-        Some(Grid(FloatPointAdapter::new_conservative(rect)))
+        let [x, y] = centre;
+        let room = [x - half, y - half, x + half, y + half];
+        let rect = FloatRect::new(room[0], room[2], room[1], room[3]).ok()?;
+        let adapter = FloatPointAdapter::try_with_scale_and_coordinate_bits(rect, fine, BITS);
+        let adapter = adapter.ok()?;
+        Some(Grid { adapter, room })
     }
 
-    /// The union of some of the grid's areas, or of such unions.
+    /// [`normalize`] of a piece of the stroke under non-zero, its contours within `room`.
+    pub(crate) fn normalize(&self, contours: &[Vec<[f64; 2]>]) -> Area {
+        self.united(&closed(contours))
+    }
+
+    /// [`union`] of pieces of the stroke normalised here, or of such unions.
     pub(crate) fn union(&self, areas: &[Area]) -> Area {
-        let contours = closed_rings(areas.iter().flatten().flatten());
+        self.united(&closed_rings(areas.iter().flatten().flatten()))
+    }
+
+    fn united(&self, contours: &[&[[f64; 2]]]) -> Area {
+        if contours.is_empty() || !valid(contours.iter().flat_map(|c| c.iter())) {
+            return Area::new();
+        }
         let points = contours.iter().map(|c| c.len()).sum();
-        FloatOverlay::with_adapter(self.0.clone(), points)
-            .unsafe_add_source(&contours, ShapeType::Subject)
+        FloatOverlay::with_adapter(self.adapter.clone(), points)
+            .unsafe_add_source(contours, ShapeType::Subject)
             .overlay(OverlayRule::Subject, Rule::NonZero)
     }
 }

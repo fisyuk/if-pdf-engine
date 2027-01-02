@@ -502,3 +502,340 @@ fn a_space_of_many_names_is_stored_flat() {
         .expect_err("no room for the second path");
     assert_eq!(error.kind, ErrorKind::Limit, "{error:?}");
 }
+
+/// A page that shows a glyph in each of `count` Type 0 fonts in `encoding`. The fonts stand over
+/// descendants of their own with `extra`, or with `shared` over one.
+fn cid_fonts(count: usize, encoding: &str, extra: &str, shared: bool) -> Page {
+    let info = "<</Registry (Adobe) /Ordering (Identity) /Supplement 0>>";
+    let descendant = format!(
+        "<</Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo {info} {extra}>>"
+    );
+    let mut page = shown(count);
+    for at in 0..count {
+        let under = if shared { 20 } else { 20 + at };
+        let font = format!(
+            "<</Type /Font /Subtype /Type0 /BaseFont /X /Encoding /{encoding} /DescendantFonts [{under} 0 R]>>"
+        );
+        page = page.obj(10 + at as u32, font.as_bytes());
+        page = page.obj(under as u32, descendant.as_bytes());
+    }
+    page
+}
+
+/// A page that shows text in each of the `count` fonts 10, 11, ...
+fn shown(count: usize) -> Page {
+    let listed: String = (0..count)
+        .map(|at| format!("/F{at} {} 0 R ", 10 + at))
+        .collect();
+    let content: String = (0..count)
+        .map(|at| format!("BT /F{at} 9 Tf <0001> Tj ET "))
+        .collect();
+    Page::new(
+        content.as_bytes(),
+        format!("<</Font <<{listed}>>>>").as_bytes(),
+    )
+}
+
+/// A page with `count` resources `value` of `category`, used in turn by `each`, where `#` is the
+/// number.
+fn used(count: usize, category: &str, value: &str, each: &str) -> Page {
+    let listed: String = (0..count).map(|at| format!("/R{at} {value} ")).collect();
+    let content: String = (0..count)
+        .map(|at| each.replace('#', &format!("R{at}")))
+        .collect();
+    Page::new(
+        content.as_bytes(),
+        format!("<</{category} <<{listed}>>>>").as_bytes(),
+    )
+}
+
+/// `count` images with the entries `extra`, each drawn once.
+fn images(count: usize, extra: &str) -> Page {
+    let listed: String = (0..count)
+        .map(|at| format!("/R{at} {} 0 R ", 10 + at))
+        .collect();
+    let content: String = (0..count).map(|at| format!("/R{at} Do ")).collect();
+    let resources = format!("<</XObject <<{listed}>>>>");
+    let mut page = Page::new(content.as_bytes(), resources.as_bytes());
+    let keys = format!(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray {extra}"
+    );
+    for at in 0..count {
+        page = page.obj(10 + at as u32, &stream(keys.as_bytes(), b"a"));
+    }
+    page
+}
+
+/// `Spent::items` of a run of `page`.
+fn items_of(page: &Page, gs: bool) -> usize {
+    let doc = open(&page.bytes());
+    let mut interpreter = Interpreter::new(&doc, Options::default())
+        .expect("interpreter")
+        .value;
+    interpreter.set_gs_reading(gs);
+    let page = doc.page(1).expect("page").expect("page 1");
+    let outcome = interpreter.run(&page, &mut quiet()).expect("run");
+    outcome.spent.items
+}
+
+/// A list that several holders share is charged whole at each walk after the first, at every place
+/// that goes through one, the same under both readings. A page reads the list as an object once,
+/// 1,000 elements or 64, so `walks` walks of `lists` lists part the two pages by `lists × (walks ×
+/// 1,000 − 64)`.
+#[test]
+fn a_shared_list_is_charged_at_each_walk_after_the_first() {
+    struct Row {
+        name: &'static str,
+        lists: usize,
+        /// The walks of a page with one holder and with two.
+        walks: [usize; 2],
+        page: Box<dyn Fn(usize, usize) -> Page>,
+    }
+    let zeros = |count: usize| format!("[{}]", "0 ".repeat(count));
+    let names = |count: usize| format!("[{}]", "/Multiply ".repeat(count));
+    let row = |name, walks, page: Box<dyn Fn(usize, usize) -> Page>| Row {
+        name,
+        lists: 1,
+        walks,
+        page,
+    };
+    // A dictionary of `count` entries that begins with `first`, one entry.
+    let keys = |first: &str, count: usize| {
+        let keys: String = (1..count).map(|key| format!("/K{key} 0 ")).collect();
+        format!("<<{first} {keys}>>")
+    };
+    let tint = b"<</FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1>>";
+    // A DeviceN whose `/Process` is in the CalRGB of the dictionary `cal`.
+    let process = |cal: &str| {
+        format!(
+            "[/DeviceN [/X /Y] /DeviceGray 6 0 R <</Subtype /NChannel /Process <</ColorSpace [/CalRGB {cal}] /Components [/R /G /B]>>>>]"
+        )
+    };
+    let once = [1, 2];
+    let mut rows = vec![
+        row(
+            "/Widths",
+            once,
+            Box::new(move |holders, count| {
+                let mut page = shown(holders).obj(5, zeros(count).as_bytes());
+                for at in 0..holders {
+                    page = page.obj(
+                        10 + at as u32,
+                        b"<</Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 0 /LastChar 9 /Widths 5 0 R>>",
+                    );
+                }
+                page
+            }),
+        ),
+        row(
+            "the outer /W",
+            once,
+            Box::new(move |holders, count| {
+                cid_fonts(holders, "Identity-H", "/W 5 0 R", false).obj(5, zeros(count).as_bytes())
+            }),
+        ),
+        row(
+            "the outer /W2",
+            once,
+            Box::new(move |holders, count| {
+                cid_fonts(holders, "Identity-V", "/W2 5 0 R", false).obj(5, zeros(count).as_bytes())
+            }),
+        ),
+        row(
+            "a direct group of names in /W",
+            once,
+            Box::new(move |holders, count| {
+                let extra = format!("/W [0 {}]", names(count));
+                cid_fonts(holders, "Identity-H", &extra, true)
+            }),
+        ),
+        row(
+            "a direct group with a negative CID in /W",
+            once,
+            Box::new(move |holders, count| {
+                let extra = format!("/W [-1 {}]", zeros(count));
+                cid_fonts(holders, "Identity-H", &extra, true)
+            }),
+        ),
+        row(
+            "a direct group before a fault in /W2",
+            once,
+            Box::new(move |holders, count| {
+                let extra = format!("/W2 [0 {} /x]", zeros(count));
+                cid_fonts(holders, "Identity-V", &extra, true)
+            }),
+        ),
+        row(
+            "/DW2",
+            once,
+            Box::new(move |holders, count| {
+                cid_fonts(holders, "Identity-V", "/DW2 5 0 R", false)
+                    .obj(5, zeros(count).as_bytes())
+            }),
+        ),
+        row(
+            "/D",
+            once,
+            Box::new(move |holders, count| {
+                used(holders, "ExtGState", "<</D [5 0 R 0]>>", "/# gs ")
+                    .obj(5, format!("[{}]", "1 ".repeat(count)).as_bytes())
+            }),
+        ),
+        row(
+            "/HT",
+            once,
+            Box::new(move |holders, count| {
+                used(holders, "ExtGState", "<</HT 5 0 R>>", "/# gs ")
+                    .obj(5, keys("/HalftoneType 5", count).as_bytes())
+            }),
+        ),
+        row(
+            "/BM",
+            once,
+            Box::new(move |holders, count| {
+                used(holders, "ExtGState", "<</BM 5 0 R>>", "/# gs ")
+                    .obj(5, names(count).as_bytes())
+            }),
+        ),
+        row(
+            "/Decode",
+            once,
+            Box::new(move |holders, count| {
+                images(holders, "/Decode 5 0 R").obj(5, zeros(count).as_bytes())
+            }),
+        ),
+        row(
+            "/Mask",
+            once,
+            Box::new(move |holders, count| {
+                images(holders, "/Mask 5 0 R").obj(5, zeros(count).as_bytes())
+            }),
+        ),
+        row(
+            "the /ExtGState of a shading pattern",
+            once,
+            Box::new(move |holders, count| {
+                let shading =
+                    "<</ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 9 9] /Function 6 0 R>>";
+                let pattern = format!("<</PatternType 2 /Shading {shading} /ExtGState 5 0 R>>");
+                used(
+                    holders,
+                    "Pattern",
+                    &pattern,
+                    "/Pattern cs /# scn 0 0 9 9 re f ",
+                )
+                .obj(5, keys("/K0 0", count).as_bytes())
+                .obj(6, tint)
+            }),
+        ),
+        // Each of the Separations is parsed at `cs` and, as the first registers, again in the
+        // look-through of the capacity.
+        row(
+            "a device space with further members",
+            [2, 4],
+            Box::new(move |holders, count| {
+                let members = format!("[/DeviceGray {}]", "0 ".repeat(count - 1));
+                used(
+                    holders,
+                    "ColorSpace",
+                    "[/Separation /X 5 0 R 6 0 R]",
+                    "/# cs 0 0 9 9 re f ",
+                )
+                .obj(5, members.as_bytes())
+                .obj(6, tint)
+            }),
+        ),
+        // A `/WhitePoint` that is no three numbers refuses the DeviceN: nothing registers, and the
+        // only parse is that at `cs`.
+        row(
+            "/WhitePoint",
+            once,
+            Box::new(move |holders, count| {
+                let space = process("<</WhitePoint 5 0 R>>");
+                used(holders, "ColorSpace", &space, "/# cs 0 0 9 9 re f ")
+                    .obj(5, zeros(count).as_bytes())
+                    .obj(6, tint)
+            }),
+        ),
+        // T4: a direct list has no number, and its place is known by the path.
+        row(
+            "a direct /WhitePoint of a shared dictionary",
+            once,
+            Box::new(move |holders, count| {
+                used(
+                    holders,
+                    "ColorSpace",
+                    &process("7 0 R"),
+                    "/# cs 0 0 9 9 re f ",
+                )
+                .obj(6, tint)
+                .obj(7, format!("<</WhitePoint {}>>", zeros(count)).as_bytes())
+            }),
+        ),
+    ];
+    // T4: two lists of one object are two places.
+    rows.push(Row {
+        name: "two direct groups of one /W",
+        lists: 2,
+        walks: once,
+        page: Box::new(move |holders, count| {
+            let extra = format!("/W [0 {0} 2000 {0}]", zeros(count));
+            cid_fonts(holders, "Identity-H", &extra, true)
+        }),
+    });
+    let mut wrong = Vec::new();
+    for row in &rows {
+        for (holders, walks) in (1..).zip(row.walks) {
+            for gs in [false, true] {
+                let of = |count| items_of(&(row.page)(holders, count), gs);
+                let (got, want) = (of(1000) - of(64), row.lists * (walks * 1000 - 64));
+                if got != want {
+                    wrong.push(format!(
+                        "{}, holders {holders}, gs {gs}: {got}, not {want}",
+                        row.name
+                    ));
+                }
+            }
+        }
+    }
+    // The long and the short key of an image are compared at all levels and by the bytes.
+    let nested = format!("[{}]", zeros(1000));
+    let string = format!("({})", "a".repeat(64_000));
+    for value in [nested, string] {
+        for gs in [false, true] {
+            let of = |count| {
+                let page = images(count, "/Decode 5 0 R /D 6 0 R")
+                    .obj(5, value.as_bytes())
+                    .obj(6, value.as_bytes());
+                items_of(&page, gs)
+            };
+            let second = of(2) - of(1);
+            if second < 1000 {
+                wrong.push(format!("/D beside /Decode, gs {gs}: {second}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A group of `/W` or `/W2` over an array of its own is charged at any length before it is built,
+/// as each keeps a copy of the numbers.
+#[test]
+fn groups_over_one_array_are_charged_at_any_length() {
+    for (key, encoding, length) in [
+        ("W", "Identity-H", 1000),
+        ("W2", "Identity-V", 1000),
+        ("W", "Identity-H", 10),
+    ] {
+        // Without the elements of the outer array.
+        let items = |groups: usize| {
+            let outer: String = (0..groups)
+                .map(|at| format!("{} 5 0 R ", at * 1000))
+                .collect();
+            let page = cid_fonts(1, encoding, &format!("/{key} [{outer}]"), false)
+                .obj(5, format!("[{}]", "0 ".repeat(length)).as_bytes());
+            items_of(&page, false) - 2 * groups
+        };
+        assert_eq!(items(5) - items(1), 4 * length, "/{key} over {length}");
+    }
+}

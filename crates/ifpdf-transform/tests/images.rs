@@ -1226,40 +1226,46 @@ fn jpx_space_by_its_data() {
     }
 }
 
-/// JPX images with profiles of their own (`colr` of method 2; ISO 15444-1, I.5.3.3): the profiles
-/// the pass keeps count against the memory, each once.
-#[test]
-fn jpx_profiles_count_against_memory() {
-    const SIZE: usize = 256 << 10;
+/// The length of the profiles of [`gray_jpx`].
+const PROFILE: usize = 256 << 10;
+
+/// A gray JPX with the gray profile made longer after its last tag; `last` tells the profiles apart.
+fn gray_jpx(last: u8) -> Vec<u8> {
     let gray: &[u8] = include_bytes!("../../ifpdf-jpx/tests/fixtures/gray8_53.jp2");
     let find = |name: &[u8]| {
         let found = gray.windows(4).position(|w| w == name);
         found.expect("box") - 4
     };
     let (header, color, code) = (find(b"jp2h"), find(b"colr"), find(b"jp2c"));
-    // The gray profile, made longer after its last tag; `last` tells the profiles apart.
-    let jpx = |last: u8| {
-        let mut profile = ifpdf_color::builtin_gray_profile().to_vec();
-        profile.resize(SIZE, 0);
-        profile[..4].copy_from_slice(&(SIZE as u32).to_be_bytes());
-        profile[SIZE - 1] = last;
-        let be = |length: usize| (length as u32).to_be_bytes();
-        let colr = [&be(11 + SIZE)[..], b"colr\x02\0\0", &profile].concat();
-        let length = color - header + colr.len();
-        [
-            &gray[..header],
-            &be(length),
-            &gray[header + 4..color],
-            &colr,
-            &gray[code..],
-        ]
-        .concat()
-    };
+
+    let mut profile = ifpdf_color::builtin_gray_profile().to_vec();
+    profile.resize(PROFILE, 0);
+    profile[..4].copy_from_slice(&(PROFILE as u32).to_be_bytes());
+    profile[PROFILE - 1] = last;
+    let be = |length: usize| (length as u32).to_be_bytes();
+    let colr = [&be(11 + PROFILE)[..], b"colr\x02\0\0", &profile].concat();
+    let length = color - header + colr.len();
+    [
+        &gray[..header],
+        &be(length),
+        &gray[header + 4..color],
+        &colr,
+        &gray[code..],
+    ]
+    .concat()
+}
+
+/// JPX images with profiles of their own (`colr` of method 2; ISO 15444-1, I.5.3.3): the profiles
+/// the pass keeps count against the memory, each once.
+#[test]
+fn jpx_profiles_count_against_memory() {
     const COUNT: usize = 8;
     let run_on = |distinct: bool, memory: usize| {
         let dict = "/Type /XObject /Subtype /Image /Width 37 /Height 23 /Filter /JPXDecode";
         let last = |i: usize| if distinct { i as u8 } else { 0 };
-        let images = (0..COUNT).map(|i| stream(dict, &jpx(last(i)))).collect();
+        let images = (0..COUNT)
+            .map(|i| stream(dict, &gray_jpx(last(i))))
+            .collect();
         let names: String = (0..COUNT)
             .map(|i| format!("/I{i} {} 0 R ", 5 + i))
             .collect();
@@ -1272,7 +1278,7 @@ fn jpx_profiles_count_against_memory() {
         report.map(|report| report.images).map_err(|e| e.code)
     };
     // Room for the reading of one image and for five of the eight profiles.
-    let memory = 5 * SIZE + SIZE / 2;
+    let memory = 5 * PROFILE + PROFILE / 2;
     assert_eq!(run_on(true, Limits::default().memory), Ok(COUNT));
     assert_eq!(run_on(false, memory), Ok(COUNT));
     assert_eq!(run_on(true, memory), Err(code::LIMIT.to_string()));
@@ -1639,4 +1645,60 @@ fn icc_range_clamps_tints_not_samples() {
         table(HALF, b"{ dup dup }"),
         table("/N 3", b"{ dup 0.5 gt { pop 0.5 } if dup dup }")
     );
+}
+
+/// The profile of a JPX is read at its first draw: 100 draws end as they do with the default
+/// work. Under `gray: KOnly` another function asks for the kind of the space.
+#[test]
+fn jpx_profile_is_read_once() {
+    let image = stream(
+        "/Type /XObject /Subtype /Image /Width 37 /Height 23 /Filter /JPXDecode",
+        &gray_jpx(0),
+    );
+    let content = "/I Do ".repeat(100);
+    for gray in [ifpdf_color::KeepGray::Off, ifpdf_color::KeepGray::KOnly] {
+        let mut plan = plan();
+        if let Some(target) = plan.colors.as_mut() {
+            target.keep_black.gray = gray;
+        }
+        let outcome = |work: u64| {
+            let mut doc = doc(
+                "/XObject << /I 5 0 R >>",
+                content.as_bytes(),
+                vec![image.clone()],
+            );
+            let mut limits = Limits::default();
+            limits.work = work;
+            let report = run(&mut doc, &plan, &limits);
+            report.map(|report| report.images).map_err(|e| e.code)
+        };
+        assert_eq!(
+            outcome(100_000),
+            outcome(Limits::default().work),
+            "{gray:?}"
+        );
+    }
+}
+
+/// One inline image under two intents, in two forms, one of them called twice: the refusal
+/// names the place in each, in their order.
+#[test]
+fn inline_contexts_name_their_places() {
+    let form = |data: &[u8]| {
+        let own = "/Type /XObject /Subtype /Form /BBox [0 0 8 8]";
+        stream(
+            own,
+            &[b"BI /W 1 /H 1 /CS /RGB /BPC 8 ID ", data, b"\nEI"].concat(),
+        )
+    };
+    let mut doc = doc(
+        "/XObject << /A 5 0 R /B 6 0 R >>",
+        b"/Perceptual ri /B Do /A Do /A Do /RelativeColorimetric ri /B Do /A Do",
+        vec![form(b"abc"), form(b"xyz")],
+    );
+    let error = run(&mut doc, &plan(), &Limits::default()).expect_err("two intents");
+    assert_eq!(error.code, code::CONTEXT, "{error}");
+    assert_eq!(error.places.len(), 2, "{error}");
+    assert!(error.places[0].contains("obj 5 0"), "{error}");
+    assert!(error.places[1].contains("obj 6 0"), "{error}");
 }

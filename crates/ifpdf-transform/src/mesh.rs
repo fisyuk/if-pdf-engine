@@ -332,6 +332,8 @@ struct Check<'a, 'd> {
     lab: Lab,
     outputs: usize,
     memo: BTreeMap<Vec<u64>, [u16; 4]>,
+    /// The most colours that `memo` holds: it is emptied then.
+    remembered: usize,
 }
 
 impl Check<'_, '_> {
@@ -341,6 +343,9 @@ impl Check<'_, '_> {
             return Ok(*p);
         }
         let p = self.colors.plates(self.space, c, self.way)?;
+        if self.memo.len() >= self.remembered {
+            self.memo.clear();
+        }
         self.memo.insert(key, p);
         Ok(p)
     }
@@ -585,6 +590,17 @@ impl Cells {
         Ok(false)
     }
 
+    /// The heap of the cells with colours of `n` components.
+    fn heap(&self, n: usize) -> usize {
+        match self {
+            Cells::Free { records, triangles } => {
+                (records.len() * record_heap(n)).saturating_add(triangles.len() * triangle_heap(n))
+            }
+            Cells::Lattice(rows) => rows.iter().map(Vec::len).sum::<usize>() * vertex_heap(n),
+            Cells::Patches(patches) => patches.len() * patch_heap(n),
+        }
+    }
+
     fn split(self) -> Cells {
         match self {
             Cells::Free { triangles, .. } => Cells::Free {
@@ -633,7 +649,46 @@ impl Cells {
     }
 }
 
-/// Bounds of one mesh: `Limits::mesh_rounds` and the bytes left for new data.
+/// The heap of one vertex, record, triangle and patch with colours of `n` components.
+const fn vertex_heap(n: usize) -> usize {
+    size_of::<Vertex>() + n * size_of::<f64>()
+}
+
+const fn record_heap(n: usize) -> usize {
+    size_of::<u64>() + vertex_heap(n)
+}
+
+const fn triangle_heap(n: usize) -> usize {
+    3 * vertex_heap(n)
+}
+
+const fn patch_heap(n: usize) -> usize {
+    size_of::<Patch>() + 4 * n * size_of::<f64>()
+}
+
+/// The bytes left for the cells that [`parse`] reads.
+struct Room {
+    left: usize,
+    /// A cell did not fit.
+    past: bool,
+}
+
+impl Room {
+    fn take(&mut self, bytes: usize) -> Option<()> {
+        match self.left.checked_sub(bytes) {
+            Some(left) => {
+                self.left = left;
+                Some(())
+            }
+            None => {
+                self.past = true;
+                None
+            }
+        }
+    }
+}
+
+/// Bounds of one mesh: `Limits::mesh_rounds` and the bytes left for its cells and its new data.
 pub(crate) struct Bounds {
     pub rounds: u32,
     pub memory: usize,
@@ -697,8 +752,15 @@ pub(crate) fn convert(
         },
         _ => 0,
     };
-    let Some(mut cells) = parse(&layout, data, kind, per_row) else {
-        return not_ready("mesh data");
+    let past = || Err(Error::new(code::LIMIT, "memory limit exceeded"));
+    let mut room = Room {
+        left: memory.saturating_sub(data.len()),
+        past: false,
+    };
+    let mut cells = match parse(&layout, data, kind, per_row, &mut room) {
+        Some(cells) => cells,
+        None if room.past => return past(),
+        None => return not_ready("mesh data"),
     };
     let model = colors.target.model;
     let outputs = model.components();
@@ -710,6 +772,8 @@ pub(crate) fn convert(
         lab,
         outputs,
         memo: BTreeMap::new(),
+        // A sixteenth of the memory: a map can leave half of its nodes empty.
+        remembered: memory / 16 / (2 * size_of::<(Vec<u64>, [u16; 4])>() + n * size_of::<u64>()),
     };
     let fault = "mesh color conversion fault";
     // Bytes per cell after a split: type 4, three vertices; type 5, two vertices per
@@ -734,8 +798,9 @@ pub(crate) fn convert(
         }
         let count = cells.count();
         let next = (count as u64).saturating_mul(4).saturating_mul(cell_bytes);
-        if next > memory as u64 {
-            return Err(Error::new(code::LIMIT, "memory limit exceeded"));
+        // The present cells and the four that each of them becomes are there together.
+        if next > memory as u64 || cells.heap(n).saturating_mul(5) > memory {
+            return past();
         }
         splits = splits.saturating_add(count);
         cells = cells.split();
@@ -748,7 +813,7 @@ pub(crate) fn convert(
     }
     w.align();
     if w.out.len() > memory {
-        return Err(Error::new(code::LIMIT, "memory limit exceeded"));
+        return past();
     }
     let mut new = dict.clone();
     let key = |k: &[u8]| Name::new(k);
@@ -775,8 +840,15 @@ pub(crate) fn convert(
 }
 
 /// Cells of the stream as the renderer reads them; `None`: broken data (a cut cell, a
-/// first flag other than 0, a flag over 2 (type 4) or 3 (types 6, 7), a cut lattice row).
-fn parse(layout: &Layout, data: &[u8], kind: i64, per_row: usize) -> Option<Cells> {
+/// first flag other than 0, a flag over 2 (type 4) or 3 (types 6, 7), a cut lattice row), or
+/// cells that `room` cannot hold. Each is counted there before it is kept.
+fn parse(
+    layout: &Layout,
+    data: &[u8],
+    kind: i64,
+    per_row: usize,
+    room: &mut Room,
+) -> Option<Cells> {
     let mut b = Bits { data, pos: 0 };
     match kind {
         4 => {
@@ -789,6 +861,8 @@ fn parse(layout: &Layout, data: &[u8], kind: i64, per_row: usize) -> Option<Cell
                 }
                 let flag = b.read(layout.flag)?;
                 let v = layout.vertex(&mut b)?;
+                let count = if flag == 0 { 3 } else { 1 };
+                room.take(count * record_heap(layout.n) + triangle_heap(layout.n))?;
                 records.push((flag, v.clone()));
                 let tri = match (flag, triangles.last()) {
                     (0, _) => {
@@ -817,11 +891,15 @@ fn parse(layout: &Layout, data: &[u8], kind: i64, per_row: usize) -> Option<Cell
             if per_row as u64 > fit {
                 return None;
             }
-            let mut row = Vec::with_capacity(per_row);
+            let mut row = Vec::new();
             while b.left() >= bits {
+                if row.is_empty() {
+                    room.take(per_row.saturating_mul(vertex_heap(layout.n)))?;
+                    row.reserve_exact(per_row);
+                }
                 row.push(layout.vertex(&mut b)?);
                 if row.len() == per_row {
-                    rows.push(std::mem::replace(&mut row, Vec::with_capacity(per_row)));
+                    rows.push(std::mem::take(&mut row));
                 }
             }
             row.is_empty().then_some(Cells::Lattice(rows))
@@ -834,6 +912,7 @@ fn parse(layout: &Layout, data: &[u8], kind: i64, per_row: usize) -> Option<Cell
                     break;
                 }
                 let flag = b.read(layout.flag)?;
+                room.take(patch_heap(layout.n))?;
                 let mut points = [[0.0; 2]; 16];
                 let mut colors: [Vec<f64>; 4] = Default::default();
                 let first = match (flag, patches.last()) {

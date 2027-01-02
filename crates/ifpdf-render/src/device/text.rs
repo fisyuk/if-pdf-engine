@@ -272,6 +272,85 @@ fn union(parts: &[Runs]) -> Runs {
     Runs::from_bitmap(x0, y0, width as u32, rows as u32, pitch as u32, &bits)
 }
 
+/// The pixels of one depth of [`depths`]: its segments, and each row that has some with the place of
+/// its first one.
+#[derive(Default)]
+struct Depth {
+    rows: Vec<(i32, usize)>,
+    spans: Vec<[i32; 2]>,
+}
+
+impl Depth {
+    /// The bytes that [`Depth::runs`] takes.
+    fn memory(&self) -> u64 {
+        let ends = self.rows.first().zip(self.rows.last());
+        let rows = ends.map_or(0, |(a, b)| i64::from(b.0) - i64::from(a.0) + 2) as u64;
+        let bands = (self.rows.len() * size_of::<ifpdf_raster::Band<'_>>()) as u64;
+        (rows.saturating_mul(4).saturating_add(bands)).saturating_add(8 * self.spans.len() as u64)
+    }
+
+    fn runs(&self) -> Runs {
+        let ends = self.rows.iter().skip(1).map(|&(_, at)| at);
+        let ends = ends.chain([self.spans.len()]);
+        let mut bands: Vec<_> = (self.rows.iter().zip(ends))
+            .map(|(&(row, at), end)| {
+                let spans = self.spans.get(at..end).unwrap_or_default();
+                ((row, row.saturating_add(1)), spans)
+            })
+            .collect();
+        Runs::from_bands(&mut bands)
+    }
+}
+
+/// The pixels in at least one, two, … of `parts`, by the ends of their segments in the order of the
+/// page: a segment of a depth begins where that many are open and ends where fewer are. The rows are
+/// those of a page, under 2^31 of them. The cost: [`Device::depths_counted`].
+fn depths(parts: &[Runs]) -> Vec<Depth> {
+    let spans = parts.iter().map(Runs::spans).sum::<usize>();
+    let top = parts.iter().filter_map(Runs::bounds).map(|b| b.y0).min();
+    let top = i64::from(top.unwrap_or(0));
+    // An end as one number, in the order of the page: the row from the first one, the column, and 1
+    // where a segment ends. Beginnings come before ends: one segment goes on where two touch.
+    let key = |row: i32, x: i32, end: u64| {
+        let (row, x) = (i64::from(row) - top, i64::from(x) - i64::from(i32::MIN));
+        (row as u64) << 33 | (x as u64) << 1 | end
+    };
+    let mut ends: Vec<u64> = Vec::with_capacity(spans.saturating_mul(2));
+    for (row, spans) in parts.iter().flat_map(Runs::rows) {
+        ends.extend(
+            spans
+                .iter()
+                .flat_map(|&[a, b]| [key(row, a, 0), key(row, b, 1)]),
+        );
+    }
+    ends.sort_unstable();
+    let mut sets: Vec<Depth> = Vec::new();
+    let mut open: Vec<i32> = Vec::new();
+    for at in ends {
+        let row = (top + (at >> 33) as i64) as i32;
+        let x = (((at >> 1) as u32) ^ (1 << 31)) as i32;
+        let end = at & 1 == 1;
+        if !end {
+            open.push(x);
+            continue;
+        }
+        let Some(from) = open.pop().filter(|&from| from < x) else {
+            continue;
+        };
+        // A deeper segment ends within those below it, which may have ended no segment yet.
+        if sets.len() <= open.len() {
+            sets.resize_with(open.len() + 1, Depth::default);
+        }
+        if let Some(set) = sets.get_mut(open.len()) {
+            if set.rows.last().is_none_or(|&(last, _)| last != row) {
+                set.rows.push((row, set.spans.len()));
+            }
+            set.spans.push([from, x]);
+        }
+    }
+    sets
+}
+
 /// Different class 2 font warnings per page (substitution, type not by key): beyond that — only the
 /// count (10⁶ font dictionaries — not 10⁶ records).
 const FONT_NOTES: usize = 100;
@@ -1053,25 +1132,38 @@ impl Device<'_> {
         }
         if tiled {
             // The show of a tall font is collected in the rows its tiles read.
-            let wide = match tall_show(glyphs) {
+            let tall = tall_show(glyphs);
+            let wide = match tall {
                 true => self.tiling_rows(paint.state, false, false)?,
                 false => None,
             };
-            self.tiling_collect_begin();
-            self.gather = wide.map(super::tiles::Gather::tiled);
-            let result = self.fill_glyphs(paint, font, glyphs);
-            let region = self.tiling_collect_take();
-            let gathered = self.gather.take();
-            let region = result.and(region)?;
-            let area = match gathered.zip(wide) {
-                Some(gathered) => self.gathered_area(gathered, region, paint.state)?,
-                None => (Area::Runs(region), None),
+            let gather = |dev: &mut Self, glyphs: &[Glyph]| {
+                dev.tiling_collect_begin();
+                dev.gather = wide.map(super::tiles::Gather::tiled);
+                let result = dev.fill_glyphs(paint, font, glyphs);
+                let region = dev.tiling_collect_take();
+                let gathered = dev.gather.take();
+                result.and(region).map(|region| (region, gathered))
             };
+            let areas = if self.glyphs_apart(paint.state, render, glyphs) {
+                self.glyph_areas((tall, wide), glyphs, paint.state, &mut |dev, glyph| {
+                    let (runs, gathered) = gather(dev, std::slice::from_ref(glyph))?;
+                    Ok(super::tiles::Own::of(runs, gathered))
+                })?
+            } else {
+                let (region, gathered) = gather(self, glyphs)?;
+                let area = match gathered.zip(wide) {
+                    Some(gathered) => self.gathered_area(gathered, region, paint.state)?,
+                    None => (Area::Runs(region), None),
+                };
+                area.into()
+            };
+            let area = &areas.first;
             let pattern = super::fill_pattern(paint.state);
             // `Tr` 2, 6, the fill of the batch separately from the stroke (T3): touched the
             // tiling-pattern stroke of the previous glyphs of the showing — into the discrepancy
             // count.
-            self.fill_meets_tiled_stroke(super::tiles::known_box(&area), Some(pattern));
+            self.fill_meets_tiled_stroke(super::tiles::known_box(area), Some(pattern));
             // Under transparency the group a late stroke may follow: a frame holding both
             // parts, the fill's area grown by a bound of the pen.
             if self.composing() && self.fill_stroke_grouped(paint.state)? {
@@ -1086,7 +1178,7 @@ impl Device<'_> {
                 let frame = self.tile_cut(frame);
                 self.fs_next = Some(super::compose::FsSpec::of_show(paint.state, frame));
             }
-            self.tiling_area(false, pattern, area, paint.state);
+            self.tiling_areas(false, pattern, areas, paint.state);
             self.fs_next = None;
             return Ok(());
         }
@@ -1534,7 +1626,7 @@ impl Device<'_> {
         let region = self.outlines(paint, font, glyphs, render)?;
         if super::tiling_color(&state.stroke) {
             let id = state.stroke.pattern.as_ref().and_then(|p| p.id);
-            self.tiling_area(true, id, region, state);
+            self.tiling_areas(true, id, region, state);
         }
         Ok(())
     }
@@ -1554,8 +1646,8 @@ impl Device<'_> {
         font: &Arc<Font>,
         glyphs: &[Glyph],
         render: u8,
-    ) -> Result<super::tiles::Built, Error> {
-        let nothing = || Ok((Area::Runs(Runs::default()), None));
+    ) -> Result<super::tiles::Areas, Error> {
+        let nothing = || Ok(super::tiles::Areas::default());
         let state = paint.state;
         let ready = match self.text.as_mut() {
             Some(text) => text.ready(font)? && text.codes(font, glyphs).map(|()| true)?,
@@ -1701,7 +1793,7 @@ impl Device<'_> {
             // the stroke's area; it stays open until the stroke's cell.
             if outlines.both && self.fill_stroke_grouped(state)? {
                 let region = self.tiled_stroke_region(font, glyphs, state, pen_matrix, &pen)?;
-                self.fs_want = Some(super::tiles::area_runs(&region.0));
+                self.fs_want = Some(super::tiles::area_runs(&region.first.0));
                 let painted = if outlines.fill.is_some() || outlines.fill_shading.is_some() {
                     self.compose_outlines(font, glyphs, &outlines, &area, state)
                 } else {
@@ -1789,7 +1881,7 @@ impl Device<'_> {
                 }
             }
             let region = self.tiled_stroke_region(font, glyphs, state, pen_matrix, &pen)?;
-            let stroked = super::tiles::known_box(&region);
+            let stroked = super::tiles::known_box(&region.first);
             self.tiled_stroke_done(stroked, state.stroke.pattern.as_ref().and_then(|p| p.id));
             return Ok(region);
         }
@@ -1901,7 +1993,7 @@ impl Device<'_> {
         state: &GState<'_>,
         pen_matrix: [f32; 6],
         pen: &super::stroke::Pen,
-    ) -> Result<super::tiles::Built, Error> {
+    ) -> Result<super::tiles::Areas, Error> {
         let mut stroke = |dev: &mut Self, glyph: &Glyph| {
             let Some(path) = dev.outline_path(font, glyph)? else {
                 return Ok(Runs::default());
@@ -1909,15 +2001,45 @@ impl Device<'_> {
             dev.far |= path.beyond_fixed();
             dev.glyph_stroke_region(&path.with_pen(pen_matrix), state, pen)
         };
-        if tall_show(glyphs)
-            && let Some(wide) = self.tiling_rows(state, true, false)?
-        {
-            return self.strokes_gathered(wide, glyphs, state, &mut stroke);
+        let tall = tall_show(glyphs);
+        let wide = match tall {
+            true => self.tiling_rows(state, true, false)?,
+            false => None,
+        };
+        if self.glyphs_apart(state, state.text.render, glyphs) {
+            return self.glyph_areas((tall, wide), glyphs, state, &mut |dev, glyph| match wide {
+                Some(wide) => dev.stroke_own(wide, glyph, &mut stroke),
+                None => Ok(super::tiles::Own::of(stroke(dev, glyph)?, None)),
+            });
+        }
+        if let Some(wide) = wide {
+            let built = self.strokes_gathered(wide, glyphs, state, &mut stroke)?;
+            return Ok(built.into());
         }
         let parts = (glyphs.iter())
             .map(|glyph| stroke(self, glyph))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((Area::Runs(self.union_counted(&parts)?), None))
+        Ok((Area::Runs(self.union_counted(&parts)?), None).into())
+    }
+
+    /// The glyphs of a show in the mode `render` that a tiling pattern paints compose with each
+    /// other: at `/TK false` each is its own elementary object (ISO 32000-2, 9.3.8), and a pixel
+    /// under k of them takes the paint k times. Without a compositor and under a knockout group once
+    /// is the same, and a `d1` glyph that collects its shape is one object. In gs mode only a fill
+    /// does so, not under a soft mask. In modes 2 and 6 a glyph is a paint of its own by the
+    /// standard, and gs takes the show as one.
+    fn glyphs_apart(&self, state: &GState<'_>, render: u8, glyphs: &[Glyph]) -> bool {
+        let knockout = |compose: &super::compose::Compose| compose.top_knockout();
+        glyphs.len() > 1
+            && !state.text_knockout
+            && self.compose.as_ref().is_some_and(|c| !knockout(c))
+            && !self.in_cached_glyph()
+            && !self.glyph_collecting()
+            && match render {
+                0 | 4 => !self.gs_mode() || state.soft_mask.is_none(),
+                1 | 5 => !self.gs_mode(),
+                _ => false,
+            }
     }
 
     /// A batch stroke with a tiling pattern by the standard outside the compositor: its frame —
@@ -3099,6 +3221,31 @@ impl Device<'_> {
             return Ok(only.clone());
         }
         let (work, bytes) = union_cost(parts);
+        self.union_room(work, bytes)?;
+        Ok(union(parts))
+    }
+
+    /// The pixels in at least one, two, … of `parts`: each set holds the next one. A pixel has as
+    /// many sets as it has parts, so sets may go on as parts beside others. The work and the bytes
+    /// follow the segments of the parts, and are counted as those of a union are.
+    pub(super) fn depths_counted(&mut self, parts: &[Runs]) -> Result<Vec<Runs>, Error> {
+        if let [only] = parts {
+            return Ok(vec![only.clone()]);
+        }
+        let spans: u64 = parts.iter().map(|part| part.spans() as u64).sum();
+        // The sort reads an end once for each binary digit of their number, and once more.
+        let sort = u64::from(65 - (2 * spans).max(1).leading_zeros());
+        // The ends, then the segments and rows of the sets, whose lists grow twofold.
+        let bytes = spans.saturating_mul(2 * 8 + 2 * (8 + 16));
+        self.union_room(spans.saturating_mul(2 * sort), bytes)?;
+        let sets = depths(parts);
+        let built = sets.iter().map(Depth::memory).fold(0, u64::saturating_add);
+        self.union_room(built / 4, bytes.saturating_add(built))?;
+        Ok(sets.iter().map(Depth::runs).collect())
+    }
+
+    /// Counts the work `work` of joining sets of pixels, and its `bytes` beside the memory in use.
+    fn union_room(&mut self, work: u64, bytes: u64) -> Result<(), Error> {
         let memory = self.memory_now().saturating_add(bytes);
         if memory > self.limits.memory {
             return Err(Error::Limit {
@@ -3116,7 +3263,7 @@ impl Device<'_> {
             });
         }
         self.spent.memory = self.spent.memory.max(memory);
-        Ok(union(parts))
+        Ok(())
     }
 
     /// A Type 3 glyph with a cache that accumulates fills (the compositor) — at the stack level of

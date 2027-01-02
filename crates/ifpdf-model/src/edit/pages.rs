@@ -7,6 +7,8 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
+use std::sync::Mutex;
+
 use ifpdf_cos::{
     Body, Dict, Error, ErrorKind, Name, ObjId, Object, Put, Real, Store, Version, Warning,
 };
@@ -14,8 +16,8 @@ use ifpdf_cos::{
 use super::Batch;
 use crate::document::Document;
 use crate::page::{BoxKind, Page, Rect};
-use crate::read::number;
-use crate::tree::{CROP, Mend, Pass, ROTATE, Raw, Record, Tree, pass};
+use crate::read::{Ends, locked, number};
+use crate::tree::{CROP, Mend, Pass, ROTATE, Raw, Record, Tree, pass, target};
 use crate::value::{Step, Value};
 
 /// The result of removing pages or an annotation: `edit.*` warnings (R6, R13).
@@ -311,27 +313,55 @@ impl<'t> Shape<'t> {
             chain.push(parent);
             current = parent;
         }
+        #[cfg(test)]
+        crate::steps::walked(chain.len());
         chain
     }
 
-    /// The nearest entry of the chain `node` that holds the key `key` with a value that is not
-    /// passed (Table 30, §7.7.3.4): the entry a page under `node` takes, as [`Page`] does.
-    /// `store` judges a reference outside the objects read at open (`/Resources`).
-    pub(crate) fn source(&self, node: usize, key: usize, store: &Store) -> Option<usize> {
-        self.chain(node)
-            .into_iter()
-            .find(|record| self.holds(*record, key, store))
+    /// The nearest entry from `node` up to the root that holds the key `key` with a value that is
+    /// not passed (Table 30, §7.7.3.4): the entry a page under `node` takes, as [`Page`] does. The
+    /// walk ends at a node whose answer `reads` knows, and remembers the answer for the nodes it
+    /// passed; an answer at `node` itself costs one step and is not remembered, nor is that of a
+    /// page.
+    pub(crate) fn source(&self, node: usize, key: usize, reads: Reads<'_>) -> Option<usize> {
+        let mut passed = 0usize;
+        let mut at = Some(node);
+        let found = loop {
+            let Some(record) = at else {
+                break None;
+            };
+            #[cfg(test)]
+            crate::steps::walked(1);
+            if let Some(known) = reads.holders.get(record, key) {
+                break known;
+            }
+            if self.holds(record, key, reads) {
+                break Some(record);
+            }
+            passed += 1;
+            // A node has one parent of a lower number; a longer walk would be a loop.
+            if passed > self.tree.records.len() {
+                break None;
+            }
+            at = self.parent.get(record).copied().flatten();
+        };
+        if passed > 0 {
+            reads
+                .holders
+                .learn(self, node, passed, key, found, reads.store);
+        }
+        found
     }
 
     /// Whether the chain `node` gives the attribute: [`Shape::source`] finds an entry.
-    pub(crate) fn gives(&self, node: usize, key: usize, store: &Store) -> bool {
-        self.source(node, key, store).is_some()
+    pub(crate) fn gives(&self, node: usize, key: usize, reads: Reads<'_>) -> bool {
+        self.source(node, key, reads).is_some()
     }
 
     /// Whether the entry `record` holds the key `key` with a value that is not passed.
-    pub(crate) fn holds(&self, record: usize, key: usize, store: &Store) -> bool {
+    pub(crate) fn holds(&self, record: usize, key: usize, reads: Reads<'_>) -> bool {
         self.raw(record, key)
-            .is_some_and(|raw| pass(raw, &self.tree.derefs, store) == Pass::Holds)
+            .is_some_and(|raw| pass(raw, &self.tree.derefs, reads.store, reads.ends) == Pass::Holds)
     }
 
     pub(crate) fn raw(&self, record: usize, key: usize) -> Option<&Raw> {
@@ -353,6 +383,97 @@ impl<'t> Shape<'t> {
     /// Whether the entry is a node (it has `/Kids`).
     pub(crate) fn is_node(&self, record: usize) -> bool {
         matches!(self.tree.kids.get(record), Some(Some(_)))
+    }
+}
+
+/// What [`Shape::source`] judges by: a reference outside the objects read at open (`/Resources`)
+/// by `store`, past its chain by `ends`; `holders` are the answers found before.
+#[derive(Clone, Copy)]
+pub(crate) struct Reads<'r> {
+    pub(crate) store: &'r Store,
+    pub(crate) ends: &'r Ends,
+    pub(crate) holders: &'r Holders,
+}
+
+/// The entry each walked node takes an attribute from: for one [`Shape`], in a transaction for its
+/// [`Batch`]. The tree of the shape does not change; a write changes an answer only through an
+/// object by which a reference was judged.
+#[derive(Debug, Default)]
+pub(crate) struct Holders(Mutex<Known>);
+
+#[derive(Debug, Default)]
+struct Known {
+    /// By the node and the number of the attribute; `None`: no entry holds it.
+    holders: BTreeMap<(usize, usize), Option<usize>>,
+    /// The objects that judged them, with every link of a reference chain: as the references name
+    /// them, since another generation of a number leads elsewhere.
+    judges: BTreeSet<ObjId>,
+}
+
+impl Holders {
+    fn get(&self, node: usize, key: usize) -> Option<Option<usize>> {
+        locked(&self.0).holders.get(&(node, key)).copied()
+    }
+
+    /// Remember `found` for the `passed` entries from `node` up, pages aside.
+    fn learn(
+        &self,
+        shape: &Shape<'_>,
+        node: usize,
+        passed: usize,
+        key: usize,
+        found: Option<usize>,
+        store: &Store,
+    ) {
+        let mut known = locked(&self.0);
+        let above = std::iter::successors(Some(node), |record| {
+            shape.parent.get(*record).copied().flatten()
+        });
+        for record in above.take(passed) {
+            #[cfg(test)]
+            crate::steps::walked(1);
+            if shape.is_node(record) {
+                known.holders.insert((record, key), found);
+                known.judged_by(shape, record, key, store);
+            }
+        }
+        if let Some(found) = found {
+            known.judged_by(shape, found, key, store);
+        }
+    }
+
+    /// The object `number` is written, added or freed.
+    pub(crate) fn changed(&self, number: u32) {
+        let mut known = locked(&self.0);
+        let generations = ObjId::new(number, 0)..=ObjId::new(number, u16::MAX);
+        if known.judges.range(generations).next().is_some() {
+            *known = Known::default();
+        }
+    }
+}
+
+impl Known {
+    /// Note the objects that judge the entry of `record`: link by link, as [`Ends`] names no object
+    /// between the first and the end. An object that is here has the rest of its chain here.
+    fn judged_by(&mut self, shape: &Shape<'_>, record: usize, key: usize, store: &Store) {
+        let Some(Raw::Value(Object::Ref(id))) = shape.raw(record, key) else {
+            return;
+        };
+        if target(&shape.tree.derefs, *id).is_some() {
+            return;
+        }
+        let mut at = *id;
+        // A heavy object is no reference.
+        while self.judges.insert(at) && !store.heavy(at) {
+            let next = match store.get(at) {
+                Ok(Some(parsed)) => match &parsed.body {
+                    Body::Object(Object::Ref(next)) => *next,
+                    _ => break,
+                },
+                _ => break,
+            };
+            at = next;
+        }
     }
 }
 
@@ -633,7 +754,8 @@ fn leaving(
     // A page → its number before removal; a node → the numbers of the children that leave.
     let mut removed: BTreeMap<ObjId, usize> = BTreeMap::new();
     let mut lost: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    let mut delta: BTreeMap<usize, usize> = BTreeMap::new();
+    // A node → the pages that leave it directly.
+    let mut direct: BTreeMap<usize, usize> = BTreeMap::new();
     // An occurrence of an equal repeat leaves its own slot: the page object's entry → its
     // object number and the numbers of its occurrences that leave.
     let mut slots: Option<Vec<Slot>> = None;
@@ -658,8 +780,19 @@ fn leaving(
             }
         };
         lost.entry(node).or_default().insert(index);
-        for ancestor in shape.chain(node) {
-            *delta.entry(ancestor).or_default() += 1;
+        *direct.entry(node).or_default() += 1;
+    }
+    // A node has a higher number than its parent, so from the highest down each is complete when
+    // its count goes to the parent.
+    let mut delta: BTreeMap<usize, usize> = BTreeMap::new();
+    while let Some((node, pages)) = direct.pop_last() {
+        #[cfg(test)]
+        crate::steps::walked(1);
+        delta.insert(node, pages);
+        if let Some(parent) = shape.parent.get(node).copied().flatten()
+            && parent < node
+        {
+            *direct.entry(parent).or_default() += pages;
         }
     }
     // Emptied nodes leave their nodes, until we reach the root.
@@ -801,6 +934,8 @@ impl Document {
             }
             grouped.entry(*page).or_default().push((*kind, *value));
         }
+        let holders = Holders::default();
+        let reads = self.reads(&holders);
         let shape = Shape::new(&self.tree);
         let mut dicts = Vec::new();
         let mut warnings = Vec::new();
@@ -837,7 +972,7 @@ impl Document {
                     // CropBox with an ancestor's CropBox — replaced in place (R17), otherwise the
                     // key is removed.
                     None if kind == BoxKind::Crop
-                        && shape.gives(shape.parent_of(record)?, CROP, &self.store) =>
+                        && shape.gives(shape.parent_of(record)?, CROP, reads) =>
                     {
                         dict.insert(Name::new(key), rect_object(&media)?);
                     }
@@ -1659,6 +1794,8 @@ pub(crate) fn plan_insert(doc: &Document, at: usize) -> Result<InsertPlan, Error
         let index = shape.place_of(record)?;
         (node, if at > count { index + 1 } else { index })
     };
+    let holders = Holders::default();
+    let reads = doc.reads(&holders);
     let chain = shape.chain(node);
     let mut nodes = Vec::with_capacity(chain.len());
     for record in &chain {
@@ -1675,8 +1812,8 @@ pub(crate) fn plan_insert(doc: &Document, at: usize) -> Result<InsertPlan, Error
         position,
         nodes,
         kids,
-        crop: shape.gives(node, CROP, &doc.store),
-        rotate: shape.gives(node, ROTATE, &doc.store),
+        crop: shape.gives(node, CROP, reads),
+        rotate: shape.gives(node, ROTATE, reads),
     })
 }
 
@@ -1832,3 +1969,6 @@ fn references(
     }
     warnings
 }
+
+#[cfg(test)]
+mod tests;

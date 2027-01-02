@@ -117,3 +117,58 @@ fn operands_see_the_cancel_flag() {
     assert_eq!(error.message, "the run is cancelled");
     assert!(spent.work <= 2 * 4_096, "{}", spent.work);
 }
+
+/// In the count of inks a form called under a colour with nested patterns pays for each start its
+/// key goes through, at every call, though it repeats.
+#[test]
+fn a_repeat_pays_for_the_starts_of_nested_patterns() {
+    /// The work of one start.
+    const START: u64 = 3;
+    let cell = common::stream(
+        b"/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 /Resources <<>>",
+        b"0 0 5 5 re f",
+    );
+    // Each level sets a pattern, whose start is the state its stream began with, and calls the next;
+    // the last one calls the form.
+    let per_call = |levels: u32| {
+        let spent = |calls: usize| {
+            let level = |at: u32| {
+                let set = if levels == 0 {
+                    "0 g"
+                } else {
+                    "/Pattern cs /P scn"
+                };
+                let (next, times) = if at < levels {
+                    (10 + at, 1)
+                } else {
+                    (5, calls)
+                };
+                let resources = format!("<</Pattern <</P 6 0 R>> /XObject <</F {next} 0 R>>>>");
+                (format!("{set} {}", "/F Do ".repeat(times)), resources)
+            };
+            let (content, resources) = level(1.min(levels));
+            let mut page = Page::new(content.as_bytes(), resources.as_bytes())
+                .obj(5, &form(b"n", Some(b"<<>>"), b""))
+                .obj(6, &cell);
+            for at in 2..=levels {
+                let (content, resources) = level(at);
+                let body = form(content.as_bytes(), Some(resources.as_bytes()), b"");
+                page = page.obj(9 + at, &body);
+            }
+            let doc = open(&page.bytes());
+            let interpreter = Interpreter::new(&doc, Options::default())
+                .expect("interpreter")
+                .value;
+            let page = doc.page(1).expect("page 1").expect("page");
+            let (outcome, spent) = interpreter.inks_measured(&page);
+            outcome.expect("run");
+            spent.work
+        };
+        (spent(20) - spent(10)) / 10
+    };
+    // The name, the token and the operator.
+    assert_eq!(per_call(0), 2 + 1 + 3);
+    for levels in [1, 3] {
+        assert_eq!(per_call(levels), per_call(0) + START * u64::from(levels));
+    }
+}

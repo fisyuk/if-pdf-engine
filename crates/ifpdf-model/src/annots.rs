@@ -768,8 +768,8 @@ impl Annotation {
             self.repair()
         };
         if why.is_none()
-            && let Some(mode) = geometry::resolve(doc, self.dict().get(b"BM"))?
-            && mode.as_name() != Some(b"Normal")
+            && let Some(mode) = geometry::past(doc, self.dict().get(b"BM"))?
+            && mode.object().as_name() != Some(b"Normal")
         {
             return Ok(Some(Place::Refuse("/BM is not /Normal")));
         }
@@ -2307,6 +2307,7 @@ pub mod geometry {
 
     use crate::document::{Chain, Document};
     use crate::page::Rect;
+    use crate::read::Held;
     use crate::transfer::malformed;
 
     /// A value, past references (not a stream).
@@ -2324,19 +2325,35 @@ pub mod geometry {
     ///   `a non-stream was expected`.
     /// - Read errors pass through.
     pub fn resolve(source: &Document, object: Option<&Object>) -> Result<Option<Object>, Error> {
+        Ok(past(source, object)?.map(|value| {
+            #[cfg(test)]
+            crate::steps::copied(match value.object() {
+                Object::Array(items) => items.len(),
+                _ => 1,
+            });
+            value.object().clone()
+        }))
+    }
+
+    /// [`resolve`] without a copy: the value where it lies.
+    pub(crate) fn past<'v>(
+        source: &Document,
+        object: Option<&'v Object>,
+    ) -> Result<Option<Held<'v>>, Error> {
         match object {
             None | Some(Object::Null) => Ok(None),
             // Past a reference chain; one that loops refuses (D4).
-            Some(Object::Ref(id)) => match source
-                .get(chain_end(source, *id)?)?
-                .as_deref()
-                .map(|p| &p.body)
-            {
-                Some(Body::Object(Object::Null)) | None => Ok(None),
-                Some(Body::Object(object)) => Ok(Some(object.clone())),
-                Some(Body::Stream(_)) => Err(malformed(Some(*id), "a non-stream was expected")),
-            },
-            Some(other) => Ok(Some(other.clone())),
+            Some(Object::Ref(id)) => {
+                let Some(parsed) = source.get(chain_end(source, *id)?)? else {
+                    return Ok(None);
+                };
+                match &parsed.body {
+                    Body::Object(Object::Null) => Ok(None),
+                    Body::Object(_) => Ok(Some(Held::Read(parsed))),
+                    Body::Stream(_) => Err(malformed(Some(*id), "a non-stream was expected")),
+                }
+            }
+            Some(other) => Ok(Some(Held::Here(other))),
         }
     }
 
@@ -2382,8 +2399,9 @@ pub mod geometry {
         source: &Document,
         object: Option<&Object>,
     ) -> Result<Option<(f64, f64)>, Error> {
-        Ok(match resolve(source, object)? {
-            Some(Object::Int(value)) => Some((value as f64, f64::from(value as f32))),
+        let value = past(source, object)?;
+        Ok(match value.as_ref().map(Held::object) {
+            Some(Object::Int(value)) => Some((*value as f64, f64::from(*value as f32))),
             Some(Object::Real(real)) => Some((real.value(), f64::from(real.gs().0))),
             _ => None,
         })
@@ -2398,14 +2416,15 @@ pub mod geometry {
         object: Option<&Object>,
         n: usize,
     ) -> Result<Option<Numbers>, Error> {
-        let Some(Object::Array(items)) = resolve(source, object)? else {
+        let value = past(source, object)?;
+        let Some(Object::Array(items)) = value.as_ref().map(Held::object) else {
             return Ok(None);
         };
         if items.len() != n {
             return Ok(None);
         }
         let (mut exact, mut gs) = (Vec::with_capacity(n), Vec::with_capacity(n));
-        for item in &items {
+        for item in items {
             let Some((value, rounded)) = number(source, Some(item))? else {
                 return Ok(None);
             };
@@ -2861,5 +2880,58 @@ mod tests {
                 _ => i += 1,
             }
         }
+    }
+
+    /// Placements of 1,000 annotations that share one appearance: what they refer to is looked at
+    /// where it is, and the length of an array is asked before its numbers.
+    #[test]
+    fn shared_boxes_are_not_copied() {
+        let long = format!("[{}]", "1 ".repeat(10_000));
+        let all = crate::steps::refs(100..1_100);
+        let mut counts = Vec::new();
+        for (name, bbox, flags) in [
+            ("/BBox", "9 0 R", "/F 4"),
+            ("/BBox items", "[9 0 R 9 0 R 9 0 R 9 0 R]", "/F 4"),
+            ("/BM", "[0 0 9 9]", "/F 2 /BM 9 0 R"),
+        ] {
+            let form = format!(
+                "<< /Type /XObject /Subtype /Form /BBox {bbox} /Resources << >> /Length 0 >>\n\
+                 stream\n\nendstream"
+            );
+            let page =
+                format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Annots [{all}] >>");
+            let mut bodies = vec![
+                (1, String::from("<< /Type /Catalog /Pages 2 0 R >>")),
+                (2, String::from("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+                (3, page),
+                (8, form),
+                (9, long.clone()),
+            ];
+            let note = format!(
+                "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /AP << /N 8 0 R >> {flags} >>"
+            );
+            bodies.extend((100..1_100).map(|number| (number, note.clone())));
+            let doc = crate::steps::open(&bodies);
+            let list = doc
+                .page(1)
+                .expect("page 1")
+                .expect("it reads")
+                .annotations();
+            let list = list.expect("the annotations").value;
+            assert_eq!(list.len(), 1_000);
+            let (refused, _, copied) = crate::steps::of(|| {
+                let places = list.iter().map(|note| note.placement(&doc));
+                places
+                    .filter(|place| matches!(place, Ok(super::Place::Refuse(_))))
+                    .count()
+            });
+            assert_eq!(refused, 1_000, "{name}");
+            eprintln!("T6 {name}: copied {copied}");
+            counts.push((name, copied));
+        }
+        assert!(
+            counts.iter().all(|(_, copied)| *copied <= 20_000),
+            "{counts:?}"
+        );
     }
 }

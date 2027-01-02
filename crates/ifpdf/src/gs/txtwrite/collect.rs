@@ -439,21 +439,19 @@ fn cid_w0(w: f64, gx: f32, m: [f32; 4]) -> f64 {
 }
 
 /// The width of a glyph with a `/Widths` width W in text units, f32(f32(W)·f32(a)): `a` is 0.001,
-/// for a Type 3 font |a| of its FontMatrix, with b ≠ 0 the length of both products. `w0` is
-/// `Font::width`, W times the length of (a, b), from which W is taken back. The step of format 4 is
-/// f32 of it times the size.
+/// for a Type 3 font that of its FontMatrix with its sign, 0 at a = 0 (ISO 32000-2 Table 110,
+/// `Widths`). `w0` is `Font::width`, W·a, from which W is taken back. The step of format 4 is f32
+/// of it times the size.
 fn single_width(font: &Font, w0: f64) -> f64 {
-    let ([a, b], [a32, b32]) = match &font.type3 {
-        Some(t) => ([t.matrix[0], t.matrix[1]], [t.matrix_gs[0], t.matrix_gs[1]]),
-        None => ([0.001, 0.0], [0.001, 0.0]),
+    let (a, a32) = match &font.type3 {
+        Some(t) => (t.matrix[0], t.matrix_gs[0]),
+        None => (0.001, 0.001),
     };
-    let length = a.hypot(b);
-    if length == 0.0 {
+    if a == 0.0 {
         return 0.0;
     }
-    let w = f64::from((w0 / length) as f32);
-    let moved = (w * f64::from(a32)).hypot(w * f64::from(b32));
-    f64::from(moved.copysign(w) as f32)
+    let w = f64::from((w0 / a) as f32);
+    f64::from((w * f64::from(a32)) as f32)
 }
 
 /// The device displacement of a Type 3 glyph before its cut to 1/256 px, as the chain of the glyph

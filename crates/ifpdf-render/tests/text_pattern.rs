@@ -28,6 +28,14 @@ fn drawn(name: &str, ppi: u32, gs_mode: bool) -> Rendered {
         .unwrap_or_else(|e| panic!("{name}, {ppi} ppi, gs mode {gs_mode}: {e}"))
 }
 
+/// The `pdf.by_standard` records.
+fn standard(r: &Rendered) -> Vec<String> {
+    (r.warnings.iter())
+        .filter(|w| w.code == ifpdf_content::BY_STANDARD)
+        .map(|w| w.text.clone())
+        .collect()
+}
+
 /// Pixels with colourant on the plate `plate`.
 fn inked(r: &Rendered, plate: &[u8]) -> Vec<bool> {
     let plane = r
@@ -87,9 +95,9 @@ fn shading_covers_like_solid() {
 
 /// T1, T3, T4: a text stroke with the tiling pattern Ps (the cell is solid cyan) is byte for byte
 /// equal to a stroke with cyan: `Tr` 1 (a2 = a1), 2 with a K fill per glyph (b2 = b1), 5 with a
-/// clip and a magenta fill after it (c1 = c1s), under the compositor `CA` 0.5 (d2 = d1) and `TK`
-/// true with an overlap (f2 = f1). 8-bit, 72 and 300 ppi, in the gs mode and outside it; the
-/// `pdf.by_standard` records are the same.
+/// clip and a magenta fill after it (c1 = c1s), under the compositor `CA` 0.5 (d2 = d1), `TK` true
+/// with an overlap (f2 = f1) and `TK` false with one (f5 = f4). 8-bit, 72 and 300 ppi, in the gs
+/// mode and outside it; the `pdf.by_standard` records are the same.
 #[test]
 fn tiling_stroke_equals_solid() {
     let pairs = [
@@ -98,6 +106,7 @@ fn tiling_stroke_equals_solid() {
         ("c1_clip", "c1s_clip_plain"),
         ("d2_tile_ca", "d1_plain_ca"),
         ("f2_tile_tk", "f1_plain_tk"),
+        ("f5_tile_nk", "f4_plain_nk"),
     ];
     for (name, twin) in pairs {
         for ppi in PPIS {
@@ -110,13 +119,6 @@ fn tiling_stroke_equals_solid() {
                     common::plates_hash(&common::to_gsref(&b.plates)),
                     "{at}"
                 );
-                let standard = |r: &Rendered| {
-                    r.warnings
-                        .iter()
-                        .filter(|w| w.code == ifpdf_content::BY_STANDARD)
-                        .map(|w| w.text.clone())
-                        .collect::<Vec<_>>()
-                };
                 assert_eq!(standard(&a), standard(&b), "{at}: pdf.by_standard");
             }
         }
@@ -166,54 +168,201 @@ fn empty_show_takes_no_tiles_of_later_path() {
     }
 }
 
-/// T6, a limitation: one area per show. f5 (`TK` false, glyph overlap, `CA` 0.5, stroke Ps) outside
-/// the gs mode: by §9.3.8 the glyphs are separate objects and the overlap accumulates (so in the
-/// solid twin f4), but the engine, like gs (C 1 744 at f1–f6, overlap not accumulated), gives one
-/// area per show: f5 is byte for byte equal to itself in the gs mode and to f2 (`TK` true), cyan as
-/// a single value. 72 and 300 ppi. An open item is the model of the record.
+/// A page of 300 × 100 pt with the content `content`; `/P`: a tiling pattern whose cell of 10 × 10 pt
+/// is solid cyan, `/Q`: one whose cell is filled by `/P`, `/A`: one whose cell has `/ca` 0.5, `/G`:
+/// one whose cell of the whole page has a show of 40 glyphs by `/P`, `/B`: one whose cell has a show
+/// by a pattern without a step. `/H` halves the alpha of the state, `/M` has a soft mask, `/N` and
+/// `/K` set `/TK` off and on.
+fn overlap_page(content: &str) -> Vec<u8> {
+    let mut pdf = common::Pdf::new("0 0 300 100", content);
+    let half = "/ExtGState << /H << /ca 0.5 /CA 0.5 >> >>";
+    pdf.resources =
+        "/Pattern << /P 5 0 R /Q 6 0 R /A 7 0 R /G 9 0 R /B 10 0 R >> /Font << /F << /Type /Font \
+                     /Subtype /Type1 /BaseFont /Helvetica >> >> /ExtGState << \
+                     /H << /ca 0.5 /CA 0.5 >> /N << /TK false >> /K << /TK true >> \
+                     /M << /SMask << /S /Luminosity /G 8 0 R >> >> >>"
+            .into();
+    let cell = |resources: &str, content: &str| {
+        let keys = format!(
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 \
+             /Resources << {resources} >>"
+        );
+        common::stream(&keys, content.as_bytes())
+    };
+    pdf.objects = vec![
+        cell("", "1 0 0 0 k 0 0 10 10 re f"),
+        cell(
+            "/Pattern << /P 5 0 R >>",
+            "/Pattern cs /P scn 0 0 10 10 re f",
+        ),
+        cell(half, "/H gs 1 0 0 0 k 0 0 10 10 re f"),
+        common::stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 100] \
+             /Group << /S /Transparency /CS /DeviceGray >>",
+            b"0.6 g 0 0 300 100 re f",
+        ),
+        common::stream(
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 300 100] /XStep 300 /YStep 100 \
+             /Resources << /Pattern << /P 5 0 R >> /Font << /F << /Type /Font /Subtype /Type1 \
+             /BaseFont /Helvetica >> >> /ExtGState << /N << /ca 0.5 /TK false >> >> >>",
+            format!("/N gs /Pattern cs /P scn {}", glyph_show(0, 40, 0.0, false)).as_bytes(),
+        ),
+        cell(
+            "/Pattern << /Z 11 0 R >> /Font << /F << /Type /Font /Subtype /Type1 \
+             /BaseFont /Helvetica >> >> /ExtGState << /N << /ca 0.5 /TK false >> >>",
+            "/N gs /Pattern cs /Z scn BT /F 8 Tf 1 1 Td [(H) 722 (H) 722 (H)] TJ ET",
+        ),
+        common::stream(
+            "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 0 /YStep 10 \
+             /Resources << >>",
+            b"0 0 10 10 re f",
+        ),
+    ];
+    pdf.bytes()
+}
+
+/// A show of `count` glyphs, each `step` pt after the one before, in the mode `mode`; `tall`: in a
+/// font whose em is over 1,024 rows, as wide on the page as the other.
+fn glyph_show(mode: u8, count: usize, step: f64, tall: bool) -> String {
+    let (size, scale) = if tall { (1100.0, 0.04) } else { (44.0, 1.0) };
+    let back = 1000.0 * (0.722 - step / (size * scale));
+    let glyphs = vec!["(H)"; count].join(&format!(" {back} "));
+    format!("BT /F {size} Tf {mode} Tr {scale} 0 0 1 5 20 Tm [{glyphs}] TJ ET")
+}
+
+/// At `/TK false` the cell runs again only where glyphs overlap. Three glyphs that overlap only
+/// their neighbours are two deep: one more run for the whole show, not one for each glyph.
 ///
 #[test]
-fn tiling_stroke_no_knockout_one_region_per_show() {
-    let values = |r: &Rendered| {
-        let plane = r
-            .plates
-            .planes
-            .iter()
-            .find(|p| p.name.as_bytes() == b"Cyan")
-            .expect("the cyan plate");
-        match &plane.samples {
-            Samples::U8(v) => v
-                .iter()
-                .copied()
-                .filter(|&x| x != 0)
-                .collect::<std::collections::BTreeSet<u8>>(),
-            Samples::U16(_) => panic!("8 bits"),
-        }
-    };
-    let hash = |r: &Rendered| common::plates_hash(&common::to_gsref(&r.plates));
-    for ppi in PPIS {
-        let f5 = drawn("f5_tile_nk", ppi, false);
-        assert_eq!(
-            values(&f5).len(),
-            1,
-            "f5, {ppi} ppi: the overlap is not accumulated"
-        );
-        assert_eq!(
-            hash(&f5),
-            hash(&drawn("f5_tile_nk", ppi, true)),
-            "f5, {ppi} ppi"
-        );
-        assert_eq!(
-            hash(&f5),
-            hash(&drawn("f2_tile_tk", ppi, false)),
-            "f5 ≠ f2, {ppi} ppi"
-        );
-        let f4 = drawn("f4_plain_nk", ppi, false);
+fn tiled_text_runs_again_for_overlaps_alone() {
+    for tall in [false, true] {
+        let tiles = |knockout: &str, step: f64| {
+            let show = glyph_show(0, 3, step, tall);
+            let page = format!("/H gs /{knockout} gs /Pattern cs /P scn 2 w {show}");
+            let drawn = draw(&overlap_page(&page), 72, false).expect("the page");
+            assert!(inked(&drawn, b"Cyan").iter().any(|&p| p), "{page}");
+            drawn.spent.tiles
+        };
+        let (apart, close) = (32.0, 22.0);
+        assert_eq!(tiles("N", apart), tiles("K", apart), "tall {tall}");
+        let (once, twice) = (tiles("K", close), tiles("N", close));
         assert!(
-            values(&f4).len() > 1,
-            "f4, {ppi} ppi: the overlap is accumulated (§9.3.8)"
+            once < twice && twice <= 2 * once,
+            "tall {tall}: {twice}, {once}"
         );
     }
+}
+
+/// A show by a tiling pattern whose glyphs overlap at `/TK false` is the show in a solid colour,
+/// where each glyph is an object of its own (ISO 32000-2, 9.3.8): the plates and the
+/// `pdf.by_standard` records. In gs mode under a soft mask it is itself at `/TK true`: what a solid
+/// colour does there has no rule of gs. One resolution: nothing branches on it.
+#[test]
+fn tiled_text_builds_up_as_solid() {
+    let three = |mode| glyph_show(mode, 3, 8.0, false);
+    let tall = |mode| glyph_show(mode, 3, 8.0, true);
+    // The second glyph over the first, the last over both, the others far from them.
+    let many = {
+        let crowd = ["(H)"; 67].join(" 654 ");
+        format!("BT /F 44 Tf 5 20 Td [(H) 540 (H) -346 {crowd} 6108 (H)] TJ ET")
+    };
+    let (half, tk) = ("/H gs /N gs", "/H gs /K gs");
+    for (name, state, pattern, solid_state, show) in [
+        ("mode 0", half, "P", half, three(0)),
+        ("mode 4", half, "P", half, three(4)),
+        ("mode 5", half, "P", half, three(5)),
+        (
+            "mode 0, a mask",
+            "/M gs /N gs",
+            "P",
+            "/M gs /N gs",
+            three(0),
+        ),
+        (
+            "mode 1, a mask",
+            "/M gs /N gs",
+            "P",
+            "/M gs /N gs",
+            three(1),
+        ),
+        ("mode 1, the cell's alpha", "/N gs", "A", half, three(1)),
+        ("the cell's alpha, TK true", "/K gs", "A", tk, three(0)),
+        ("70 glyphs", half, "P", half, many),
+        ("a pattern in the cell", half, "Q", half, three(0)),
+        ("a tall fill", half, "P", half, tall(0)),
+        ("a tall stroke", half, "P", half, tall(1)),
+    ] {
+        let tiled = format!("/Pattern cs /Pattern CS /{pattern} scn /{pattern} SCN 2 w {show}");
+        for gs_mode in [false, true] {
+            let (twin_state, twin) = match gs_mode && name.contains("mask") {
+                true => ("/M gs /K gs", tiled.clone()),
+                false => (solid_state, format!("1 0 0 0 k 1 0 0 0 K 2 w {show}")),
+            };
+            let [a, b] = [(state, &tiled), (twin_state, &twin)].map(|(state, painted)| {
+                draw(&overlap_page(&format!("{state} {painted}")), 72, gs_mode)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"))
+            });
+            let at = format!("{name}, gs mode {gs_mode}");
+            assert!(inked(&a, b"Cyan").iter().any(|&p| p), "{at}: empty");
+            assert_eq!(
+                common::plates_hash(&common::to_gsref(&a.plates)),
+                common::plates_hash(&common::to_gsref(&b.plates)),
+                "{at}"
+            );
+            assert_eq!(standard(&a), standard(&b), "{at}: pdf.by_standard");
+        }
+    }
+}
+
+/// The areas of a show that wait for their tiles are in the memory of the page. 20 glyphs on one
+/// another make 20 areas at `/TK false` and one at `/TK true`, all of the same pixels, and the show
+/// of 40 in the cell takes the most, with 19 of them waiting: each holds 30 rows or more, of 4
+/// bytes, and a segment or more in each, of 8. The least limit that the page is drawn under is
+/// higher by as much.
+#[test]
+fn areas_that_wait_are_in_the_memory() {
+    let least = |knockout: &str| {
+        let show = glyph_show(0, 20, 0.0, false);
+        let page = format!("/H gs /{knockout} gs /Pattern cs /G scn {show}");
+        let pdf = overlap_page(&page);
+        let doc = common::open(&pdf);
+        let page = doc.page(1).expect("page").expect("the page can be read");
+        let fits = |memory: u64| {
+            let mut options = common::gs_options(72);
+            options.gs_mode = false;
+            options.limits.memory = memory;
+            match ifpdf_render::render(&doc, &page, &options) {
+                Ok(drawn) => Some(drawn.spent.memory),
+                Err(Error::Limit { what: "memory", .. }) => None,
+                Err(other) => panic!("{other}"),
+            }
+        };
+        let (mut refused, mut enough) = (0, fits(1 << 30).expect("the page"));
+        while enough - refused > 1 {
+            let middle = refused + (enough - refused) / 2;
+            match fits(middle) {
+                Some(_) => enough = middle,
+                None => refused = middle,
+            }
+        }
+        enough
+    };
+    let (one, many) = (least("K"), least("N"));
+    eprintln!("the least limits: {one}, {many}");
+    assert!(many >= one + 19 * 30 * (4 + 8), "{one}, {many}");
+}
+
+/// The areas that no tile takes leave the memory with the tile they were painted in. The cell of
+/// `/B` has a show of three areas by a pattern without a step, which has no tiles; the peak of 20
+/// fills by it is that of one.
+#[test]
+fn areas_without_tiles_leave_the_memory() {
+    let peak = |fills: usize| {
+        let fills = "0 0 30 10 re f ".repeat(fills);
+        let page = overlap_page(&format!("/H gs /Pattern cs /B scn {fills}"));
+        draw(&page, 72, false).expect("the page").spent.memory
+    };
+    assert_eq!(peak(20), peak(1));
 }
 
 /// T1, T2: `Tr` 2 with fill Ph and a cyan stroke (b5): the fill is drawn (before P2 it was empty

@@ -63,8 +63,9 @@ pub struct Work {
     pub memory: u64,
     /// The largest live memory over the run, in bytes.
     pub peak: u64,
-    /// Work, in samples; a row made, closed or marked counts 64 more, a pixel under a non-separable
-    /// mode 32 ([`Work::spend_row`]).
+    /// Work, in samples; a row made, closed or marked counts 64 more, a row made in more than 64
+    /// nested groups 1 more for each level past them that it looks at for its backdrop, a pixel under
+    /// a non-separable mode 32 ([`Work::spend_row`]).
     pub pixels: u64,
     /// Masks built.
     pub masks: u64,

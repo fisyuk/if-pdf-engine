@@ -1267,7 +1267,8 @@ fn page_under_nodes() -> Vec<u8> {
 /// A chain of 20,000 passed entries over a page repeated 20,000 times. Each entry is judged once
 /// at open and a page read takes its holder by one pointer, not by a walk of the chain per
 /// repeat: otherwise 400,000,000 steps per key at open and as many at the page reads.
-///
+/// `/Resources` only at open: the walk of its page reads is counted beside `Tree::above`. The
+/// last file: a `/Resources` reference judged on 20,000 paths is read once.
 ///
 #[test]
 fn a_chain_of_passed_entries_is_judged_once() {

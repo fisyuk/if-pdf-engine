@@ -2156,10 +2156,157 @@ fn tiles_limit_is_render_limit() {
     }
 }
 
+/// The render of `pdf` at 72 ppi under `Limits::memory` of `memory` and `tiles` tiles.
+fn within(pdf: &[u8], memory: u64, tiles: u64, raster_off: bool) -> Fate {
+    let doc = common::open(pdf);
+    let page = doc.page(1).expect("page").expect("the page can be read");
+    let mut options = ifpdf_render::Options::new(72);
+    options.profiles = common::Set::Gsref.render();
+    options.limits.memory = memory;
+    options.limits.tiles = tiles;
+    options.rollback.tiling_raster_off = raster_off;
+    let r = ifpdf_render::render(&doc, &page, &options)?;
+    let plates = common::plates_hash(&common::to_gsref(&r.plates));
+    Ok((plates, r.spent))
+}
+
+type Fate = Result<(String, ifpdf_render::Spent), ifpdf_render::Error>;
+
+/// The marks of a cell are in the memory and give way to what needs it: `p`, whose mark takes at
+/// most `mark` bytes, at eight limits from `slack` bytes over the peak of its tiles one by one up
+/// to that of the repeat. Each page is the one of the tiles, within its limit and one mark: from
+/// one tile at the top, below it from all of them and the first run.
+fn gives_way(name: &str, p: &Pat, mark: u64, slack: u64) {
+    let pdf = fill(p);
+    let most = ifpdf_render::Options::new(72).limits.memory;
+    let (plates, tiles) = within(&pdf, most, 1 << 20, true).expect("tile by tile");
+    let (repeated, sample) = within(&pdf, most, 1 << 20, false).expect("repeated");
+    assert_eq!((repeated, sample.tiles), (plates.clone(), 1), "{name}");
+    let low = tiles.memory + slack;
+    assert!(low < sample.memory, "{name}: {low} of {}", sample.memory);
+    let limits = (0..8).map(|k| low + (sample.memory - low) * k / 7);
+    let limits: Vec<u64> = limits.collect();
+    let mut gave = 0;
+    for &memory in &limits {
+        let (got, spent) = within(&pdf, memory, 1 << 20, false).expect(name);
+        assert_eq!(got, plates, "{name}: {memory}");
+        assert!(
+            spent.memory <= memory + mark,
+            "{name}: {} of {memory}",
+            spent.memory
+        );
+        assert!(
+            [1, tiles.tiles + 1].contains(&spent.tiles),
+            "{name}: {memory}"
+        );
+        gave += usize::from(spent.tiles > 1);
+    }
+    assert!((1..8).contains(&gave), "{name}: {gave} of 8 gave way");
+    // No tiles for the way back: what fell short is the memory.
+    match within(&pdf, low, 1, false) {
+        Err(ifpdf_render::Error::Limit { what, need, limit }) => {
+            assert_eq!((what, limit), ("memory", low), "{name}");
+            assert!(need > limit, "{name}: {need}");
+        }
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// [`gives_way`] of fills, whose paints meet the refusal, and of text, whose glyphs come from the
+/// cache and ask for no memory; both meet that of the sample. The two lattices are two callers.
+#[test]
+fn marks_of_a_cell_give_way_to_the_memory() {
+    let mut fills = String::new();
+    for i in 0..300 {
+        let (x, y) = (i % 20, i / 20);
+        fills += &format!("0.{:03} 0 0 0 k ", i + 100);
+        // A comb: many spans, so that the record outgrows what its fill needs.
+        for tooth in 0..10 {
+            fills += &format!("{} {y} 2 80 re ", x + 3 * tooth);
+        }
+        fills += "f ";
+    }
+    let tall = |cell: &str| pat(cell).bbox("0 0 50 100").step("50", "100");
+    gives_way("fills, axial", &tall(&fills), 32 << 10, 64 << 10);
+    // The bytes of 3,000 marks of a pixel by two paths: beside a last fill that needs more than the
+    // sample, and with the sample, whose tables and list add less than 48 bytes a mark, an ink more.
+    let memory = |cell: &str| {
+        let pdf = fill(&tall(cell));
+        [true, false].map(|off| {
+            let (_, spent) = within(&pdf, 1 << 32, 1 << 20, off).expect("drawn");
+            spent.memory
+        })
+    };
+    let dots = "0 0 0 1 k 1 1 1 1 re f ".repeat(3_000);
+    let last = "9 30 l 30 9 l 9 9 l ".repeat(4_000);
+    let [alone, beside] = memory(&format!("{dots}9 9 m {last}f "));
+    let [tiles, sample] = memory(&dots);
+    let (marks, most) = (beside - alone, 48 * 3_000);
+    assert!(sample <= tiles + marks + most, "{sample}: {tiles}, {marks}");
+    // Off the whole points: an edge that meets corners of pixels is rounded by the place of its
+    // tile, so the repeat and the tiles may differ there in a pixel.
+    let turned = tall(&format!("1 0 0 1 0.37 0.23 cm {fills}")).matrix("0.8 0.6 -0.6 0.8 0 0");
+    gives_way("fills, turned", &turned, 32 << 10, 64 << 10);
+    let mut text = String::from("0 0 0 1 k BT /F 8 Tf 1 1 Td ");
+    for i in 0..400 {
+        text += &format!(
+            "0.{:03} 0 0 0 k (HAMBURGEFONS) Tj {} {} Td ",
+            i + 100,
+            i % 3 - 1,
+            i % 2
+        );
+    }
+    let text = pat(&(text + "ET"))
+        .bbox("0 0 50 100")
+        .step("50", "100")
+        .res("/Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>");
+    gives_way("text, axial", &text, 32 << 10, 64 << 10);
+}
+
+/// A window and its page have other rests of `Limits::memory`, and the limit is not in the key of a
+/// prepared page: where one repeats the cell and the other draws its tiles, a window served from
+/// the page is the one rendered afresh.
+#[test]
+fn a_window_near_the_memory_limit_is_served_as_rendered() {
+    let mut cell = String::new();
+    for i in 0..300 {
+        cell += &format!("0.{:03} 0 0 0 k {} {} 9 9 re f ", i + 100, i % 40, i % 90);
+    }
+    let pdf = fill(&pat(&cell).bbox("0 0 50 100").step("50", "100"));
+    let doc = std::sync::Arc::new(common::open(&pdf));
+    let page = doc.page(1).expect("page").expect("the page can be read");
+    let run = |memory: Option<u64>, window: bool, kept: Option<&ifpdf_render::KeptDocument>| {
+        let mut options = ifpdf_render::Options::new(72);
+        options.profiles = common::Set::Gsref.render();
+        options.limits.memory = memory.unwrap_or(options.limits.memory);
+        options.kept = kept.cloned();
+        options.window = window.then_some(ifpdf_render::Window {
+            x: 10,
+            y: 20,
+            width: 30,
+            height: 9,
+        });
+        ifpdf_render::render(&doc, &page, &options)
+    };
+    let peak = |window| run(None, window, None).expect("drawn").spent.memory;
+    let (window, whole) = (peak(true), peak(false));
+    assert!(window < whole, "{window} of {whole}");
+    let limit = (window + whole) / 2;
+    let tiles = |window| run(Some(limit), window, None).expect("drawn").spent.tiles;
+    assert!(tiles(true) < tiles(false), "the window alone repeats");
+    for (first, then) in [(false, true), (true, false)] {
+        let kept = ifpdf_render::KeptDocument::new(std::sync::Arc::clone(&doc), u64::MAX);
+        run(Some(limit), first, Some(&kept)).expect("drawn");
+        let served = run(Some(limit), then, Some(&kept));
+        let fresh = run(Some(limit), then, None);
+        assert_eq!(format!("{served:?}"), format!("{fresh:?}"));
+    }
+}
+
 /// The bytes of a cell's sample are counted while it is built: 200 marks of one plane make 200
 /// paints, and each of 100 over them on another plane 200 more, of which the spans name the last.
-/// `Limits::memory` at half of what the whole build needs refuses the page before the build is
-/// over, on an axial and on a turned lattice.
+/// `Limits::memory` at half of what the whole build needs ends the build before it is over, on an
+/// axial and on a turned lattice, and the tiles go one by one.
 #[test]
 fn sample_build_is_within_the_memory() {
     let mut cell = String::from("/O gs ");
@@ -2178,28 +2325,7 @@ fn sample_build_is_within_the_memory() {
         ("axial", p.clone()),
         ("turned", p.matrix("0.8 0.6 -0.6 0.8 0 0")),
     ] {
-        let run = |memory: Option<u64>| {
-            let pdf = fill(&p);
-            let doc = common::open(&pdf);
-            let page = doc.page(1).expect("page").expect("the page can be read");
-            let mut options = ifpdf_render::Options::new(72);
-            options.profiles = common::Set::Gsref.render();
-            options.limits.memory = memory.unwrap_or(options.limits.memory);
-            ifpdf_render::render(&doc, &page, &options).map(|r| r.spent)
-        };
-        let spent = run(None).expect("the default limit");
-        assert_eq!(spent.tiles, 1, "{name}: from its sample");
-        assert!(
-            run(Some(spent.memory)).is_ok(),
-            "{name}: the estimate is enough"
-        );
-        match run(Some(spent.memory / 2)) {
-            Err(ifpdf_render::Error::Limit { what, need, .. }) => {
-                assert_eq!(what, "memory", "{name}");
-                assert!(need < spent.memory, "{name}: {need} of {}", spent.memory);
-            }
-            other => panic!("{name}: {other:?}"),
-        }
+        gives_way(name, &p, 1 << 10, 64 << 10);
     }
 }
 

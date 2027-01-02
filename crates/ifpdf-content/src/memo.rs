@@ -20,15 +20,55 @@ use ifpdf_cos::Entry;
 use ifpdf_model::filter::Work;
 use ifpdf_model::{
     Annotation, Category, Chain, Dict, Document, Error, ErrorKind, Evaluation, Layers, Name, ObjId,
-    Object, OcKind, Page, Parsed, Read, ResourceCategory, Resources, Stream, Value, Warning,
+    Object, OcKind, Page, Parsed, Read, ResourceCategory, Resources, Step, Stream, Value, Warning,
 };
 
 use crate::IccHeader;
 use crate::census::Feature;
-use crate::cie::ProfileHeaders;
+use crate::cie::{CalFault, ProfileHeaders};
 use crate::color::ink_name;
+use crate::events::CellTransparency;
 use crate::read::Reads;
+use crate::space::{Node, cal_dict_fault, dict_numbers};
 use crate::{Limits, Spent};
+
+/// Where a value lies: its holder and the path in it. A direct value has no number of its own, and
+/// two values of one holder differ by the path alone.
+type Spot = (ObjId, Box<[Step]>);
+
+/// The [`Spot`] of `value`.
+fn spot(value: &Value) -> Spot {
+    (value.holder(), value.path().into())
+}
+
+/// An estimate of the bytes of a memory entry by `spot`.
+fn spot_bytes(spot: &Spot) -> usize {
+    ENTRY + std::mem::size_of_val(&*spot.1)
+}
+
+/// What the run keeps of a CalRGB or CalGray dictionary read under one family; `None`: not asked
+/// yet.
+#[derive(Clone, Copy, Debug, Default)]
+struct CalKept {
+    /// The answer of [`Memo::cal_fault`].
+    fault: Option<Option<CalFault>>,
+    /// The answer of [`Memo::no_white`], asked as a CalGray alone.
+    no_white: Option<bool>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What was gone through where the run keeps the answer: the kind, the object, the category
+    /// of a resource sub-dictionary.
+    pub(crate) static LOOKS: std::cell::RefCell<Vec<(&'static str, ObjId, Option<Category>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Add to [`LOOKS`].
+#[cfg(test)]
+pub(crate) fn look(kind: &'static str, object: ObjId, category: Option<Category>) {
+    LOOKS.with(|looks| looks.borrow_mut().push((kind, object, category)));
+}
 
 /// What [`Memo::decode_content`] read otherwise than [`Memo::decode`].
 #[derive(Clone, Debug)]
@@ -390,6 +430,8 @@ pub(crate) struct Context<'d> {
     /// Empty resources, `<< >>`: a form's own `/Resources` that gs reads as no value. `resources`
     /// is then the page's, only for the paints; no category is read from it.
     empty: bool,
+    /// The class of a pattern cell with these resources, once asked ([`Memo::cell`]).
+    cell: Option<CellTransparency>,
 }
 
 /// The run memory.
@@ -449,6 +491,18 @@ pub(crate) struct Memo<'d> {
     tables: BTreeMap<ObjId, Option<usize>>,
     /// The inks of the cut colorant names read in this run ([`Reads::ink`]).
     inks: InkNames,
+    /// The long lists gone through once ([`Reads::again`]).
+    walks: BTreeSet<Spot>,
+    /// What was read of the Cal dictionaries, by the family too, `true` for CalRGB: over one
+    /// dictionary without `/WhitePoint` a CalRGB is left out (ISO 32000-2 Table 63) and a CalGray
+    /// drawn (Table 62).
+    cal: BTreeMap<(Spot, bool), CalKept>,
+    /// The class that the resources of one category give a pattern cell, by the object at the end
+    /// of the reference to their sub-dictionary ([`Memo::cell_part`]).
+    cells: BTreeMap<(ObjId, Category), CellTransparency>,
+    /// The filters gs draws a page without, by form, `None`: the form has none
+    /// ([`crate::ops`], `undrawn_filter`).
+    pub(crate) undrawn: BTreeMap<ObjId, Option<String>>,
 }
 
 /// How the run reads an ICCBased space whose `/N` disagrees with its profile.
@@ -595,7 +649,100 @@ impl<'d> Memo<'d> {
             profiles,
             tables: BTreeMap::new(),
             inks: InkNames::default(),
+            walks: BTreeSet::new(),
+            cal: BTreeMap::new(),
+            cells: BTreeMap::new(),
+            undrawn: BTreeMap::new(),
         }
+    }
+
+    /// The fault of the dictionary `dict` of a CalRGB (`rgb`) or CalGray space that is painted in
+    /// ([`cal_dict_fault`]), read once a run. A dictionary of an inline image is read each time:
+    /// its bytes are counted with the content.
+    pub(crate) fn cal_fault(&mut self, dict: &Node, rgb: bool) -> Result<Option<CalFault>, Error> {
+        let Node::File(value) = dict else {
+            return cal_dict_fault(self, dict, rgb);
+        };
+        let key = (spot(value), rgb);
+        if let Some(fault) = self.cal.get(&key).and_then(|kept| kept.fault) {
+            return Ok(fault);
+        }
+        let fault = cal_dict_fault(self, dict, rgb)?;
+        self.cal_kept(key)?.fault = Some(fault);
+        Ok(fault)
+    }
+
+    /// Whether the CalGray dictionary `dict` lacks `/WhitePoint` and has no fault; kept as
+    /// [`Memo::cal_fault`].
+    pub(crate) fn no_white(&mut self, dict: &Node) -> Result<bool, Error> {
+        let key = match dict {
+            Node::File(value) => Some((spot(value), false)),
+            Node::Inline(_) => None,
+        };
+        let kept = key.as_ref().and_then(|key| self.cal.get(key)?.no_white);
+        if let Some(kept) = kept {
+            return Ok(kept);
+        }
+        let found = dict_numbers(self, dict, b"WhitePoint")?.is_none()
+            && self.cal_fault(dict, false)?.is_none();
+        if let Some(key) = key {
+            self.cal_kept(key)?.no_white = Some(found);
+        }
+        Ok(found)
+    }
+
+    /// The entry of `key` in `cal`, a new one counted.
+    fn cal_kept(&mut self, key: (Spot, bool)) -> Result<&mut CalKept, Error> {
+        if !self.cal.contains_key(&key) {
+            self.retain(spot_bytes(&key.0), Some(key.0.0))?;
+        }
+        Ok(self.cal.entry(key).or_default())
+    }
+
+    /// The object at the end of the reference to the subdictionary of `category` in the context;
+    /// `None`: a direct one, or none.
+    pub(crate) fn sub_end(
+        &mut self,
+        context: usize,
+        category: Category,
+    ) -> Result<Option<ObjId>, Error> {
+        let Some((_, Some(reference))) = self.category(context, category)? else {
+            return Ok(None);
+        };
+        Ok(match self.doc.follow(reference)? {
+            Chain::End(end) => Some(end),
+            Chain::Loop(_) => None,
+        })
+    }
+
+    /// The kept class of a pattern cell with the resources of the context.
+    pub(crate) fn cell(&self, context: usize) -> Option<CellTransparency> {
+        self.contexts.get(context).and_then(|found| found.cell)
+    }
+
+    /// Keep the class for [`Memo::cell`].
+    pub(crate) fn keep_cell(&mut self, context: usize, class: CellTransparency) {
+        if let Some(found) = self.contexts.get_mut(context) {
+            found.cell = Some(class);
+        }
+    }
+
+    /// The kept class that the subdictionary `sub` ([`Memo::sub_end`]), read as `category`, gives a
+    /// cell: many cells can share one.
+    pub(crate) fn cell_part(&self, sub: ObjId, category: Category) -> Option<CellTransparency> {
+        self.cells.get(&(sub, category)).copied()
+    }
+
+    /// Keep the class for [`Memo::cell_part`].
+    pub(crate) fn keep_cell_part(
+        &mut self,
+        sub: ObjId,
+        category: Category,
+        class: CellTransparency,
+    ) -> Result<(), Error> {
+        self.retain(ENTRY, Some(sub))?;
+        self.cells.insert((sub, category), class);
+        Ok(())
     }
 
     /// The header of an ICCBased profile stream ([`crate::icc_header`]): a whole decode within the
@@ -976,6 +1123,7 @@ impl<'d> Memo<'d> {
             categories: BTreeMap::new(),
             lookups: BTreeMap::new(),
             empty: false,
+            cell: None,
         });
         self.owners.insert(owner, Some(index));
         self.shared.insert(shared, index);
@@ -1049,6 +1197,7 @@ impl<'d> Memo<'d> {
             categories: BTreeMap::new(),
             lookups: BTreeMap::new(),
             empty: true,
+            cell: None,
         });
         self.owners.insert(owner, Some(index));
         Ok((Some(index), Some(text)))
@@ -1343,6 +1492,16 @@ impl<'d> Memo<'d> {
         let Some((sub, reference)) = self.category(context, category)? else {
             return Ok(Vec::new());
         };
+        #[cfg(test)]
+        {
+            let object = match reference {
+                Some(_) => self.sub_end(context, category)?,
+                None => self.resources(context).and_then(Resources::holder),
+            };
+            if let Some(object) = object {
+                look("entries", object, Some(category));
+            }
+        }
         let read = sub.entries()?;
         let entries = self.absorb(read);
         let mut out = Vec::with_capacity(entries.len());
@@ -1596,6 +1755,19 @@ impl Reads for Memo<'_> {
 
     fn walked(&mut self, elements: usize) -> Result<(), Error> {
         self.charge(elements, None)
+    }
+
+    fn again(&mut self, list: &Value, elements: usize, free: usize) -> Result<(), Error> {
+        if elements <= free {
+            return Ok(());
+        }
+        let place = spot(list);
+        if self.walks.contains(&place) {
+            return self.charge(elements, Some(place.0));
+        }
+        self.retain(spot_bytes(&place), Some(place.0))?;
+        self.walks.insert(place);
+        Ok(())
     }
 
     fn table_len(&mut self, lookup: &Value) -> Option<usize> {

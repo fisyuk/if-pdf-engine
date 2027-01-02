@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ifpdf_content::edit::annots::{self as content_annots, Unlink};
-use ifpdf_content::edit::{category_key, scan_buffer};
+use ifpdf_content::edit::{buffer_names, category_key};
 use ifpdf_model::{
     Annotation, Body, Category, Dict, Document, ErrorKind, Name, ObjId, Object, Page, PageEdit,
     Put, Resources,
@@ -708,6 +708,8 @@ struct Search {
     stream: usize,
     /// Decoded bytes, the output of every filter of a chain.
     decoded: usize,
+    /// Bytes for the names of one stream.
+    held: usize,
     read: BTreeMap<ObjId, Names>,
 }
 
@@ -747,6 +749,7 @@ impl Search {
             left: limits.walk,
             stream,
             decoded: stream.saturating_mul(DECODED_STREAMS),
+            held: limits.content.held,
             read: BTreeMap::new(),
         }
     }
@@ -989,7 +992,14 @@ impl<'a> Taken<'a> {
                 refused(NOT_READY, &error.message)
             }
         })?;
-        let scan = scan_buffer(self.doc, &bytes, self.page.dict());
+        let held = self.search.held;
+        let scan = buffer_names(self.doc, &bytes, self.page.dict(), held).map_err(|error| {
+            let message = format!(
+                "{}; the limit is {held} bytes for the names of one stream (Limits::content, held)",
+                error.message
+            );
+            refused(LIMIT, &message)
+        })?;
         if scan.broken {
             return Err(refused(NOT_READY, "the stream ends with a truncated token"));
         }
@@ -1576,5 +1586,37 @@ mod tests {
                 .sum::<usize>()
         };
         assert_eq!(kept(255), kept(0));
+    }
+
+    /// Names of one appearance beyond the memory for them are refused by that limit.
+    /// Catches: a limit told as a truncated token.
+    #[test]
+    fn names_beyond_their_limit_are_refused_by_it() {
+        let form = stream_object(
+            b"/A gs /B gs",
+            "/Type /XObject /Subtype /Form /BBox [0 0 1 1]",
+        );
+        let bytes = Bytes::from(flat(
+            "1.7",
+            &[
+                (1, 0, b"<< /Type /Catalog /Pages 2 0 R >>"),
+                (2, 0, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+                (3, 0, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>"),
+                (4, 0, &form),
+            ],
+        ));
+        let doc = Document::open(bytes, &ifpdf_model::Limits::default()).expect("opens");
+        let page = doc.page(1).expect("page").expect("readable");
+        let read = |held: usize| {
+            let mut limits = Limits::for_ppi(72);
+            limits.content.held = held;
+            let mut search = Search::new(&limits);
+            Taken::new(&doc, page.resources(), &mut search).content(ObjId::new(4, 0), 0)
+        };
+        read(Limits::for_ppi(72).content.held).expect("read");
+        let error = read(100).expect_err("over the limit");
+        assert_eq!(error.code, LIMIT, "{error}");
+        assert!(error.text.contains("100 bytes"), "{error}");
+        assert!(error.text.contains("Limits::content, held"), "{error}");
     }
 }

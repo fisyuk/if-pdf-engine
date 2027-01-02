@@ -798,6 +798,8 @@ impl Document {
         if let Some(run) = &self.run {
             self.tree.run(run.iter().copied());
         }
+        // The links are numbers of the tree before.
+        self.ends.forget_links();
         before
     }
 

@@ -1,14 +1,14 @@
 //! Reading of one step: dereferencing references, the warnings of the objects read, the place of
 //! errors and warnings.
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ifpdf_cos::{
     Body, Error, ErrorKind, File, ObjId, Object, Parsed, Repair, RepairKind, Store, Warning,
 };
 
 use crate::Read;
-use crate::tree::End;
+use crate::tree::{End, PassedLinks};
 use crate::value::{Step, Value};
 
 /// A value by key or index after dereferencing.
@@ -59,29 +59,80 @@ impl Unusable {
 /// is a reference, by where its chain ends. A loop is named as a fresh walk names it: each object
 /// of the cycle by itself, each object before it by the first cycle object it reaches. Emptied by
 /// every edit ([`crate::Document::batch`]) and on its rollback.
+///
+/// With it the memo of the `/Resources` entries above a link of the page tree: their references
+/// are judged by the same objects.
 #[derive(Debug, Default)]
-pub(crate) struct Ends(Mutex<BTreeMap<ObjId, End>>);
+pub(crate) struct Ends {
+    chains: Mutex<BTreeMap<ObjId, End>>,
+    passed: Mutex<PassedLinks>,
+}
 
 impl Ends {
     fn get(&self, id: ObjId) -> Option<End> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&id)
-            .copied()
+        locked(&self.chains).get(&id).copied()
     }
 
     fn put(&self, entries: impl IntoIterator<Item = (ObjId, End)>) {
-        let mut memo = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        memo.extend(entries);
+        locked(&self.chains).extend(entries);
+    }
+
+    /// The memo of the passed `/Resources` links.
+    pub(crate) fn passed(&self) -> MutexGuard<'_, PassedLinks> {
+        locked(&self.passed)
     }
 
     /// Forget every walk: the objects may have changed.
     pub(crate) fn clear(&self) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        locked(&self.chains).clear();
+        self.forget_links();
+    }
+
+    /// Forget the links: the page tree is another one.
+    pub(crate) fn forget_links(&self) {
+        *self.passed() = PassedLinks::default();
+    }
+}
+
+/// The value behind `memo`, also after a panic in another thread: a memo holds whole entries only.
+pub(crate) fn locked<T>(memo: &Mutex<T>) -> MutexGuard<'_, T> {
+    memo.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A value where it lies: in its holder, or the whole object a reference led to. Nothing of it is
+/// copied, however many references lead there.
+pub(crate) enum Held<'v> {
+    Here(&'v Object),
+    Read(Arc<Parsed>),
+}
+
+impl Held<'_> {
+    /// The value; a stream is none: null.
+    pub(crate) fn object(&self) -> &Object {
+        match self {
+            Held::Here(object) => object,
+            Held::Read(parsed) => match &parsed.body {
+                Body::Object(object) => object,
+                Body::Stream(_) => &Object::Null,
+            },
+        }
+    }
+}
+
+/// The object at the end of a reference chain: its number, and `None` for an undefined one.
+type Ended = (ObjId, Option<Arc<Parsed>>);
+
+/// The number of the object [`reach_in`] gives, with its errors; a heavy one is not read.
+pub(crate) fn end_in(
+    store: &Store,
+    ends: &Ends,
+    id: ObjId,
+    place: Option<ObjId>,
+    what: &str,
+) -> Result<ObjId, Error> {
+    match Reader::new(store, None, ends).end(id)? {
+        End::At(end) => Ok(end),
+        End::Loop(at) => Err(loop_refusal(store, place, what, at)),
     }
 }
 
@@ -734,9 +785,18 @@ impl<'d> Reader<'d> {
         self.build.as_mut().and_then(|build| build.overflow.take())
     }
 
+    /// A context of the same document for a walk whose warnings are not given.
+    pub(crate) fn aside(&self) -> Self {
+        Self::new(self.file, self.skip, self.ends)
+    }
+
     /// The document change layer: reading is as `File`'s, with edits.
     pub(crate) fn file(&self) -> &'d Store {
         self.file
+    }
+
+    pub(crate) fn ends(&self) -> &'d Ends {
+        self.ends
     }
 
     /// `Store::get`; the value warnings — once per object per step. In an open view build — from
@@ -878,6 +938,23 @@ impl<'d> Reader<'d> {
             self.load(end)?;
         }
         Ok(end)
+    }
+
+    /// The object at the end of the chain of `id`, `None` in the pair for an undefined one; `None`
+    /// for a chain that loops and for a heavy end, which is not read: it is no null.
+    pub(crate) fn light(&mut self, id: ObjId) -> Result<Option<Ended>, Error> {
+        if self.file.heavy(id) {
+            return Ok(None);
+        }
+        let parsed = self.load(id)?;
+        let Some(Body::Object(Object::Ref(next))) = parsed.as_deref().map(|parsed| &parsed.body)
+        else {
+            return Ok(Some((id, parsed)));
+        };
+        match self.walk(id, *next)? {
+            End::At(end) if !self.file.heavy(end) => Ok(Some((end, self.load(end)?))),
+            _ => Ok(None),
+        }
     }
 
     /// The end of the chain of `start`, whose value is the reference `next`: from the end memo,
@@ -1051,6 +1128,23 @@ impl<'d> Reader<'d> {
         if self.own.insert(own_key(&warning)) {
             self.warnings.push(warning);
         }
+    }
+
+    /// The place of the next warning, for [`Reader::warn_at`].
+    pub(crate) fn mark(&self) -> usize {
+        self.warnings.len()
+    }
+
+    /// [`Reader::warn`] at the place `mark`, before the warnings given since.
+    pub(crate) fn warn_at(&mut self, mark: usize, warning: Warning) {
+        if self.own.insert(own_key(&warning)) {
+            self.warnings.insert(mark.min(self.warnings.len()), warning);
+        }
+    }
+
+    /// Whether the object `id`, read as `parsed`, has warnings that this step gives.
+    pub(crate) fn tells(&self, id: ObjId, parsed: &Parsed) -> bool {
+        !parsed.warnings.is_empty() && !self.skip.is_some_and(|skip| skip.contains(&id))
     }
 
     /// The warnings so far, each with whether it is the step's own, not one of an object read. Both

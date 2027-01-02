@@ -842,3 +842,118 @@ impl Drop for Cleanup {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// With several faults in one edit the error named is the first of: a truncated source, a cut
+/// token, a truncated replacement, a truncated result, tokens that differ.
+#[test]
+fn the_first_error_of_several_is_named() {
+    /// A replacement of the bytes `.0..1`.
+    type Edit = (u64, u64, &'static str);
+    let run = |source: &str, edits: &[Edit]| {
+        let mut doc = open(&file(&["/Contents 20 0 R"], &[(20, plain(source))]));
+        let mut rewrite = Rewrite::new();
+        for (from, to, bytes) in edits {
+            let place = span(part(0, 20, *from), part(0, 20, *to));
+            rewrite.replace(Scope::Object, place, bytes.as_bytes().to_vec());
+        }
+        match rewrite.apply(&mut doc, &EditOptions::default()) {
+            Ok(_) => text(&doc, 20),
+            Err(error) => error.message,
+        }
+    };
+    let truncated = "stream 20 ends with a truncated token";
+    let replacement = "a truncated replacement";
+    let rows: [(&str, &[Edit], &str); 9] = [
+        // A comment swallows `b`, and a later edit cuts `cde`.
+        (
+            "a b\ncde",
+            &[(0, 1, "x%"), (5, 6, "y")],
+            "span 5..6 of stream 20 cuts",
+        ),
+        ("a b (c", &[(0, 1, "(z")], truncated),
+        ("a b (c", &[(0, 1, "x%"), (2, 3, "")], truncated),
+        (
+            "a bcd",
+            &[(0, 1, "(z"), (3, 4, "y")],
+            "span 3..4 of stream 20 cuts",
+        ),
+        ("% (a\nq", &[(2, 4, "(a")], replacement),
+        ("a b", &[(0, 1, "x%"), (2, 3, "(z")], replacement),
+        // `(` in a comment of the source begins a string of the result, whose tokens differ too.
+        (
+            "a %b\nc % (d\n",
+            &[(0, 1, "x%"), (7, 8, "\n")],
+            "a truncated token in the result",
+        ),
+        (
+            "a b\nc",
+            &[(0, 1, "x%")],
+            "the tokens of the result are not equal",
+        ),
+        (
+            "a b c",
+            &[(0, 0, "x"), (2, 3, "m"), (3, 3, "n"), (5, 5, "y")],
+            "x a m n c y",
+        ),
+    ];
+    for (source, edits, want) in rows {
+        let found = run(source, edits);
+        assert!(found.contains(want), "{source:?}: {found}");
+    }
+}
+
+/// A page that cannot be read fails only the edits that touch it or what it may use as well.
+///
+#[test]
+fn an_unreadable_page_fails_only_what_touches_it() {
+    let page = "/Contents [20 0 R 21 0 R] /Resources << /XObject << /X 30 0 R >> >>";
+    let form = stream(b"/Type /XObject /Subtype /Form /BBox [0 0 9 9]", b"a");
+    let bytes = file(
+        &[page, "/Contents 22 0 R", "/Contents << >>"],
+        &[
+            (20, plain("a")),
+            (21, plain("b")),
+            (22, plain("c")),
+            (30, form),
+        ],
+    );
+    let error = open(&bytes)
+        .page(3)
+        .unwrap()
+        .unwrap()
+        .contents()
+        .unwrap_err();
+    let run = |scope, place| {
+        let mut doc = open(&bytes);
+        let mut rewrite = Rewrite::new();
+        rewrite.replace(scope, place, b"z".to_vec());
+        let done = rewrite.apply(&mut doc, &EditOptions::default());
+        done.map(|_| doc)
+    };
+    let first = span(part(0, 20, 0), part(0, 20, 1));
+    let doc = run(Scope::Object, first).unwrap();
+    assert_eq!((text(&doc, 20), parts(&doc, 1)), ("z".into(), vec![20, 21]));
+    assert!(!changed(&doc).contains(&12), "{:?}", changed(&doc));
+    // The unread page may use the part: it is copied.
+    let doc = run(Scope::Page(1), first).unwrap();
+    let [copy, 21] = parts(&doc, 1)[..] else {
+        panic!("{:?}", parts(&doc, 1))
+    };
+    assert_ne!(copy, 20);
+    assert_eq!((text(&doc, 20), text(&doc, copy)), ("a".into(), "z".into()));
+    let form = span(object(30, 0), object(30, 1));
+    assert_eq!(text(&run(Scope::Object, form).unwrap(), 30), "z");
+    let rows = [
+        ("a form", Scope::Page(1), form),
+        (
+            "two parts",
+            Scope::Page(1),
+            span(part(0, 20, 0), part(1, 21, 1)),
+        ),
+        ("the page", Scope::Page(3), first),
+    ];
+    for (label, scope, place) in rows {
+        let found = run(scope, place).map(|_| ()).unwrap_err();
+        assert_eq!(found.message, error.message, "{label}");
+    }
+}

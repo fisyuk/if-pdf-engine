@@ -799,22 +799,68 @@ pub(crate) struct Slanted {
 }
 
 /// A cell sample record: the sets [`Target::put`] in the tile frame in order; any other pixel
-/// writing (an image, coverage, shading) — the sample does not fit (`other`).
-///
+/// writing (an image, coverage, shading) — the sample does not fit (`other`). Nor do sets past
+/// what was left of the page's memory as the record began.
 pub(crate) struct Record {
     pub(crate) cells: Vec<(Runs, Arc<Ink>)>,
+    /// It holds nothing and takes no more: the tiles go one by one ([`Record::give_way`]).
     pub(crate) other: bool,
+    /// The bytes the page came to where they are why.
+    pub(crate) short: Option<u64>,
+    /// The bytes of the runs, and of the inks.
+    runs: u64,
+    inks: u64,
+    /// What the page held as the record began, and the most it may hold.
+    others: u64,
+    most: u64,
     planes: usize,
     bits: Bits,
 }
 
 impl Record {
-    pub(crate) fn new(planes: usize, bits: Bits) -> Record {
+    /// A record for a page that holds `others` bytes of at most `most`.
+    pub(crate) fn new(planes: usize, bits: Bits, (others, most): (u64, u64)) -> Record {
         Record {
             cells: Vec::new(),
             other: false,
+            short: None,
+            runs: 0,
+            inks: 0,
+            others,
+            most,
             planes,
             bits,
+        }
+    }
+
+    /// The bytes of its marks without their inks, which [`Sample::new`] counts itself.
+    pub(crate) fn marks(&self) -> u64 {
+        self.runs.saturating_add(vec_bytes(&self.cells))
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.marks().saturating_add(self.inks)
+    }
+
+    /// The marks are freed and no more are kept; `short`: for the page would come to so many bytes.
+    pub(crate) fn give_way(&mut self, short: Option<u64>) {
+        self.cells = Vec::new();
+        (self.runs, self.inks) = (0, 0);
+        self.other = true;
+        self.short = self.short.or(short);
+    }
+
+    /// The set of pixels `runs` in `ink`.
+    fn put(&mut self, runs: &Runs, ink: Ink) {
+        if self.other {
+            return;
+        }
+        self.runs = self.runs.saturating_add(runs.memory());
+        self.inks = self.inks.saturating_add(ink.bytes());
+        self.cells.push((runs.clone(), Arc::new(ink)));
+        let need = self.others.saturating_add(self.bytes());
+        if need > self.most {
+            self.give_way(Some(need));
         }
     }
 }
@@ -866,11 +912,11 @@ impl Target {
             }
             Target::Bands(_) => Ok(()),
             Target::Record(record) => {
-                let ink = Arc::new(Ink {
+                let ink = Ink {
                     values: values.to_vec(),
                     mask: mask.to_vec(),
-                });
-                record.cells.push((runs.clone(), ink));
+                };
+                record.put(runs, ink);
                 Ok(())
             }
         }
@@ -889,7 +935,7 @@ impl Target {
             }
             Target::Bands(_) => Ok(()),
             Target::Record(record) => {
-                record.other = true;
+                record.give_way(None);
                 Ok(())
             }
         }
@@ -906,7 +952,7 @@ impl Target {
             }
             Target::Bands(_) => Ok(()),
             Target::Record(record) => {
-                record.other = true;
+                record.give_way(None);
                 Ok(())
             }
         }
@@ -929,7 +975,7 @@ impl Target {
             }
             Target::Bands(_) => Ok(()),
             Target::Record(record) => {
-                record.other = true;
+                record.give_way(None);
                 Ok(())
             }
         }
@@ -951,7 +997,7 @@ impl Target {
             }
             Target::Bands(_) => Ok(()),
             Target::Record(record) => {
-                record.other = true;
+                record.give_way(None);
                 Ok(())
             }
         }
@@ -975,7 +1021,7 @@ impl Target {
             }
             Target::Bands(_) => Ok(()),
             Target::Record(record) => {
-                record.other = true;
+                record.give_way(None);
                 Ok(())
             }
         }
@@ -1009,7 +1055,7 @@ impl Target {
             }
             Target::Bands(_) => Ok(()),
             Target::Record(record) => {
-                record.other = true;
+                record.give_way(None);
                 Ok(())
             }
         }
@@ -1043,7 +1089,7 @@ impl Target {
             }
             Target::Bands(_) => Ok(()),
             Target::Record(record) => {
-                record.other = true;
+                record.give_way(None);
                 Ok(())
             }
         }
@@ -1082,7 +1128,7 @@ impl Target {
             }
             Target::Bands(_) => Ok(()),
             Target::Record(record) => {
-                record.other = true;
+                record.give_way(None);
                 Ok(())
             }
         }

@@ -1072,3 +1072,196 @@ fn repeats_share_the_work_limit() {
     let repeats = with(low, &keep(plan())).expect_err("two repeats");
     assert_eq!(repeats.code, code::LIMIT, "{repeats}");
 }
+
+/// A run of `doc` under `memory`: `Ok`, or the code of the refusal.
+fn within(mut doc: Document, plan: &Plan, memory: usize) -> Result<(), String> {
+    let mut limits = Limits::default();
+    limits.memory = memory;
+    let report = run(&mut doc, plan, &limits);
+    report.map(|_| ()).map_err(|e| e.code)
+}
+
+/// What the walk keeps of the operators counts, on pages, for the black paint, in streams that
+/// no page shows, for each part of `/Contents` and each page that shares a content.
+#[test]
+fn records_count_against_memory() {
+    const MIB: usize = 1 << 20;
+    let mut rows = Vec::new();
+    let sets = "0 g ".repeat(100_000);
+    rows.push((
+        "(a)",
+        within(one("", "", sets.as_bytes(), vec![]), &plan(), 4 * MIB),
+    ));
+
+    let mut black = Plan::default();
+    black.black = Some(BlackPaint {
+        text: true,
+        vector: true,
+        threshold_l: 90.0,
+        threshold_c: 3.0,
+        sources: Profiles::builtin(),
+    });
+    let paints = "0 g 0 0 1 1 re f ".repeat(100_000);
+    rows.push((
+        "(b)",
+        within(one("", "", paints.as_bytes(), vec![]), &black, 4 * MIB),
+    ));
+
+    // Each appearance notes its Separation apart from the walk that reads it.
+    let states: String = (0..100).map(|i| format!("/S{i} {} 0 R ", 5 + i)).collect();
+    let page = format!(
+        "/Annots [<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] /F 4 /AP << /D << {states}>> >> >>]"
+    );
+    let view = stream(
+        &format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /ColorSpace << \
+             /C [/Separation /Spot /DeviceRGB {RGB_FN}] >> >>"
+        ),
+        format!("/C cs 1 scn {} {}", "0 0 1 1 re f", "1 0 0 rg ".repeat(500)).as_bytes(),
+    );
+    let doc = one("", &page, FILL, vec![view; 100]);
+    rows.push(("(c)", within(doc, &plan(), 4 * MIB)));
+
+    // One stream is many parts: the operators are 1,000.
+    let parts = format!("/Contents [{}]", "5 0 R ".repeat(100));
+    let pages = |count: usize, page: &str, content: &str| {
+        let kids: String = (0..count).map(|i| format!("{} 0 R ", 6 + i)).collect();
+        let mut objects = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>").into_bytes(),
+            b"null".to_vec(),
+            b"null".to_vec(),
+            stream("", content.as_bytes()),
+        ];
+        let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] {page} >>");
+        objects.extend((0..count).map(|_| page.clone().into_bytes()));
+        let bytes = ifpdf_cos::testing::document(&objects);
+        Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open")
+    };
+    let doc = pages(1, &parts, &"0 g ".repeat(1_000));
+    rows.push(("(d)", within(doc, &plan(), 4 * MIB)));
+    let own = "/Contents 5 0 R /Resources << /ExtGState << >> >>";
+    let doc = || pages(200, own, &"1 0 0 rg ".repeat(1_000));
+    rows.push(("(e)", within(doc(), &plan(), MIB)));
+    assert_eq!(within(doc(), &plan(), 1 << 30), Ok(()), "(e)");
+    for (row, outcome) in &rows {
+        println!("{row} {outcome:?}");
+    }
+    let limit = Err(code::LIMIT.to_string());
+    assert!(
+        rows.iter().all(|(_, outcome)| *outcome == limit),
+        "{rows:?}"
+    );
+}
+
+/// An ordinary page keeps its room: 10,000 colours with a painting each, 838 bytes for each, under
+/// the mode that keeps the most.
+#[test]
+fn ordinary_records_fit() {
+    let content = "1 0 0 rg 0 0 1 1 re f ".repeat(10_000);
+    assert_eq!(
+        within(one("", "", content.as_bytes(), vec![]), &plan(), 8 << 20),
+        Ok(())
+    );
+}
+
+/// The message of each page for each profile of its intents counts.
+#[test]
+fn intents_of_pages_count_against_memory() {
+    let mut none = plan();
+    if let Some(target) = none.colors.as_mut() {
+        target.output_intent = None;
+    }
+    let intents: String = (0..100)
+        .map(|i| {
+            format!(
+                "<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (x) \
+                 /DestOutputProfile {} 0 R >>",
+                204 + i
+            )
+        })
+        .collect();
+    let mut rest = vec![format!("[{intents}]").into_bytes()];
+    rest.extend((0..100).map(|i| stream("/N 4", format!("profile {i}").as_bytes())));
+    let page = ("/OutputIntents 203 0 R".to_string(), FILL.to_vec());
+    let doc = || document("", &vec![page.clone(); 100], rest.clone());
+    assert_eq!(
+        within(doc(), &none, 1 << 30),
+        Err(code::INTENT_MISMATCH.to_string())
+    );
+    assert_eq!(within(doc(), &none, 100_000), Err(code::LIMIT.to_string()));
+}
+
+/// `q` nests in a stream that no page shows as deep as on a page, and no deeper.
+#[test]
+fn saves_of_an_uncalled_stream_are_bounded() {
+    let black = || {
+        let mut black = Plan::default();
+        black.black = Some(BlackPaint {
+            text: true,
+            vector: true,
+            threshold_l: 90.0,
+            threshold_c: 3.0,
+            sources: Profiles::builtin(),
+        });
+        black
+    };
+    for (name, plan) in [("conversion", plan()), ("black", black())] {
+        let of = |saves: usize| {
+            let content = format!("{}1 0 0 rg 0 0 1 1 re f", "q ".repeat(saves));
+            let form = stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 9 9]",
+                content.as_bytes(),
+            );
+            let page =
+                "/Annots [<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP << /D 5 0 R >> >>]";
+            let mut doc = one("", page, b"", vec![form]);
+            run(&mut doc, &plan, &Limits::default()).map(|_| ())
+        };
+        of(100_000).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let error = of(100_001).expect_err(name);
+        assert_eq!(error.code, code::LIMIT, "{name}: {error}");
+        assert!(
+            error.message.contains("q nesting at obj 5 0"),
+            "{name}: {error}"
+        );
+    }
+}
+
+/// An inline image counts what its first filter gives, by `run` and by a list.
+#[test]
+fn inline_images_count_what_the_filters_give() {
+    // The first filter gives a megabyte of spaces, which the second passes over.
+    let mut content = Vec::new();
+    for _ in 0..200 {
+        content.extend_from_slice(b"BI /W 1 /H 1 /BPC 8 /CS /RGB /F [/Fl /AHx] ID ");
+        let first = [&vec![b' '; 1 << 20][..], b"FF0000>"].concat();
+        content.extend(ifpdf_cos::testing::zlib(&first));
+        content.extend_from_slice(b"\nEI\n");
+    }
+    let mut limits = Limits::default();
+    limits.work = 100_000;
+    let mut plan = plan();
+    let target = plan.colors.as_mut().expect("colors");
+    // A list takes the colours alone.
+    target.output_intent = None;
+    target.image_encode = Some(ImageEncode::Flate);
+    let mut doc = one("", "", &content, vec![]);
+    run(&mut doc, &plan, &Limits::default()).expect("within the default");
+    for list in [false, true] {
+        let mut doc = one("", "", &content, vec![]);
+        let mut options = ifpdf_transform::RunOptions::default();
+        if list {
+            let mut all = ifpdf_transform::Selection::default();
+            let page = doc.page(1).expect("page").expect("read");
+            let found = operators(&doc, OpTarget::Page(&page)).expect("operators");
+            for op in found.iter().filter(|op| op.inline.is_some()) {
+                all.add_operator(op.span);
+            }
+            options.only = Some(all);
+        }
+        let error =
+            ifpdf_transform::run_with(&mut doc, &plan, &options, &limits).expect_err("limit");
+        assert_eq!(error.code, code::LIMIT, "{list}: {error}");
+    }
+}

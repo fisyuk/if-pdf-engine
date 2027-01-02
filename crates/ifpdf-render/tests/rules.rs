@@ -1479,3 +1479,24 @@ fn a_cut_of_the_clip_in_a_glyph_is_paid() {
         assert!(more >= least, "{name}: {more} under {least}");
     }
 }
+
+/// A mask whose form has no `/Group` is left out with one warning however often it is set, and
+/// each `gs` pays for the region: 6 for `/G gs`, 32 for the region the render leaves out.
+#[test]
+fn a_mask_left_out_is_said_once_and_paid_each_time() {
+    let run_of = |times: usize| {
+        let mut pdf = Pdf::new(
+            "0 0 9 9",
+            &format!("{}0 0 1 1 re f", "/G gs ".repeat(times)),
+        );
+        pdf.resources = "/ExtGState << /G << /SMask << /S /Alpha /G 5 0 R >> >> >>".into();
+        pdf.objects = vec![stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", b"")];
+        run(&pdf, &draft(72)).unwrap()
+    };
+    let [one, more] = [1000, 2000].map(run_of);
+    for rendered in [&one, &more] {
+        let said = |w: &&ifpdf_model::Warning| w.text.contains("without /Group");
+        assert_eq!(rendered.repairs.iter().filter(said).count(), 1);
+    }
+    assert_eq!(more.content.work - one.content.work, 1000 * (6 + 32));
+}

@@ -1169,17 +1169,22 @@ impl Tally {
 type Items = Vec<Result<Vec<u8>, Broken>>;
 
 /// The items of the array `lex` stands in, and whether its bracket closes it: `false`, the end
-/// word `end` of the section comes first. `None`: the map breaks off.
-fn array(lex: &mut Lexer<'_>, end: &[u8]) -> Option<(Items, bool)> {
+/// word `end` of the section comes first. `None`: the map breaks off. More than `room` items are an
+/// error: an item is the destination of one code, and a map holds [`MAX_RECORDS`] codes.
+///
+fn array(lex: &mut Lexer<'_>, end: &[u8], room: usize) -> Result<Option<(Items, bool)>, String> {
     let mut items = Items::new();
     let mut depth = 1usize;
     loop {
-        let item = match lex.next().ok()?? {
-            Tok::Word(w) if w == end => return Some((items, false)),
+        let Ok(Some(token)) = lex.next() else {
+            return Ok(None);
+        };
+        let item = match token {
+            Tok::Word(w) if w == end => return Ok(Some((items, false))),
             Tok::Word(b"]") => {
                 depth -= 1;
                 if depth == 0 {
-                    return Some((items, true));
+                    return Ok(Some((items, true)));
                 }
                 continue;
             }
@@ -1195,6 +1200,9 @@ fn array(lex: &mut Lexer<'_>, end: &[u8]) -> Option<(Items, bool)> {
             Tok::Name(_) => Err(Broken::Name),
             _ => Err(Broken::Item),
         };
+        if items.len() >= room {
+            return Err(too_many_entries());
+        }
         items.push(item);
     }
 }
@@ -1395,6 +1403,8 @@ fn objects(lex: &mut Lexer<'_>, end: &[u8], tally: &mut Tally) -> Result<Option<
     let mut objs: Vec<Obj> = Vec::new();
     // The last two strings of the block, for the code that a warning names.
     let mut last: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    // The section holds the items of all its arrays at once.
+    let mut room = MAX_RECORDS;
     loop {
         let Ok(Some(t)) = lex.next() else {
             return Ok(None);
@@ -1407,9 +1417,10 @@ fn objects(lex: &mut Lexer<'_>, end: &[u8], tally: &mut Tally) -> Result<Option<
                 objs.push(Obj::Hex(h));
             }
             Tok::Word(b"[") => {
-                let Some((mut items, closed)) = array(lex, end) else {
+                let Some((mut items, closed)) = array(lex, end, room)? else {
                     return Ok(None);
                 };
+                room -= items.len();
                 if !closed {
                     objs.push(Obj::Other);
                     return Ok(Some(objs));
@@ -1629,7 +1640,7 @@ fn subst_entries(data: &[u8], count: &mut usize) -> Result<Runs<Subst>, String> 
             match t {
                 Tok::Word(w) if w == end => break,
                 Tok::Word(b"[") if range && items.len() == 2 => {
-                    let Some((list, whole)) = array(&mut lex, end) else {
+                    let Some((list, whole)) = array(&mut lex, end, MAX_RECORDS)? else {
                         runs.truncate(closed);
                         break;
                     };
@@ -2463,3 +2474,28 @@ pub fn split(cmap: &CMap, bytes: &[u8]) -> Vec<(u32, usize)> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bounds {
+    use super::*;
+
+    /// A section holds as many items of destination arrays as a map has codes, in one array or in
+    /// several.
+    #[test]
+    fn the_items_of_destination_arrays_have_a_count() {
+        let section = |arrays: &[usize]| {
+            let ranges: String = (arrays.iter())
+                .map(|&items| format!("<00> <01> [{}]\n", "/a".repeat(items)))
+                .collect();
+            format!("1 beginbfrange\n{ranges}endbfrange").into_bytes()
+        };
+        let text = |arrays: &[usize]| text_entries(&section(arrays), MAX_RECORDS).map(|_| ());
+        let past = Err(too_many_entries());
+        assert_eq!(text(&[MAX_RECORDS + 1]), past);
+        assert_eq!(text(&[MAX_RECORDS / 2, MAX_RECORDS / 2 + 1]), past);
+        assert_eq!(text(&[MAX_RECORDS]), Ok(()));
+        let subst = |items: usize| subst_entries(&section(&[items]), &mut 0).map(|_| ());
+        assert_eq!(subst(MAX_RECORDS + 1), past);
+        assert_eq!(subst(MAX_RECORDS), Ok(()));
+    }
+}

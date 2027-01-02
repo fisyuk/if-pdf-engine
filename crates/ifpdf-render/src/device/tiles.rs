@@ -6,20 +6,24 @@
 //! ([`Device::offset`]); a nested pattern is the next stack level, its frame is the tile frame of
 //! the outer one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use ifpdf_content::{CellTransparency, Clip, GState, Matrix, PatternRef, Tile, Tiling};
+use ifpdf_content::{
+    CellTransparency, Clip, GState, Matrix, PatternRef, Tile, Tiling, TilingOwned,
+};
 use ifpdf_model::{Document, ObjId, Object, Value};
 use ifpdf_raster::image::{Interpolation, Joint, Placement};
 use ifpdf_raster::{Area, PixelRect, Runs};
 
 use super::Device;
 use super::compose::{self, FsGroup, FsSpec, TilesGroup, TilesPaint};
-use super::stroke::{DashOf, Scalars};
+use super::stroke::Scalars;
 use crate::list::{Halt, Periodic, Record, Sample, Slanted, Target};
 use crate::shading::{numbers, pattern_matrix, resolve};
-use crate::tiling::{self, Axis, AxisIn, Lattice, Lay, Line, MAX_LINES, Mode, Over, Slant, Walk};
+use crate::tiling::{
+    self, Axis, AxisIn, Lattice, Lay, Line, MAX_LINES, Mode, Over, RowSums, Slant, Walk,
+};
 use crate::{Bits, Error};
 
 /// A box of no pixel.
@@ -52,7 +56,7 @@ fn spans_bounds(spans: &[[i32; 3]]) -> Option<PixelRect> {
 }
 
 /// The region of drawing with a tiling pattern, waiting for the tiles of the interpreter.
-pub(super) struct Pending {
+struct Pending {
     stroke: bool,
     pattern: Option<ObjId>,
     region: Arc<Area>,
@@ -67,6 +71,243 @@ pub(super) struct Pending {
     /// A fill under transparency: the implicit group it opens if a late stroke follows
     /// (`Tiling::then_stroke`), and the fill's area under a mask.
     fs: Option<Box<(FsSpec, Option<Runs>)>>,
+    /// The areas painted after this one, each with the same paint.
+    more: Vec<Built>,
+    /// A pixel of them is painted more than once.
+    meets: bool,
+    /// By the state, painting a pixel again changes it.
+    repeats: bool,
+}
+
+/// The areas of a show that wait for the tiles of those before them, and the pattern that paints
+/// them all ([`Device::tiles_again_answer`]).
+struct Waits {
+    tiling: Arc<TilingOwned>,
+    areas: VecDeque<Pending>,
+}
+
+/// The bytes of `source`, in a number of steps that no show makes larger.
+fn source_memory(source: Option<&Source>) -> u64 {
+    source.map_or(0, Source::memory)
+}
+
+impl Pending {
+    /// Its bytes in the queue: what it is built from, and the areas painted after it.
+    fn queued(&self) -> u64 {
+        let more = self.more.iter().map(|(area, source)| {
+            passed();
+            let source = source_memory(source.as_deref());
+            (source.saturating_add(area.memory())).saturating_add(size_of::<Built>() as u64)
+        });
+        more.fold(source_memory(self.source.as_deref()), u64::saturating_add)
+    }
+
+    /// Its bytes as an area of [`Waits`].
+    fn waiting(&self) -> u64 {
+        passed();
+        source_memory(self.source.as_deref())
+            .saturating_add(self.region.memory())
+            .saturating_add(size_of::<Pending>() as u64)
+    }
+}
+
+impl Waits {
+    fn memory(&self) -> u64 {
+        (self.areas.iter().map(Pending::waiting)).fold(0, u64::saturating_add)
+    }
+}
+
+/// A debug build checks the total of a [`Queue`] of at most so many areas: a larger one is checked as
+/// it empties, so that a large page does not cost it a square.
+const FEW: usize = 8;
+
+/// The areas that wait for their tiles, with their bytes: a page asks for these at every check of
+/// its memory, of which there is one for each area at least, so they are a total and no sum. An
+/// area in the lists does not change, so it leaves the total by the bytes it came with.
+#[derive(Default)]
+pub(super) struct Queue {
+    /// The regions drawn with tiling patterns.
+    regions: Vec<Pending>,
+    /// What the glyphs of a show paint again after its first area, by the depth of tiling cells
+    /// of the show ([`Device::tiles_again_answer`]).
+    shows: Vec<Option<Waits>>,
+    bytes: u64,
+}
+
+impl Queue {
+    fn memory(&self) -> u64 {
+        self.bytes
+    }
+
+    /// [`Queue::memory`] from the lists.
+    fn sum(&self) -> u64 {
+        let shows = self.shows.iter().flatten().map(Waits::memory);
+        (self.regions.iter().map(Pending::queued))
+            .chain(shows)
+            .fold(0, u64::saturating_add)
+    }
+
+    /// The lists took `more` bytes or lost `less`.
+    fn changed(&mut self, more: u64, less: u64) {
+        self.bytes = self.bytes.saturating_add(more).saturating_sub(less);
+        debug_assert!(!self.few() || self.bytes == self.sum());
+    }
+
+    /// Whether at most [`FEW`] areas wait.
+    fn few(&self) -> bool {
+        let shows = self.shows.iter().flatten().map(|waits| waits.areas.len());
+        let more = self.regions.iter().map(|pending| pending.more.len());
+        self.regions.len() <= FEW && self.regions.len() + more.chain(shows).sum::<usize>() <= FEW
+    }
+
+    fn len(&self) -> usize {
+        self.regions.len()
+    }
+
+    fn push(&mut self, pending: Pending) {
+        let more = pending.queued();
+        self.regions.push(pending);
+        self.changed(more, 0);
+    }
+
+    /// The last region is a stencil.
+    fn stencil(&mut self) {
+        if let Some(pending) = self.regions.last_mut() {
+            pending.stencil = true;
+        }
+    }
+
+    /// The last region drawn with the pattern `pattern` by a stroke or a fill.
+    fn take(&mut self, stroke: bool, pattern: Option<ObjId>) -> Option<Pending> {
+        let wanted = |p: &Pending| p.stroke == stroke && p.pattern == pattern;
+        let at = self.regions.iter().rposition(wanted)?;
+        let pending = self.regions.remove(at);
+        self.changed(0, pending.queued());
+        Some(pending)
+    }
+
+    /// Drops the regions after the first `len`.
+    fn truncate(&mut self, len: usize) {
+        if len < self.regions.len() {
+            let dropped = self.regions.drain(len..).map(|pending| pending.queued());
+            let less = dropped.fold(0, u64::saturating_add);
+            self.changed(0, less);
+        }
+    }
+
+    /// Puts in the areas of a show at the depth `depth` of cells, where no show is.
+    fn show(&mut self, depth: usize, waits: Waits) {
+        let more = waits.memory();
+        self.shows.resize_with(depth, || None);
+        self.shows.push(Some(waits));
+        self.changed(more, 0);
+    }
+
+    /// Drops what shows left at the depth `depth` of cells and deeper.
+    fn end_shows(&mut self, depth: usize) {
+        if depth < self.shows.len() {
+            let dropped = self.shows.drain(depth..).flatten();
+            let less = (dropped.map(|waits| waits.memory())).fold(0, u64::saturating_add);
+            self.changed(0, less);
+        }
+    }
+
+    /// The next area of the show at the depth `depth` of cells, and its pattern.
+    fn next(&mut self, depth: usize) -> Option<(Arc<TilingOwned>, Pending)> {
+        let waits = self.shows.get_mut(depth)?.as_mut()?;
+        let Some(pending) = waits.areas.pop_front() else {
+            self.end_shows(depth);
+            return None;
+        };
+        let tiling = Arc::clone(&waits.tiling);
+        self.changed(0, pending.waiting());
+        Some((tiling, pending))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The steps of [`passed`] on this thread.
+    static PASSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A step of the memory of the waiting areas: a check of the page's memory asks for it, or the bytes of
+/// one area are read; only the tests count it.
+#[inline]
+fn passed() {
+    #[cfg(test)]
+    PASSED.with(|n| n.set(n.get() + 1));
+}
+
+/// The areas that a tiling pattern paints one after another: of a show whose glyphs compose with
+/// each other each glyph that holds a pixel has its own area of it, otherwise the first alone.
+///
+pub(crate) struct Areas {
+    pub(crate) first: Built,
+    more: Vec<Built>,
+    /// A pixel is in two of them, of those built; asked only where a record hangs on it.
+    meets: bool,
+}
+
+impl Default for Areas {
+    fn default() -> Areas {
+        (Area::Runs(Runs::default()), None).into()
+    }
+}
+
+impl From<Built> for Areas {
+    fn from(first: Built) -> Areas {
+        Areas {
+            first,
+            more: Vec::new(),
+            meets: false,
+        }
+    }
+}
+
+/// A glyph of a show by a tiling pattern: its pixels, for a tall font in the rows its tiles read,
+/// the box of them all, and what it is built from with its bytes ([`Gather`]).
+pub(crate) struct Own {
+    runs: Runs,
+    outer: PixelRect,
+    pieces: (Vec<Piece>, u64),
+}
+
+/// Makes the pixels of a glyph `G`; `None`: it has none.
+type OwnOf<'o, D, G> = dyn FnMut(&mut D, &G) -> Result<Option<Own>, Error> + 'o;
+
+impl Own {
+    /// The glyph of the pixels `runs`, gathered by `gathered`; `None`: it has none.
+    pub(crate) fn of(runs: Runs, gathered: Option<Gather>) -> Option<Own> {
+        let (outer, pieces) = match gathered {
+            Some(gather) => (gather.outer, gather.pieces),
+            None => (runs.bounds(), None),
+        };
+        outer.map(|outer| Own {
+            runs,
+            outer,
+            pieces: pieces.unwrap_or_default(),
+        })
+    }
+}
+
+/// Glyphs of a tall show of which no two boxes meet.
+#[derive(Default)]
+struct Group {
+    boxes: Vec<PixelRect>,
+    parts: Vec<Runs>,
+    pieces: (Vec<Piece>, u64),
+}
+
+/// The area of the pixels `runs`, a rectangle where they are one.
+fn settled(area: Area) -> Area {
+    match area {
+        Area::Runs(runs) => match runs.as_rect() {
+            Some(rect) => Area::Rect(rect),
+            None => Area::Runs(runs),
+        },
+        area => area,
+    }
 }
 
 /// The rows of the area that a tiling pattern paints ([`Device::tiling_rows`]).
@@ -92,13 +333,9 @@ pub(crate) struct Source {
 enum By {
     /// A fill: the rule, the variant, the flatness.
     Fill(ifpdf_raster::Rule, ifpdf_raster::Variant, f64),
-    /// A stroke by its pen, the recognizer memory before it, and the dash; the frame of its thin
-    /// lines under a soft mask, which cuts it.
-    Stroke(
-        Box<(Scalars, ifpdf_raster::Gradient)>,
-        Option<DashOf>,
-        Option<PixelRect>,
-    ),
+    /// A stroke by its pen and the recognizer memory before it; the frame of its thin lines under a
+    /// soft mask, which cuts it.
+    Stroke(Box<(Scalars, ifpdf_raster::Gradient)>, Option<PixelRect>),
     /// The glyphs of a show, each drawn alone, and their bytes; the path is empty.
     Show(Vec<Piece>, u64),
     /// The pixels of a stencil: under its clip already for [`Clip::Page`]; the path is empty.
@@ -208,9 +445,9 @@ impl Source {
         path: ifpdf_raster::Path,
         clip: Arc<Clip>,
         pen: (Scalars, ifpdf_raster::Gradient),
-        (dash, frame): (Option<DashOf>, Option<PixelRect>),
+        frame: Option<PixelRect>,
     ) -> Source {
-        let by = By::Stroke(Box::new(pen), dash, frame);
+        let by = By::Stroke(Box::new(pen), frame);
         Source { path, clip, by }
     }
 
@@ -232,10 +469,10 @@ impl Source {
     pub(crate) fn memory(&self) -> u64 {
         let own = ifpdf_raster::path_memory(&self.path).saturating_add(size_of::<Source>() as u64);
         match &self.by {
-            By::Stroke(_, dash, _) => {
-                let dash = dash.as_ref().map_or(0, |(.., array)| array.capacity());
-                let pen = size_of::<(Scalars, ifpdf_raster::Gradient)>();
-                own.saturating_add((pen + dash * size_of::<f32>()) as u64)
+            By::Stroke(pen, _) => {
+                let bytes = size_of::<(Scalars, ifpdf_raster::Gradient)>() as u64;
+                own.saturating_add(bytes)
+                    .saturating_add(pen.0.dash_memory())
             }
             By::Show(_, bytes) => own.saturating_add(*bytes),
             By::Stencil(bands) => own.saturating_add(bands.memory()),
@@ -939,6 +1176,14 @@ fn slanted_work(tiles: u64, pixels: u64, columns: i64) -> u64 {
         .saturating_add(u64::try_from(columns).unwrap_or(0).saturating_mul(256))
 }
 
+/// The units of walking `lines` columns and rows of a lattice ([`Lattice::lines`]).
+fn walk_units(lattice: &Lattice, lines: u64) -> u64 {
+    match lattice {
+        Lattice::Axial { .. } => lines,
+        Lattice::Slanted(_) => slanted_work(0, 0, i64::try_from(lines).unwrap_or(i64::MAX)),
+    }
+}
+
 /// The threads whose rows of a band a periodic fill charges: a number of its own, so that `Spent`
 /// does not depend on that of the run.
 const ROW_THREADS: u64 = 18;
@@ -1055,7 +1300,7 @@ impl Device<'_> {
             && placement.may_overhang(interp, x.filter(|_| !fine_x), y.filter(|_| !fine_y))
         {
             if let Target::Record(record) = &mut self.target {
-                record.other = true;
+                record.give_way(None);
             } else if let Some(compose) = self.compose.as_mut() {
                 compose.left_out();
             }
@@ -1089,9 +1334,21 @@ impl Device<'_> {
         &mut self,
         stroke: bool,
         pattern: Option<ObjId>,
-        (area, source): Built,
+        area: Built,
         state: &GState<'_>,
     ) {
+        self.tiling_areas(stroke, pattern, area.into(), state);
+    }
+
+    /// [`Device::tiling_area`] of the areas `areas`, painted one after another.
+    pub(super) fn tiling_areas(
+        &mut self,
+        stroke: bool,
+        pattern: Option<ObjId>,
+        Areas { first, more, meets }: Areas,
+        state: &GState<'_>,
+    ) {
+        let (area, source) = first;
         let mut paint = None;
         if self.composing() {
             let grouped = match self.fill_stroke_grouped(state) {
@@ -1134,23 +1391,176 @@ impl Device<'_> {
         {
             self.error.get_or_insert(error);
         }
-        let region = match area {
-            Area::Runs(runs) => match runs.as_rect() {
-                Some(rect) => Area::Rect(rect),
-                None => Area::Runs(runs),
-            },
-            area => area,
-        };
         self.tiling_queue.push(Pending {
             stroke,
             pattern,
-            region: Arc::new(region),
+            region: Arc::new(settled(area)),
             paint,
             stencil: false,
             source,
             masked: state.soft_mask.is_some(),
             fs,
+            more,
+            meets,
+            repeats: compose::text_repeat_changes(state, !stroke, stroke),
         });
+    }
+
+    /// The areas of the glyphs `glyphs` of a show, which compose with each other, that `own` makes one
+    /// by one. Of a tall font (`tall`) they go by groups, else by depth: first the pixels under at
+    /// least one glyph, then those under at least two, and so on. The paint and the tiles are the same
+    /// for all, so a pixel under k glyphs takes them k times either way. The glyphs of an ordinary
+    /// font are built whole in any window; those of a tall one may be built in the rows of `wide`
+    /// alone, where their pixels do not tell the depth, but their boxes are known.
+    pub(super) fn glyph_areas<G>(
+        &mut self,
+        (tall, wide): (bool, Option<Wide>),
+        glyphs: &[G],
+        state: &GState<'_>,
+        own: &mut OwnOf<'_, Self, G>,
+    ) -> Result<Areas, Error> {
+        let (areas, meets) = self.beside(0, |dev| match tall {
+            true => dev.glyph_groups(wide, glyphs, state, own),
+            false => {
+                let sets = dev.glyph_depths(glyphs, own)?;
+                let meets = sets.len() > 1;
+                Ok((sets, meets))
+            }
+        })?;
+        let mut areas = VecDeque::from(areas);
+        Ok(match areas.pop_front() {
+            Some(first) => Areas {
+                first,
+                more: areas.into(),
+                meets,
+            },
+            None => Areas::default(),
+        })
+    }
+
+    /// The glyphs by depth. After [`MERGE`] of them that have as many segments as the sets made so
+    /// far, those go on as parts beside the next ones: so no segment is joined more often than the
+    /// glyphs double.
+    fn glyph_depths<G>(
+        &mut self,
+        glyphs: &[G],
+        own: &mut OwnOf<'_, Self, G>,
+    ) -> Result<Vec<Built>, Error> {
+        let kept = self.aside;
+        let (mut parts, mut sets, mut old, mut fresh) = (Vec::new(), 0, 0, 0);
+        for glyph in glyphs {
+            let Some(Own { runs, .. }) = own(self, glyph)? else {
+                continue;
+            };
+            self.hold_aside(runs.memory())?;
+            fresh += runs.spans();
+            parts.push(runs);
+            if parts.len() - sets >= MERGE && fresh >= old {
+                parts = self.depths_counted(&parts)?;
+                (sets, fresh) = (parts.len(), 0);
+                old = parts.iter().map(Runs::spans).sum();
+                self.aside = kept;
+                self.hold_aside(parts.iter().map(Runs::memory).sum())?;
+            }
+        }
+        let sets = self.depths_counted(&parts)?;
+        Ok(sets
+            .into_iter()
+            .map(|set| (Area::Runs(set), None))
+            .collect())
+    }
+
+    /// The glyphs of a tall show by groups: each joins the first one where its box meets no other. The
+    /// boxes are facts of the page, so a window has the groups of the page. And whether two of them
+    /// share a pixel of those built.
+    fn glyph_groups<G>(
+        &mut self,
+        wide: Option<Wide>,
+        glyphs: &[G],
+        state: &GState<'_>,
+        own: &mut OwnOf<'_, Self, G>,
+    ) -> Result<(Vec<Built>, bool), Error> {
+        let mut groups: Vec<Group> = Vec::new();
+        for glyph in glyphs {
+            let Some(Own {
+                runs,
+                outer,
+                pieces: (pieces, bytes),
+            }) = own(self, glyph)?
+            else {
+                continue;
+            };
+            let more = (size_of::<Group>() + size_of::<PixelRect>()) as u64;
+            let more = more.saturating_add(bytes).saturating_add(runs.memory());
+            self.hold_aside(more)?;
+            let mut looked = 0u64;
+            let apart = |group: &Group| {
+                group.boxes.iter().all(|other| {
+                    looked += 1;
+                    other.intersect(&outer).is_empty()
+                })
+            };
+            let at = groups.iter().position(apart).unwrap_or(groups.len());
+            crate::image::charge(self, looked)?;
+            if at == groups.len() {
+                groups.push(Group::default());
+            }
+            let Some(group) = groups.get_mut(at) else {
+                continue;
+            };
+            group.boxes.push(outer);
+            group.pieces.0.extend(pieces);
+            group.pieces.1 = group.pieces.1.saturating_add(bytes);
+            group.parts.push(runs);
+            if group.parts.len() >= MERGE {
+                let parts = std::mem::take(&mut group.parts);
+                let merged = self.union_counted(&parts)?;
+                let freed = parts.iter().map(Runs::memory).sum();
+                self.aside = self.aside.saturating_sub(freed);
+                self.hold_aside(merged.memory())?;
+                if let Some(group) = groups.get_mut(at) {
+                    group.parts.push(merged);
+                }
+            }
+        }
+        let mut joined = Vec::new();
+        for group in &mut groups {
+            let runs = self.union_counted(&group.parts)?;
+            group.parts = Vec::new();
+            self.hold_aside(runs.memory())?;
+            joined.push(runs);
+        }
+        let count = |runs: &[Runs]| runs.iter().map(Runs::count).sum::<u64>();
+        let noted = state.soft_mask.is_some() || matches!(state.text.render, 1 | 5);
+        let meets = joined.len() > 1
+            && noted
+            && !self.gs_mode()
+            && count(&joined) > self.union_counted(&joined)?.count();
+        let mut areas = Vec::new();
+        for (group, runs) in groups.into_iter().zip(joined) {
+            let outer = (group.boxes.iter().copied())
+                .fold(None, |outer, own| super::joined(outer, Some(own)));
+            areas.push(match wide {
+                Some(wide) => {
+                    let gather = Gather {
+                        outer,
+                        pieces: Some(group.pieces),
+                        ..Gather::tiled(wide)
+                    };
+                    self.gathered_area((gather, wide), runs, state)?
+                }
+                None => (Area::Runs(runs), None),
+            });
+        }
+        Ok((areas, meets))
+    }
+
+    /// Asks the limit of memory for `more` bytes that stay beside what is made until the end of
+    /// [`Device::beside`].
+    fn hold_aside(&mut self, more: u64) -> Result<(), Error> {
+        self.room(more)?;
+        self.aside = self.aside.saturating_add(more);
+        Ok(())
     }
 
     /// The rows of the area that the tiling pattern of `state` paints, which its tiles in H read: H's
@@ -1220,17 +1630,20 @@ impl Device<'_> {
         Ok(found)
     }
 
-    /// The bytes of the sources of the areas that hold H's rows alone.
+    /// The bytes of the sources of the areas that hold H's rows alone, and of the areas of a show
+    /// that wait for the one before them.
     pub(super) fn sources_memory(&self) -> u64 {
-        let queued = self.tiling_queue.iter().filter_map(|p| p.source.as_ref());
-        let running = self.tilings.iter().filter_map(|a| a.source.as_ref());
+        passed();
+        // A sum: there are as many as cells are open in each other.
+        let running = (self.tilings.iter()).map(|a| source_memory(a.source.as_deref()));
         let pieces = self.gather.as_ref().and_then(|g| g.pieces.as_ref());
         let bands = self.gather.as_ref().and_then(|g| g.bands.as_ref());
         let gathered = (pieces.map_or(0, |(_, bytes)| *bytes))
             .saturating_add(bands.map_or(0, Bands::memory))
             .saturating_add(self.gathered_parts())
+            .saturating_add(self.tiling_queue.memory())
             .saturating_add(self.aside);
-        (queued.chain(running)).fold(gathered, |sum, source| sum.saturating_add(source.memory()))
+        running.fold(gathered, u64::saturating_add)
     }
 
     /// The bytes of the parts, at most [`MERGE`], of a region gathered in some rows.
@@ -1386,8 +1799,7 @@ impl Device<'_> {
                     ifpdf_raster::fill_rows(path, &fill, rows).map_err(|e| self.raster_error(e))?;
                 (runs, work)
             }
-            By::Stroke(pen, dash, frame) => {
-                let dash = std::mem::replace(&mut self.strokes.dash, dash.clone());
+            By::Stroke(pen, frame) => {
                 let drawn =
                     self.stroke_on_copy(path, area, (&pen.0, &pen.1), 0, |path, s, memory| {
                         let mut spent = ifpdf_raster::StrokeWork::default();
@@ -1405,7 +1817,6 @@ impl Device<'_> {
                         work.records = work.records.saturating_add(generated);
                         Ok((runs, work))
                     });
-                self.strokes.dash = dash;
                 let (runs, work) = drawn?;
                 match frame {
                     Some(frame) => (runs.clip_rect(frame), work),
@@ -1494,13 +1905,10 @@ impl Device<'_> {
                 let how = (*rule, self.path_coverage(), *variant, *flatness);
                 (self.fill_walk_uncut(path, clip, how, seen)).map(|(outer, _)| outer)
             }
-            By::Stroke(pen, dash, frame) => {
-                let dash = std::mem::replace(&mut self.strokes.dash, dash.clone());
+            By::Stroke(pen, frame) => {
                 let pen = (&pen.0, &pen.1);
                 let frame = frame.map(Area::Rect);
-                let found = self.stroke_walk_uncut(path, (clip, frame), pen, seen);
-                self.strokes.dash = dash;
-                found
+                self.stroke_walk_uncut(path, (clip, frame), pen, seen)
             }
         }
     }
@@ -1879,9 +2287,7 @@ impl Device<'_> {
 
     /// The last region of the queue is a stencil (`ImageMask`, painted with a tiling pattern).
     pub(crate) fn tiling_region_stencil(&mut self) {
-        if let Some(pending) = self.tiling_queue.last_mut() {
-            pending.stencil = true;
-        }
+        self.tiling_queue.stencil();
     }
 
     /// The start of collecting the region of text or a stencil by a tiling pattern (rule 1: the
@@ -2369,25 +2775,43 @@ impl Device<'_> {
         let mut pieces = Vec::new();
         let mut bytes = 0u64;
         let mut part = |dev: &mut Self, glyph: &G| {
-            (dev.region, dev.source) = (None, None);
-            // Its source is kept for any tile: the region may be a rectangle.
-            dev.wide = Some(Wide { tall: true, ..wide });
-            let runs = stroke(dev, glyph)?;
-            dev.wide = None;
-            let (outer, source) = (dev.region.take(), dev.source.take());
-            let (Some((outer, _)), Some(source)) = (outer, source) else {
+            let Some(own) = dev.stroke_own(wide, glyph, stroke)? else {
                 return Ok(None);
             };
-            gather.outer = super::joined(gather.outer, Some(outer));
-            let piece = Piece::Stroke(source);
-            let own = piece.memory();
-            bytes = bytes.saturating_add(own);
-            pieces.push(piece);
-            Ok(Some((runs, own)))
+            gather.outer = super::joined(gather.outer, Some(own.outer));
+            bytes = bytes.saturating_add(own.pieces.1);
+            pieces.extend(own.pieces.0);
+            Ok(Some((own.runs, own.pieces.1)))
         };
         let made = self.beside(0, |dev| dev.joined_runs(glyphs, &mut part))?;
         gather.pieces = Some((pieces, bytes));
         self.gathered_area((gather, wide), made, state)
+    }
+
+    /// The stroke that `stroke` makes of the outline `glyph` in the rows of `wide`; `None`: it has no
+    /// pixel.
+    pub(super) fn stroke_own<G>(
+        &mut self,
+        wide: Wide,
+        glyph: &G,
+        stroke: &mut dyn FnMut(&mut Self, &G) -> Result<Runs, Error>,
+    ) -> Result<Option<Own>, Error> {
+        (self.region, self.source) = (None, None);
+        // Its source is kept for any tile: the region may be a rectangle.
+        self.wide = Some(Wide { tall: true, ..wide });
+        let runs = stroke(self, glyph)?;
+        self.wide = None;
+        let (outer, source) = (self.region.take(), self.source.take());
+        let (Some((outer, _)), Some(source)) = (outer, source) else {
+            return Ok(None);
+        };
+        let piece = Piece::Stroke(source);
+        let bytes = piece.memory();
+        Ok(Some(Own {
+            runs,
+            outer,
+            pieces: (vec![piece], bytes),
+        }))
     }
 
     /// The end of the collection without the tile queue: the union of the parts — the region of a
@@ -2412,14 +2836,12 @@ impl Device<'_> {
     ///
     pub(super) fn tiles_begin(&mut self, tiling: &Tiling<'_>) -> Option<usize> {
         let id = tiling.pattern.id();
-        let Some(at) = self
-            .tiling_queue
-            .iter()
-            .rposition(|p| p.stroke == tiling.stroke && p.pattern == id)
-        else {
+        // What an earlier show left at this depth of cells is not of this one.
+        let depth = self.tilings_depth();
+        self.tiling_queue.end_shows(depth);
+        let Some(mut pending) = self.tiling_queue.take(tiling.stroke, id) else {
             return Some(0);
         };
-        let mut pending = self.tiling_queue.remove(at);
         // `B`, `b`, `Tr` 2, 6 under transparency with a tiling-pattern fill: the fill and the
         // stroke are one implicit group (ISO 32000-2 §11.7.4.4). It opens before the fill's
         // tiles (also for an empty region or no tiles: the stroke is to come) and stays open
@@ -2458,6 +2880,36 @@ impl Device<'_> {
                 }
             }
         }
+        if pending.meets && !self.gs_mode() {
+            let changes = pending.repeats || tiling.transparency != CellTransparency::None;
+            self.text_builds_up(pending.masked, tiling.stroke && changes);
+        }
+        let more = std::mem::take(&mut pending.more);
+        if !more.is_empty() {
+            let next = |(area, source): Built| Pending {
+                stroke: pending.stroke,
+                pattern: pending.pattern,
+                region: Arc::new(settled(area)),
+                paint: pending.paint.clone(),
+                stencil: false,
+                source,
+                masked: pending.masked,
+                fs: None,
+                more: Vec::new(),
+                meets: false,
+                repeats: false,
+            };
+            let waits = Waits {
+                tiling: Arc::new(tiling.owned()),
+                areas: more.into_iter().map(next).collect(),
+            };
+            self.tiling_queue.show(depth, waits);
+        }
+        self.area_begin(tiling, pending)
+    }
+
+    /// The tiles of the area `pending` ([`Device::tiles_begin`]).
+    fn area_begin(&mut self, tiling: &Tiling<'_>, pending: Pending) -> Option<usize> {
         let region = pending.region;
         if region.is_empty() {
             return Some(0);
@@ -2746,9 +3198,30 @@ impl Device<'_> {
         });
     }
 
-    /// More cell tiles after a sample that did not fit.
+    /// More cell tiles after a sample that did not fit; then those of the next area of the show that
+    /// has any.
     pub(super) fn tiles_again_answer(&mut self) -> Option<usize> {
-        self.tilings.last_mut().and_then(|a| a.again.take())
+        self.tiling_next = false;
+        if let Some(own) = self.tilings.last_mut().and_then(|a| a.again.take()) {
+            return Some(own);
+        }
+        let depth = self.tilings_depth();
+        while let Some((tiling, pending)) = self.tiling_queue.next(depth) {
+            let count = self.area_begin(&tiling.tiling(), pending);
+            if self.stopped() {
+                return None;
+            }
+            if count.is_some_and(|count| count > 0) {
+                self.tiling_next = true;
+                return count;
+            }
+        }
+        None
+    }
+
+    /// The last answer of [`Device::tiles_again_answer`] is of the next area.
+    pub(crate) fn tiles_next(&self) -> bool {
+        self.tiling_next
     }
 
     /// What gs would do with the tiles of this region under the compositor (step 0, item 4) — and
@@ -2869,7 +3342,9 @@ impl Device<'_> {
                 probe.before = before;
             }
         } else if probing {
-            let record = Target::Record(Record::new(self.target.planes(), self.target.bits()));
+            let room = (self.memory_now(), self.limits.memory);
+            let record = Record::new(self.target.planes(), self.target.bits(), room);
+            let record = Target::Record(record);
             let saved = std::mem::replace(&mut self.target, record);
             if let Some(Probe { saved: slot, .. }) =
                 self.tilings.last_mut().and_then(|a| a.probe.as_mut())
@@ -2928,10 +3403,15 @@ impl Device<'_> {
         }
     }
 
-    /// The end of the sample: the record fits (only the sets `put`) and the work of the periodic
-    /// fill — within the remainder of `Limits::work` — the command 'periodic fill' instead of
-    /// tiles; if not — tiles one by one with the answer [`Device::tiles_again`].
+    /// The end of the sample: the record fits (only the sets `put`), its fill is within the
+    /// remainder of `Limits::memory` and its work within that of `Limits::work` — the command
+    /// 'periodic fill' instead of tiles; if not — tiles one by one with the answer
+    /// [`Device::tiles_again`].
     fn probe_leave(&mut self) {
+        // The refusal of the last paint may be one that the record answers.
+        self.stopped();
+        // What the marks came to: a glyph of the cache is marked without asking for memory.
+        self.spent.memory = self.spent.memory.max(self.memory_now());
         let Some(active) = self.tilings.last_mut() else {
             return;
         };
@@ -2953,7 +3433,7 @@ impl Device<'_> {
             return;
         };
         if record.other {
-            self.probe_fallback(probe.count, probe.over);
+            self.probe_fallback(probe.count, probe.over, record.short);
             return;
         }
         let Some(active) = self.tilings.last() else {
@@ -2963,7 +3443,7 @@ impl Device<'_> {
             Grid::Axial { x, y, ks, ls, .. } => (x, y, ks, ls),
             Grid::Free { slant, walk } => {
                 let (slant, columns) = (*slant, walk.columns());
-                self.slanted(&record, slant, columns, (probe.count, probe.over));
+                self.slanted(record, slant, columns, (probe.count, probe.over));
                 return;
             }
             Grid::Empty => {
@@ -2985,7 +3465,7 @@ impl Device<'_> {
             .unwrap_or(u64::MAX)
             .saturating_add(u64::try_from(ls.len()).unwrap_or(u64::MAX));
         if light(walk) > left {
-            self.probe_fallback(probe.count, probe.over);
+            self.probe_fallback(probe.count, probe.over, None);
             return;
         }
         // Memory: the tile origins — one set per command, no more than the tiles of an axis and the
@@ -3018,12 +3498,8 @@ impl Device<'_> {
             self.sample_memory = sample;
             let now = self.memory_now();
             if now > self.limits.memory {
-                self.tile_done();
-                self.error.get_or_insert(Error::Limit {
-                    what: "memory",
-                    need: now,
-                    limit: self.limits.memory,
-                });
+                self.sample_memory = held;
+                self.probe_fallback(probe.count, probe.over, Some(now));
                 return;
             }
         }
@@ -3051,11 +3527,19 @@ impl Device<'_> {
         let work = light(units);
         if work > left {
             self.sample_memory = held;
-            self.probe_fallback(probe.count, probe.over);
+            self.probe_fallback(probe.count, probe.over, None);
             return;
         }
-        let Some(cell) = self.sample_build(&record, (x.clip, y.clip), sample) else {
-            return;
+        let cell = match self.sample_build(&record, (x.clip, y.clip), sample) {
+            Ok(cell) => cell,
+            Err(short) => {
+                drop(record);
+                self.sample_memory = held;
+                if let Some(short) = short {
+                    self.probe_fallback(probe.count, probe.over, Some(short));
+                }
+                return;
+            }
         };
         drop(record);
         self.spent.work = self.spent.work.saturating_add(work);
@@ -3083,9 +3567,68 @@ impl Device<'_> {
         }
     }
 
+    /// What a window pays for the rows of the tiles of `lattice` it shows, in the units of
+    /// [`light`]: of a repeated cell of `rows` rows over the box of `region`, `full` the units of all
+    /// of it; some number past `most` once it is past that. `full` where the charge does not follow
+    /// the window: one that holds the box, a window of half the page's rows or the page, whose
+    /// records serve one another, and a rough one, which may paint the whole page. And where it is
+    /// past `most` after a count that was lost ([`Device::walk_lost`]): what such a count went over
+    /// is charged to nobody, so there is one.
+    fn shown_units(
+        &mut self,
+        cell: &compose::CellMarks,
+        (lattice, frame, region): (&Lattice, (i64, i64), &Area),
+        rows: i64,
+        (full, most): (u64, u64),
+    ) -> Result<u64, Error> {
+        let outer = region.outer();
+        let small = self.image_cut.rows_cut() && !self.image_cut.rough();
+        if !small || self.image_cut.contains(&outer) {
+            return Ok(full);
+        }
+        if full > most && self.walk_lost() {
+            return Ok(full);
+        }
+        let shown = outer.intersect(&self.image_cut.held());
+        if shown.is_empty() {
+            return Ok(0);
+        }
+        let bounds = [
+            i64::from(shown.x0) - frame.0,
+            i64::from(shown.y0) - frame.1,
+            i64::from(shown.x1) - frame.0,
+            i64::from(shown.y1) - frame.1,
+        ];
+        let walk = walk_units(lattice, lattice.lines(bounds));
+        // No tile of an empty cell is visited, neither here nor by the paint.
+        if cell.is_empty() {
+            return Ok(walk.min(full));
+        }
+        // The sums of the rows live beside the cell; where they do not fit, the full charge. They are
+        // built for every row of the cell, seen or not, hence a unit for each.
+        let held = self.sample_memory;
+        let beside = cell.bytes().saturating_add(RowSums::bytes(rows));
+        self.sample_memory = held.max(beside);
+        let now = self.memory_now();
+        self.sample_memory = held;
+        if now > self.limits.memory {
+            return Ok(full);
+        }
+        self.spent.memory = self.spent.memory.max(now);
+        let units = lattice.units(bounds, &cell.row_sums(rows), most.min(full), &self.cancel)?;
+        let built = u64::try_from(rows).unwrap_or(0);
+        let units = units.saturating_add(walk).saturating_add(built).min(full);
+        if units > most {
+            self.sum_lost();
+        }
+        Ok(units)
+    }
+
     /// The marks of a cell under the compositor on all its tiles as one command; `None`, too many
-    /// bytes or work past the rest of `Limits::work`: `tiles` one by one, `over` the tile limit
-    /// or not, after what the cell left behind is taken back to `before`.
+    /// bytes or work past the rest of `Limits::work`: `tiles` one by one, `over` the tile limit or
+    /// not, after what the cell left behind is taken back to `before`. The work is that of all its
+    /// tiles, in a small window that of the rows it shows and of what else is walked
+    /// ([`Device::shown_units`]).
     fn repeat(
         &mut self,
         cell: Option<compose::CellMarks>,
@@ -3096,8 +3639,8 @@ impl Device<'_> {
             return;
         };
         let (frame, region) = (active.frame, Arc::clone(&active.region));
-        // The lattice, the work of its rows and columns, the rows of a tile.
-        let (lattice, walk, rows) = match &active.grid {
+        // The lattice, how many of its rows and columns are walked, the rows of a tile.
+        let (lattice, lines, rows) = match &active.grid {
             &Grid::Axial { x, y, ks, ls, .. } => {
                 let lattice = Lattice::Axial {
                     x,
@@ -3109,7 +3652,7 @@ impl Device<'_> {
                 (lattice, lines(ks).saturating_add(lines(ls)), y.clip)
             }
             Grid::Free { slant, walk } => {
-                let columns = slanted_work(0, 0, walk.columns());
+                let columns = u64::try_from(walk.columns()).unwrap_or(0);
                 (Lattice::Slanted(*slant), columns, slant.clip.1)
             }
             Grid::Empty => {
@@ -3118,20 +3661,31 @@ impl Device<'_> {
             }
         };
         let left = self.limits.work.saturating_sub(self.spent.work);
-        let cell = cell.map(|cell| {
-            let units = (tiles.0 as u64)
-                .saturating_mul(cell.work(rows))
-                .saturating_add(walk);
-            (cell, light(units))
-        });
-        let fits = |cell: &compose::CellMarks, work| {
-            cell.bytes() <= self.limits.tile_raster && work <= left
-        };
-        let Some((cell, work)) = cell.filter(|(cell, work)| fits(cell, *work)) else {
+        let most = left.saturating_mul(LIGHT);
+        let mut fits = None;
+        if let Some(cell) = cell.filter(|cell| cell.bytes() <= self.limits.tile_raster) {
+            let tile = cell.work(rows);
+            let full = (tiles.0 as u64)
+                .saturating_mul(tile)
+                .saturating_add(walk_units(&lattice, lines));
+            match self.shown_units(&cell, (&lattice, frame, &region), rows, (full, most)) {
+                Ok(units) if light(units) <= left => fits = Some((cell, units, full, tile)),
+                Ok(_) => {}
+                Err(error) => {
+                    self.tile_done();
+                    self.error.get_or_insert(error);
+                    return;
+                }
+            }
+        }
+        let Some((cell, units, full, tile)) = fits else {
             self.cell_undo(before);
-            self.probe_fallback(tiles.0, tiles.1);
+            self.probe_fallback(tiles.0, tiles.1, None);
             return;
         };
+        let work = light(units);
+        // What goes back where the cell is not repeated after all.
+        let held = (self.spent.work, self.spent.pixels, self.sample_memory);
         // A cell without a mark gives no command and counts one tile, however many there are, as
         // without the compositor.
         let empty = cell.is_empty();
@@ -3182,20 +3736,57 @@ impl Device<'_> {
                 self.last_left();
             }
         }
-        if let Err(error) = self.cell_tiles(cell, lattice, frame, region) {
-            self.error.get_or_insert(error);
+        // What is walked outside a small window for the facts of the page is charged up to the charge
+        // of the whole page. Where that is more than is left, the walk ends once it has spent the
+        // rest; nothing is painted by then, and the tiles go one by one, as on the page.
+        let rest = match full <= most {
+            true => u64::MAX,
+            false => most.saturating_sub(units),
+        };
+        let mut walked = compose::Walked::new(tile, rest);
+        match self.cell_tiles(cell, lattice, frame, region, &mut walked) {
+            Ok(false) => {
+                (self.spent.work, self.spent.pixels, self.sample_memory) = held;
+                self.cell_undo(before);
+                self.probe_fallback(tiles.0, tiles.1, None);
+                return;
+            }
+            Ok(true) => {
+                // A record with less than the full charge tells no other window what it spends.
+                if work < light(full) {
+                    self.image_cut.mark_cut();
+                }
+                let all = light(units.saturating_add(walked.units).min(full));
+                self.spent.work = self.spent.work.saturating_add(all - work);
+                if self.spent.work > self.limits.work {
+                    self.error.get_or_insert(Error::Limit {
+                        what: "work",
+                        need: self.spent.work,
+                        limit: self.limits.work,
+                    });
+                }
+            }
+            Err(error) => {
+                self.error.get_or_insert(error);
+            }
         }
         self.tile_done();
     }
 
     /// The sample of a cell of `size` pixels, `beside` bytes of its fill held with it, within the
     /// rest of `Limits::memory`: the bytes are counted while it is built, for its paints are known
-    /// then alone and may be many times those a span names in the end. `None`: past them, or a
-    /// cancel; the tiling is closed and the error is set.
-    fn sample_build(&mut self, record: &Record, size: (i64, i64), beside: u64) -> Option<Sample> {
-        // The estimate without the largest sample so far: it does not live beside this one.
+    /// then alone and may be many times those a span names in the end. Else the bytes it came to
+    /// past them, or none at a cancel: then the tiling is closed and the error is set.
+    fn sample_build(
+        &mut self,
+        record: &Record,
+        size: (i64, i64),
+        beside: u64,
+    ) -> Result<Sample, Option<u64>> {
+        // The estimate without the largest sample so far: it does not live beside this one. The
+        // marks of the cell do.
         let held = std::mem::replace(&mut self.sample_memory, 0);
-        let others = self.memory_now().saturating_add(beside);
+        let others = (self.memory_now().saturating_add(beside)).saturating_add(record.marks());
         self.sample_memory = held;
         let side = |v: i64| usize::try_from(v).unwrap_or(0);
         let room = self.limits.memory.saturating_sub(others);
@@ -3205,40 +3796,44 @@ impl Device<'_> {
                 self.sample_memory = held.max(beside.saturating_add(sample.bytes()));
                 let most = others.saturating_add(peak).max(self.memory_now());
                 self.spent.memory = self.spent.memory.max(most);
-                return Some(sample);
+                return Ok(sample);
             }
             Err(halt) => halt,
         };
+        if let Halt::Memory(bytes) = halt {
+            return Err(Some(others.saturating_add(bytes)));
+        }
         self.tile_done();
-        self.error.get_or_insert(match halt {
-            Halt::Memory(bytes) => Error::Limit {
-                what: "memory",
-                need: others.saturating_add(bytes),
-                limit: self.limits.memory,
-            },
-            Halt::Cancelled => Error::Cancelled,
-        });
-        None
+        self.error.get_or_insert(Error::Cancelled);
+        Err(None)
     }
 
-    /// The command of a fill on a turned lattice from its sample, on `columns` columns; past
-    /// the rest of `Limits::work`: `tiles` one by one, `over` the tile limit or not.
-    ///
-    fn slanted(&mut self, record: &Record, slant: Slant, columns: i64, tiles: (usize, bool)) {
+    /// The command of a fill on a turned lattice from its sample, on `columns` columns; past the
+    /// rest of `Limits::work` or `Limits::memory`: `tiles` one by one, `over` the tile limit or
+    /// not.
+    fn slanted(&mut self, record: Record, slant: Slant, columns: i64, tiles: (usize, bool)) {
         let Some(active) = self.tilings.last() else {
             return;
         };
         let (frame, region) = (active.frame, Arc::clone(&active.region));
         let units = slanted_work(tiles.0 as u64, slant.pixels(), columns)
-            .saturating_add(sample_work(record, self.target.planes() as u64));
+            .saturating_add(sample_work(&record, self.target.planes() as u64));
         let work = light(units);
         if work > self.limits.work.saturating_sub(self.spent.work) {
-            self.probe_fallback(tiles.0, tiles.1);
+            self.probe_fallback(tiles.0, tiles.1, None);
             return;
         }
-        let Some(sample) = self.sample_build(record, slant.clip, 0) else {
-            return;
+        let sample = match self.sample_build(&record, slant.clip, 0) {
+            Ok(sample) => sample,
+            Err(short) => {
+                drop(record);
+                if let Some(short) = short {
+                    self.probe_fallback(tiles.0, tiles.1, Some(short));
+                }
+                return;
+            }
         };
+        drop(record);
         self.tile_done();
         self.spent.work = self.spent.work.saturating_add(work);
         let pixels = self.spent.pixels.saturating_add(area_pixels(&region));
@@ -3264,11 +3859,20 @@ impl Device<'_> {
 
     /// The sample did not fit: tiles one by one with the answer [`Device::tiles_again`] — the
     /// lattice is the same, their number `n` within the remainder of `Limits::tiles`, or `over` it:
-    /// the refusal `render.limit`.
-    fn probe_fallback(&mut self, n: usize, over: bool) {
+    /// the refusal `render.limit`. `short`: the bytes the page came to where the marks of the cell
+    /// gave way to them; then a refusal is one of memory, for that is what fell short.
+    fn probe_fallback(&mut self, n: usize, over: bool, short: Option<u64>) {
+        let short = short.map(|need| Error::Limit {
+            what: "memory",
+            need,
+            limit: self.limits.memory,
+        });
         if over {
             self.tile_done();
-            self.tiles_over(n as u64);
+            match short {
+                Some(error) => _ = self.error.get_or_insert(error),
+                None => self.tiles_over(n as u64),
+            }
             return;
         }
         // The pixels of tiles one by one — into the page work.
@@ -3282,11 +3886,11 @@ impl Device<'_> {
         let need = self.spent.work.saturating_add(work);
         if need > self.limits.work {
             self.tile_done();
-            self.error.get_or_insert(Error::Limit {
+            self.error.get_or_insert(short.unwrap_or(Error::Limit {
                 what: "work",
                 need,
                 limit: self.limits.work,
-            });
+            }));
             return;
         }
         self.spent.work = need;
@@ -3657,4 +4261,219 @@ fn free(tiling: &Tiling<'_>, bounds: &PixelRect, stop: &Stop, floor: bool) -> Op
     }
     let count = usize::try_from(count).ok()?;
     Some(Count::Tiles(Box::new(Grid::Free { slant, walk }), count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The memory of the areas of a show that wait for their tiles is a total: `n` glyphs on one
+    /// another at `/TK false` are `n` areas, each with its checks of memory, and twice as many take
+    /// twice the steps, not four times.
+    #[test]
+    fn waiting_areas_are_not_summed_at_each_check() {
+        let steps = |n: usize| {
+            let show = format!("BT /F 44 Tf 5 20 Td [{}] TJ ET", "(H) 722 ".repeat(n));
+            let content = format!("/G gs /Pattern cs /P scn {show}");
+            let cell = "1 0 0 0 k 0 0 90 60 re f";
+            let objects = [
+                "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 90 60] /Contents 4 0 R /Resources << \
+                 /Font << /F << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> \
+                 /ExtGState << /G << /ca 0.5 /TK false >> >> /Pattern << /P 5 0 R >> >> >>"
+                    .to_owned(),
+                format!(
+                    "<< /Length {} >>\nstream\n{content}\nendstream",
+                    content.len()
+                ),
+                format!(
+                    "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 90 60] /XStep 90 \
+                     /YStep 60 /Resources << >> /Length {} >>\nstream\n{cell}\nendstream",
+                    cell.len()
+                ),
+            ];
+            let mut pdf = String::from("%PDF-1.7\n");
+            let mut table = String::from("xref\n0 6\n0000000000 65535 f \n");
+            for (k, body) in objects.iter().enumerate() {
+                table.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+                pdf.push_str(&format!("{} 0 obj\n{body}\nendobj\n", k + 1));
+            }
+            let start = pdf.len();
+            pdf.push_str(&format!(
+                "{table}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n"
+            ));
+            let bytes = ifpdf_model::Bytes::from(pdf.into_bytes());
+            let doc = Document::open(bytes, &ifpdf_model::Limits::default()).unwrap();
+            let doc = Arc::new(doc);
+            let page = doc.page(1).unwrap().unwrap();
+            PASSED.with(|steps| steps.set(0));
+            let rendered = crate::render(&doc, &page, &crate::Options::new(72)).unwrap();
+            assert_eq!(rendered.spent.tiles, n as u64, "an area for each glyph");
+            PASSED.with(std::cell::Cell::get)
+        };
+        let (once, twice) = (steps(100), steps(200));
+        eprintln!("steps: {once} for 100 areas, {twice} for 200");
+        assert!(once >= 100, "{once}");
+        assert!(twice * 2 <= once * 5, "{once}, then {twice}");
+    }
+
+    /// A lattice of 201 by 201 cells of 10 by 12 pixels, `steps` apart.
+    fn upright(steps: (f64, f64)) -> Lattice {
+        let axis = |step, b1| {
+            let input = AxisIn {
+                xx: 1.0,
+                tx: 0.0,
+                step,
+                b0: 0.0,
+                b1,
+            };
+            let mode = Mode {
+                tiling_type: 2,
+                transparent: false,
+                by_standard: true,
+                nested: false,
+            };
+            tiling::axis(&input, mode, false).unwrap()
+        };
+        let all = Line {
+            first: -100,
+            last: 100,
+            ascending: true,
+        };
+        Lattice::Axial {
+            x: axis(steps.0, 10.0),
+            y: axis(steps.1, 12.0),
+            columns: all,
+            rows: all,
+        }
+    }
+
+    /// The tiles that the walk of a turned lattice visits over the pixels `bounds`.
+    fn visited(lattice: &Lattice, bounds: [i64; 4]) -> u64 {
+        let mut tiles = 0;
+        if let Lattice::Slanted(_) = lattice {
+            let cancel = ifpdf_host::Cancel::default();
+            let count = |_, _| {
+                tiles += 1;
+                Ok(())
+            };
+            lattice.over(bounds, &cancel, count).unwrap();
+        }
+        tiles
+    }
+
+    /// The part of a box split at rows that are no tile edges is the sum of the parts of its pieces,
+    /// under overlap and on a turned lattice too; of whole upright tiles side by side it is the full
+    /// charge, without the walk.
+    #[test]
+    fn shown_units_add_up() {
+        let rect = |x0, y0, x1, y1| PixelRect { x0, y0, x1, y1 };
+        let marks = [
+            rect(1, 0, 3, 12),
+            rect(4, 2, 9, 5),
+            rect(0, 7, 10, 8),
+            rect(5, 7, 6, 11),
+        ];
+        let cell = compose::CellMarks::of_rects(&marks);
+        let (sin, cos) = 30f32.to_radians().sin_cos();
+        let matrix = [cos, sin, -sin, cos, 0.25, 0.75];
+        let turned = Slant::new(matrix, [0.0, 0.0, 9.0, 8.0], (7.0, 6.5), Lay::Floor)
+            .unwrap()
+            .unwrap();
+        assert!(turned.clip.1 >= 12, "{turned:?}");
+        let cancel = ifpdf_host::Cancel::default();
+        // On a turned lattice without the unit of each tile visited: a tile at a cut is visited from
+        // both sides.
+        let units = |lattice: &Lattice, rows, bounds| {
+            let sums = cell.row_sums(rows);
+            let units = lattice.units(bounds, &sums, u64::MAX, &cancel).unwrap();
+            units - visited(lattice, bounds)
+        };
+        for (lattice, rows) in [
+            (upright((7.0, 5.5)), 12),
+            (Lattice::Slanted(turned), turned.clip.1),
+        ] {
+            let whole = units(&lattice, rows, [-13, -20, 61, 97]);
+            let parts: u64 = [-20, -19, -3, 4, 5, 33, 70, 97]
+                .windows(2)
+                .map(|cut| units(&lattice, rows, [-13, cut[0], 61, cut[1]]))
+                .sum();
+            assert!(whole > cell.work(rows), "{lattice:?}");
+            assert_eq!(parts, whole, "{lattice:?}");
+        }
+        // Tiles whose rows cost nothing cost their visit, so the walk ends past the most here too.
+        let (lattice, bounds) = (Lattice::Slanted(turned), [-13, -20, 61, 97]);
+        let nothing = RowSums::new(turned.clip.1, 0, |_| {});
+        let units = |most| lattice.units(bounds, &nothing, most, &cancel).unwrap();
+        assert_eq!(units(u64::MAX), visited(&lattice, bounds));
+        assert_eq!(units(10), 11);
+        let units = |lattice: &Lattice, rows, bounds| {
+            let sums = cell.row_sums(rows);
+            lattice.units(bounds, &sums, u64::MAX, &cancel).unwrap()
+        };
+        let side_by_side = upright((10.0, 12.0));
+        assert_eq!(
+            units(&side_by_side, 12, [-20, 12, 30, 48]),
+            5 * 3 * cell.work(12)
+        );
+    }
+
+    /// A fill for each of `mosts` of one page, a strip of 100 tiles whose cell has the mark `mark`:
+    /// [`compose::CellMarks::first_event`], and the units of a tile that is read.
+    fn first_events<const N: usize>(
+        mark: PixelRect,
+        mosts: [u64; N],
+    ) -> ([(bool, Option<bool>, u64); N], u64) {
+        let cell = compose::CellMarks::of_rects(&[mark]);
+        let tile = cell.work(12);
+        let area = PixelRect {
+            x0: 3,
+            y0: 0,
+            x1: 5,
+            y1: 1200,
+        };
+        let fills = cell.first_event(upright((10.0, 12.0)), area, 1200, (tile, mosts));
+        (fills, 8 + tile)
+    }
+
+    /// The walk for the first event of the page ends at the first mark, and without one once it
+    /// has spent what it may.
+    #[test]
+    fn first_event_walk_ends() {
+        let rect = |x0, y0, x1, y1| PixelRect { x0, y0, x1, y1 };
+        let fill = |mark, most| {
+            let (fills, one) = first_events(mark, [most]);
+            (fills[0].1, fills[0].2, one)
+        };
+        // A mark in the first tile.
+        let (event, units, one) = fill(rect(0, 0, 10, 12), u64::MAX);
+        assert_eq!((event, units), (Some(true), one));
+        // Marks that all miss the area: 100 tiles are read, or as many as `most` holds and one.
+        let (event, units, one) = fill(rect(6, 0, 10, 12), u64::MAX);
+        assert_eq!((event, units), (None, 100 * one));
+        let most = 10 * one;
+        let (event, units, one) = fill(rect(6, 0, 10, 12), most);
+        assert!(
+            event.is_none() && units > most && units <= most + one,
+            "{units}"
+        );
+    }
+
+    /// Of the walks that end by their most, charged to nobody, a list has one: the next fill that
+    /// may end so is not walked, and one that may not is.
+    #[test]
+    fn one_walk_is_lost() {
+        let mark = PixelRect {
+            x0: 6,
+            y0: 0,
+            x1: 10,
+            y1: 12,
+        };
+        let (fills, one) = first_events(mark, [100, 100, u64::MAX]);
+        let [lost, next, whole] = fills;
+        assert!(!lost.0 && lost.2 > 100, "{lost:?}");
+        assert_eq!((next.0, next.2), (false, 0));
+        assert_eq!((whole.0, whole.2), (true, 100 * one));
+    }
 }

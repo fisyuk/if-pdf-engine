@@ -4,9 +4,9 @@
 mod common;
 
 use common::{Event, Page, Recorder, has, open, run};
-use ifpdf_content::edit::{OpTarget, Rewrite, Scan, Scope, operators, scan};
-use ifpdf_content::{Interpreter, Options, Outcome};
-use ifpdf_model::{Category, EditOptions, ErrorKind};
+use ifpdf_content::edit::{NameUse, OpTarget, Rewrite, Scan, Scope, operators, scan, scan_buffer};
+use ifpdf_content::{Interpreter, Options, Outcome, Pos, Span, StreamRef};
+use ifpdf_model::{Category, Dict, EditOptions, ErrorKind, Name, ObjId};
 
 fn scanned(page: &Page) -> Scan {
     let doc = open(&page.bytes());
@@ -189,7 +189,6 @@ fn resource_names_by_category() {
     let scan = scanned(&Page::new(content, b"<< >>"));
     let expected: Vec<(Category, String)> = [
         (Category::Font, "F1"),
-        (Category::Font, "F1"),
         (Category::XObject, "X1"),
         (Category::ExtGState, "GS1"),
         (Category::ColorSpace, "CS1"),
@@ -221,6 +220,70 @@ fn unknown_operators_and_parts() {
     let second = scan.unknown[1];
     assert_eq!(second.from.stream.id().num, 41);
     assert_eq!(second.from.offset, b"BX bar EX 1 g ".len() as u64);
+}
+
+/// A page and a buffer of the same bytes give the same answers in every field, but for the stream
+/// of the places; a name that is used again is listed by its first place.
+#[test]
+fn a_buffer_scans_as_a_page() {
+    let place = |content: &str, word: &str, stream| {
+        let from = content.find(word).unwrap() as u64;
+        let at = |offset| Pos { stream, offset };
+        Span {
+            from: at(from),
+            to: at(from + word.len() as u64),
+        }
+    };
+    let check = |content: &str, expected: &dyn Fn(StreamRef) -> Scan| {
+        let page = Page::new(content.as_bytes(), b"<< >>");
+        let doc = open(&page.bytes());
+        let found = scanned(&page);
+        let stream = found.unknown[0].from.stream;
+        assert!(matches!(stream, StreamRef::Contents { part: 0, .. }));
+        assert_eq!(found, expected(stream), "page: {content}");
+        let found = scan_buffer(&doc, content.as_bytes(), &Dict::default());
+        let stream = StreamRef::Object(ObjId::new(0, 0));
+        assert_eq!(found, expected(stream), "buffer: {content}");
+    };
+    let content = "Q EMC EX ET foo q q Q /GS1 gs 1 w /GS1 gs BT /P BMC /P BMC BX bar 0 0 m 7 % end";
+    check(content, &|stream| Scan {
+        depth: 1,
+        lowest: -1,
+        text: true,
+        text_unbalanced: true,
+        marks: 2,
+        lowest_marks: -1,
+        compat: 1,
+        extra_ex: true,
+        path: true,
+        operands: true,
+        broken: false,
+        touches: false,
+        names: vec![NameUse {
+            category: Category::ExtGState,
+            name: Name::new(b"GS1".to_vec()),
+            span: place(content, "/GS1 gs", stream),
+        }],
+        unknown: vec![place(content, "foo", stream)],
+        comment: true,
+    });
+    let content = "1 w foo (cut";
+    check(content, &|stream| Scan {
+        broken: true,
+        touches: true,
+        unknown: vec![place(content, "foo", stream)],
+        ..Scan::default()
+    });
+}
+
+/// The first 1,024 unknown operators are listed; what stands after them still counts for the rest.
+#[test]
+fn unknown_operators_are_listed_up_to_their_number() {
+    let content = format!("{}q", "foo ".repeat(1_025));
+    let found = scanned(&Page::new(content.as_bytes(), b"<< >>"));
+    assert_eq!(found.unknown.len(), 1_024);
+    assert_eq!(found.unknown[1_023].from.offset, 4 * 1_023);
+    assert_eq!(found.depth, 1);
 }
 
 /// The data length of an inline image is the interpreter's count: an unusual bit depth, zero, huge

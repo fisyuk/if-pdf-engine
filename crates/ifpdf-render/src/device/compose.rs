@@ -16,7 +16,7 @@
 
 use crate::list::Strip;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use ifpdf_blend::{
@@ -29,6 +29,7 @@ use ifpdf_raster::{PixelRect, Runs};
 
 use super::{Device, OpName};
 use crate::Error;
+use crate::live::Live;
 
 /// The state of the page compositor.
 /// Phase A's state of the compositor in a page record.
@@ -77,6 +78,8 @@ pub(crate) struct Compose {
     stack: Option<Blend>,
     /// The fill list: the stack is built by writing the commands to the bands.
     sink: Option<crate::list::Sink>,
+    /// [`Device::sum_lost`].
+    sum_lost: bool,
     /// The plate bit depth 16: the stack `D16`.
     sixteen: bool,
     /// The stack rules: the work — `Rules::ENGINE`, `Options::gs_mode` — `Rules::GS`.
@@ -127,7 +130,13 @@ pub(crate) struct Compose {
     level: usize,
     /// The `q` level (with the form regions).
     depth: usize,
-    masks: Vec<Built>,
+    masks: Live<SoftMask, Built>,
+    /// The masks used deeper than the level of their `gs`, by that level and their numbers, until
+    /// it has closed ([`Compose::lower`]).
+    deeper: BTreeSet<(usize, usize)>,
+    /// The entries of `deeper` that [`Compose::lower`] looked at.
+    #[cfg(test)]
+    lowered: u64,
     /// An object with `op` was drawn on the page.
     op_seen: bool,
     /// A fill with a shading pattern in a shading group is running
@@ -157,10 +166,9 @@ pub(crate) struct Compose {
     /// The image being drawn now (step 5): how each segment is applied.
     object: Option<Marking>,
     /// The state masks under which an image with its own `/SMask` was drawn: an object under the
-    /// same mask after it — a `pdf.by_standard` record (gs differently). The key is the holder's
-    /// address (`Weak` does not let the address go to another mask); each mask — once, a search
-    /// without enumeration; it does not accumulate after the record.
-    after_own: HashMap<usize, Weak<SoftMask>>,
+    /// same mask after it — a `pdf.by_standard` record (gs differently). Each mask — once; it does
+    /// not accumulate after the record.
+    after_own: Live<SoftMask, ()>,
     /// `BT…ET` by region levels (§10): `ET` and a show belong to the record of their level, a
     /// nested stream (a Type 3 glyph, a form) does not touch another's group.
     texts: Vec<TextLevel>,
@@ -2256,15 +2264,21 @@ pub(crate) struct Tiles {
 impl Tiles {
     /// The spans of the marks within `bounds`, tile by tile in drawing order and mark by mark: the
     /// row, the columns, the number of the mark. A tile whose part of the bounds `known` answers
-    /// `true` for is left out.
+    /// `true` for is left out. What it goes over is counted in `walked` as it goes, and the walk ends
+    /// with an error past what that may come to.
     fn each(
         &self,
         bounds: Rect,
         cancel: &ifpdf_host::Cancel,
         mut span: impl FnMut(u32, (u32, u32), usize) -> Result<(), Error>,
         mut known: impl FnMut(&Rect) -> bool,
+        walked: &mut Walked,
     ) -> Result<(), Error> {
-        let outer = self.region.outer();
+        let mut outer = self.region.outer();
+        // A region cut to the window has no pixels outside the rows it holds.
+        if let ifpdf_raster::Area::Cut { held, .. } = &*self.region {
+            (outer.y0, outer.y1) = (outer.y0.max(held.y0), outer.y1.min(held.y1));
+        }
         let (x0, y0) = (
             i64::from(bounds.x0).max(i64::from(outer.x0)),
             i64::from(bounds.y0).max(i64::from(outer.y0)),
@@ -2279,6 +2293,7 @@ impl Tiles {
         let (dx, dy) = self.frame;
         let at = [x0 - dx, y0 - dy, x1 - dx, y1 - dy];
         (self.lattice).over(at, cancel, |(x, y), [a, c, b, d]| {
+            walked.count(8)?;
             let (x, y) = (x + dx, y + dy);
             let (a, b) = ((a + dx).max(x0), (b + dx).min(x1));
             let (c, d) = ((c + dy).max(y0), (d + dy).min(y1));
@@ -2286,6 +2301,7 @@ impl Tiles {
             if a >= b || c >= d || known(&Rect::new(a as u32, c as u32, b as u32, d as u32)) {
                 return Ok(());
             }
+            walked.count(walked.tile)?;
             for (n, (runs, _)) in self.marks.iter().enumerate() {
                 let Some(rows) = runs.bounds() else {
                     continue;
@@ -2332,7 +2348,7 @@ impl Tiles {
             Some(src) => stack.mark(y, a, b, src, work).map_err(blend_error),
             None => Ok(()),
         };
-        self.each(rect, cancel, mark, |_| false)
+        self.each(rect, cancel, mark, |_| false, &mut Walked::new(0, u64::MAX))
     }
 
     /// The bytes of the marks, a source shared by neighbours once.
@@ -2360,6 +2376,40 @@ impl Tiles {
     }
 }
 
+/// What a walk over the tiles ([`Tiles::each`]) has come to, in units of [`CellMarks::work`]: 8 a
+/// tile looked at, and the work of the cell a tile whose marks are read.
+pub(crate) struct Walked {
+    pub(crate) units: u64,
+    /// The work of the cell.
+    tile: u64,
+    /// The units past which the walk ends.
+    most: u64,
+}
+
+impl Walked {
+    pub(super) fn new(tile: u64, most: u64) -> Walked {
+        Walked {
+            units: 0,
+            tile,
+            most,
+        }
+    }
+
+    /// `units` more, before they are walked; past the most an error that ends the walk, told from a
+    /// cancel by [`Walked::past`].
+    fn count(&mut self, units: u64) -> Result<(), Error> {
+        self.units = self.units.saturating_add(units);
+        match self.past() {
+            true => Err(Error::Cancelled),
+            false => Ok(()),
+        }
+    }
+
+    fn past(&self) -> bool {
+        self.units > self.most
+    }
+}
+
 /// The marks of one execution of a cell ([`Recorder::cell`]).
 pub(crate) struct CellMarks {
     marks: Vec<(Runs, Arc<OwnSource>)>,
@@ -2382,14 +2432,35 @@ impl CellMarks {
         if self.is_empty() {
             return 0;
         }
-        let walk = u64::try_from(rows)
+        let mut sum = u64::try_from(rows)
             .unwrap_or(0)
-            .saturating_mul(self.marks.len() as u64 + 8);
-        self.marks.iter().fold(walk, |sum, (runs, _)| {
-            let spans = runs.rows().fold(0, |n, (_, spans)| n + spans.len() as u64);
-            sum.saturating_add(runs.count())
-                .saturating_add(spans.saturating_mul(64))
-        })
+            .saturating_mul(self.row_walk());
+        self.each_row(&mut |_, units| sum = sum.saturating_add(units));
+        sum
+    }
+
+    /// [`CellMarks::work`] of every part of the `rows` rows of a tile; of an empty cell 0.
+    pub(crate) fn row_sums(&self, rows: i64) -> crate::tiling::RowSums {
+        let walk = if self.is_empty() { 0 } else { self.row_walk() };
+        crate::tiling::RowSums::new(rows, walk, |row| self.each_row(row))
+    }
+
+    /// The units of a row of a tile whatever is in it.
+    fn row_walk(&self) -> u64 {
+        self.marks.len() as u64 + 8
+    }
+
+    /// The units of the spans of each mark on each row.
+    fn each_row(&self, row: &mut dyn FnMut(i32, u64)) {
+        for (at, spans) in self.marks.iter().flat_map(|(runs, _)| runs.rows()) {
+            row(
+                at,
+                spans.iter().fold(0, |sum: u64, &[from, to]| {
+                    let pixels = u64::try_from(i64::from(to) - i64::from(from)).unwrap_or(0);
+                    sum.saturating_add(pixels).saturating_add(64)
+                }),
+            );
+        }
     }
 
     pub(crate) fn bytes(&self) -> u64 {
@@ -2401,7 +2472,6 @@ impl CellMarks {
 struct CellRecord {
     levels: Vec<Shadow>,
     base_by_mark: Option<bool>,
-    masks: usize,
     last: Option<Arc<OwnSource>>,
     marks: Vec<(Runs, Arc<OwnSource>)>,
     /// The bytes of the runs, and the most there may be.
@@ -2466,6 +2536,8 @@ pub(crate) struct Recorder {
     last: Option<Arc<OwnSource>>,
     /// A cell is recorded alone.
     cell: Option<Box<CellRecord>>,
+    /// A walk of [`Recorder::tiles`] ended by its most.
+    walk_lost: bool,
 }
 
 impl Recorder {
@@ -2501,6 +2573,7 @@ impl Recorder {
             released: Arc::new(Mutex::new(Vec::new())),
             last: None,
             cell: None,
+            walk_lost: false,
         };
         recorder.record(BlendCmd::Start { layout, page_group }, 0);
         Ok(recorder)
@@ -2526,6 +2599,7 @@ impl Recorder {
             released: Arc::new(Mutex::new(Vec::new())),
             last: None,
             cell: None,
+            walk_lost: false,
         }
     }
 
@@ -2535,7 +2609,6 @@ impl Recorder {
         self.cell = Some(Box::new(CellRecord {
             levels: self.levels.clone(),
             base_by_mark: self.base_by_mark,
-            masks: self.masks,
             last: self.last.take(),
             marks: Vec::new(),
             bytes: 0,
@@ -2545,13 +2618,13 @@ impl Recorder {
         }));
     }
 
-    /// The recorder as before [`Recorder::cell_begin`]; the marks of the cell, if it recorded
-    /// nothing else.
+    /// The recorder as before [`Recorder::cell_begin`], but for the number of the next mask: one made
+    /// in the cell is dropped later than here, and must not release another by its number. The marks
+    /// of the cell, if it recorded nothing else.
     fn cell_end(&mut self) -> Option<CellMarks> {
         let cell = *self.cell.take()?;
         self.levels = cell.levels;
         self.base_by_mark = cell.base_by_mark;
-        self.masks = cell.masks;
         self.last = cell.last;
         (!cell.other).then_some(CellMarks {
             marks: cell.marks,
@@ -2559,20 +2632,39 @@ impl Recorder {
         })
     }
 
-    /// A fill of tiles into the list: the shadow takes what its marks would have changed.
-    fn tiles(&mut self, tiles: Tiles, cancel: &ifpdf_host::Cancel) -> Result<(), Error> {
+    /// A fill of tiles into the list: the shadow takes what its marks would have changed. What it
+    /// walks for that, on the whole page whatever the window since both are facts of the page, is
+    /// counted in `walked`; past the most of that nothing is recorded: `false`. What such a walk
+    /// went over is charged to nobody, so a list has one: after it a walk that may end by its most
+    /// does not start. `masked`: the mask state of the marks ([`CellMarks::masked`]).
+    fn tiles(
+        &mut self,
+        tiles: Tiles,
+        masked: Option<bool>,
+        cancel: &ifpdf_host::Cancel,
+        walked: &mut Walked,
+    ) -> Result<bool, Error> {
         let Some(top) = self.levels.last().copied() else {
-            return Ok(());
+            return Ok(true);
         };
+        if self.walk_lost && walked.most < u64::MAX {
+            return Ok(false);
+        }
         if self.levels.len() == 1 && self.base_by_mark.is_none() {
             let found = Cell::new(false);
+            // The first mark answers, and its error ends the walk.
             let mark = |_, _, _| {
                 found.set(true);
-                Ok(())
+                Err(Error::Cancelled)
             };
-            tiles.each(self.page, cancel, mark, |_| found.get())?;
-            if found.get() {
-                self.first_event(true);
+            let walk = tiles.each(self.page, cancel, mark, |_| false, walked);
+            if walked.past() {
+                self.walk_lost = true;
+                return Ok(false);
+            }
+            match found.get() {
+                true => self.first_event(true),
+                false => walk?,
             }
         }
         if self.sixteen && self.levels.len() > 1 {
@@ -2586,14 +2678,22 @@ impl Recorder {
                 (bbox.get())
                     .is_some_and(|b| b.x0 <= r.x0 && b.y0 <= r.y0 && r.x1 <= b.x1 && r.y1 <= b.y1)
             };
-            tiles.each(self.page.intersect(&top.frame), cancel, mark, known)?;
+            let walk = tiles.each(self.page.intersect(&top.frame), cancel, mark, known, walked);
+            if walked.past() {
+                self.walk_lost = true;
+                return Ok(false);
+            }
+            walk?;
             if let Some(top) = self.levels.last_mut() {
                 top.bbox = bbox.get();
             }
         }
+        if let Some(on) = masked {
+            self.mask_state(on);
+        }
         let bytes = Tiles::bytes(&tiles.marks);
         self.record(BlendCmd::Tiles(Arc::new(tiles)), bytes);
-        Ok(())
+        Ok(true)
     }
 
     /// A command into the list; the masks released before it — earlier than it.
@@ -2895,7 +2995,8 @@ pub(crate) struct Replay {
     ///
     rect: Rect,
     height: u32,
-    masks: Vec<Option<Mask>>,
+    /// The live masks by their numbers.
+    masks: HashMap<usize, Mask>,
     wide: Vec<u16>,
     out: Vec<u16>,
     /// The ink of the image row run being joined, given back after a window of commands.
@@ -2931,7 +3032,7 @@ impl Replay {
             rules,
             rect: Rect::new(cols.start, rows.start, cols.end, rows.end),
             height,
-            masks: Vec::new(),
+            masks: HashMap::new(),
             wide: Vec::new(),
             out: Vec::new(),
             joined: JoinedInk::default(),
@@ -3011,7 +3112,7 @@ impl Replay {
             return Ok(());
         }
         if let BlendCmd::Release(id) = cmd {
-            if let Some(mask) = self.masks.get_mut(*id).and_then(Option::take) {
+            if let Some(mask) = self.masks.remove(id) {
                 mask.release(&mut self.work);
             }
             return Ok(());
@@ -3090,12 +3191,7 @@ impl Replay {
                 transfer,
                 id,
             } => stack.pop_mask(*alpha, transfer, work).map(|mask| {
-                if self.masks.len() <= *id {
-                    self.masks.resize_with(*id + 1, || None);
-                }
-                if let Some(slot) = self.masks.get_mut(*id) {
-                    *slot = Some(mask);
-                }
+                self.masks.insert(*id, mask);
             }),
             BlendCmd::PopGroup {
                 mask,
@@ -3104,9 +3200,7 @@ impl Replay {
                 convert,
                 eight,
             } => {
-                let mask = mask
-                    .and_then(|id| self.masks.get(id))
-                    .and_then(Option::as_ref);
+                let mask = mask.and_then(|id| self.masks.get(&id));
                 let mut through = convert.as_ref().map(|link| Through {
                     link,
                     wide: &mut self.wide,
@@ -3131,9 +3225,7 @@ impl Replay {
                 gs_co,
                 eight,
             } => {
-                let mask = mask
-                    .and_then(|id| self.masks.get(id))
-                    .and_then(Option::as_ref);
+                let mask = mask.and_then(|id| self.masks.get(&id));
                 let mut through = convert.as_ref().map(|link| Through {
                     link,
                     wide: &mut self.wide,
@@ -3156,10 +3248,7 @@ impl Replay {
                 co,
                 to,
             } => {
-                let mask = |id: Option<usize>| {
-                    id.and_then(|id| self.masks.get(id))
-                        .and_then(Option::as_ref)
-                };
+                let mask = |id: Option<usize>| id.and_then(|id| self.masks.get(&id));
                 let ends = ((mask(masks.0), mask(masks.1)), *state, co.clone(), *to);
                 stack.pop_between(ends, work)
             }
@@ -3427,7 +3516,6 @@ const SEARCHES: u32 = 4;
 
 /// The built state mask.
 struct Built {
-    holder: Weak<SoftMask>,
     mask: Option<Mask>,
     /// The `q` level at `gs`.
     set: usize,
@@ -4187,6 +4275,7 @@ impl Compose {
         Compose {
             stack: None,
             sink,
+            sum_lost: false,
             sixteen,
             rules,
             gs_mode: gs,
@@ -4207,7 +4296,10 @@ impl Compose {
             opens: Vec::new(),
             level: 0,
             depth: 0,
-            masks: Vec::new(),
+            masks: Live::new(),
+            deeper: BTreeSet::new(),
+            #[cfg(test)]
+            lowered: 0,
             op_seen: false,
             pattern_group: false,
             pattern_mask_cut: false,
@@ -4221,7 +4313,7 @@ impl Compose {
             repaired: Vec::new(),
             convert_failed: false,
             object: None,
-            after_own: HashMap::new(),
+            after_own: Live::new(),
             texts: Vec::new(),
             searches: Cell::new(0),
             own_light: None,
@@ -4509,8 +4601,8 @@ impl Compose {
         self.spaces.last().and_then(Option::as_ref)
     }
 
-    /// The state mask for an object painted under it by the `q`/`Q` rule: `None` — no mask (dropped,
-    /// lost, not built). Notes the mask gs has dropped by now ([`MASK_AFTER_Q`]).
+    /// The number of the state mask for an object painted under it by the `q`/`Q` rule: `None` — no
+    /// mask (dropped, lost, not built). Notes the mask gs has dropped by now ([`MASK_AFTER_Q`]).
     fn take_mask(&mut self, holder: &Arc<SoftMask>) -> Option<usize> {
         let index = self.use_mask(holder)?;
         if self.gs_lost(index) && !self.unsure(index) {
@@ -4531,32 +4623,28 @@ impl Compose {
 
     /// [`Self::take_mask`] without its note: for an object that does not paint under the mask.
     fn use_mask(&mut self, holder: &Arc<SoftMask>) -> Option<usize> {
-        let key = Arc::as_ptr(holder);
-        if !self.after_own.is_empty() && self.after_own.remove(&(key as usize)).is_some() {
+        if self.after_own.number(holder).is_some() {
             self.standard_note(SMASK_OVER_STATE);
             self.after_own.clear();
         }
         let depth = self.depth;
-        let index = self
-            .masks
-            .iter()
-            .rposition(|built| std::ptr::eq(built.holder.as_ptr(), key))?;
+        let index = self.masks.number(holder)?;
         let built = self.masks.get_mut(index)?;
         if built.lost || built.mask.is_none() {
             return None;
         }
         if built.used.is_none() {
             built.used = Some(depth);
+            if depth > built.set {
+                self.deeper.insert((depth, index));
+            }
         }
         Some(index)
     }
 
     /// The state mask `holder` that [`Self::take_mask`] would give to an object, without taking it.
     fn held_mask(&self, holder: &Arc<SoftMask>) -> Option<&Built> {
-        let key = Arc::as_ptr(holder);
-        (self.masks.iter())
-            .rfind(|built| std::ptr::eq(built.holder.as_ptr(), key))
-            .filter(|built| !built.lost && built.mask.is_some())
+        (self.masks.of(holder)).filter(|built| !built.lost && built.mask.is_some())
     }
 
     /// Whether [`Self::take_mask`] would give the state mask `holder` to an object.
@@ -4600,11 +4688,16 @@ impl Compose {
     fn lower(&mut self, depth: usize) {
         self.depth = depth;
         let lost = self.rules.gs_mask_lost;
-        for built in &mut self.masks {
-            if let Some(used) = built.used
-                && used > built.set
-                && depth < used
+        while let Some(&(used, index)) = self.deeper.last() {
+            #[cfg(test)]
             {
+                self.lowered += 1;
+            }
+            if used <= depth {
+                break;
+            }
+            self.deeper.pop_last();
+            if let Some(built) = self.masks.get_mut(index) {
                 built.gs_lost = true;
                 built.lost = lost;
             }
@@ -4612,18 +4705,18 @@ impl Compose {
     }
 
     /// Drop the records whose `Arc<SoftMask>` nobody holds (R12), and the dead holders of the mask
-    /// accounting after their `/SMask`.
+    /// accounting after their `/SMask`: those that a sweep meets ([`Live::sweep`]).
+    ///
     fn purge(&mut self) {
-        self.after_own.retain(|_, holder| holder.strong_count() > 0);
-        let work = &mut self.work;
-        self.masks.retain_mut(|built| {
-            if built.holder.strong_count() > 0 {
-                return true;
+        self.after_own.sweep(|_, ()| {});
+        let (work, deeper) = (&mut self.work, &mut self.deeper);
+        self.masks.sweep(|index, built| {
+            if let Some(used) = built.used {
+                deeper.remove(&(used, index));
             }
-            if let Some(mask) = built.mask.take() {
+            if let Some(mask) = built.mask {
                 mask.release(work);
             }
-            false
         });
     }
 
@@ -4736,10 +4829,9 @@ impl Compose {
     /// An image with its own `/SMask` under the state mask `holder`: remember the mask while there
     /// is no record of it.
     fn after_own_push(&mut self, holder: &Arc<SoftMask>) {
-        if !self.standard.iter().any(|t| t == SMASK_OVER_STATE) {
-            self.after_own
-                .entry(Arc::as_ptr(holder) as usize)
-                .or_insert_with(|| Arc::downgrade(holder));
+        let known = self.after_own.number(holder).is_some();
+        if !known && !self.standard.iter().any(|t| t == SMASK_OVER_STATE) {
+            self.after_own.push(Arc::downgrade(holder), ());
         }
     }
 
@@ -5882,15 +5974,15 @@ impl Device<'_> {
                     compose.with_stack(|stack, work| stack.pop_mask(alpha, &transfer, work))?;
                 compose.spaces.pop();
                 compose.purge();
-                compose.masks.push(Built {
-                    holder,
+                let built = Built {
                     mask: Some(built),
                     set: depth,
                     used: None,
                     unsure: Cell::new(false),
                     gs_lost: false,
                     lost: false,
-                });
+                };
+                compose.masks.push(holder, built);
                 compose.depth = depth;
                 self.set_target(target);
             }
@@ -6657,7 +6749,10 @@ impl Device<'_> {
             // A mask group without `/Group`: gs ignores the mask with an error (§8.1) — G.
             let text = "soft mask group without /Group: the mask is ignored";
             if let Some(compose) = self.compose.as_mut() {
-                compose.repairs.push(text.into());
+                // Once for the page, as it is said.
+                if !compose.repairs.iter().any(|said| said == text) {
+                    compose.repairs.push(text.into());
+                }
                 // The page's note is this text after `compositor: ` (`run_attempt`).
                 self.mask_left = Some((
                     "mask_dropped",
@@ -7238,6 +7333,17 @@ impl Device<'_> {
     pub(crate) fn text_glyphs_differ(&mut self) {
         if let Some(compose) = self.compose.as_mut() {
             compose.standard_note(TEXT_GLYPHS);
+        }
+    }
+
+    /// The glyphs of a show by a tiling pattern build up, and gs paints them once: the record under
+    /// a soft mask (`masked`), or the one of a stroke whose second painting `changes` a pixel.
+    ///
+    pub(crate) fn text_builds_up(&mut self, masked: bool, changes: bool) {
+        if let Some(compose) = self.compose.as_mut()
+            && (masked || changes)
+        {
+            compose.standard_note(if masked { TK_FALSE_MASK } else { TEXT_GLYPHS });
         }
     }
 
@@ -8595,28 +8701,47 @@ impl Device<'_> {
         }
     }
 
+    /// A fill of a cell went past what was left of the work after something was walked for it, here
+    /// for the part of a small window ([`Device::sum_lost`]) or past that ([`Recorder::tiles`]).
+    pub(super) fn walk_lost(&self) -> bool {
+        self.compose.as_ref().is_some_and(|compose| {
+            compose.sum_lost
+                || matches!(&compose.stack, Some(Blend::List(recorder)) if recorder.walk_lost)
+        })
+    }
+
+    /// The charge of a small window was summed, and is more than what is left of the work.
+    pub(super) fn sum_lost(&mut self) {
+        if let Some(compose) = self.compose.as_mut() {
+            compose.sum_lost = true;
+        }
+    }
+
     /// The fill of the marks of a cell on every tile of `lattice`, into the list; of an empty cell
-    /// the state its objects leave alone.
+    /// the state its objects leave alone. What it walks beside the marks it paints is counted in
+    /// `walked`; `false`: that came past its most, and nothing is painted ([`Recorder::tiles`]).
     pub(super) fn cell_tiles(
         &mut self,
         cell: CellMarks,
         lattice: crate::tiling::Lattice,
         frame: (i64, i64),
         region: Arc<ifpdf_raster::Area>,
-    ) -> Result<(), Error> {
+        walked: &mut Walked,
+    ) -> Result<bool, Error> {
         let cancel = self.cancel.clone();
         let Some(compose) = self.compose.as_mut() else {
-            return Ok(());
+            return Ok(true);
         };
         let page = compose.page();
         let Some(stack) = compose.stack.as_mut() else {
-            return Ok(());
+            return Ok(true);
         };
-        if let Some(on) = cell.masked {
-            stack.mask_state(on);
-        }
+        let masked = cell.masked;
         if cell.is_empty() {
-            return Ok(());
+            if let Some(on) = masked {
+                stack.mask_state(on);
+            }
+            return Ok(true);
         }
         let tiles = Tiles {
             marks: cell.marks,
@@ -8625,8 +8750,14 @@ impl Device<'_> {
             region,
         };
         match stack {
-            Blend::List(recorder) => recorder.tiles(tiles, &cancel),
-            direct => tiles.paint(direct, page, &cancel, &mut compose.work),
+            Blend::List(recorder) => recorder.tiles(tiles, masked, &cancel, walked),
+            direct => {
+                if let Some(on) = masked {
+                    direct.mask_state(on);
+                }
+                tiles.paint(direct, page, &cancel, &mut compose.work)?;
+                Ok(true)
+            }
         }
     }
 
@@ -8866,6 +8997,77 @@ pub(crate) struct TilesGroup {
     target: Target,
 }
 
+/// What the tests of the charge in `tiles.rs` build and read.
+#[cfg(test)]
+impl CellMarks {
+    /// A mark a rectangle.
+    pub(super) fn of_rects(rects: &[PixelRect]) -> CellMarks {
+        let src = Arc::new(OwnSource::of(&Source {
+            ink: Paint::Const8(&[0; 4]),
+            alpha: FULL,
+            shape: FULL,
+            mode: Mode::Normal,
+            overprint: None,
+            part: None,
+            image: false,
+        }));
+        let mark = |rect: &PixelRect| (Runs::from_rect(rect), Arc::clone(&src));
+        CellMarks {
+            marks: rects.iter().map(mark).collect(),
+            masked: None,
+        }
+    }
+
+    /// Filling `area` of a page of `side` pixels that has no event yet, a cell of `tile` units, once
+    /// for each of `mosts`: whether it is recorded, the first event of the page by then, and what the
+    /// walk for it of that most units came to.
+    pub(super) fn first_event<const N: usize>(
+        self,
+        lattice: crate::tiling::Lattice,
+        area: PixelRect,
+        side: u32,
+        (tile, mosts): (u64, [u64; N]),
+    ) -> [(bool, Option<bool>, u64); N] {
+        let page = Rect::new(0, 0, side, side);
+        let layout = Layout {
+            process: 4,
+            spots: 0,
+        };
+        let mut recorder = Recorder {
+            sink: None,
+            sixteen: false,
+            page,
+            levels: vec![Shadow {
+                frame: page,
+                layout,
+                knockout: false,
+                mask: false,
+                bbox: None,
+            }],
+            base_by_mark: None,
+            masks: 0,
+            released: Arc::default(),
+            last: None,
+            cell: None,
+            walk_lost: false,
+        };
+        let region = Arc::new(ifpdf_raster::Area::Rect(area));
+        mosts.map(|most| {
+            let tiles = Tiles {
+                marks: self.marks.clone(),
+                lattice,
+                frame: (0, 0),
+                region: Arc::clone(&region),
+            };
+            let mut walked = Walked::new(tile, most);
+            let recorded = recorder
+                .tiles(tiles, None, &ifpdf_host::Cancel::default(), &mut walked)
+                .expect("no cancel");
+            (recorded, recorder.base_by_mark, walked.units)
+        })
+    }
+}
+
 /// What the test of [`Joined`] in `image.rs` builds and reads.
 #[cfg(test)]
 mod joined_tests {
@@ -9027,5 +9229,171 @@ mod mark_rows_tests {
                 "{sixteen}: a window"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+    use crate::prepared::tests::staged;
+
+    fn holder(group: &ifpdf_model::Value) -> Arc<SoftMask> {
+        Arc::new(SoftMask {
+            subtype: ifpdf_model::Name::new(b"Alpha"),
+            group: group.clone(),
+            backdrop: None,
+            transfer: None,
+            ctm: ifpdf_content::Matrix::IDENTITY,
+        })
+    }
+
+    const LAYOUT: Layout = Layout {
+        process: 4,
+        spots: 0,
+    };
+
+    /// The number of a mask that `recorder` builds.
+    fn built(recorder: &mut Recorder) -> usize {
+        let mut work = Work::new(u64::MAX, u64::MAX);
+        recorder.push_mask(recorder.page, None);
+        let mask = recorder.pop_mask(true, &Transfer::D8(Box::new([0; 256])), &mut work);
+        list_mask(Some(&mask.expect("a mask is open")))
+            .expect("a mask of a list")
+            .expect("with a number")
+    }
+
+    /// A mask made while a cell is recorded keeps its number: its release comes after the cell, and
+    /// would drop the next mask of the page under the same one.
+    #[test]
+    fn mask_of_a_cell_keeps_its_number() {
+        let page = Rect::new(0, 0, 4, 4);
+        let mut work = Work::new(u64::MAX, u64::MAX);
+        let stack = Blend::new(false, page, LAYOUT, None, Rules::ENGINE, &mut work);
+        let mut recorder = Recorder::beside(&stack.expect("room"), false, page);
+        recorder.cell_begin(u64::MAX);
+        let inside = built(&mut recorder);
+        assert!(recorder.cell_end().is_none(), "more than marks");
+        assert_ne!(built(&mut recorder), inside);
+    }
+
+    /// A band holds the masks that live, not a place for every mask of the page.
+    #[test]
+    fn band_keeps_the_live_masks() {
+        let mut replay = Replay::new(0..4, 4, 0..4, (false, false, false, false), u64::MAX);
+        let mut band = crate::band::Band::new(
+            4,
+            4,
+            0..4,
+            crate::Bits::Eight,
+            1 << 30,
+            [ifpdf_model::Name::new(b"Cyan")],
+            false,
+            ifpdf_color::quant::eight,
+        );
+        let start = BlendCmd::Start {
+            layout: LAYOUT,
+            page_group: None,
+        };
+        replay.apply(&start, &mut band).expect("a stack");
+        for id in 0..1000 {
+            let frame = Rect::new(0, 0, 4, 4);
+            let pop = BlendCmd::PopMask {
+                alpha: true,
+                transfer: Transfer::D8(Box::new([0; 256])),
+                id,
+            };
+            for cmd in [
+                BlendCmd::PushMask {
+                    frame,
+                    backdrop: None,
+                },
+                pop,
+            ] {
+                replay.apply(&cmd, &mut band).expect("a mask");
+            }
+            assert_eq!(replay.masks.len(), 1);
+            replay
+                .apply(&BlendCmd::Release(id), &mut band)
+                .expect("released");
+            assert_eq!(replay.masks.len(), 0);
+        }
+        assert!(replay.masks.capacity() < 16);
+    }
+
+    /// 1,000 masks used deeper than their `gs` and 10,000 `q Q` beside them: a `Q` looks at the
+    /// deepest alone.
+    #[test]
+    fn a_restore_does_not_walk_the_masks() {
+        with_compose(|compose, group| {
+            let holders: Vec<_> = (0..1000)
+                .map(|set| used((compose, group), set, set + 1))
+                .collect();
+            compose.depth = 1000;
+            for _ in 0..10_000 {
+                compose.depth += 1;
+                compose.lower(1000);
+            }
+            assert!(compose.lowered <= 11_000, "{}", compose.lowered);
+            compose.lower(500);
+            let lost = |k: usize| {
+                let number = compose.masks.number(&holders[k]);
+                number.is_some_and(|number| compose.gs_lost(number))
+            };
+            assert!((0..1000).all(|k| lost(k) == (k >= 500)));
+            assert!(compose.lowered <= 12_000, "{}", compose.lowered);
+        });
+    }
+
+    /// A mask group sets the depth back without a `Q`, so a mask used in it at level 10 comes
+    /// before one used at level 4: the `Q` to level 4 drops the first one in gs all the same.
+    #[test]
+    fn the_order_of_use_is_not_that_of_the_levels() {
+        with_compose(|compose, group| {
+            let first = used((compose, group), 2, 10);
+            let second = used((compose, group), 3, 4);
+            compose.lower(4);
+            for (holder, lost) in [(&first, true), (&second, false)] {
+                let number = compose.masks.number(holder).expect("held");
+                assert_eq!(compose.gs_lost(number), lost);
+            }
+            // A mask that nobody holds leaves the levels too.
+            drop((first, second));
+            compose.purge();
+            assert!(compose.masks.is_empty() && compose.deeper.is_empty());
+        });
+    }
+
+    /// A mask set at the level `set` and used at the level `at`.
+    fn used(
+        (compose, group): (&mut Compose, &ifpdf_model::Value),
+        set: usize,
+        at: usize,
+    ) -> Arc<SoftMask> {
+        let holder = holder(group);
+        let built = Built {
+            mask: Some(Mask::List(ListMask {
+                id: 0,
+                released: Arc::default(),
+            })),
+            set,
+            used: None,
+            gs_lost: false,
+            lost: false,
+            unsure: Cell::new(false),
+        };
+        compose.masks.push(Arc::downgrade(&holder), built);
+        compose.depth = at;
+        assert!(compose.use_mask(&holder).is_some());
+        holder
+    }
+
+    fn with_compose(run: impl FnOnce(&mut Compose, &ifpdf_model::Value)) {
+        let page =
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 4 4] /Group << /S /Transparency >> >>";
+        let page = [page.to_owned()];
+        staged(u64::MAX, &page, true, |(page, _, _, device)| {
+            let group = page.group().expect("read").value.expect("a dictionary");
+            run(device().compose.as_mut().expect("a compositor"), &group);
+        });
     }
 }

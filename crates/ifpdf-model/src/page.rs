@@ -1440,21 +1440,32 @@ impl<'d> Attributes<'_, 'd> {
                 _ => None,
             });
         if let Some((holder, target)) = nearest {
-            match top.missed.saturating_sub(1) {
-                0 => self.reader.missing(Some(holder), what, target, ABSENT),
-                further => {
-                    let tail = format!(
-                        "{ABSENT}; further {what} entries above it on the page's path that refer to missing objects: {further}"
-                    );
-                    self.reader.missing(Some(holder), what, target, &tail);
-                }
-            }
+            let mark = self.reader.mark();
+            self.nearest_missing(what, (mark, holder, target), top.missed);
         }
         let record = top
             .held
             .and_then(|index| tree.links.get(index))
             .and_then(|link| tree.records.get(link.record));
         (record, passed)
+    }
+
+    /// `pdf.missing_object` of the nearest of the `missed` entries of the key `what` that refer to
+    /// missing objects: its place among the warnings, its holder and the undefined object.
+    fn nearest_missing(
+        &mut self,
+        what: &str,
+        (mark, holder, target): (usize, ObjId, ObjId),
+        missed: usize,
+    ) {
+        let tail = match missed.saturating_sub(1) {
+            0 => ABSENT.into(),
+            further => format!(
+                "{ABSENT}; further {what} entries above it on the page's path that refer to missing objects: {further}"
+            ),
+        };
+        let note = missing_note(&self.doc.store, Some(holder), what, target, &tail);
+        self.reader.warn_at(mark, note);
     }
 
     /// `pdf.by_standard` at the page: `name` taken from an ancestor past `passed`; `gs` is
@@ -2013,10 +2024,15 @@ impl<'d> Attributes<'_, 'd> {
         let file = &doc.store;
         // Passed entries: some null, some a reference to an undefined object.
         let mut null = false;
-        let mut missing = false;
+        let mut missed = 0usize;
+        // The nearest missing one: the place of its note, its holder and the undefined object.
+        let mut nearest = None;
         let mut at = self.entry.read.get(RESOURCES).copied().flatten();
         while let Some(Link { record, up, .. }) = at.and_then(|index| doc.tree.links.get(index)) {
             at = *up;
+            let missing = missed > 0;
+            #[cfg(test)]
+            crate::steps::walked(1);
             let Some(record) = doc.tree.records.get(*record) else {
                 continue;
             };
@@ -2081,27 +2097,45 @@ impl<'d> Attributes<'_, 'd> {
             let resolved = match resolved {
                 Resolved::Null => {
                     null = true;
-                    continue;
+                    None
                 }
                 Resolved::Missing(target) => {
-                    self.reader
-                        .missing(Some(record.holder), "/Resources", target, ABSENT);
-                    missing = true;
-                    continue;
+                    nearest = nearest.or(Some((self.reader.mark(), record.holder, target)));
+                    missed += 1;
+                    None
                 }
                 Resolved::Parsed(_, parsed)
                     if matches!(parsed.body, Body::Object(Object::Null)) =>
                 {
                     null = true;
-                    continue;
+                    None
                 }
                 // The same null, already read for a page attribute (`tree.derefs`).
                 Resolved::Object(Object::Null) => {
                     null = true;
-                    continue;
+                    None
                 }
-                other => other,
+                other => Some(other),
             };
+            let Some(resolved) = resolved else {
+                // The entries above it are judged once for the document.
+                let walked = doc.tree.above(*up, &mut self.reader.aside());
+                let mark = doc.tree.tell(&walked, self.reader);
+                let above = walked.all;
+                null |= above.null;
+                missed += above.missed;
+                if nearest.is_none()
+                    && let Some((record, target)) = above.missing
+                    && let Some(record) = doc.tree.records.get(record)
+                {
+                    nearest = Some((mark, record.holder, target));
+                }
+                at = above.stop;
+                continue;
+            };
+            if let Some(nearest) = nearest {
+                self.nearest_missing("/Resources", nearest, missed);
+            }
             let resources = self.found(page, record, resolved)?;
             if null || missing {
                 let why = match (null, missing) {
@@ -2120,7 +2154,10 @@ impl<'d> Attributes<'_, 'd> {
             }
             return Ok(resources);
         }
-        let text = if null || missing {
+        if let Some(nearest) = nearest {
+            self.nearest_missing("/Resources", nearest, missed);
+        }
+        let text = if null || missed > 0 {
             "the page and its ancestors have no /Resources but null or a missing object (§7.3.7, §7.3.10): resources are empty"
         } else {
             "the page and its ancestors have no /Resources (Table 30): resources are empty"

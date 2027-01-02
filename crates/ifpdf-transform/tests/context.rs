@@ -285,3 +285,46 @@ fn overprint_text_stencil_and_identity() {
     };
     overprint("ICC = P", &identity);
 }
+
+/// Two pages draw one content stream, and the named space or the `/Default…` differs between
+/// them: what paints in numbers that stay is a result as any other, so the stream cannot serve
+/// both; where the space is the same, it does.
+#[test]
+fn pages_that_share_a_stream_in_two_spaces() {
+    let cal = "[/CalGray << /WhitePoint [0.9505 1 1.089] /Gamma 2.2 >>]";
+    let make = |pages: [&str; 2], content: &str| {
+        let page = |entries: &str| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] /Contents 5 0 R \
+                 /Resources << /ColorSpace << {entries} >> >> >>"
+            )
+            .into_bytes()
+        };
+        let objects = [
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>".to_vec(),
+            page(pages[0]),
+            page(pages[1]),
+            stream("", content.as_bytes()),
+        ];
+        let bytes = ifpdf_cos::testing::document(&objects);
+        Document::open(Bytes::from(bytes), &OpenLimits::default()).expect("open")
+    };
+    let (named, default) = (format!("/C {cal}"), format!("/DefaultGray {cal}"));
+    let mut kept = plan(|_| {});
+    kept.keep_unconverted = true;
+    for (one, two, content) in [
+        (named.as_str(), "/C /DeviceGray", "/C cs 0 0 50 50 re f"),
+        (default.as_str(), "", "0.5 g 0 0 50 50 re f"),
+    ] {
+        for pages in [[one, two], [two, one]] {
+            refused(content, make(pages, content), &plan(|_| {}), code::CONTEXT);
+            let mut doc = make(pages, content);
+            let before = ops(&doc, 5);
+            let report = run(&mut doc, &kept, &Limits::default()).expect(content);
+            assert_eq!(ops(&doc, 5), before, "{content}: {report}");
+        }
+        let mut doc = make([one, one], content);
+        run(&mut doc, &plan(|_| {}), &Limits::default()).expect(content);
+    }
+}

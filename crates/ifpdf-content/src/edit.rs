@@ -1,9 +1,9 @@
 //! Editing the page content: the operator scanner, the taken resource names, the content isolation.
 //! The document is read before the transaction (`&Document`); the edits go in one
 //! `Document::edit_pages`. Underlay and overlay are a product (`pdfe-overlay`): the isolation plan
-//! ([`plan_pages`]), the writing helpers, the scanner of a foreign buffer ([`scan_buffer`]) and the
-//! resource names ([`CATEGORIES`], [`category_key`], [`resolve`], [`resolve_dict`]) are open to it.
-//!
+//! ([`plan_pages`]), the writing helpers, the scanner of a foreign buffer ([`scan_buffer`],
+//! [`buffer_names`]) and the resource names ([`CATEGORIES`], [`category_key`], [`resolve`],
+//! [`resolve_dict`]) are open to it.
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -24,16 +24,19 @@ use crate::space::{Node, device, parse};
 pub mod annots;
 mod names;
 mod place;
+mod reach;
 mod rewrite;
 mod scan;
 mod select;
 pub mod states;
 
-pub use names::taken_names;
+pub use names::{taken_by_page, taken_names};
 pub use place::{Isolated, LEAD, PREFIX, PagePlan, check_pages, isolate, part, plan_pages, spread};
+#[doc(hidden)]
+pub use reach::Reach;
 pub use rewrite::{Prepared, Rewrite, Rewritten, Scope};
-pub use scan::{Inline, NameUse, OpRecord, Scan};
-pub use select::Selection;
+pub use scan::{BufferNames, Inline, NameUse, OpRecord, Scan};
+pub use select::{Selection, Side};
 
 /// The resource categories (Table 33) and their keys in `/Resources`.
 pub const CATEGORIES: [(Category, &[u8]); 7] = [
@@ -56,7 +59,8 @@ pub fn category_key(category: Category) -> &'static [u8] {
 
 /// The page content scanner (R10): the `/Contents` parts are joined with LF, the places are by
 /// parts; the components of a named colour space of an inline image come from the page's effective
-/// `/Resources`.
+/// `/Resources`. The names and the places of the result are charged to `Limits::held`; beyond it,
+/// `Limit`.
 pub fn scan(doc: &Document, page: &Page<'_>) -> Result<Scan, Error> {
     let limits = limits(doc);
     let mut budget = Budget::new(limits.decoded);
@@ -65,9 +69,14 @@ pub fn scan(doc: &Document, page: &Page<'_>) -> Result<Scan, Error> {
     let frame = Frame::page(page, &steps);
     let lookup = Lookup::Frame(&frame);
     let space = |object: &Object| inline_components(doc, &lookup, object);
-    let found = scan::scan_content(&content, &limits.operands, &space);
+    let mut held = Held::new(&limits);
+    let (found, failure) =
+        scan::listed(&content, &limits.operands, &space, scan::UNKNOWN, &mut held);
     steps.check()?;
-    Ok(found)
+    match failure {
+        Some(failure) => Err(failure),
+        None => Ok(found),
+    }
 }
 
 /// The scanner of a foreign buffer: the content `content` outside a document with its resource
@@ -75,14 +84,51 @@ pub fn scan(doc: &Document, page: &Page<'_>) -> Result<Scan, Error> {
 /// image come from `/ColorSpace` in `resources` (if absent, not found), the parse limits are the
 /// document's. The places are those of a stream without a number (`StreamRef::Object` 0 0). The
 /// steps of the call ([`STEPS`]) bound the reads for the colour spaces: past them a space that is
-/// no device name is as one that does not parse.
+/// no device name is as one that does not parse. The names and the places of the result are charged
+/// to `Limits::held`; beyond it the scan ends there and is `broken`. [`buffer_names`] tells that
+/// limit from a truncated content.
 pub fn scan_buffer(doc: &Document, content: &[u8], resources: &Dict) -> Scan {
     let limits = limits(doc);
+    buffer(doc, content, resources, &limits, scan::UNKNOWN).0
+}
+
+/// The names of a foreign buffer, read as by [`scan_buffer`], without the rest of a [`Scan`]. Only
+/// the distinct names are kept, in at most `held` bytes, which is `Limits::held` of the caller;
+/// beyond it, `Limit`, the only error.
+pub fn buffer_names(
+    doc: &Document,
+    content: &[u8],
+    resources: &Dict,
+    held: usize,
+) -> Result<BufferNames, Error> {
+    let limits = crate::Limits {
+        held,
+        ..limits(doc)
+    };
+    let (found, failure) = buffer(doc, content, resources, &limits, 0);
+    match failure {
+        Some(failure) => Err(failure),
+        None => Ok(BufferNames {
+            broken: found.broken,
+            names: found.names,
+        }),
+    }
+}
+
+/// The scan of a foreign buffer with at most `unknown` unknown operators, in `limits.held` bytes.
+fn buffer(
+    doc: &Document,
+    content: &[u8],
+    resources: &Dict,
+    limits: &crate::Limits,
+    unknown: usize,
+) -> (Scan, Option<Error>) {
     let content = Content::single(content.into(), StreamRef::Object(ObjId::new(0, 0)));
     let steps = Steps::new();
     let lookup = Lookup::Dict(resources, &steps);
     let space = |object: &Object| inline_components(doc, &lookup, object);
-    scan::scan_content(&content, &limits.operands, &space)
+    let mut held = Held::new(limits);
+    scan::listed(&content, &limits.operands, &space, unknown, &mut held)
 }
 
 /// Whose stream [`operators`] reads.
@@ -119,13 +165,74 @@ pub fn each_operator(
     target: OpTarget<'_, '_>,
     visit: &mut dyn FnMut(OpRecord) -> bool,
 ) -> Result<(), Error> {
+    let mut reading = Reading::new(doc, limits(doc).decoded);
+    each_operator_within(target, &mut reading, visit)
+}
+
+/// What several calls of [`each_operator_within`] may still decode and look up. The answers of the
+/// lookups are remembered by object numbers: one document, which does not change meanwhile.
+pub struct Reading<'d> {
+    doc: &'d Document,
+    left: usize,
+    steps: Rc<Steps>,
+}
+
+impl<'d> Reading<'d> {
+    /// The calls decode at most `decoded` bytes together.
+    pub fn new(doc: &'d Document, decoded: usize) -> Reading<'d> {
+        Reading {
+            doc,
+            left: decoded,
+            steps: Steps::new(),
+        }
+    }
+}
+
+/// [`each_operator`] within what `reading` has left: the call decodes at most that and at most what
+/// one call of `each_operator` may. What it took is gone, also where it failed.
+pub fn each_operator_within<'d>(
+    target: OpTarget<'_, 'd>,
+    reading: &mut Reading<'d>,
+    visit: &mut dyn FnMut(OpRecord) -> bool,
+) -> Result<(), Error> {
+    let doc = reading.doc;
     let limits = limits(doc);
-    let mut budget = Budget::new(limits.decoded);
-    let steps = Steps::new();
-    let (content, frame, id) = match target {
+    let most = limits.decoded.min(reading.left);
+    let mut budget = Budget::new(most);
+    let steps = Rc::clone(&reading.steps);
+    let read = target_content(doc, target, &mut budget, &steps);
+    let took = most.saturating_sub(budget.left);
+    reading.left = reading.left.saturating_sub(took);
+    let (content, frame, id) = read?;
+    let lookup = Lookup::Frame(&frame);
+    let space = |object: &Object| inline_components(doc, &lookup, object);
+    let (broken, stopped) = scan::records(&content, &limits.operands, &space, visit);
+    if stopped {
+        return Ok(());
+    }
+    steps.check()?;
+    if broken {
+        return Err(Error {
+            kind: ErrorKind::Unsupported,
+            message: "stream ends with a truncated token: edit by span is not supported".into(),
+            object: id,
+            offset: None,
+        });
+    }
+    Ok(())
+}
+
+/// The content that `target` is, with its frame and its object.
+fn target_content<'d>(
+    doc: &'d Document,
+    target: OpTarget<'_, 'd>,
+    budget: &mut Budget,
+    steps: &Rc<Steps>,
+) -> Result<(Content, Frame<'d>, Option<ObjId>), Error> {
+    Ok(match target {
         OpTarget::Page(page) => (
-            page_content(doc, page, &mut budget)?,
-            Frame::page(page, &steps),
+            page_content(doc, page, budget)?,
+            Frame::page(page, steps),
             page.id(),
         ),
         OpTarget::Stream(id) => {
@@ -150,27 +257,11 @@ pub fn each_operator(
             };
             (
                 Content::single(bytes, StreamRef::Object(id)),
-                Frame::alone(own, &steps),
+                Frame::alone(own, steps),
                 Some(id),
             )
         }
-    };
-    let lookup = Lookup::Frame(&frame);
-    let space = |object: &Object| inline_components(doc, &lookup, object);
-    let (broken, stopped) = scan::records(&content, &limits.operands, &space, visit);
-    if stopped {
-        return Ok(());
-    }
-    steps.check()?;
-    if broken {
-        return Err(Error {
-            kind: ErrorKind::Unsupported,
-            message: "stream ends with a truncated token: edit by span is not supported".into(),
-            object: id,
-            offset: None,
-        });
-    }
-    Ok(())
+    })
 }
 
 /// Edit limits: the parse limits are the document's (`Store::limits`, it is opened with them), the
@@ -225,8 +316,10 @@ impl Budget {
             Ok(decoded) => {
                 let whole = decoded.image.is_none();
                 let charge = decode_charge(used, bytes.len(), decoded.external, whole);
-                self.charge(charge, Some(id))?;
-                Ok(bytes.into())
+                let left = self.left.saturating_sub(charge);
+                let charged = self.charge(charge, Some(id));
+                self.left = left;
+                charged.map(|()| bytes.into())
             }
             Err(error) => {
                 let charge = decode_charge(used, bytes.len(), 0, false);
@@ -254,8 +347,20 @@ impl Budget {
 /// The bytes that one edit call keeps by file data: the plans of its pages, the sets of names, the
 /// lists of streams and the results of passes, at most `Limits::held` together. A charge comes
 /// before the memory is taken; equal sets are one set ([`Held::set`], D2).
+///
+/// Beside them the steps that the call makes over what its pages share, at most `Limits::work`: one
+/// for an entry of a list that a walk passes and for a name put into a set, two for a name that a
+/// stream lends to a page, and `1 + items` for an object read behind a reference
+/// ([`Value::items`]). Lists are kept by place, so the steps bound what stays a product: pages that
+/// are walked one by one over one large list, and large objects that are parsed at each read.
 pub(crate) struct Held {
     left: usize,
+    work: u64,
+    /// A charge or a step was refused.
+    over: bool,
+    /// The objects that could not be read: each is tried once, since the call may go on without the
+    /// page that needs it.
+    failed: BTreeMap<ObjId, Error>,
     sets: Sets<Name>,
     pairs: Sets<(Category, Name)>,
 }
@@ -269,9 +374,12 @@ pub(crate) fn name_weight(length: usize) -> usize {
 }
 
 impl Held {
-    pub(crate) fn new(total: usize) -> Held {
+    pub(crate) fn new(limits: &crate::Limits) -> Held {
         Held {
-            left: total,
+            left: limits.held,
+            work: limits.work,
+            over: false,
+            failed: BTreeMap::new(),
             sets: Sets::new(),
             pairs: Sets::new(),
         }
@@ -279,13 +387,53 @@ impl Held {
 
     /// Spend `bytes` bytes for the page or the stream `id`; beyond the budget, `Limit`.
     pub(crate) fn charge(&mut self, bytes: usize, id: Option<ObjId>) -> Result<(), Error> {
-        self.left = self.left.checked_sub(bytes).ok_or_else(|| Error {
-            kind: ErrorKind::Limit,
-            message: "edit plan memory limit exceeded".into(),
-            object: id,
-            offset: None,
-        })?;
+        let Some(left) = self.left.checked_sub(bytes) else {
+            self.over = true;
+            return Err(Error {
+                kind: ErrorKind::Limit,
+                message: "edit plan memory limit exceeded".into(),
+                object: id,
+                offset: None,
+            });
+        };
+        self.left = left;
         Ok(())
+    }
+
+    /// Spend `steps` steps; beyond the limit, `Limit`, and ever after.
+    pub(crate) fn work(&mut self, steps: usize) -> Result<(), Error> {
+        let Some(left) = self.work.checked_sub(steps as u64) else {
+            self.work = 0;
+            self.over = true;
+            return Err(Error::new(
+                ErrorKind::Limit,
+                "edit plan work limit exceeded (Limits::work)",
+            ));
+        };
+        self.work = left;
+        Ok(())
+    }
+
+    /// Whether the call ran out of its memory or its steps: an error of the file is not one.
+    pub(crate) fn over(&self) -> bool {
+        self.over
+    }
+
+    /// The object `id`, for `1 + items` steps.
+    pub(crate) fn value(
+        &mut self,
+        doc: &Document,
+        id: ObjId,
+    ) -> Result<Option<ifpdf_model::Value>, Error> {
+        self.work(1)?;
+        if let Some(failure) = self.failed.get(&id) {
+            return Err(failure.clone());
+        }
+        let value = doc
+            .value(id)
+            .inspect_err(|failure| drop(self.failed.insert(id, failure.clone())))?;
+        self.work(value.as_ref().map_or(0, ifpdf_model::Value::items))?;
+        Ok(value)
     }
 
     /// Give back `bytes` bytes charged before: what they paid for is released.
@@ -732,6 +880,10 @@ impl<'a> Frame<'a> {
                 }
             }
         }
+        // A lookup that was cut off has no answer: where its caller goes on, it is made again.
+        if self.steps.over.get() {
+            return None;
+        }
         for frame in path {
             frame.memo.borrow_mut().insert(name.to_vec(), answer);
         }
@@ -884,8 +1036,13 @@ pub(crate) mod files {
         all.extend(pages.iter().map(|entries| {
             format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] {entries} >>")
         }));
+        raw(&all, limits)
+    }
+
+    /// A document of the objects `all`, numbered from 1: the first is the catalog.
+    pub(crate) fn raw(all: &[String], limits: &Limits) -> Document {
         let numbered: Vec<(u32, u16, &[u8])> = (1..)
-            .zip(&all)
+            .zip(all)
             .map(|(number, body)| (number, 0, body.as_bytes()))
             .collect();
         let bytes = ifpdf_cos::testing::flat("1.7", &numbered);
@@ -912,10 +1069,60 @@ pub(crate) mod files {
 mod tests {
     use std::rc::Rc;
 
-    use ifpdf_model::{Document, ErrorKind, Limits, Name, ObjId, Object};
+    use ifpdf_model::{Dict, Document, ErrorKind, Limits, Name, ObjId, Object};
 
     use super::files::{document, document_within, stream};
-    use super::{Budget, Frame, Lookup, STEPS, Steps, inline_components};
+    use super::{
+        Budget, Frame, Lookup, NameUse, OpTarget, Reading, STEPS, Steps, buffer, each_operator,
+        each_operator_within, inline_components, scan,
+    };
+
+    /// The names and the unknown operators of a buffer are kept within `Limits::held`: one byte
+    /// less than they weigh, and the scan ends at the last of them as `broken`, beside the limit.
+    /// A name that stands again weighs nothing.
+    #[test]
+    fn a_buffer_beyond_its_memory_is_broken() {
+        let doc = document(&[], &[String::new()]);
+        let weight = 2 * (super::name_weight(1) + size_of::<NameUse>()) + size_of::<crate::Span>();
+        let read = |held: usize| {
+            let limits = crate::Limits {
+                held,
+                ..crate::Limits::default()
+            };
+            let content = b"/A gs foo /A gs /B gs q";
+            buffer(&doc, content, &Dict::default(), &limits, scan::UNKNOWN)
+        };
+        let (whole, failure) = read(weight);
+        assert!(failure.is_none() && !whole.broken, "{failure:?}");
+        assert_eq!(
+            (whole.names.len(), whole.unknown.len(), whole.depth),
+            (2, 1, 1)
+        );
+        let (cut, failure) = read(weight - 1);
+        assert_eq!(failure.map(|failure| failure.kind), Some(ErrorKind::Limit));
+        assert!(cut.broken);
+        assert_eq!((cut.names.len(), cut.unknown.len(), cut.depth), (1, 1, 0));
+    }
+
+    /// The calls with one `Reading` share what it may decode; `each_operator` does not.
+    #[test]
+    fn a_reading_is_shared_by_its_calls() {
+        const MIB: usize = 1 << 20;
+        let spaces = || stream("", &format!("q{}", " ".repeat(MIB - 1)));
+        let doc = document(&[spaces(), spaces()], &[String::new()]);
+        let target = |number| OpTarget::Stream(ObjId::new(number, 0));
+        let mut seen = 0;
+        let mut visit = |_| {
+            seen += 1;
+            true
+        };
+        let mut reading = Reading::new(&doc, 3 * MIB / 2);
+        each_operator_within(target(3), &mut reading, &mut visit).expect("within the budget");
+        let past = each_operator_within(target(4), &mut reading, &mut visit);
+        assert_eq!(past.map_err(|error| error.kind), Err(ErrorKind::Limit));
+        each_operator(&doc, target(4), &mut visit).expect("a budget of its own");
+        assert_eq!(seen, 2);
+    }
 
     /// A decode with 1 MiB in the middle of its chain and nothing at the end spends the middle,
     /// also where it fails at its end.

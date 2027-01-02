@@ -60,6 +60,8 @@ mod read;
 mod repaired;
 mod resources;
 pub mod sign;
+#[cfg(test)]
+mod steps;
 mod textstring;
 mod transfer;
 mod tree;

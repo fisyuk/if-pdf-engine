@@ -67,7 +67,7 @@ mod visibility;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ifpdf_model::{Annotation, Document, Error, Layers, Name, Page, Read, Warning};
+use ifpdf_model::{Annotation, Document, Error, Layers, Name, Page, Read, Value, Warning};
 
 /// The code of class C 'by the standard, gs differs': on a valid input the engine does what ISO
 /// 32000 says, and gs 10.08.0 does otherwise. The text is 'by the standard (ISO 32000-1 §…), gs
@@ -188,7 +188,14 @@ pub struct Limits {
     /// `visible` memory misses, under the census layers, the lengths of the layer sets a new set is
     /// built from and, each time a DeviceN space held in objects of the file is read, the elements
     /// of its names array and of its `/Colorants` past 64 and of `/Components` of its `/Process`
-    /// past 4: 4 000 000.
+    /// past 4. A list of more than 64 elements that several holders share (`/Widths`, `/W`, `/W2`,
+    /// `/DW2` of fonts; `/D`, `/BM`, `/HT` of an ExtGState, and one a shading pattern names;
+    /// `/Decode`, `/Mask` of images; the arrays of a colour space, those of its tint function among
+    /// them) counts whole at each holder after the first; an array inside `/W` or `/W2` that is an
+    /// object of its own counts so at any length. Of an image with both the long and the short name
+    /// of a key, the value of the short one counts at each comparison after the first: its elements
+    /// at all levels and 1/64 of the bytes it takes in memory, where that is more than 64: 4 000 000.
+    ///
     pub items: usize,
     /// The bytes of decompressed streams, each once: 256 MiB. A stream whose filters before the last
     /// give more than its data counts what they gave; one that fails to decode counts what its
@@ -216,11 +223,16 @@ pub struct Limits {
     pub bytes: u64,
     /// The work of the interpreter, a unit being about the price of a number: 1 for a token and for
     /// each element inside an array or a dictionary, 1 more for a name or a string that is an
-    /// operand, 3 more for an operator, 32 more for an inline image, 32 for a region entered (a
-    /// form, a cell, a glyph procedure, an appearance, the group of a soft mask), half the bytes
+    /// operand, 3 more for an operator, 32 more for an inline image, 32 for a region (a form, a
+    /// cell, a glyph procedure, an appearance, the group of a soft mask), entered or left out by the
+    /// [`Sink`], half the bytes
     /// read for an operand that does not parse, an eighth of the elements for a `]` that closes an
-    /// opening read as a mark, 4 for a note: 2^31. The cancel flag is polled by it
-    /// ([`Interpreter::set_cancel`]).
+    /// opening read as a mark, 4 for a note, 3 for each start of a nested pattern in the colours a
+    /// region is asked for with, where repeats are looked for (the count of inks and the census),
+    /// repeats included: 2^31. The cancel flag is polled by it ([`Interpreter::set_cancel`]). One
+    /// content edit call has the same bound for the walks over what its pages share: 1 for an entry
+    /// of a list passed, 1 for a name put into a set of a page, 2 for a name that a stream lends to
+    /// a page, 1 and its items for an object read for them.
     pub work: u64,
     /// The glyphs shown, including hidden ones and those in repeats: 2^28; the corpus has up to 102
     /// 034, a margin of 2 600×.
@@ -233,11 +245,12 @@ pub struct Limits {
     /// the contexts and found resources, the caches of what was parsed (spaces, ExtGState, fonts,
     /// patterns, shadings, forms, images), the `visible` and repeat-skip keys, the registration of
     /// colourants. The plan of a content edit has the same bound for what one call keeps for its
-    /// pages: the tails, the sets of names, the lists of reachable streams, the passes over them. An
-    /// embedding of fonts has it for what it keeps of the fonts of the document, with 512 bytes more
-    /// for each byte of the sources of the document, at most 2^31 more. The parsed objects
-    /// (`items`), decompressed streams (`decoded`), segments and stacks are not included: they have
-    /// their own limits. 256 MiB.
+    /// pages: the tails, the sets of names, the lists of reachable streams, the passes over them,
+    /// the parts of the content with their users. An embedding of fonts has it for what it keeps of
+    /// the fonts of the document, with 512 bytes more for each byte of the sources of the document,
+    /// at most 2^31 more. The parsed objects (`items`), decompressed streams (`decoded`), segments
+    /// and stacks are not included: they have their own limits. 256 MiB.
+    ///
     ///
     pub held: usize,
     /// The executions of tiling pattern cells per page: 2^24. The number of fill tiles is
@@ -392,8 +405,8 @@ pub struct Outcome {
     pub cut: Option<String>,
     /// The texts, each with [`ifpdf_model::GS_STOP`], of the shapes gs `pdfwrite` alone stops on
     /// under `-dPDFSTOPONERROR` (`BDC` or `DP` with a property list that is neither a name nor a
-    /// dictionary, `BDC` with an array tag and a number property), without repeats. Their notes
-    /// are class 2; only the `pdfwrite` check reads this list.
+    /// dictionary, `BDC` with an array tag and a number property): at most one, the first of the
+    /// run. Their notes are class 2; only the `pdfwrite` check reads this list.
     ///
     pub pdfwrite_stops: Vec<String>,
     /// The paint operations where the space by `/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK` by the
@@ -578,19 +591,41 @@ pub struct Interpreter<'d> {
 #[doc(hidden)]
 pub struct TintCheck(std::sync::Arc<Fewer>, Option<std::sync::Arc<FaultOf>>);
 
+/// What a [`TintCheck`] tells before it goes through an array of a tint function: the array, a value
+/// of the file, and how many of its elements. The run counts it as every list that several holders
+/// share ([`Limits::items`]); its error ends the question.
+#[doc(hidden)]
+pub type TintWalk<'w> = dyn FnMut(&Value, usize) -> Result<(), Error> + 'w;
+
 /// The function of a [`TintCheck`]: the document, the space, the components, and whether the
 /// paint lies inside a soft mask group.
-type Fewer = dyn Fn(&Document, &ColorSpace, &[f64], bool) -> bool + Send + Sync;
+type Fewer = dyn Fn(&Document, &ColorSpace, &[f64], bool, &mut TintWalk<'_>) -> Result<bool, Error>
+    + Send
+    + Sync;
 
 /// The second question of a [`TintCheck`]: the fault of the tint function of a Separation or
 /// DeviceN space of the document, `None` where it parses and its outputs cover the
 /// alternate's components.
-type FaultOf = dyn Fn(&Document, &ColorSpace) -> Option<String> + Send + Sync;
+type FaultOf = dyn Fn(&Document, &ColorSpace, &mut TintWalk<'_>) -> Result<Option<String>, Error>
+    + Send
+    + Sync;
 
 impl TintCheck {
     /// The check `fewer`.
     pub fn new(
         fewer: impl Fn(&Document, &ColorSpace, &[f64], bool) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self::counted(move |doc, space, components, mask, _| {
+            Ok(fewer(doc, space, components, mask))
+        })
+    }
+
+    /// The check `fewer` that tells the arrays it goes through.
+    pub fn counted(
+        fewer: impl Fn(&Document, &ColorSpace, &[f64], bool, &mut TintWalk<'_>) -> Result<bool, Error>
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         TintCheck(std::sync::Arc::new(fewer), None)
     }
@@ -602,6 +637,18 @@ impl TintCheck {
         self,
         fault: impl Fn(&Document, &ColorSpace) -> Option<String> + Send + Sync + 'static,
     ) -> Self {
+        self.with_counted_fault(move |doc, space, _| Ok(fault(doc, space)))
+    }
+
+    /// [`TintCheck::with_fault`] with a question that tells the arrays it goes through.
+    #[must_use]
+    pub fn with_counted_fault(
+        self,
+        fault: impl Fn(&Document, &ColorSpace, &mut TintWalk<'_>) -> Result<Option<String>, Error>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
         TintCheck(self.0, Some(std::sync::Arc::new(fault)))
     }
 
@@ -610,7 +657,21 @@ impl TintCheck {
     /// naming its clause (ISO 32000-2 7.10, 8.6.6.4); `None` where it is sound or the check has
     /// no second question.
     pub fn fault(&self, doc: &Document, space: &ColorSpace) -> Option<String> {
-        self.1.as_ref().and_then(|fault| fault(doc, space))
+        self.fault_telling(doc, space, &mut |_, _| Ok(()))
+            .unwrap_or_default()
+    }
+
+    /// [`TintCheck::fault`] that tells `walk` the arrays it goes through.
+    pub(crate) fn fault_telling(
+        &self,
+        doc: &Document,
+        space: &ColorSpace,
+        walk: &mut TintWalk<'_>,
+    ) -> Result<Option<String>, Error> {
+        match &self.1 {
+            Some(fault) => fault(doc, space, walk),
+            None => Ok(None),
+        }
     }
 
     /// Whether the tint function of `space` of `doc` at `components` leaves fewer results than
@@ -625,7 +686,20 @@ impl TintCheck {
         components: &[f64],
         mask: bool,
     ) -> bool {
-        (self.0)(doc, space, components, mask)
+        self.fewer_telling(doc, space, components, mask, &mut |_, _| Ok(()))
+            .unwrap_or_default()
+    }
+
+    /// [`TintCheck::fewer`] that tells `walk` the arrays it goes through.
+    pub(crate) fn fewer_telling(
+        &self,
+        doc: &Document,
+        space: &ColorSpace,
+        components: &[f64],
+        mask: bool,
+        walk: &mut TintWalk<'_>,
+    ) -> Result<bool, Error> {
+        (self.0)(doc, space, components, mask, walk)
     }
 }
 

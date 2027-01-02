@@ -26,7 +26,9 @@ pub use pages::{
     EditOptions, Edited, Removed, check_range, dict_of, distinct, kids_of, null_kids_refusal,
     number_object, page_labels_warning, page_of, rect_object,
 };
-pub(crate) use pages::{InsertPlan, Shape, argument, plan_insert, record_value, write_nodes};
+pub(crate) use pages::{
+    Holders, InsertPlan, Reads, Shape, argument, plan_insert, record_value, write_nodes,
+};
 
 /// The keys of a node or page dictionary that the tree reads (`tree.rs`): `/Type`, `/Kids`,
 /// `/Count`, `/Parent`, the inheritable attributes (Table 30) and `/UserUnit`.
@@ -136,6 +138,7 @@ impl Document {
         let value = f(&mut Batch {
             store: &mut open.doc.store,
             ends: Ends::default(),
+            holders: Holders::default(),
         })?;
         open.finish()?;
         Ok(value)
@@ -252,12 +255,30 @@ pub struct Batch<'a> {
     /// The end memo of reference chains read through this handle ([`PageEdit`] reads): every
     /// write below empties it, since an edit may change a chain.
     ends: Ends,
+    /// The holders of inherited values found in this transaction: a write of an object that judged
+    /// one empties it.
+    holders: Holders,
 }
 
 impl Batch<'_> {
     /// Reading: the change layer with the edits of this transaction.
     pub fn store(&self) -> &Store {
         self.store
+    }
+
+    /// What [`Shape::source`] judges by in this transaction.
+    pub(crate) fn reads(&self) -> Reads<'_> {
+        Reads {
+            store: self.store,
+            ends: &self.ends,
+            holders: &self.holders,
+        }
+    }
+
+    /// The object `id` is another one from now on.
+    fn changed(&self, id: ObjId) {
+        self.ends.clear();
+        self.holders.changed(id.num);
     }
 
     /// The end memo of reference chains valid for the change layer as it is now.
@@ -291,13 +312,14 @@ impl Batch<'_> {
 
     /// A new object: number `next`, generation 0 (R2).
     pub fn add(&mut self, value: Put) -> Result<ObjId, Error> {
-        self.ends.clear();
-        self.store.add(value)
+        let id = self.store.add(value)?;
+        self.changed(id);
+        Ok(id)
     }
 
     /// Replace the value of an in-use object (R2).
     pub fn put(&mut self, id: ObjId, value: Put) -> Result<(), Error> {
-        self.ends.clear();
+        self.changed(id);
         self.store.put(id, value)
     }
 
@@ -307,13 +329,13 @@ impl Batch<'_> {
         id: ObjId,
         f: impl FnOnce(&mut Put) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.ends.clear();
+        self.changed(id);
         self.store.edit(id, f)
     }
 
     /// Free an in-use object (R2).
     pub fn free(&mut self, id: ObjId) -> Result<(), Error> {
-        self.ends.clear();
+        self.changed(id);
         self.store.free(id)
     }
 

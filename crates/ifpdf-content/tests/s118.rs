@@ -143,8 +143,18 @@ fn cid_width_through_font_matrix() {
 }
 
 fn probe_with(bytes: &[u8], options: Options, program: Option<f64>) -> (Outcome, Probe) {
+    probe_in(bytes, options, program, false)
+}
+
+fn probe_in(
+    bytes: &[u8],
+    options: Options,
+    program: Option<f64>,
+    gs_mode: bool,
+) -> (Outcome, Probe) {
     let doc = open(bytes);
-    let interpreter = Interpreter::new(&doc, options).unwrap().value;
+    let mut interpreter = Interpreter::new(&doc, options).unwrap().value;
+    interpreter.set_gs_mode(gs_mode);
     let page = doc.page(1).unwrap().unwrap();
     let mut sink = Probe {
         program,
@@ -423,49 +433,82 @@ fn vertical_origin_shift() {
     );
 }
 
-/// §13: the shift of a Type 3 glyph is in x by sign(W)·|FontMatrix·(W, 0)|. The gs measurement:
-/// for all four matrices the second glyph is at (+40, 0) pixels at W = 1000 and at (−40, 0) at W =
-/// −1000. Both chains give the same shift: gs an integer origin in 24.8, the exact one Tm.
-///
+/// A Type 3 glyph moves by W·a along x, 0 at a = 0: only the horizontal component of the width
+/// through `/FontMatrix` is used (ISO 32000-2 Table 110, `Widths`). Both chains give it, gs an
+/// integer origin in 24.8, the exact one Tm; `Glyph::width` is the same number, and the second
+/// glyph tells the difference from gs where the matrix turns or mirrors. In gs mode the shift is
+/// sign(W)·|FontMatrix·(W, 0)|, silent: gs at 72 ppi, 40 pt, 'AA' puts the second glyph at (+40, 0)
+/// pixels at W = 1000 and at (−40, 0) at W = −1000 for all four matrices. A lone glyph moves
+/// nothing that is seen: no record.
 #[test]
 fn type3_advance_along_x() {
     let device = Options {
         device: [1.0, 0.0, 0.0, -1.0, 0.0, 200.0],
         ..Options::default()
     };
-    for matrix in [
-        "0.001 0 0 0.001 0 0",
-        "-0.001 0 0 0.001 0 0",
-        "0 0.001 -0.001 0 0 0",
-        "0.0008 0.0006 -0.0006 0.0008 0 0",
-    ] {
-        for width in [1000i64, -1000] {
-            let font = format!(
-                "<</Font <</F <</Type /Font /Subtype /Type3 /FontBBox [-1000 -1000 1000 1000] \
+    let page = |matrix: &str, width: i64, show: &str| {
+        let font = format!(
+            "<</Font <</F <</Type /Font /Subtype /Type3 /FontBBox [-1000 -1000 1000 1000] \
                  /FontMatrix [{matrix}] /CharProcs <</g 31 0 R>> /Encoding <</Differences \
                  [65 /g]>> /FirstChar 65 /LastChar 65 /Widths [{width}]>>>>>>"
-            );
-            let bytes = Page::new(b"BT /F 40 Tf 150 100 Td (AA) Tj ET", font.as_bytes())
-                .obj(31, &stream(b"", b"1000 0 d0 0 0 100 100 re f"))
-                .size(200)
-                .bytes();
-            let (_, probe) = probe_with(&bytes, device, None);
-            let [first, second] = [probe.glyphs[0], probe.glyphs[1]];
-            let step = 40 * width.signum();
-            let (a, b) = (first.gs.unwrap().origin, second.gs.unwrap().origin);
-            assert_eq!(
-                [pixel(b)[0] - pixel(a)[0], pixel(b)[1] - pixel(a)[1]],
-                [step, 0],
-                "{matrix} {width}"
-            );
-            let (a, b) = (first.exact.unwrap(), second.exact.unwrap());
-            assert_eq!(
-                [b[4] - a[4], b[5] - a[5]],
-                [step as f64, 0.0],
-                "{matrix} {width}"
-            );
+        );
+        Page::new(
+            format!("BT /F 40 Tf 150 100 Td {show} Tj ET").as_bytes(),
+            font.as_bytes(),
+        )
+        .obj(31, &stream(b"", b"1000 0 d0 0 0 100 100 re f"))
+        .size(200)
+        .bytes()
+    };
+    let notes = |outcome: &Outcome| {
+        let told = |w: &&ifpdf_model::Warning| {
+            matches!(w.code, ifpdf_content::BY_STANDARD | "pdf.gs_reading")
+        };
+        let told = outcome.warnings.iter().filter(told);
+        told.map(|w| w.text.contains("horizontal component of its width"))
+            .collect::<Vec<_>>()
+    };
+    for (matrix, a, turned) in [
+        ("0.001 0 0 0.001 0 0", 0.001, false),
+        ("-0.001 0 0 0.001 0 0", -0.001, true),
+        ("0 0.001 -0.001 0 0 0", 0.0, true),
+        ("0.0008 0.0006 -0.0006 0.0008 0 0", 0.0008, true),
+    ] {
+        for width in [1000i64, -1000] {
+            for gs_mode in [false, true] {
+                let what = format!("{matrix} {width} gs mode {gs_mode}");
+                let bytes = page(matrix, width, "(AA)");
+                let (outcome, probe) = probe_in(&bytes, device, None, gs_mode);
+                let [first, second] = [probe.glyphs[0], probe.glyphs[1]];
+                let w = match gs_mode {
+                    true => width.signum() as f64,
+                    false => width as f64 * a,
+                };
+                let (a, b) = (first.gs.unwrap().origin, second.gs.unwrap().origin);
+                assert_eq!(
+                    [pixel(b)[0] - pixel(a)[0], pixel(b)[1] - pixel(a)[1]],
+                    [(40.0 * w).round() as i64, 0],
+                    "{what}"
+                );
+                let (a, b) = (first.exact.unwrap(), second.exact.unwrap());
+                let off = [b[4] - a[4] - 40.0 * w, b[5] - a[5]];
+                assert!(off.iter().all(|d| d.abs() < 1e-9), "{what}: {off:?}");
+                let given = first.width.unwrap();
+                assert!(
+                    (given - w).abs() < 1e-9 && (w != 0.0 || given.is_sign_positive()),
+                    "{what}: {given}"
+                );
+                let expected = if turned && !gs_mode {
+                    vec![true]
+                } else {
+                    vec![]
+                };
+                assert_eq!(notes(&outcome), expected, "{what}");
+            }
         }
     }
+    let (outcome, _) = probe_with(&page("-0.001 0 0 0.001 0 0", 1000, "(A)"), device, None);
+    assert!(notes(&outcome).is_empty(), "a lone glyph");
 }
 
 /// The position departed from gs on two points of the standard: a hidden show (§8.11.3.1) and a

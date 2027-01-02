@@ -7,6 +7,8 @@ use ifpdf_cos::{Bytes, Limits, ObjId};
 
 use crate::Document;
 
+mod passed;
+
 /// A shared `/Kids`: N nodes 10…, each with `/Kids 6 0 R`, object 6 has one direct page.
 fn shared_kids(n: u32) -> Vec<u8> {
     let kids = (10..10 + n)

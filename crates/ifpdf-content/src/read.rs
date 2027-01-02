@@ -6,6 +6,10 @@ use crate::IccHeader;
 use crate::color::ink_name;
 use crate::colorants::Follow;
 
+/// The elements of a list a holder goes through uncharged ([`Reads::again`]): a list this short
+/// costs a constant, as the names of a DeviceN.
+pub(crate) const FREE: usize = 64;
+
 /// Dereferencing through the run memory.
 pub(crate) trait Reads {
     /// An indirect object as a value; `None` means the object is missing (§7.3.10).
@@ -35,6 +39,14 @@ pub(crate) trait Reads {
     /// The parse goes through `elements` elements of a list again ([`crate::space`]): the work of a
     /// run takes them. By default nothing counts them.
     fn walked(&mut self, _elements: usize) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// The array or dictionary `list` is about to be gone through, `elements` of it. More than
+    /// `free` are charged, all of them, at each walk after the first: the first was charged as the
+    /// object was read. By default nothing: a reader that counts an object at each read has counted
+    /// the walk.
+    fn again(&mut self, _list: &Value, _elements: usize, _free: usize) -> Result<(), Error> {
         Ok(())
     }
 

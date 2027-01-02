@@ -706,7 +706,155 @@ pub(crate) enum Lattice {
     Slanted(Slant),
 }
 
+/// The units of the rows of a cell as running sums: those of the rows [a, b) are the difference of
+/// two.
+pub(crate) struct RowSums(Vec<u64>);
+
+impl RowSums {
+    /// Of `rows` rows, `walk` units each, and the units that `each` tells of the rows it names; a
+    /// row outside the raster counts at its nearest edge.
+    pub(crate) fn new(
+        rows: i64,
+        walk: u64,
+        each: impl FnOnce(&mut dyn FnMut(i32, u64)),
+    ) -> RowSums {
+        let rows = usize::try_from(rows).unwrap_or(0);
+        let mut sums = vec![walk; rows + 1];
+        if let Some(none) = sums.first_mut() {
+            *none = 0;
+        }
+        each(&mut |row, units| {
+            let at = usize::try_from(row)
+                .unwrap_or(0)
+                .saturating_add(1)
+                .min(rows);
+            if let Some(sum) = sums.get_mut(at) {
+                *sum = sum.saturating_add(units);
+            }
+        });
+        let mut all = 0u64;
+        for sum in &mut sums {
+            all = all.saturating_add(*sum);
+            *sum = all;
+        }
+        RowSums(sums)
+    }
+
+    /// The bytes of the sums of `rows` rows.
+    pub(crate) fn bytes(rows: i64) -> u64 {
+        (u64::try_from(rows).unwrap_or(0).saturating_add(1)).saturating_mul(size_of::<u64>() as u64)
+    }
+
+    /// The units of the rows [a, b).
+    fn of(&self, a: i64, b: i64) -> u64 {
+        let until = |row: i64| {
+            let at = usize::try_from(row).unwrap_or(0);
+            (self.0.get(at).or(self.0.last()).copied()).unwrap_or(0)
+        };
+        until(b).saturating_sub(until(a))
+    }
+}
+
 impl Lattice {
+    /// The columns and the lines of an upright lattice, `columns` and `rows` in all, whose tiles
+    /// meet the pixels `bounds`.
+    fn within(
+        (x, columns): (&Axis, &Line),
+        (y, rows): (&Axis, &Line),
+        [x0, y0, x1, y1]: [i64; 4],
+    ) -> Option<(Line, Line)> {
+        let within = |axis: &Axis, line: &Line, lo: i64, hi: i64| {
+            let (first, last) = axis.tiles(lo, hi)?;
+            let (first, last) = (first.max(line.first), last.min(line.last));
+            (first <= last).then_some(Line {
+                first,
+                last,
+                ascending: line.ascending,
+            })
+        };
+        Some((within(x, columns, x0, x1)?, within(y, rows, y0, y1)?))
+    }
+
+    /// How many columns and lines a walk over the pixels `bounds` passes; of a turned lattice the
+    /// columns, those without a tile too.
+    pub(crate) fn lines(&self, bounds: [i64; 4]) -> u64 {
+        let lines = match self {
+            Lattice::Slanted(slant) => match Walk::new(slant, bounds) {
+                Some(Ok(walk)) => walk.columns(),
+                _ => 0,
+            },
+            Lattice::Axial {
+                x,
+                y,
+                columns,
+                rows,
+            } => Lattice::within((x, columns), (y, rows), bounds).map_or(0, |(columns, rows)| {
+                columns.len().saturating_add(rows.len())
+            }),
+        };
+        u64::try_from(lines).unwrap_or(0)
+    }
+
+    /// The units `sums` gives the rows of the tiles that lie in the pixels `bounds`; once they are
+    /// past `most`, some number past it. The rows of a tile of an upright lattice do not depend on its
+    /// column, so its lines are counted, not its tiles; of a turned one each tile visited is a unit
+    /// more. The cancel flag is polled as in [`over`].
+    pub(crate) fn units(
+        &self,
+        bounds: [i64; 4],
+        sums: &RowSums,
+        most: u64,
+        cancel: &ifpdf_host::Cancel,
+    ) -> Result<u64, Error> {
+        let [x0, y0, x1, y1] = bounds;
+        // Of the tile rows [from, to): those in the bounds.
+        let rows = |from: i64, to: i64| sums.of(y0.max(from) - from, y1.min(to).max(from) - from);
+        let mut units = 0u64;
+        match self {
+            Lattice::Axial {
+                x,
+                y,
+                columns,
+                rows: lines,
+            } => {
+                let Some((columns, lines)) = Lattice::within((x, columns), (y, lines), bounds)
+                else {
+                    return Ok(0);
+                };
+                let columns = u64::try_from(columns.len()).unwrap_or(0);
+                for n in 0..lines.len() {
+                    if n % 4096 == 0 && cancel.is_cancelled() {
+                        return Err(Error::Cancelled);
+                    }
+                    let (from, to) = y.span(lines.at(n));
+                    units = units.saturating_add(rows(from, to).saturating_mul(columns));
+                    if units > most {
+                        break;
+                    }
+                }
+            }
+            Lattice::Slanted(slant) => {
+                let (width, height) = slant.clip;
+                let walked = over(slant, bounds, cancel, |(x, y)| {
+                    units = units.saturating_add(1);
+                    // The walk finds tiles a pixel off the bounds too.
+                    if x < x1 && x.saturating_add(width) > x0 {
+                        units = units.saturating_add(rows(y, y.saturating_add(height)));
+                    }
+                    // An end of the walk, told from a cancel by the units.
+                    match units > most {
+                        true => Err(Error::Cancelled),
+                        false => Ok(()),
+                    }
+                });
+                if units <= most {
+                    walked?;
+                }
+            }
+        }
+        Ok(units)
+    }
+
     /// The tiles that meet the pixels `bounds` [x0, y0, x1, y1): the place of the raster of each
     /// and the rectangle that cuts it. The cancel flag is polled as in [`over`].
     pub(crate) fn over(
@@ -729,18 +877,7 @@ impl Lattice {
                 rows,
             } => (x, y, columns, rows),
         };
-        let [x0, y0, x1, y1] = bounds;
-        let within = |axis: &Axis, line: &Line, lo: i64, hi: i64| {
-            let (first, last) = axis.tiles(lo, hi)?;
-            let (first, last) = (first.max(line.first), last.min(line.last));
-            (first <= last).then_some(Line {
-                first,
-                last,
-                ascending: line.ascending,
-            })
-        };
-        let (Some(columns), Some(rows)) = (within(x, columns, x0, x1), within(y, rows, y0, y1))
-        else {
+        let Some((columns, rows)) = Lattice::within((x, columns), (y, rows), bounds) else {
             return Ok(());
         };
         let mut tiles: u64 = 0;

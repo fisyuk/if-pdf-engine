@@ -15,7 +15,11 @@ pub static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
 pub static PEAK: AtomicUsize = AtomicUsize::new(0);
 
+/// All that was allocated, also what was given back since: what is copied shows here alone.
+pub static SUM: AtomicUsize = AtomicUsize::new(0);
+
 pub fn grow(bytes: usize) {
+    SUM.fetch_add(bytes, Ordering::Relaxed);
     let now = CURRENT.fetch_add(bytes, Ordering::Relaxed) + bytes;
     PEAK.fetch_max(now, Ordering::Relaxed);
 }

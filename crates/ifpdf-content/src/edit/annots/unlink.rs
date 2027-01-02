@@ -11,7 +11,7 @@ use ifpdf_model::{
     Body, Dict, Document, Error, ErrorKind, Name, ObjId, Object, PageEdit, Put, Warning,
 };
 
-use super::{end_or, error, page_of, present, removal_warnings};
+use super::{Present, asked, end_or, error, page_of, removal_warnings};
 
 /// What [`Unlink::commit`] does, decided by [`unlink`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -128,11 +128,17 @@ pub fn unlink(doc: &Document, gone: &[(usize, ObjId)]) -> Result<Unlink, Error> 
     let mut popups = BTreeSet::new();
     for (page, id) in gone {
         let id = end_or(doc, *id)?;
-        paired.entry(id).or_default().insert(*page);
+        let pages = paired.entry(id).or_default();
+        let known = !pages.is_empty();
+        pages.insert(*page);
+        if known {
+            continue;
+        }
         if let Some(parsed) = doc.get(id)?
             && let Body::Object(Object::Dict(dict)) = &parsed.body
         {
-            match present(doc, dict.get(b"Subtype"))? {
+            let subtype = asked(doc, dict.get(b"Subtype"))?;
+            match subtype.as_ref().and_then(Present::object) {
                 Some(Object::Name(name)) if name.as_bytes() == b"Widget" => {
                     widgets.insert(id);
                 }
@@ -151,15 +157,44 @@ pub fn unlink(doc: &Document, gone: &[(usize, ObjId)]) -> Result<Unlink, Error> 
     if widgets.is_empty() && popups.is_empty() {
         return Ok(empty(report));
     }
-    // D3: pages holding each object; parents of leaving popups (D5).
-    let mut holders: BTreeMap<ObjId, BTreeSet<usize>> = BTreeMap::new();
+    // D3: the lists that hold each object of `gone`, and all other objects; parents of leaving
+    // popups (D5). A list is read once by the place of its array, with the pages that have it.
+    //
+    let mut lists: Vec<BTreeSet<usize>> = Vec::new();
+    let mut places: BTreeMap<(ObjId, bool), usize> = BTreeMap::new();
+    let mut holders: BTreeMap<ObjId, Vec<usize>> = BTreeMap::new();
+    let mut others: BTreeSet<ObjId> = BTreeSet::new();
     let mut parents: BTreeMap<ObjId, ObjId> = BTreeMap::new();
-    let mut read = BTreeSet::new();
     for number in 1..=doc.page_count() {
         let page = page_of(doc, number)?;
-        for target in annot_refs(doc, page.dict().get(b"Annots"))? {
-            holders.entry(target).or_default().insert(number);
-            if popups.is_empty() || !read.insert(target) {
+        let annots = page.dict().get(b"Annots");
+        let place = match annots {
+            Some(Object::Array(_)) => page.id().map(|id| (id, true)),
+            Some(Object::Ref(id)) => Some((end_or(doc, *id)?, false)),
+            _ => continue,
+        };
+        let known = place.and_then(|place| places.get(&place));
+        if let Some(pages) = known.and_then(|at| lists.get_mut(*at)) {
+            pages.insert(number);
+            continue;
+        }
+        let at = lists.len();
+        lists.push(BTreeSet::from([number]));
+        if let Some(place) = place {
+            places.insert(place, at);
+        }
+        for target in annot_refs(doc, annots)? {
+            let first = if paired.contains_key(&target) {
+                let lists = holders.entry(target).or_default();
+                let first = lists.is_empty();
+                if lists.last() != Some(&at) {
+                    lists.push(at);
+                }
+                first
+            } else {
+                others.insert(target)
+            };
+            if popups.is_empty() || !first {
                 continue;
             }
             if let Some(parsed) = doc.get(target)?
@@ -173,9 +208,14 @@ pub fn unlink(doc: &Document, gone: &[(usize, ObjId)]) -> Result<Unlink, Error> 
             }
         }
     }
-    let leaves = |id: &ObjId| match (holders.get(id), paired.get(id)) {
-        (Some(held), Some(pages)) => held.is_subset(pages),
-        _ => true,
+    // A page has one list, so the pages looked at are at most the pairs given.
+    let leaves = |id: &ObjId| {
+        let Some(paired) = paired.get(id) else {
+            return true;
+        };
+        let held = holders.get(id).into_iter().flatten();
+        held.filter_map(|at| lists.get(*at))
+            .all(|pages| pages.len() <= paired.len() && pages.is_subset(paired))
     };
     let leaving: BTreeSet<ObjId> = paired.keys().copied().filter(leaves).collect();
     widgets.retain(|id| leaving.contains(id));
@@ -197,11 +237,8 @@ pub fn unlink(doc: &Document, gone: &[(usize, ObjId)]) -> Result<Unlink, Error> 
     }
     if !widgets.is_empty() {
         // Annotations some page's `/Annots` keeps: a field node among them is a staying widget.
-        let staying: BTreeSet<ObjId> = holders
-            .keys()
-            .copied()
-            .filter(|id| !leaving.contains(id))
-            .collect();
+        let held = holders.keys().filter(|id| !leaving.contains(id));
+        let staying: BTreeSet<ObjId> = others.iter().chain(held).copied().collect();
         fields(
             doc,
             root,
@@ -223,18 +260,14 @@ pub fn unlink(doc: &Document, gone: &[(usize, ObjId)]) -> Result<Unlink, Error> 
 /// The annotations of a page's `/Annots` (D3), by the ends of its references: an array or a
 /// reference to one; anything else holds nothing.
 fn annot_refs(doc: &Document, annots: Option<&Object>) -> Result<Vec<ObjId>, Error> {
-    let items = match annots {
-        Some(Object::Array(items)) => items.clone(),
-        Some(Object::Ref(id)) => match doc.get(end_or(doc, *id)?)? {
-            Some(parsed) => match &parsed.body {
-                Body::Object(Object::Array(items)) => items.clone(),
-                _ => return Ok(Vec::new()),
-            },
-            None => return Ok(Vec::new()),
-        },
-        _ => return Ok(Vec::new()),
+    let found = match annots {
+        Some(annots @ (Object::Array(_) | Object::Ref(_))) => array(doc, annots)?,
+        _ => None,
     };
-    let ends = ends(doc, &items)?;
+    let Some(items) = found.as_ref().and_then(items_of) else {
+        return Ok(Vec::new());
+    };
+    let ends = ends(doc, items)?;
     Ok(ends.into_iter().map(|(_, end)| end).collect())
 }
 
@@ -247,8 +280,25 @@ fn ends(doc: &Document, items: &[Object]) -> Result<Vec<(ObjId, ObjId)>, Error> 
         .collect()
 }
 
-/// An array found: holder object, dictionary keys from it to the array, entries.
-type Array = (ObjId, Vec<&'static [u8]>, Vec<Object>);
+/// What stands at `object` if it may be an array; the array is [`items_of`] it, and it is not
+/// copied.
+fn array<'o>(doc: &Document, object: &'o Object) -> Result<Option<Present<'o>>, Error> {
+    Ok(match object {
+        Object::Array(_) => Some(Present::Direct(object)),
+        Object::Ref(id) => doc.value(end_or(doc, *id)?)?.map(Present::Object),
+        _ => None,
+    })
+}
+
+fn items_of<'p>(found: &'p Present<'_>) -> Option<&'p [Object]> {
+    match found.object()? {
+        Object::Array(items) => Some(items),
+        _ => None,
+    }
+}
+
+/// The place of an array: holder object, dictionary keys from it to the array.
+type Place = (ObjId, Vec<&'static [u8]>);
 
 /// An array of the field tree: `/Fields` or a `/Kids`.
 struct Container {
@@ -263,28 +313,68 @@ struct Container {
     others: usize,
 }
 
-/// The array at `object` (direct) or the indirect array it refers to: holder, path and
-/// entries. Not an array, a missing object: `None` (no tree there).
-fn array_at(
+/// The place of the array at `object` (direct) or of the indirect array it refers to, which is not
+/// read. Neither: `None` (no tree there).
+fn place_of(
     doc: &Document,
     object: Option<&Object>,
     holder: ObjId,
     path: Vec<&'static [u8]>,
-) -> Result<Option<Array>, Error> {
+) -> Result<Option<Place>, Error> {
     Ok(match object {
-        Some(Object::Array(items)) => Some((holder, path, items.clone())),
-        Some(Object::Ref(id)) => {
-            let id = end_or(doc, *id)?;
-            match doc.get(id)? {
-                Some(parsed) => match &parsed.body {
-                    Body::Object(Object::Array(items)) => Some((id, Vec::new(), items.clone())),
-                    _ => None,
-                },
-                None => None,
-            }
-        }
+        Some(Object::Array(_)) => Some((holder, path)),
+        Some(Object::Ref(id)) => Some((end_or(doc, *id)?, Vec::new())),
         _ => None,
     })
+}
+
+/// The arrays of the field tree, each read once by its place.
+#[derive(Default)]
+struct Tree {
+    containers: Vec<Container>,
+    /// `None`: no array stands there.
+    places: BTreeMap<Place, Option<usize>>,
+}
+
+impl Tree {
+    /// The array at `object`, whose node is `owner`: its entries go to `stack` when it is met
+    /// first. The number of its entries; no array gives `None`.
+    fn register(
+        &mut self,
+        doc: &Document,
+        object: Option<&Object>,
+        place: Option<Place>,
+        owner: Option<ObjId>,
+        stack: &mut Vec<ObjId>,
+    ) -> Result<Option<usize>, Error> {
+        let (Some(object), Some(place)) = (object, place) else {
+            return Ok(None);
+        };
+        if let Some(known) = self.places.get(&place) {
+            let container = known.and_then(|at| self.containers.get_mut(at));
+            return Ok(container.map(|container| {
+                container.owners.push(owner);
+                container.refs.len() + container.others
+            }));
+        }
+        let found = array(doc, object)?;
+        let Some(items) = found.as_ref().and_then(items_of) else {
+            self.places.insert(place, None);
+            return Ok(None);
+        };
+        let refs = ends(doc, items)?;
+        stack.extend(refs.iter().rev().map(|(_, end)| *end));
+        self.places
+            .insert(place.clone(), Some(self.containers.len()));
+        self.containers.push(Container {
+            holder: place.0,
+            path: place.1,
+            owners: vec![owner],
+            others: items.len() - refs.len(),
+            refs,
+        });
+        Ok(Some(items.len()))
+    }
 }
 
 /// D4: walk the field tree from `/Fields`, take out the leaving widgets and the emptied
@@ -317,35 +407,13 @@ fn fields(
         };
     let mut path = acro_path.clone();
     path.push(b"Fields");
-    let Some(top) = array_at(doc, acro.get(b"Fields"), acro_holder, path)? else {
-        return Ok(());
-    };
-    let mut containers: Vec<Container> = Vec::new();
-    let mut places: BTreeMap<(ObjId, Vec<&'static [u8]>), usize> = BTreeMap::new();
+    let mut tree = Tree::default();
     let mut stack: Vec<ObjId> = Vec::new();
-    let mut register =
-        |(holder, path, items): Array, owner: Option<ObjId>, stack: &mut Vec<ObjId>| {
-            let key = (holder, path);
-            if let Some(&at) = places.get(&key)
-                && let Some(container) = containers.get_mut(at)
-            {
-                container.owners.push(owner);
-                return Ok(());
-            }
-            let refs = ends(doc, &items)?;
-            let others = items.len() - refs.len();
-            stack.extend(refs.iter().rev().map(|(_, end)| *end));
-            places.insert(key.clone(), containers.len());
-            containers.push(Container {
-                holder: key.0,
-                path: key.1,
-                owners: vec![owner],
-                refs,
-                others,
-            });
-            Ok::<(), Error>(())
-        };
-    register(top, None, &mut stack)?;
+    let top = acro.get(b"Fields");
+    let place = place_of(doc, top, acro_holder, path)?;
+    if tree.register(doc, top, place, None, &mut stack)?.is_none() {
+        return Ok(());
+    }
     // Explicit stack, each object once: a cycle or a second listing is not walked again.
     let mut seen = BTreeSet::new();
     let mut refused = None;
@@ -360,17 +428,17 @@ fn fields(
         let Body::Object(Object::Dict(dict)) = &parsed.body else {
             continue;
         };
-        let kids = array_at(doc, dict.get(b"Kids"), node, vec![b"Kids"])?;
+        let kids = dict.get(b"Kids");
+        let place = place_of(doc, kids, node, vec![b"Kids"])?;
+        let count = tree.register(doc, kids, place, Some(node), &mut stack)?;
         if widgets.contains(&node) {
             found.insert(node);
-            if kids.as_ref().is_some_and(|(_, _, items)| !items.is_empty()) {
+            if count.is_some_and(|count| count > 0) {
                 refused = Some(refused.map_or(node, |other: ObjId| other.min(node)));
             }
         }
-        if let Some(kids) = kids {
-            register(kids, Some(node), &mut stack)?;
-        }
     }
+    let containers = tree.containers;
     if let Some(widget) = refused {
         return Err(error(
             ErrorKind::Unsupported,
@@ -477,8 +545,15 @@ fn fields(
     // `/CO` (table 224): loses the nodes taken out; emptied — the key leaves.
     let mut path = acro_path.clone();
     path.push(b"CO");
-    if let Some((holder, path, items)) = array_at(doc, acro.get(b"CO"), acro_holder, path)? {
-        let gone: BTreeSet<ObjId> = ends(doc, &items)?
+    let order = acro.get(b"CO");
+    let found = match order {
+        Some(order) => array(doc, order)?,
+        None => None,
+    };
+    if let Some((holder, path)) = place_of(doc, order, acro_holder, path)?
+        && let Some(items) = found.as_ref().and_then(items_of)
+    {
+        let gone: BTreeSet<ObjId> = ends(doc, items)?
             .into_iter()
             .filter(|(_, end)| taken.contains(end))
             .map(|(id, _)| id)

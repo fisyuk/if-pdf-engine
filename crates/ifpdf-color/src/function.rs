@@ -368,6 +368,12 @@ pub trait Purse {
 
     /// Takes `amount` for what was read; `false`, and nothing is left: it was not there.
     fn take(&mut self, amount: usize) -> bool;
+
+    /// The array `list` of the file is about to be gone through, `elements` of it. An error ends the
+    /// parse. By default nothing counts it.
+    fn walk(&mut self, _list: &Value, _elements: usize) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 impl Purse for Work {
@@ -442,6 +448,14 @@ impl<P: Purse> Reader<'_, P> {
         }
     }
 
+    /// Tells the purse that `count` elements of `list` are about to be gone through.
+    fn walk(&mut self, list: &Node, count: usize) -> Result<(), Error> {
+        match list {
+            Node::Value(value) => self.work.walk(value, count),
+            Node::Object(_) => Ok(()),
+        }
+    }
+
     /// Reads the objects behind the references in `object`, down to `depth` levels in it: those
     /// of a filter chain, which `ifpdf-cos` resolves by itself, so that a [`Budget`] pays for them.
     /// One that is broken ends nothing here.
@@ -507,6 +521,7 @@ impl<P: Purse> Reader<'_, P> {
         }
         let count = array.len();
         self.take(0, count)?;
+        self.walk(&array, count)?;
         let mut out = Vec::with_capacity(count.min(1024));
         for index in 0..count {
             match self.item(&array, index)?.as_ref().and_then(Node::object) {
@@ -1043,6 +1058,7 @@ impl Function {
                 "lengths of /Bounds, /Encode and /Functions do not match",
             )));
         }
+        reader.walk(&list, count)?;
         let mut functions = Vec::with_capacity(count.min(1024));
         let mut outputs = None;
         let mut cost = 0u64;

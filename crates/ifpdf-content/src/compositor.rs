@@ -177,6 +177,15 @@ struct Walk<'d, 'l> {
     blend: Option<bool>,
 }
 
+/// The names of a sub-dictionary that a walk reads ([`Walk::names`]).
+enum Names {
+    /// Every name, or there is no sub-dictionary.
+    All,
+    Only(BTreeSet<Name>),
+    /// None: the sub-dictionary lies past a chain this walk does not follow.
+    Far,
+}
+
 /// What a walk has met.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Seen {
@@ -307,13 +316,17 @@ impl Walk<'_, '_> {
             Category::Pattern,
             Category::Font,
         ] {
+            // Counted as written, before the model resolves the entries: it skips one that refers
+            // to an undefined object, and many holders can share the sub-dictionary. gs reads no
+            // entry after such a one.
+            let names = match self.names(resources, category)? {
+                Names::Far => continue,
+                Names::All => None,
+                Names::Only(names) => Some(names),
+            };
             let Ok(entries) = resources.entries(category) else {
                 continue;
             };
-            self.count(entries.value.len())?;
-            // The model skips an entry that refers to an undefined object; gs reads no entry
-            // after it.
-            let names = self.names(resources, category);
             let read = entries
                 .value
                 .into_iter()
@@ -338,27 +351,31 @@ impl Walk<'_, '_> {
 
     /// The names of the `category` sub-dictionary this walk reads: before its first entry that
     /// refers to an undefined object, in file order, without those it does not follow
-    /// ([`Walk::follows`]); `None` — every name (or no sub-dictionary).
-    fn names(&mut self, resources: &Resources<'_>, category: Category) -> Option<BTreeSet<Name>> {
+    /// ([`Walk::follows`]). The entries of the sub-dictionary are counted.
+    fn names(&mut self, resources: &Resources<'_>, category: Category) -> Result<Names, Exceeded> {
         let key: &[u8] = match category {
             Category::ExtGState => b"ExtGState",
             Category::XObject => b"XObject",
             Category::Pattern => b"Pattern",
             Category::Font => b"Font",
-            _ => return None,
+            _ => return Ok(Names::All),
         };
         let held;
-        let sub = match resources.dict().get(key)? {
-            raw @ Object::Ref(id) => {
+        let sub = match resources.dict().get(key) {
+            Some(raw @ Object::Ref(id)) => {
                 if !self.follows(raw) {
-                    return Some(BTreeSet::new());
+                    return Ok(Names::Far);
                 }
-                held = self.end(*id)?;
-                held.dict()?
+                held = self.end(*id);
+                held.as_ref().and_then(Value::dict)
             }
-            Object::Dict(dict) => dict,
-            _ => return None,
+            Some(Object::Dict(dict)) => Some(dict),
+            _ => None,
         };
+        let Some(sub) = sub else {
+            return Ok(Names::All);
+        };
+        self.count(sub.len())?;
         let mut names = BTreeSet::new();
         let missing = first_missing(self.doc, sub);
         let mut all = missing.is_none();
@@ -371,7 +388,7 @@ impl Walk<'_, '_> {
                 names.insert(name.clone());
             }
         }
-        (!all).then_some(names)
+        Ok(if all { Names::All } else { Names::Only(names) })
     }
 
     /// Own resources of a holder (form, pattern cell, Type 3 font).

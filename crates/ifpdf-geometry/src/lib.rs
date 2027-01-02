@@ -403,7 +403,9 @@ pub struct Apart {
 /// point fed in, a flattening step and a point that costs no step, the input vertices of each
 /// polygon operation (a normalisation, an intersection with the clip area, a union of glyphs or
 /// stroke pieces), the pairs of edges its crossing count tests and its crossings, its output
-/// vertices, the stroker's piece edges (a thin stroke's segments), the contour items of its marks,
+/// vertices, the stroker's piece edges (a thin stroke's segments), the chords of the curves of a
+/// dashed stroke as an outline, the points it makes to look for how finely the curves of an outline are split (past a free part of 65 536), the contour items of
+/// its marks,
 /// the edge test of a stroke as a path against a clip area, the sweep of a segment that a clip area
 /// cuts into more than eight spans (past the free part of [`Query::budget`]), the numbers of a dash
 /// array of eight or more, 1 for each eight at each use, the points compared to find a ring left
@@ -454,7 +456,8 @@ pub struct Query {
     /// outputs, stroke marks and the points compared to find unchanged subpaths are charged as they
     /// come, after. Stroke pieces that cross more often than they have edges are united in groups,
     /// each an operation charged before it runs. The dash array of a stroke is charged before it is
-    /// read, by its length. A segment that a clip area cuts into more than eight spans is swept: the
+    /// read, by its length, and the chords of the curves of a dashed stroke as an outline before
+    /// they are gone over. A segment that a clip area cuts into more than eight spans is swept: the
     /// sweep is charged before it runs, and the first 65 536 units of the sweeps of a query are
     /// free: they are not in its work. A charge that would pass the budget is not made:
     /// the query gives up there, so its work never passes the budget, and a budget the query does
@@ -517,7 +520,8 @@ pub struct Hit<'a> {
     pub object: &'a Object,
     pub part: Part,
     pub edges: Vec<Edge>,
-    /// The tolerance of the edges in points: the query's, or a large stroke's own (coarser) one.
+    /// The tolerance of the edges in points: the query's, or a coarser one of the stroke's own: of a
+    /// large stroke, and of one whose ends on a curve go farther.
     pub tolerance: f64,
 }
 
@@ -572,7 +576,8 @@ pub enum Edge {
     },
     /// The centre line of a stroke too thin to have an outline at the tolerance (width 0, or
     /// reaching at most half the tolerance from its path): the stroke lies within half the
-    /// tolerance of it.
+    /// tolerance of it. Or a dash of length 0 with butt ends (ISO 32000-2, 8.5.3.2): the line
+    /// across the path, as long as the stroke is wide, without area; two points.
     Hairline { points: Vec<[f64; 2]> },
 }
 

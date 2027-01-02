@@ -265,12 +265,40 @@ impl Rows {
     }
 }
 
+/// Steps of a loop that copies nothing: the tests read how they grow. Empty outside the tests.
+pub(crate) fn steps(count: usize) {
+    #[cfg(test)]
+    tests::steps::add(count);
+    #[cfg(not(test))]
+    let _ = count;
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use ifpdf_color::{Converter, Options, Target};
     use ifpdf_content::{Inks, Src};
     use ifpdf_model::Object;
+
+    /// The steps of the own thread ([`super::steps`]), beside the counter of the heap.
+    pub(crate) mod steps {
+        use std::cell::Cell;
+
+        thread_local! {
+            static ALL: Cell<usize> = const { Cell::new(0) };
+        }
+
+        pub fn add(count: usize) {
+            ALL.set(ALL.get().saturating_add(count));
+        }
+
+        /// What the loops of the thread tell during `f`.
+        pub fn taken(f: impl FnOnce()) -> usize {
+            ALL.set(0);
+            f();
+            ALL.get()
+        }
+    }
 
     /// The heap counter of the own thread: the tests of the binary do not disturb each other.
     #[allow(unsafe_code)]

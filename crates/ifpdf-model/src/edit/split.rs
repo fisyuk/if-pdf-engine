@@ -424,12 +424,12 @@ impl Document {
                 .records
                 .get(entry.record)
                 .and_then(|record| record.attrs.get(key))
-                .map(|raw| pass(raw, &tree.derefs, &self.store));
+                .map(|raw| pass(raw, &tree.derefs, &self.store, &self.ends));
             let passed = matches!(own, Some(Pass::Null | Pass::Missing(_)));
             if entry.read.get(key) == entry.chains.get(key) && !passed {
                 continue;
             }
-            let Some(holder) = tree.read_taken(entry, key, &self.store) else {
+            let Some(holder) = tree.read_taken(entry, key, &self.store, &self.ends) else {
                 continue;
             };
             if holder == entry.record {

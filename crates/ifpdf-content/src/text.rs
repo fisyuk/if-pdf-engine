@@ -73,7 +73,12 @@ const TR7_TYPE3: Clause = Clause {
     bit: 1 << 8,
     text: "Type 3 text in mode 7 is not drawn (ISO 32000-2 9.3.6)",
 };
-const CLAUSES: [Clause; 9] = [
+/// gs moves the glyph by the length of the transformed width.
+const T3_HORIZONTAL: Clause = Clause {
+    bit: 1 << 9,
+    text: "a Type 3 glyph moves by the horizontal component of its width through /FontMatrix (ISO 32000-2 Table 110, Widths)",
+};
+const CLAUSES: [Clause; 10] = [
     TR3_ADVANCE,
     HIDDEN_ADVANCE,
     HIDDEN_CLIP,
@@ -83,6 +88,7 @@ const CLAUSES: [Clause; 9] = [
     CMAP_CODE,
     ZERO_ADVANCE,
     TR7_TYPE3,
+    T3_HORIZONTAL,
 ];
 
 /// A `pdf.by_standard` item of text reading: a bit in the set [`Clauses`] and the record text.
@@ -1371,7 +1377,9 @@ fn width_of(
     }
 }
 
-/// The shift of the gs chain after a glyph in 24.8.
+/// The shift of the gs chain after a glyph in 24.8. A Type 3 width goes by the standard
+/// ([`Font::width`]), by the length of its vector in gs mode alone.
+#[allow(clippy::too_many_arguments)]
 fn gs_advance(
     chain: &Chain,
     font: &Font,
@@ -1380,6 +1388,7 @@ fn gs_advance(
     widths: bool,
     vertical: Option<Num>,
     space: bool,
+    gs_mode: bool,
 ) -> [i64; 2] {
     let g = &text.gs;
     let size = f64::from(g.size);
@@ -1396,6 +1405,9 @@ fn gs_advance(
         // TrueType the FontMatrix is identity). The accuracy: the measurement of step 6 and §26.1
         // by the code.
         let wx = match &font.type3 {
+            Some(type3) if !gs_mode => {
+                crate::font::horizontal(f64::from(raw.gs), f64::from(type3.matrix_gs[0])) as f32
+            }
             Some(type3) => crate::font::type3_width(
                 f64::from(raw.gs),
                 f64::from(type3.matrix_gs[0]),
@@ -1700,6 +1712,7 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
         if render >= 4 && !type3 {
             run.segments_with(1)?;
         }
+        let gs_mode = run.it.gs_mode;
         // The standard's rules where gs differs: a visible glyph after a shift not by gs, a
         // hidden clip glyph, a Type 3 code without a procedure.
         let moved = run
@@ -1787,7 +1800,7 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             code,
             raw: next.raw,
             len: u8::try_from(next.len).unwrap_or(u8::MAX),
-            width: width.map(|(w, _)| font.text_width(w.exact)),
+            width: width.map(|(w, _)| font.text_width(w.exact, gs_mode)),
             matrix: known.then_some(trm),
             gs,
         };
@@ -1808,10 +1821,11 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             match (width, vertical) {
                 (Some((w, source)), false) => {
                     let space_exact = if space { text.word_spacing } else { 0.0 };
-                    let tx =
-                        (font.text_width(w.exact) * text.size + text.char_spacing + space_exact)
-                            * text.scale
-                            / 100.0;
+                    let tx = (font.text_width(w.exact, gs_mode) * text.size
+                        + text.char_spacing
+                        + space_exact)
+                        * text.scale
+                        / 100.0;
                     text.matrix.exact = Matrix::new([1.0, 0.0, 0.0, 1.0, tx, 0.0])
                         .then(&text.matrix)
                         .exact;
@@ -1826,6 +1840,7 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
                                 source == Source::Widths,
                                 None,
                                 space,
+                                gs_mode,
                             ),
                         };
                         chain.advance(by);
@@ -1845,7 +1860,7 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
                         .then(&text.matrix)
                         .exact;
                     if let Some(chain) = &mut show.chain {
-                        let by = gs_advance(chain, &font, text, v, false, Some(v), space);
+                        let by = gs_advance(chain, &font, text, v, false, Some(v), space, gs_mode);
                         chain.advance(by);
                     }
                 }
@@ -1873,7 +1888,7 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
                 object.clip.push((font.clone(), glyph));
             }
             // A shift that gs does not have: mode 3, a hidden show; a Type 3 width outside
-            // FirstChar…LastChar, in gs `/MissingWidth`.
+            // FirstChar…LastChar, in gs `/MissingWidth`, or through a turned `/FontMatrix`.
             if state.text.matrix.exact != at_glyph {
                 if !visible {
                     object.moved.insert(HIDDEN_ADVANCE);
@@ -1883,6 +1898,14 @@ pub(crate) fn resume(run: &mut Run<'_, '_>, mut show: Show) -> Result<(), Error>
             }
             if visible && render != 3 && font.type3_width_differs(code) {
                 object.moved.insert(T3_WIDTH);
+            }
+            if visible
+                && render != 3
+                && !gs_mode
+                && font.type3_turned()
+                && width.is_some_and(|(w, _)| w.exact != 0.0)
+            {
+                object.moved.insert(T3_HORIZONTAL);
             }
             // The gs complaint at a `Tr` change comes only after a visible one: gs does not execute
             // a hidden one.

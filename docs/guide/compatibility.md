@@ -791,6 +791,14 @@ what the engine did; what Ghostscript does is listed on this page.
   font kind. Ghostscript shows nothing and does not move, so the later glyphs of the same
   text object stand elsewhere. The page reports `pdf.by_standard` when such a glyph
   follows a move.
+- The advance of a Type 3 glyph (ISO 32000-2, Table 110, `Widths`): only the horizontal
+  component of the width through the `/FontMatrix` counts, with its sign, and it is 0 where
+  the matrix turns by 90 degrees. Ghostscript moves by the length of the whole vector, so
+  where the first number of the matrix is negative or the second is not 0 the two put the
+  glyphs after the first elsewhere (measured: 256 to 512 pixels at 72 ppi; equal otherwise).
+  This holds on the page, in the outlines of `-dNoOutputFonts`, in the `bbox` device and in
+  `txtwrite`. The page reports `pdf.by_standard` where a glyph is shown after such a move.
+  Under `Options::gs_mode` the engine moves as Ghostscript does.
 - Type 3 text in text rendering mode 7 (ISO 32000-2, 9.3.6: with mode 3 or 7 it "shall not be
   rendered"): the glyphs are not drawn, and the position moves as in Ghostscript, which draws
   them at 7 and hides them at 3 (measured: 1344 pixels). The page reports `pdf.by_standard`.
@@ -851,8 +859,10 @@ what the engine did; what Ghostscript does is listed on this page.
 - `txtwrite`, format 4 and Type 3 glyphs:
   - `Tw` is not added for the two-byte code `<0020>` (ISO 32000-2, 9.3.3); Ghostscript adds
     it (measured);
-  - `adv` of a Type 3 glyph is its width through the `/FontMatrix` (9.2.4); Ghostscript
-    writes the width of `d0` or `d1` over 1000 whatever the matrix (measured);
+  - `adv` of a Type 3 glyph is the horizontal component of its width through the
+    `/FontMatrix` (9.2.4, Table 110), with its sign, 0 where the matrix turns by 90 degrees,
+    and the next glyph stands by it; Ghostscript writes the width of `d0` or `d1` over 1000
+    whatever the matrix (measured);
   - a show inside a Type 3 glyph starts at the exact origin; Ghostscript rounds that origin
     to a whole pixel (measured).
 - `txtwrite`, a simple font with a bare CFF program whose FontMatrix is not
@@ -1952,6 +1962,13 @@ what the engine did; what Ghostscript does is listed on this page.
     a `pdf.by_standard` note. In a PDF 2.0 file the note that an annotation without `/AP` is
     drawn from its other entries is `pdf.gs_repair` (Table 166 requires `/AP` there), in an
     older file `pdf.gs_reading`. Flattening writes the annotation in its blend mode.
+- Text filled or stroked with a tiling pattern at `/TK false` (ISO 32000-2, 9.3.8): each
+  glyph is an object of its own, so where glyphs of one show overlap under transparency they
+  build up. Ghostscript does so for a fill without a soft mask. A stroke, and any show under a
+  soft mask, it paints once (measured on three overlapping glyphs at 72 ppi: 256 pixels for a
+  stroke, 145 for a fill under a soft mask). The page can report `pdf.by_standard` for these
+  two; a fill without a soft mask gives no note. Under `Options::gs_mode` the engine paints
+  as Ghostscript does.
 - A Type 3 glyph with `d0` shown at `/TK false` is one object (ISO 32000-2, 9.3.8): its paints
   compose as a knockout group (11.4.6), each paint with the `ca`, blend mode and soft mask of
   its own graphics state, and the group is composited once. Under a soft mask of the show this
@@ -1988,8 +2005,7 @@ what the engine did; what Ghostscript does is listed on this page.
   the render modes 4 to 7 the clip is empty, as in Ghostscript. ISO 32000-2, 8.3.4, NOTE 3
   leaves the result open. Ghostscript warns of a degenerate text matrix, the engine prints
   nothing. Text at size 0 or with `Tz 0` is another case: it clips nothing (table 103, see
-  above), where Ghostscript leaves an empty clip. `bbox` still counts the stroke of such text
-  (`1 Tr`, `2 Tr`), which the page does not show; Ghostscript gives an empty box (measured).
+  above), where Ghostscript leaves an empty clip.
 - `-dNoOutputFonts`, text under a matrix without an inverse (such as `1 0 0 0 x y Tm`):
   nothing is written, filled or stroked. ISO 32000-2, 8.3.4, NOTE 3 leaves the result open;
   Ghostscript draws nothing.
@@ -2161,19 +2177,22 @@ what the engine did; what Ghostscript does is listed on this page.
   with a warning. Ghostscript converts it (measured at `-sColorConversionStrategy=RGB`, a
   `DeviceCMYK` alternate, 10.08.0). With one `cs` or `CS` for each intent the engine
   converts it too.
-- `pdfwrite` with a colour conversion: a form that sets colour values with `sc`, `scn`, `SC`
-  or `SCN` in the colour space of its callers, which call it in different spaces, stops the run
-  with `transform.context` where the conversion would have to write it differently for them.
+- `pdfwrite` with a colour conversion: a content stream that several pages or callers draw in
+  different colour spaces stops the run with `transform.context` where the conversion would have
+  to write one of its colour operators, whichever it is, differently for them. The spaces differ
+  where a form sets colour values in the space of its callers, and where a named space or a
+  `/Default*` is not the same in the resources of each page or caller. With
+  `-difPDFKeepUnconverted=true` the stream is left as written, with a warning.
   With `-dOverrideICC` at `=CMYK` that includes a form called in an ICC-based CMYK space and in
   DeviceCMYK, both under overprint mode 1: its zeros cover in the first and leave what lies
   beneath in the second (ISO 32000-2, 8.6.7).
-  Ghostscript gives each call its own colour (measured at `-sColorConversionStrategy=CMYK`,
-  10.08.0).
-- `pdfwrite` with `-sColorConversionStrategy=CMYK`: an appearance or a form that the page does
-  not show stops the run with `transform.not_ready` where, under a `/Default*` space, it sets
-  a CalCMYK or Device space, or an `Indexed` or `Pattern` space over one (with `-dOverrideICC`
-  an ICC-based CMYK space too): the engine converts nothing under `/Default*` there.
-  Ghostscript does not stop (measured on a CalCMYK and on an ICC-based CMYK space, 10.08.0).
+  Ghostscript gives each call and each page its own colour (measured at
+  `-sColorConversionStrategy=CMYK` on forms and on pages that share a content stream, 10.08.0).
+- `pdfwrite` with `-sColorConversionStrategy=CMYK`: an appearance or a form that the page does not
+  show stays as written, with `transform.uncalled`, where, under a `/Default*` space, it sets a
+  CalCMYK or Device space, or an `Indexed` or `Pattern` space over one (with `-dOverrideICC` an
+  ICC-based CMYK space too): the engine converts nothing under `/Default*` there. Ghostscript does
+  not stop either (measured on a CalCMYK and on an ICC-based CMYK space, 10.08.0).
 - `-dFastWebView` writes a linearized file (ISO 32000-2, Annex F), as Ghostscript does, with
   cross-reference tables and without object streams. Measured with Ghostscript 10.08.0 on 14 files:
   - its hint stream has two tables, the engine writes the others of Table F.2 too when the document

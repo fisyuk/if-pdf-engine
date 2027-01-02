@@ -16,7 +16,6 @@ mod quiet;
 mod radial;
 mod record;
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ifpdf_color::function::Function;
@@ -41,14 +40,11 @@ use patch::Filler;
 pub(crate) use record::Kept;
 use record::{Facts, Left, Run};
 
-/// The shadings of the page: the `sh` spaces by address, refusals and warnings.
+/// The shadings of the page: refusals and warnings.
 pub(crate) struct Page {
     /// The device matrix of the page (`Geometry::device`, `f32` values): the exact chain of a type
     /// 1 shading ends with it (`ctm.exact` starts at the default user space).
     pub(crate) device: [f64; 6],
-    /// The space of an `sh` event — by the address of its `ColorSpace` in the run cache (lives the
-    /// whole run): the colour conversion cache by the `Arc` address.
-    spaces: BTreeMap<usize, Arc<ColorSpace>>,
     /// The gs complaints (R8): kinds for the refusal and `pdf.gs_repair`.
     pub(crate) repairs: Vec<String>,
     /// The R11 branches in the ordinary mode.
@@ -81,7 +77,6 @@ impl Page {
     pub(crate) fn new(device: [f64; 6]) -> Page {
         Page {
             device,
-            spaces: BTreeMap::new(),
             repairs: Vec::new(),
             refused: Vec::new(),
             warnings: Vec::new(),
@@ -197,15 +192,6 @@ impl Page {
     /// The memory of the page shadings: the cache of decompressed meshes (R13).
     pub(crate) fn memory(&self) -> u64 {
         self.meshes.memory
-    }
-
-    fn space(&mut self, space: &ColorSpace) -> Arc<ColorSpace> {
-        let key = std::ptr::from_ref(space) as usize;
-        Arc::clone(
-            self.spaces
-                .entry(key)
-                .or_insert_with(|| Arc::new(space.clone())),
-        )
     }
 
     /// A gs complaint on a shading drawn as far as its data go: the paint's repair, which the
@@ -359,12 +345,13 @@ fn shifted(matrix: &ifpdf_content::Matrix, offset: (i32, i32)) -> ifpdf_content:
     out
 }
 
-/// `sh` (§3.1): the region — the current clip, the matrix — CTM, `Background` is not drawn.
+/// `sh` (§3.1): the region — the current clip, the matrix — CTM, `Background` is not drawn. The
+/// space is the event's own `Arc`: the colour cache knows it by its address and holds it.
 pub(crate) fn sh(
     dev: &mut Device<'_>,
     paint: &Paint<'_>,
     shading: &Value,
-    space: &ColorSpace,
+    space: &Arc<ColorSpace>,
 ) -> Result<(), Error> {
     crate::image::charge(dev, crate::limits::SHADING)?;
     let state = paint.state;
@@ -373,13 +360,12 @@ pub(crate) fn sh(
     let area = dev.glyph_cut(area)?;
     if area.is_empty() {
         // The checks that leave the shading out run before this return.
-        return check(dev, shading, Arc::new(space.clone()));
+        return check(dev, shading, Arc::clone(space));
     }
     let region = match record::begin(dev, state) {
         Some(kept) => Region::Kept(kept),
         None => Region::Area(area),
     };
-    let space = dev.shading.space(space);
     let cell = match dev.tile_cell() {
         Some(rect) => {
             let over = dev.area_over(&state.clip, Arc::new(Area::Rect(rect)))?;
@@ -413,7 +399,7 @@ pub(crate) fn sh(
         stroke: false,
         default_in_mask: paint.default_in_mask,
     };
-    let drawn = draw(dev, &target, shading, space);
+    let drawn = draw(dev, &target, shading, Arc::clone(space));
     dev.shading.put = None;
     drawn
 }

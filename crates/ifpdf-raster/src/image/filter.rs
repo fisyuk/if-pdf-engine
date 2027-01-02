@@ -163,6 +163,14 @@ impl Window {
     }
 }
 
+/// The weights of the outputs `outputs` by their windows, all and the most of one.
+fn counts(axis: Axis, outputs: Range<u32>, rules: &FilterRules) -> (u64, u64) {
+    outputs.fold((0, 0), |(total, widest): (u64, u64), i| {
+        let count = window(axis, i, rules).count();
+        (total.saturating_add(count), widest.max(count))
+    })
+}
+
 /// Integer weights of the outputs of one axis (items 3–4): each output has pairs (sample number
 /// after edge repetition, weight in 1/4096), in ascending number.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -186,13 +194,7 @@ impl Taps {
         if axis.n == 0 || outputs.is_empty() {
             return Ok(Taps::default());
         }
-        let mut total = 0u64;
-        let mut widest = 0u64;
-        for i in outputs.clone() {
-            let count = window(axis, i, rules).count();
-            total = total.saturating_add(count);
-            widest = widest.max(count);
-        }
+        let (total, widest) = counts(axis, outputs.clone(), rules);
         let entry = std::mem::size_of::<(u32, i32)>() as u64;
         let need = total
             .saturating_mul(entry)
@@ -481,6 +483,8 @@ pub struct Filter {
     /// columns.
     along: u64,
     down: u64,
+    /// The weights of both axes as their windows count them.
+    weights: u64,
     limit_work: u64,
     memory: u64,
 }
@@ -488,15 +492,18 @@ pub struct Filter {
 /// The columns whose sums over the rows are made at once.
 const SUMS: usize = 64;
 
-/// [`Filter::work`] of so many multiplications.
-fn price(along: u64, down: u64) -> u64 {
-    along.div_ceil(128).saturating_add(down.div_ceil(8))
+/// [`Filter::work`] of so many weights and multiplications.
+fn price(weights: u64, along: u64, down: u64) -> u64 {
+    (weights.div_ceil(4))
+        .saturating_add(along.div_ceil(128))
+        .saturating_add(down.div_ceil(8))
 }
 
 impl Filter {
     /// A filter of output columns `cols` and rows `rows` (numbers of axes x and y). The memory of
     /// the weights, of the row ring and of the output row — before allocation, no more than
-    /// `limits.memory`; the work ([`Filter::work`]) no more than `limits.work`.
+    /// `limits.memory`; the work ([`Filter::work`]) no more than `limits.work`, that of the weights
+    /// before they are made.
     pub fn new(
         spec: &FilterSpec,
         cols: Range<u32>,
@@ -529,12 +536,17 @@ impl Filter {
             rules: *rules,
             along: 0,
             down: 0,
+            weights: 0,
             limit_work: limits.work,
             memory: 0,
         };
         if cols.is_empty() || rows.is_empty() || spec.x.n == 0 || spec.y.n == 0 {
             return Ok(filter);
         }
+        let weights = [(spec.x, &cols), (spec.y, &rows)]
+            .map(|(axis, outputs)| counts(axis, outputs.clone(), rules).0);
+        filter.weights = weights[0].saturating_add(weights[1]);
+        check("work", filter.work(), limits.work)?;
         let taps = Taps::new(spec.x, rx, cols.clone(), rules, limits.memory)?;
         let (needs, columns) = spec.reads(&cols, &rows, rules);
         filter.x = Arc::new(Along::new(&taps, spec, &cols, &columns, limits.memory)?);
@@ -578,11 +590,12 @@ impl Filter {
         self.memory
     }
 
-    /// Work, in units of tens of nanoseconds: of the multiplications of weights by samples, a
-    /// 128th of those along the rows, of which one costs under half a nanosecond, and an eighth
-    /// of those down the columns, each rounded up for the filter.
+    /// Work, in units of tens of nanoseconds: a quarter of the weights of both axes, of which one
+    /// takes 4 to 8 ns to make, and of the multiplications of weights by samples, a 128th of
+    /// those along the rows, of which one costs under half a nanosecond, and an eighth of those
+    /// down the columns, each rounded up for the filter.
     pub fn work(&self) -> u64 {
-        price(self.along, self.down)
+        price(self.weights, self.along, self.down)
     }
 
     /// Input rows that affect the visible output rows; [`Filter::push`] skips the others.
@@ -606,7 +619,7 @@ impl Filter {
     fn charge(&mut self, along: u64, down: u64) -> Result<(), Error> {
         let along = self.along.saturating_add(along);
         let down = self.down.saturating_add(down);
-        check("work", price(along, down), self.limit_work)?;
+        check("work", price(self.weights, along, down), self.limit_work)?;
         (self.along, self.down) = (along, down);
         Ok(())
     }

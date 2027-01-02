@@ -9,7 +9,8 @@ use ifpdf_color::{KeepGray, Profiles, transform_api};
 use ifpdf_content::edit::{OpTarget, operators};
 use ifpdf_model::{Body, Bytes, Document, Limits as OpenLimits, Name, ObjId, Object, SaveOptions};
 use ifpdf_transform::{
-    BlackPaint, ColorTarget, ImageEncode, Limits, Model, Plan, Report, Sources, code, run,
+    BlackPaint, ColorTarget, ImageEncode, Limits, Model, Overprint, Plan, Report, Sources, code,
+    run,
 };
 
 const CMYK: &str = "0 1 0 0 k";
@@ -1191,6 +1192,45 @@ fn damaged_profiles_are_told() {
     }
 }
 
+/// A damaged profile inside `/Colorants` of a space that the page paints in is told once, with
+/// its place, also where a form that no page shows, left as written, paints in it too.
+#[test]
+fn a_damaged_profile_of_a_colorant_is_told_once() {
+    let mut bytes = transform_api::rgb(&Profiles::builtin()).to_vec();
+    let size = u32::try_from(bytes.len()).expect("size") + 64;
+    bytes[..4].copy_from_slice(&size.to_be_bytes());
+    let tint = |n: usize| {
+        let ends = ["0 ".repeat(n), "1 ".repeat(n)];
+        format!(
+            "<</FunctionType 2/Domain[0 1]/N 1/C0[{}]/C1[{}]>>",
+            ends[0], ends[1]
+        )
+    };
+    let part = format!("[/Separation/Spot[/ICCBased 70 0 R]{}]", tint(3));
+    let space = format!(
+        "/ColorSpace<</C[/DeviceN[/Spot]/DeviceRGB {}<</Colorants<</Spot {part}>>>>]>>",
+        tint(3)
+    );
+    let paint = "/C cs .5 scn 0 0 9 9 re f /C cs .2 scn 0 0 9 9 re f";
+    for (name, down) in [("page", ""), ("both", paint)] {
+        let mut d = Pdf::new(false);
+        let annots = buttons(&mut d, &["/D 10 0 R"]);
+        d.page("", paint, "", &space, &annots);
+        d.form(10, 101, down, "", &space, "");
+        d.add(70, icc(&bytes, ""));
+        let mut doc = d.open();
+        let report = run(&mut doc, &plan(Model::Cmyk), &Limits::default()).expect(name);
+        let told: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|w| w.code == code::CONTENT)
+            .collect();
+        assert_eq!(told.len(), 1, "{name}: {report}");
+        assert!(told[0].message.contains("damaged"), "{name}: {report}");
+        assert_eq!(told[0].places, ["obj 70 0"], "{name}");
+    }
+}
+
 /// A run with the black paint alone leaves nothing out: only the black was asked for.
 #[test]
 fn black_alone_keeps_uncalled() {
@@ -1494,11 +1534,237 @@ fn memory_of_uncalled_streams_adds_up() {
         unconverted(&report.unwrap_or_else(|e| panic!("{tries} {memory}: {e}"))).len()
     };
     // One stream holds less than `room`, eight hold more; what does not fit stays as written.
-    let room = (1..20)
+    // From 1,024 on: the record of the page's own operator counts too, and takes some 370 bytes.
+    let room = (10..20)
         .map(|bits| 1 << bits)
         .find(|memory| kept(1, *memory) == 0);
     let room = room.expect("one stream");
     assert_eq!(kept(8, Limits::default().memory), 0);
     let left = kept(8, 2 * room);
     assert!((1..8).contains(&left), "{room}: {left}");
+}
+
+/// A tiling pattern that nothing paints with calls a form of the page, which turns overprint on
+/// after many calls. The calls that wait fill the memory for a while: the form is looked at to its
+/// end or the pattern stays as written, whatever the limit.
+#[test]
+fn a_form_that_fills_the_memory_is_not_passed_over() {
+    let with = |memory: usize| {
+        let mut d = Pdf::new(false);
+        let form = "/Type/XObject/Subtype/Form/BBox[0 0 9 9]";
+        let state = "/ExtGState<</S<</OP true/op true/OPM 1>>>>";
+        let own = format!("{form}/Resources<</XObject<</G 6 0 R>>{state}>>");
+        d.add(5, stream(&own, &("/G Do ".repeat(8_000) + "/S gs")));
+        d.add(6, stream(form, ""));
+        let tiles = unpainted_tiles(&mut d, &[(String::new(), String::new())]);
+        let tile = "/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9";
+        let own = format!("{tile}/YStep 9/Resources<</XObject<</F 5 0 R>>>>");
+        d.add(100, stream(&own, "1 0 0 rg 0 0 9 9 re f /F Do"));
+        d.page("", "/F Do", "/F 5 0 R", &tiles, "");
+        let mut plan = plan(Model::Cmyk);
+        plan.colors.as_mut().expect("colors").overprint = Overprint::Visible;
+        let mut limits = Limits::default();
+        limits.memory = memory;
+        match run(&mut d.open(), &plan, &limits) {
+            Ok(report) => Some(unconverted(&report)),
+            Err(error) => {
+                assert_eq!(error.code, code::LIMIT, "{memory}: {error}");
+                None
+            }
+        }
+    };
+    const STEP: usize = 16 << 10;
+    let left = Some(vec!["obj 100 0".to_string()]);
+    assert_eq!(with(Limits::default().memory), left);
+    // The calls that wait take 128 KB: the first limits that the run passes are in that.
+    let first = (1..256).find(|steps| with(steps * STEP).is_some());
+    let first = first.expect("a limit that the run passes");
+    for steps in first..first + 16 {
+        assert_eq!(with(steps * STEP), left, "{steps}");
+    }
+}
+
+/// Two pages share an appearance that no print shows. Their `/DefaultGray` are equal under two
+/// numbers: it is converted; they differ: it stays as written; another name that begins with
+/// `Default` is no default colour space (ISO 32000-2, 8.6.5.6).
+#[test]
+fn defaults_of_pages_by_content() {
+    let with = |name: &str, other: &str, beside: &str| {
+        let mut d = Pdf::new(false);
+        let cal = |gamma: &str| format!("[/CalGray<</WhitePoint[.9505 1 1.089]/Gamma {gamma}>>]");
+        d.add(20, cal("2"));
+        d.add(21, cal(other));
+        d.add(22, "22 0 R");
+        d.form(30, 1, "0 g", "", "", "");
+        // It sets no colour: one that does stays as written under any `/Default*`.
+        d.form(31, 9, "", "", "", "");
+        for page in [20, 21] {
+            let space = format!("/ColorSpace<<{beside}/{name} {page} 0 R>>");
+            d.page("", "0 0 9 9 re f", "", &space, "/Annots[32 0 R]");
+            let body = d.objects[&3].clone();
+            d.add(page + 20, body);
+        }
+        let annot = "/Type/Annot/Subtype/Widget/FT/Btn/T(b)/F 4/Rect[0 0 9 9]";
+        d.add(32, format!("<<{annot}/AP<</N 30 0 R/D<</X 31 0 R>>>>>>"));
+        d.add(2, "<</Type/Pages/Kids[40 0 R 41 0 R]/Count 2>>");
+        let report = run(&mut d.open(), &plan(Model::Rgb), &Limits::default());
+        let report = report.expect("run");
+        println!("{name} {other}: {report}");
+        (report.uncalled.down, report.uncalled_kept)
+    };
+    assert_eq!(with("DefaultGray", "2", ""), (1, 0));
+    assert_eq!(with("DefaultGray", "1", ""), (0, 1));
+    assert_eq!(with("DefaultX", "1", ""), (1, 0));
+    // The entry beside it cannot be read.
+    assert_eq!(with("DefaultGray", "1", "/Bad 22 0 R"), (0, 1));
+}
+
+/// Fonts that share their glyphs, each with an `/XObject` of its own: each glyph keeps where every
+/// font finds its names, and that counts.
+#[test]
+fn sources_of_glyphs_count_against_memory() {
+    let mut d = images(false, "", 1, "");
+    let procs: String = (0..1_000)
+        .map(|i| format!("/g{i} {} 0 R", 1_000 + i))
+        .collect();
+    d.add(8, format!("<<{procs}>>"));
+    for num in 1_000..2_000 {
+        d.add(num, stream("", "9 0 d0 0 0 1 1 re f"));
+    }
+    let (mut fonts, mut text) = (String::new(), "BT ".to_string());
+    for num in 100..200 {
+        fonts.push_str(&format!("/T{num} {num} 0 R"));
+        text.push_str(&format!("/T{num} 9 Tf (a) Tj "));
+        d.add(
+            num,
+            format!(
+                "<</Type/Font/Subtype/Type3/FontBBox[0 0 9 9]/FontMatrix[.1 0 0 .1 0 0]\
+                 /FirstChar 97/LastChar 97/Widths[9]/Encoding<</Differences[97/g0]>>\
+                 /CharProcs 8 0 R/Resources<</XObject<</X{num} 6 0 R>>>>>>"
+            ),
+        );
+    }
+    d.cmyk(6, 2, "");
+    d.add(4, stream("", &(text + "ET")));
+    let page = d.objects[&3].replace("/Resources<<", &format!("/Resources<</Font<<{fonts}>>"));
+    d.add(3, page);
+    let with = |memory: usize| {
+        let mut limits = Limits::default();
+        limits.memory = memory;
+        let report = run(&mut d.open(), &plan(Model::Rgb), &limits);
+        report.map(|_| ()).map_err(|e| e.code)
+    };
+    assert_eq!(with(1 << 30), Ok(()));
+    assert_eq!(with(2 << 20), Err(code::LIMIT.to_string()));
+}
+
+/// Two Type 3 fonts written in the `/Font` of an appearance that no page shows, each with resources
+/// of its own: every glyph is tried by itself, and it and the spaces of its font come out as in the
+/// same file with the fonts in objects of their own.
+#[test]
+fn fonts_written_in_a_hidden_appearance() {
+    let of = |direct: bool| {
+        let mut d = Pdf::new(false);
+        let ap = buttons(&mut d, &["/D 20 0 R"]);
+        d.page("", "", "", "", &ap);
+        d.add(40, icc(transform_api::rgb(&Profiles::builtin()), ""));
+        let mut fonts = String::new();
+        for (num, space) in [
+            (50, "[/ICCBased 40 0 R]"),
+            (52, "[/CalRGB<</WhitePoint[0.9505 1 1.089]>>]"),
+        ] {
+            let names = format!("/ColorSpace<</C {space}>>");
+            type3(
+                &mut d,
+                num,
+                &["9 0 d0 /C cs 1 0 0 sc 0 0 1 1 re f"],
+                "",
+                &names,
+            );
+            let font = d.objects.get(&num).expect("font").clone();
+            match direct {
+                true => fonts.push_str(&format!("/T{num} {font}")),
+                false => fonts.push_str(&format!("/T{num} {num} 0 R")),
+            }
+        }
+        d.add(
+            20,
+            stream(
+                &format!("/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<</Font<<{fonts}>>>>"),
+                "0 g 0 0 1 1 re f",
+            ),
+        );
+        let mut doc = d.open();
+        let report = run(&mut doc, &plan(Model::Cmyk), &Limits::default()).expect("run");
+        let glyphs = [51, 53].map(|num| body(&doc, num));
+        let Body::Stream(form) = &doc.get(ObjId { num: 20, r#gen: 0 }).unwrap().unwrap().body
+        else {
+            panic!("no form");
+        };
+        let spaces = ["T50", "T52"].map(|font| {
+            let mut value = Object::Dict(form.dict.clone());
+            for key in ["Resources", "Font", font, "Resources", "ColorSpace", "C"] {
+                if let Object::Ref(id) = value {
+                    let Body::Object(object) = &doc.get(id).unwrap().unwrap().body else {
+                        panic!("{key}");
+                    };
+                    value = object.clone();
+                }
+                value = value
+                    .as_dict()
+                    .expect(key)
+                    .get(key.as_bytes())
+                    .expect(key)
+                    .clone();
+            }
+            format!("{value:?}")
+        });
+        (glyphs, spaces, unconverted(&report))
+    };
+    let (direct, apart) = (of(true), of(false));
+    assert!(apart.2.is_empty(), "{:?} {:?}", apart.2, apart.1);
+    assert_eq!(direct, apart);
+}
+
+/// An operand too many changes nothing in an appearance that no page shows: the space of `cs`, the
+/// numbers of `rg`, the form of `Do`.
+#[test]
+fn an_operand_too_many_in_a_hidden_appearance() {
+    let of = |content: &str| {
+        let mut d = Pdf::new(false);
+        let ap = buttons(&mut d, &["/D 20 0 R"]);
+        d.page("", "", "", "", &ap);
+        d.add(40, icc(transform_api::rgb(&Profiles::builtin()), ""));
+        let form = "/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<<";
+        d.add(
+            20,
+            stream(
+                &format!("{form}/ColorSpace<</I[/ICCBased 40 0 R]>>/XObject<</F 21 0 R>>>>"),
+                content,
+            ),
+        );
+        d.add(21, stream(&format!("{form}>>"), "1 0 0 sc 0 0 1 1 re f"));
+        let mut doc = d.open();
+        let report = run(&mut doc, &plan(Model::Cmyk), &Limits::default()).expect("run");
+        let text = |num: u32| {
+            let ops = operators(&doc, OpTarget::Stream(ObjId { num, r#gen: 0 }));
+            let ops = ops.expect("operators");
+            let ops = ops
+                .iter()
+                .map(|op| format!("{:?} {:?}", op.operands, op.name));
+            ops.collect::<Vec<_>>().join("\n").replace("Int(9), ", "")
+        };
+        (
+            [20, 21].map(text),
+            at(&doc, 20, &["Resources", "ColorSpace", "I"]),
+            unconverted(&report),
+        )
+    };
+    for content in [
+        "9 /I cs 1 0 0 sc 0 0 1 1 re f",
+        "9 1 0 0 rg 0 0 1 1 re f",
+        "/I cs 9 /F Do",
+    ] {
+        assert_eq!(of(content), of(&content.replace("9 ", "")), "{content}");
+    }
 }

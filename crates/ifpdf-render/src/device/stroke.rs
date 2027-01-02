@@ -55,7 +55,10 @@ pub(super) struct Strokes {
     reflected: bool,
     /// The dash of the last stroke in `f32` — a copy per `d` and length multiplier, not per stroke:
     /// the same `Arc` of the state with the same multiplier — the same array.
-    pub(super) dash: Option<DashOf>,
+    dash: Option<DashOf>,
+    /// The dashes converted ([`Strokes::keep_dash`]).
+    #[cfg(test)]
+    pub(crate) converted: u64,
     /// Strokes of a glyph path where the rule of ISO 32000-1 §9.3.6 replaced the gs rule (pen and
     /// dash in user space, fill and stroke per glyph): into the discrepancy count and its own
     /// `pdf.by_standard` text.
@@ -135,6 +138,8 @@ impl Strokes {
             glyphs: 0,
             reflected: xy * yx > xx * yy,
             dash: None,
+            #[cfg(test)]
+            converted: 0,
             text_differs: 0,
             written: false,
             cell_clip: None,
@@ -271,27 +276,66 @@ impl Strokes {
         }
     }
 
-    /// Bytes of the dash copy — into the memory estimate of the stroke.
-    fn dash_memory(&self) -> u64 {
-        self.dash.as_ref().map_or(0, |(_, _, array)| {
-            (array.capacity() as u64).saturating_mul(4)
-        })
+    /// The dash `dash` over `divisor` is the one kept.
+    fn has_dash(&self, dash: &Arc<ifpdf_content::Dash>, divisor: f64) -> bool {
+        (self.dash.as_ref())
+            .is_some_and(|(arc, bits, _)| Arc::ptr_eq(arc, dash) && *bits == divisor.to_bits())
+    }
+
+    /// Keep the dash `dash` over `divisor` for a stroke that reads it ([`kept_dash`]).
+    fn keep_dash(&mut self, dash: &Arc<ifpdf_content::Dash>, divisor: f64) {
+        if self.has_dash(dash, divisor) {
+            return;
+        }
+        // The elements are already f32 by the gs reading (R3): the conversion is exact. The dash of
+        // a glyph path in user space with a similar Trm — lengths / s in f32, as gs would read them
+        // from the file.
+        let array = dash.array.iter().map(|&v| (v / divisor) as f32).collect();
+        self.dash = Some((Arc::clone(dash), divisor.to_bits(), array));
+        #[cfg(test)]
+        {
+            self.converted += 1;
+        }
     }
 }
 
+/// The dash that `kept` holds of `dash` over `divisor` ([`Strokes::keep_dash`]); an empty one is no
+/// dash.
+fn kept_dash<'k>(
+    kept: &'k Option<DashOf>,
+    dash: &ifpdf_content::Dash,
+    divisor: f64,
+) -> Option<Dash<'k>> {
+    let (_, _, array) = kept.as_ref()?;
+    (!array.is_empty()).then(|| Dash {
+        array,
+        phase: dash.phase / divisor,
+    })
+}
+
+/// The bytes of the numbers of a dash, converted for its stroke or not: the estimate of a stroke
+/// does not hang on the strokes before it.
+fn dash_memory(dash: &ifpdf_content::Dash) -> u64 {
+    (dash.array.len() * size_of::<f32>()) as u64
+}
+
+/// The numbers of a dash that are converted without a look at whether its stroke is drawn.
+const SHORT_DASH: usize = 64;
+
 /// The dash of a stroke, the bits of its length multiplier and its array in `f32`
 /// ([`Strokes::dash`]).
-pub(super) type DashOf = (Arc<ifpdf_content::Dash>, u64, Vec<f32>);
+type DashOf = (Arc<ifpdf_content::Dash>, u64, Vec<f32>);
 
 /// The scalars of a cut composed stroke's [`Stroke`] for its search
-/// ([`Device::stroke_search_uncut`]); the dash array stays in [`Strokes`]' cache, `phase` is its
-/// phase where it is in effect.
+/// ([`Device::stroke_search_uncut`]), and the dash of the state over its divisor: a later walk
+/// reads it when the one kept is another stroke's.
 pub(super) struct Scalars {
     width: f32,
     cap: Cap,
     join: Join,
     miter: f32,
-    phase: Option<f64>,
+    dash: Arc<ifpdf_content::Dash>,
+    divisor: f64,
     adjust: bool,
     gs_adjust: bool,
     gs: bool,
@@ -305,6 +349,11 @@ pub(super) struct Scalars {
 }
 
 impl Scalars {
+    /// The bytes of the numbers of its dash.
+    pub(super) fn dash_memory(&self) -> u64 {
+        dash_memory(&self.dash)
+    }
+
     /// The margin of this stroke for [`ifpdf_raster::stroke_reaches`].
     fn margin(&self) -> f64 {
         let side = ifpdf_raster::thin_side(self.width, self.adjust, self.gs, self.output_pixel);
@@ -682,6 +731,7 @@ impl Device<'_> {
         held: u64,
         ask: impl FnOnce(&ifpdf_raster::Path, &Stroke<'_>, &Gradient) -> Result<T, ifpdf_raster::Error>,
     ) -> Result<T, Error> {
+        self.strokes.keep_dash(&pen.dash, pen.divisor);
         let memory_now = self.memory_now().saturating_add(held);
         let mut fill_limits = self.raster_limits();
         fill_limits.memory = self.limits.memory.saturating_sub(memory_now);
@@ -690,12 +740,7 @@ impl Device<'_> {
             cap: pen.cap,
             join: pen.join,
             miter: pen.miter,
-            dash: self
-                .strokes
-                .dash
-                .as_ref()
-                .zip(pen.phase)
-                .map(|((_, _, array), phase)| Dash { array, phase }),
+            dash: kept_dash(&self.strokes.dash, &pen.dash, pen.divisor),
             adjust: pen.adjust,
             gs_adjust: pen.gs_adjust,
             gs: pen.gs,
@@ -1225,23 +1270,20 @@ impl Device<'_> {
             }
             _ => self.strokes.grid(area.outer(), self.in_tile()),
         };
-        let strokes = &mut self.strokes;
-        if !strokes.dash.as_ref().is_some_and(|(arc, bits, _)| {
-            Arc::ptr_eq(arc, &line.dash) && *bits == divisor.to_bits()
-        }) {
-            // The elements are already f32 by the gs reading (R3): the conversion is exact. The
-            // dash of a glyph path in user space with a similar Trm — lengths / s in f32, as gs
-            // would read them from the file.
-            let array = line
-                .dash
-                .array
-                .iter()
-                .map(|&v| (v / divisor) as f32)
-                .collect();
-            strokes.dash = Some((Arc::clone(&line.dash), divisor.to_bits(), array));
+        // The raster leaves out a stroke that does not reach the clip before it reads the dash: a long
+        // one is not converted for it.
+        let read = line.dash.array.len() <= SHORT_DASH
+            || self.strokes.has_dash(&line.dash, divisor)
+            || ifpdf_raster::stroke_reaches(
+                raster.get(),
+                (width, cap(line.cap), join(line.join), line.miter as f32),
+                margin(side, step),
+                area.outer(),
+            );
+        if read {
+            self.strokes.keep_dash(&line.dash, divisor);
         }
-        let dash_memory = strokes.dash_memory();
-        let memory_now = self.memory_now().saturating_add(dash_memory);
+        let memory_now = self.memory_now().saturating_add(dash_memory(&line.dash));
         let mut fill_limits = self.raster_limits();
         fill_limits.memory = self.limits.memory.saturating_sub(memory_now);
         let Strokes {
@@ -1287,14 +1329,10 @@ impl Device<'_> {
         // for the second pass of a stroke it paints.
         let again = (zeroed && window.is_some() && !matches!(pass, Pass::Area | Pass::Shading))
             .then(|| (gradient.clone(), *work));
-        let dash = dash
-            .as_ref()
-            .map(|(_, _, array)| array.as_slice())
-            .filter(|array| !array.is_empty())
-            .map(|array| Dash {
-                array,
-                phase: line.dash.phase / divisor,
-            });
+        let dash = match read {
+            true => kept_dash(dash, &line.dash, divisor),
+            false => None,
+        };
         let s = Stroke {
             width,
             cap: cap(line.cap),
@@ -1324,7 +1362,8 @@ impl Device<'_> {
                 cap: s.cap,
                 join: s.join,
                 miter: s.miter,
-                phase: s.dash.as_ref().map(|d| d.phase),
+                dash: Arc::clone(&line.dash),
+                divisor,
                 adjust: s.adjust,
                 gs_adjust: s.gs_adjust,
                 gs: s.gs,
@@ -1539,10 +1578,7 @@ impl Device<'_> {
                     raster.get().clone(),
                     Arc::clone(&state.clip),
                     pen,
-                    (
-                        self.strokes.dash.clone(),
-                        self.thin_rect().filter(|_| masked),
-                    ),
+                    self.thin_rect().filter(|_| masked),
                 )));
             }
         } else if let (Some((pen, memory)), Some(_), Some(runs)) = (kept, rows, out.as_ref())
@@ -2252,5 +2288,105 @@ pub(super) fn shading_pattern<'a>(
             .filter(|p| p.shading.is_some())
             .cloned(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::prepared::tests::staged_in;
+
+    /// The dashes converted on a page of 100 by 400 pt with the content `content`, its memory, and
+    /// the numbers of the dash kept last; `window`: of the rows from 0 to 20.
+    fn dashes(content: &str, composing: bool, window: bool) -> (u64, u64, usize) {
+        let mut options = crate::Options::new(72);
+        options.threads = 1;
+        options.window = window.then_some(crate::Window {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 20,
+        });
+        let objects = [
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 400] /Contents 4 0 R /Resources << \
+             /Pattern << /P 5 0 R >> >> >>"
+                .to_owned(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 50 300] /XStep 50 /YStep 300 \
+             /Resources << >> /Length 24 >>\nstream\n0 0 0 1 k 0 0 9 290 re f\nendstream"
+                .to_owned(),
+        ];
+        staged_in(
+            u64::MAX,
+            &objects,
+            composing,
+            &options,
+            |(page, run, _, device)| {
+                let mut device = device();
+                if window {
+                    let held = ifpdf_raster::PixelRect {
+                        x0: 0,
+                        y0: 0,
+                        x1: 100,
+                        y1: 20,
+                    };
+                    device.image_cut.hold(held, false, false);
+                }
+                run.run_measured(page, &mut device).0.unwrap();
+                assert!(device.error.is_none(), "{:?}", device.error);
+                let kept = device.strokes.dash.as_ref();
+                (
+                    device.strokes.converted,
+                    device.spent.memory,
+                    kept.map_or(0, |(_, _, numbers)| numbers.len()),
+                )
+            },
+        )
+    }
+
+    /// A dash of `numbers` numbers.
+    fn dash(numbers: usize) -> String {
+        format!("[{}] 0 d ", "3 2 ".repeat(numbers / 2))
+    }
+
+    /// A stroke off the page converts no long dash, however often two of them take turns, and its
+    /// memory is that of its own dash, whatever the one before it.
+    #[test]
+    fn a_stroke_off_the_page_converts_no_dash() {
+        let off = "200 10 m 250 10 l S ";
+        let turns = format!("q {}{off}Q q {}{off}Q ", dash(1000), dash(1002)).repeat(50);
+        assert_eq!(dashes(&turns, false, false).0, 0);
+        let on = "10 10 m 90 10 l S ";
+        assert_eq!(dashes(&format!("{}{on}", dash(1000)), false, false).0, 1);
+        // Four bytes for each number of its own, which are not made; not those of the one kept.
+        let memory = |before: usize, own: usize| {
+            let content = format!("q {}{on}Q {}{off}", dash(before), dash(own));
+            dashes(&content, false, false).1
+        };
+        assert_eq!(memory(2, 30_000) - memory(2, 20_000), 40_000);
+        assert_eq!(memory(20_000, 30_000), memory(2, 30_000));
+    }
+
+    /// A stroke past a window converts its own dash, once for itself and the search of the whole
+    /// clip, under the compositor and for the tiles of a tall cell, which count its bytes too. By
+    /// which dash it is asked after another stroke, `tests/window.rs` shows by pixels.
+    #[test]
+    fn a_stroke_past_the_window_converts_its_own_dash() {
+        let (past, off) = ("10 10 m 90 10 l S ", "200 10 m 250 10 l S ");
+        let longer = format!("q {}{off}Q ", dash(2000));
+        let asked = |content: &str, composing| {
+            let (converted, _, kept) = dashes(&format!("{longer}{content}"), composing, true);
+            (converted, kept)
+        };
+        assert_eq!(asked(&format!("{}{past}", dash(1000)), true), (1, 1000));
+        let tiled = |numbers, at: &str| format!("/Pattern CS /P SCN 5 w {}{at}", dash(numbers));
+        assert_eq!(asked(&tiled(1000, past), false), (1, 1000));
+        assert_eq!(asked(&tiled(1000, off), false), (0, 0));
+        // The tiles of the stroke past the window live beside what its area is built from: they need
+        // more than the stroke alone at any length.
+        let memory = |at| dashes(&tiled(40_000, at), false, true).1;
+        assert!(memory(past) > memory(off));
     }
 }

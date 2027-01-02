@@ -64,7 +64,7 @@ and a report of its own; the rustdoc of the crate gives them.
 | PNG by rows | `ifpdf-preview` | `PngRows`: an `ImageRows` consumer that writes a PNG file row by row, `PngRows::finish` gives the file; every 8-bit PNG of the crate (`Preview::png`, `Image::png`, `preview_file`) and of the command line's PNG devices comes from it. `PngRows::at` and `Image::png_at` take a resolution per axis, as `Image::jpeg_at` does for JPEG |
 | Repeated renders | `ifpdf-render` | `KeptDocument::new`, then `Options::kept`; `KeptDocument::with_records` with an `ImageRecords` hook keeps decoded images past the process |
 | Colour profiles | `ifpdf-color` | `Profiles::builtin`, `Profiles::new`, `proof_chains` |
-| Conversion | `ifpdf-transform` | `run` with a `Plan`: device settings, colour, black, inks, transparency flattening, annotations |
+| Conversion | `ifpdf-transform` | `run` with a `Plan`: device settings, colour, black, inks, transparency flattening, annotations; `run_with`: the colour of the objects that a list names (`Selection`) and nothing else, with an outcome and the pages for each |
 | Conversion | `ifpdf-downsample` | `run`: image resolution and compression; `run_with`: the same over a list of chosen images and inline images (`Selection`), with an outcome and the pages for each |
 | Conversion | `ifpdf-text-paths` | `run`: text to outlines; `run_with`: the same for the text-showing operators that a list names (`Selection`), with an outcome and the pages for each |
 | Conversion | `ifpdf-version` | `lower` with `Limits::for_ppi`: the PDF version lowered to 1.3–1.6 |
@@ -521,7 +521,9 @@ equivalents are those of the whole page; the warnings are those of what the wind
 processes (an object that misses it is left out, see below); `Spent` and the band counters
 are the window's. A limit that counts painted work (such as `pixels` or `work`), and a limit
 reached only by an object the window leaves out (building its clip, decoding its image), may let
-a window pass where the whole page is refused.
+a window pass where the whole page is refused. Within one fill of a repeated pattern cell of the
+limit `work` the reverse can happen: the window still has the work to repeat the cell, and too
+little is left for what follows; the page draws the cell tile by tile, which can cost less.
 
 The memory of a window follows its size in pixels, not the resolution: for one content the
 peak at 4608 ppi (`Spent::memory`, and the heap that a render allocates) is in the tests at
@@ -1675,8 +1677,11 @@ those of what it processes: it leaves out the objects that miss it and cuts an i
 area. So a record put by a window render that left an object out or cut a draw serves that window
 again and no other; one put by a window render that left nothing out and cut nothing serves renders
 without a window and windows that hold its window; one put by a render without a window serves only
-renders without a window. Records of several resolutions live at once (a viewer's current level
-and its neighbours), the least recently used leaving first with the other entries.
+renders without a window. A window render that counted a repeated tiling cell toward `Limits::work`
+only in the rows it shows, and so below the count over the whole box of the painted area, has cut a
+draw in this sense, also for `Limits::cut_page_bytes` below. Records of several resolutions live at
+once (a viewer's current level and its neighbours), the least recently used leaving first with the
+other entries.
 
 A rough window render (`Options::rough_window`) puts no page record and takes none, so an exact
 render after it, of the same window, a panned one or at another k, is served and put as if the
@@ -1712,7 +1717,9 @@ place of its glyphs. `KeptStats::units_skipped` counts the paths, images and sha
 renders passed without a visit because their boxes miss the window; a text show, a paint with a
 pattern or under a soft mask and a paint that a check of its own keeps are visited one by one.
 `KeptStats::redone` counts a served render that took a shading or image record from the prepared
-page and then refused. The output, `Spent` and the records of a served window are those of its
+page and then refused, and one that near the limit `work` repeated a pattern cell where the
+render that prepared the page drew it tile by tile, or the other way round: it is rendered again
+from the content. The output, `Spent` and the records of a served window are those of its
 fresh render. A prepared page is held against the store's limit like any entry.
 
 The store also keeps the ink list of a page: the answer of the census, the first pass over the

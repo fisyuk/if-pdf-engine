@@ -42,12 +42,15 @@ pub(crate) const PIECE_SHIFT: u32 = 3;
 /// so it makes thin segments and no piece edges), within the stroker (`StrokeWork::segments`;
 /// about 22 ns each in the run-3 probe).
 pub(crate) const THIN_SEGMENT: u64 = 2;
+/// A point the stroker makes to look for the depths of an outline's curves (`StrokeWork::depths`),
+/// after: about 12 ns. The stroker bounds them for a stroke.
+const DEPTH: u64 = 1;
 /// A contour item of a stroke mark, as it comes.
 pub(crate) const MARK: u64 = 1;
 /// The edge test of a line against a clip area: `(segments · clip-area vertices) >> EDGE_TEST`.
 pub(crate) const EDGE_TEST: u32 = 3;
-/// The sweeps of lines over clip areas ([`Work::sweep`]) that one [`Work`] does not count: some
-/// 0.7 ms, 1/32 of the default budget.
+/// The sweeps of lines over clip areas ([`Work::sweep`]) that one [`Work`] does not count, and as
+/// much again of the search for depths ([`Work::depths`]): some 0.7 ms, 1/32 of the default budget.
 const FREE: u64 = 1 << 16;
 /// The numbers of a dash made the stroker's, at each call of it: `numbers >> DASH`, before.
 pub(crate) const DASH: u32 = 3;
@@ -79,6 +82,8 @@ pub(crate) struct Work {
     pub(crate) gave_up: bool,
     /// What is left of [`FREE`].
     free: u64,
+    /// What is left of [`FREE`] for the points of [`Work::depths`].
+    depths: u64,
     /// The edges of the operation being charged, and those it pairs with ([`sweep`]'s `others`).
     edges: Vec<Edge>,
     others: Vec<Edge>,
@@ -100,6 +105,7 @@ impl Work {
             on: false,
             gave_up: false,
             free: FREE,
+            depths: FREE,
             edges: Vec::new(),
             others: Vec::new(),
             sweeper: Sweeper::default(),
@@ -140,6 +146,14 @@ impl Work {
         let free = units.min(self.free);
         self.free -= free;
         self.charge(units - free)
+    }
+
+    /// The charge of the `points` a stroke made to look for its depths, after it: from the free
+    /// part first.
+    pub(crate) fn depths(&mut self, points: u64) -> u64 {
+        let free = points.min(self.depths);
+        self.depths -= free;
+        DEPTH.saturating_mul(points - free)
     }
 
     /// Makes the charge `n`, or refuses it whole when it would pass the budget: the count stays,
@@ -671,6 +685,22 @@ pub(crate) fn normalize(
     Ok(boolean::normalize(contours, fill))
 }
 
+/// The area of a piece of a stroke under non-zero, normalised on the stroke's grid, charged as
+/// [`normalize`]; its contours lie within the grid's room.
+pub(crate) fn normalize_piece(
+    work: &mut Work,
+    contours: &[Vec<[f64; 2]>],
+    grid: &boolean::Grid,
+) -> Result<Area, Error> {
+    if work.on {
+        edges_of(contours.iter(), None, &mut work.edges);
+        work.others.clear();
+        let vertices = work.edges.len() as u64;
+        return operation(work, NORMALIZE, vertices, || grid.normalize(contours));
+    }
+    Ok(grid.normalize(contours))
+}
+
 /// The area the contours bound under `fill` within a normalised area, charged; the crossings
 /// counted before are the contours' own and those between the contours and the area's edges whose
 /// box meets the contours' box.
@@ -741,21 +771,26 @@ pub(crate) fn union(work: &mut Work, areas: &[Area]) -> Result<Area, Error> {
     Ok(boolean::union(areas))
 }
 
-/// The union of the pieces of a stroke (normalised areas in the order of its path), charged. Up to
-/// [`GROUP`] areas, or with no more crossings than edges, it is [`union`], at its charge. With
-/// more, whose one union takes a time that grows faster than its input, every [`GROUP`]
-/// consecutive areas are united, level by level, until one is left: neighbours on the path
-/// overlap, so a group shrinks early. Each group is an operation with its own count and charge, a
-/// last group of one too; all are on the grid of the one union ([`boolean::Grid`]).
+/// The union of the pieces of a stroke (areas normalised on `grid` in the order of its path),
+/// charged. Up to [`GROUP`] areas, or with no more crossings than edges, it is one union, at the
+/// charge of [`union`]. With more, whose one union takes a time that grows faster than its input,
+/// every [`GROUP`] consecutive areas are united, level by level, until one is left: neighbours on
+/// the path overlap, so a group shrinks early. Each group is an operation with its own count and
+/// charge, a last group of one too; all are on the grid of the pieces ([`boolean::Grid`]).
+///
 ///
 /// The count that chooses stops once it passes the edges, or once the budget left does not hold
 /// what either way charges at least: every edge once in a union and the pairs counted so far.
 /// Before the groups those pairs are charged.
-pub(crate) fn union_pieces(work: &mut Work, mut areas: Vec<Area>) -> Result<Area, Error> {
-    if areas.len() <= GROUP {
-        return union(work, &areas);
-    }
+pub(crate) fn union_pieces(
+    work: &mut Work,
+    mut areas: Vec<Area>,
+    grid: &boolean::Grid,
+) -> Result<Area, Error> {
     let v = own_edges(work, &areas);
+    if areas.len() <= GROUP {
+        return operation(work, UNION, v, || grid.union(&areas));
+    }
     let base = UNION.saturating_mul(v);
     let left = work.left();
     if base > left {
@@ -768,12 +803,9 @@ pub(crate) fn union_pieces(work: &mut Work, mut areas: Vec<Area>) -> Result<Area
     }
     if counts.crossings <= v {
         // The count is complete.
-        return paid(work, total(base, counts, v), || boolean::union(&areas));
+        return paid(work, total(base, counts, v), || grid.union(&areas));
     }
     work.charge(PAIR.saturating_mul(counts.pairs))?;
-    let Some(grid) = boolean::Grid::of(&areas) else {
-        return Ok(Area::new());
-    };
     while areas.len() > 1 {
         let mut next = Vec::with_capacity(areas.len().div_ceil(GROUP));
         for group in areas.chunks(GROUP) {
@@ -1028,9 +1060,19 @@ mod tests {
             let area = union(&mut work, areas).expect("the one union");
             (area, work.count)
         };
+        // The grid of today's union: 2^29 steps over half the larger side, scaled down to a power
+        // of two (`FloatPointAdapter::new_conservative`).
+        let grid = |areas: &[Area]| {
+            let b = extent(&edges(areas.iter().flatten().flatten()));
+            let half = (b[2] - b[0]).max(b[3] - b[1]) / 2.0;
+            let step = half.log2().ceil().exp2() / f64::from(1u32 << 29);
+            let centre = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+            (boolean::Grid::new(centre, half, 1.0 / step), step)
+        };
         let pieces = |areas: &[Area], budget: Option<u64>| {
             let mut work = Work::new(budget, Cancel::new());
-            let area = union_pieces(&mut work, areas.to_vec()).ok();
+            let grid = grid(areas).0.expect("a grid");
+            let area = union_pieces(&mut work, areas.to_vec(), &grid).ok();
             (area, work.count, work.gave_up)
         };
         let (whole, charge) = one(&spot);
@@ -1038,11 +1080,7 @@ mod tests {
         let area = area.expect("the union in groups");
         let rings = |a: &Area| a.iter().flatten().count();
         assert_eq!(rings(&area), rings(&whole));
-        // The grid of today's union: 2^29 steps over half the larger side, scaled down to a power
-        // of two (`FloatPointAdapter::new_conservative`).
-        let b = extent(&edges(spot.iter().flatten().flatten()));
-        let half = (b[2] - b[0]).max(b[3] - b[1]) / 2.0;
-        let step = half.log2().ceil().exp2() / f64::from(1u32 << 29);
+        let step = grid(&spot).1;
         let far = distance(&area, &whole).max(distance(&whole, &area));
         println!("spot: {far:e}, step {step:e}, work {count}, one union {charge}");
         assert!(far <= step, "{far:e} over a step of {step:e}");

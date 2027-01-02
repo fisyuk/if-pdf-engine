@@ -173,6 +173,16 @@ pub(crate) fn cmyk(plates: &[u16; 4]) -> String {
         .join(" ")
 }
 
+/// The write of an entry of an Indexed table of the model `model` as the operands of its Device
+/// space: what the renderer reads from both is the same.
+pub(crate) fn entry(model: Model, entry: &[u8]) -> String {
+    let write = |byte: &u8| match model {
+        Model::Cmyk => plate(read_c(u32::from(*byte), 255)),
+        Model::Gray | Model::Rgb => unit(read_unit(u32::from(*byte), 255)),
+    };
+    entry.iter().map(write).collect::<Vec<_>>().join(" ")
+}
+
 /// The write of an operand number as is (the identity of T3): an integer — without a point,
 /// otherwise the shortest `f64` write.
 pub(crate) fn operand(value: f64) -> String {

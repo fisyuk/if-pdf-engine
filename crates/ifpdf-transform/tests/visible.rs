@@ -1078,3 +1078,57 @@ fn p1v_deterministic_in_two_processes() {
         .expect("the result of the second process");
     assert_eq!(theirs, p1v_outcome());
 }
+
+/// The resources written in the stream of a hidden form have a `/DN0`; the DeviceN of the process
+/// inks gets another name there.
+#[test]
+fn a_new_devicen_name_is_free_in_the_form() {
+    let spot = "[/Separation /Spot /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] \
+                /C1 [0 1 0 0] /N 1 >>]";
+    let mut doc = hidden(
+        ["", ""],
+        &format!("{OPM1} /ColorSpace << /DN0 {spot} >>"),
+        "/G1 gs 1 0 0 rg 0 0 20 40 re f /DN0 cs 1 scn 20 0 20 40 re f",
+        &[],
+    );
+    run(&mut doc, &plan(|_| {}), &Limits::default()).expect("run");
+    let form = ops(&doc, 6);
+    assert!(form.iter().any(|op| op == "/DN1 cs"), "{form:?}");
+    let found = doc.get(ifpdf_model::ObjId { num: 6, r#gen: 0 });
+    let found = found.expect("get").expect("object");
+    let ifpdf_model::Body::Stream(stream) = &found.body else {
+        panic!("no form");
+    };
+    let spaces = (stream.dict.get(b"Resources").and_then(Object::as_dict))
+        .and_then(|resources| resources.get(b"ColorSpace")?.as_dict());
+    let spaces = spaces.expect("spaces");
+    let Some(Object::Array(kept)) = spaces.get(b"DN0") else {
+        panic!("{spaces:?}");
+    };
+    assert_eq!(
+        kept.get(1),
+        Some(&Object::Name(ifpdf_model::Name::new(&b"Spot"[..])))
+    );
+    assert!(spaces.get(b"DN1").is_some(), "{spaces:?}");
+}
+
+/// A colour operator, or a `Q`, inside an open path: the paint takes the colour in force at its
+/// end, so the setting itself is written in DeviceN and no wrapper before the path.
+#[test]
+fn a_colour_set_inside_a_path() {
+    for content in [
+        "/G1 gs 30 30 40 40 re 1 0 0 rg f",
+        "/G1 gs 1 0 0 rg q 0 1 0 rg 30 30 40 40 re Q f",
+        "/G1 gs 4 w 30 30 40 40 re 1 0 0 RG S",
+    ] {
+        // The setting is used outside the rule too.
+        let paint = content.rsplit(' ').next().expect("paint");
+        let content = format!("{content} /G0 gs 2 2 9 9 re {paint}");
+        let (report, ops) = visible(&content, &|| bg("", &content, vec![]));
+        assert_eq!(
+            (report.devicen, report.devicen_settings),
+            (0, 1),
+            "{content}: {ops:?}"
+        );
+    }
+}

@@ -15,7 +15,7 @@ use crate::content::{
     Content, EndSearch, InlineEnd, Row, inline_dict, inline_end, inline_get, inline_id,
     without_nulls,
 };
-use crate::events::{Caller, FormRegion, OcValue, Outer, PaintKind, StreamRef};
+use crate::events::{Caller, CellTransparency, FormRegion, OcValue, Outer, PaintKind, StreamRef};
 use crate::font::{Font, Refusal, Unloaded};
 use crate::image::{DictKeys, DictNote, Image, Masks, NoteKind, Shape, Skip, check_dict};
 use crate::inline_end::{WALKED_PER_WORK, inline_length};
@@ -24,7 +24,7 @@ use crate::memo::{Dangle, Null};
 use crate::memo::{ENTRY, OcPlace, Owner, Place, limit};
 use crate::ops::search::{Dangling, Miss};
 use crate::own_run::Inherited;
-use crate::read::{Bridge, Reads, gs_number, loop_at, number, resolve};
+use crate::read::{Bridge, FREE, Reads, gs_number, loop_at, measure, number, resolve};
 use crate::repairs::{self, Param, Side, Use, group_resets, unmark};
 use crate::run::{
     At, Bounds, Cont, Level, Mark, NewFrame, Omit, Run, ScopeData, ScopeKey, box_of, corners,
@@ -81,6 +81,10 @@ impl Reads for Members<'_, '_, '_> {
 
     fn walked(&mut self, elements: usize) -> Result<(), Error> {
         self.run.memo.walked(elements)
+    }
+
+    fn again(&mut self, list: &Value, elements: usize, free: usize) -> Result<(), Error> {
+        self.run.memo.again(list, elements, free)
     }
 
     fn table_len(&mut self, lookup: &Value) -> Option<usize> {
@@ -1662,13 +1666,31 @@ impl<'i, 'd> Run<'i, 'd> {
 
     /// The filter of the form stream `value` if `/Filter` is a name of [`UNDRAWN_FILTERS`]; gs
     /// draws the page without such a form. Likewise any name that is not a filter of ISO 32000-2
-    /// Table 6 the reader maps ([`ifpdf_cos::filter::Filter::from_name`]), not an image codec
-    /// name, not `/Crypt` and not `/BrotliDecode`, as `/Filter` itself or as an item of a filter
-    /// array. gs draws a form whose `/BrotliDecode` data are Brotli, so that name keeps its
-    /// refusal.
+    /// Table 6 the reader maps ([`ifpdf_cos::filter::Filter::from_name`]), not an image codec name,
+    /// not `/Crypt` and not `/BrotliDecode`, as `/Filter` itself or as an item of a filter array.
+    /// gs draws a form whose `/BrotliDecode` data are Brotli, so that name keeps its refusal. The
+    /// answer of a form is kept for the run.
+    ///
     ///
     ///
     fn undrawn_filter(&mut self, value: &Value) -> Result<Option<String>, Error> {
+        let Some(id) = value.id() else {
+            return self.undrawn_filter_read(value);
+        };
+        if let Some(found) = self.memo.undrawn.get(&id) {
+            return Ok(found.clone());
+        }
+        let found = self.undrawn_filter_read(value)?;
+        let bytes = ENTRY + found.as_ref().map_or(0, String::len);
+        self.memo.retain(bytes, Some(id))?;
+        self.memo.undrawn.insert(id, found.clone());
+        Ok(found)
+    }
+
+    /// [`Run::undrawn_filter`], read.
+    fn undrawn_filter_read(&mut self, value: &Value) -> Result<Option<String>, Error> {
+        #[cfg(test)]
+        crate::memo::look("filter", value.holder(), None);
         const CODECS: [&[u8]; 8] = [
             b"DCTDecode",
             b"DCT",
@@ -2283,7 +2305,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 Ok(())
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => {
-                self.show_tint(name, ops, at);
+                self.show_tint(name, ops, at)?;
                 crate::text::operator(self, name, std::mem::take(ops), at)
             }
             _ => crate::text::operator(self, name, std::mem::take(ops), at),
@@ -2293,16 +2315,16 @@ impl<'i, 'd> Run<'i, 'd> {
     //
     //
     //
-    fn show_tint(&mut self, name: &[u8], ops: &[Object], at: At) {
+    fn show_tint(&mut self, name: &[u8], ops: &[Object], at: At) -> Result<(), Error> {
         if show_fault(name, ops).is_some() {
-            return;
+            return Ok(());
         }
         let Some(frame) = self.frame() else {
-            return;
+            return Ok(());
         };
         let text = &frame.state.text;
         if text.font.is_none() || text.size == 0.0 || text.scale == 0.0 {
-            return;
+            return Ok(());
         }
         let render = text.render;
         self.tint_stop(
@@ -2310,7 +2332,7 @@ impl<'i, 'd> Run<'i, 'd> {
             matches!(render, 0 | 2 | 4 | 6),
             matches!(render, 1 | 2 | 5 | 6),
             at.from,
-        );
+        )
     }
 
     fn save(&mut self, ops: &[Object], at: At) -> Result<(), Error> {
@@ -2743,7 +2765,7 @@ impl<'i, 'd> Run<'i, 'd> {
             return Ok(());
         }
         // A paint whose tint function leaves fewer results than outputs.
-        self.tint_stop(name, fill.is_some(), stroke, at.from);
+        self.tint_stop(name, fill.is_some(), stroke, at.from)?;
         if close && built.current.is_some() {
             built.path.segments.push(Segment::Close);
         }
@@ -3035,7 +3057,7 @@ impl<'i, 'd> Run<'i, 'd> {
         let mut faults = [None, None];
         for (fault, space) in faults.iter_mut().zip(&spaces) {
             if let Some(space) = space {
-                *fault = crate::space::cal_fault(&mut self.memo, space)?;
+                *fault = crate::space::cal_painted(&mut self.memo, space)?;
             }
         }
         let [fill_left, stroke_left] = [0, 1].map(|side| {
@@ -3077,7 +3099,7 @@ impl<'i, 'd> Run<'i, 'd> {
         space: &ColorSpace,
         at: usize,
     ) -> Result<bool, Error> {
-        let fault = crate::space::cal_fault(&mut self.memo, space)?;
+        let fault = crate::space::cal_painted(&mut self.memo, space)?;
         if let Some(fault) = &fault {
             self.birth(omit, "pdf.content", fault.note(), at);
         }
@@ -3536,8 +3558,7 @@ impl<'i, 'd> Run<'i, 'd> {
         // (the colour before stays) and stops on it under `-dPDFSTOPONERROR`.
         //
         if !mode.uncolored
-            && let Some(check) = &self.it.tint_check
-            && let Some(fault) = check.fault(self.it.doc, &space)
+            && let Some(fault) = self.tint_fault(&space)?
         {
             self.skip(name, "value", |run| {
                 run.stop_repair(format!("{}: {fault}", quoted(name)), at.from);
@@ -4737,9 +4758,10 @@ impl<'i, 'd> Run<'i, 'd> {
             return Ok(Some(departs.text("a shading pattern's /ExtGState")));
         }
         let ext = self.key(pattern, b"ExtGState")?;
-        let Some(ext) = ext.as_ref().and_then(Value::dict) else {
+        let Some((list, ext)) = ext.as_ref().and_then(|ext| Some((ext, ext.dict()?))) else {
             return Ok(None);
         };
+        self.memo.again(list, ext.len(), FREE)?;
         for (key, _) in ext.iter() {
             let key = key.as_bytes();
             if gs_rank(key).is_some()
@@ -4961,6 +4983,7 @@ impl<'i, 'd> Run<'i, 'd> {
                         let Some(Object::Array(elements)) = first.object() else {
                             break 'key Some(bad("D"));
                         };
+                        self.memo.again(&first, elements.len(), FREE)?;
                         let mut beyond = false;
                         let mut array = Vec::with_capacity(elements.len());
                         for index in 0..elements.len() {
@@ -5133,6 +5156,7 @@ impl<'i, 'd> Run<'i, 'd> {
                             ext.blend = Some(Arc::new(Object::Name(name.clone())))
                         }
                         Some(Object::Array(items)) => {
+                            self.memo.again(&found, items.len(), FREE)?;
                             let blend;
                             if items.iter().any(|item| item.as_ref_id().is_some()) {
                                 let chain;
@@ -5508,6 +5532,8 @@ impl<'i, 'd> Run<'i, 'd> {
         if dict_function(&self.key(halftone, b"TransferFunction")?) {
             return Ok(true);
         }
+        let entries = halftone.dict().map_or(0, Dict::len);
+        self.memo.again(halftone, entries, FREE)?;
         let names: Vec<Name> = halftone
             .dict()
             .map(|dict| dict.iter().map(|(name, _)| name.clone()).collect())
@@ -6939,7 +6965,9 @@ impl<'i, 'd> Run<'i, 'd> {
 
     /// An image dictionary key; none gives the abbreviation of the inline one (E13: gs accepts it
     /// with a message). Beside one of another value the full name is taken, by the standard (ISO
-    /// 32000-2 8.9.7), where gs takes the abbreviation.
+    /// 32000-2 8.9.7), where gs takes the abbreviation. The comparison goes through the values at all
+    /// levels and through the bytes of strings: the value of the short key is measured for its price,
+    /// a walk no longer than the comparison.
     fn image_key(
         &mut self,
         value: &Value,
@@ -6955,11 +6983,16 @@ impl<'i, 'd> Run<'i, 'd> {
             }
             return Ok(found);
         };
-        if let Some(found) = found
-            && (found.object().is_none() || found.object() != full.object())
-        {
-            let long = String::from_utf8_lossy(long);
-            read.beside.push(format!("/{long} beside /{short}"));
+        if let Some(found) = found {
+            if let Some(object) = found.object() {
+                let (items, bytes) = measure(object);
+                self.memo
+                    .again(&found, items.saturating_add(bytes / 64), FREE)?;
+            }
+            if found.object().is_none() || found.object() != full.object() {
+                let long = String::from_utf8_lossy(long);
+                read.beside.push(format!("/{long} beside /{short}"));
+            }
         }
         Ok(Some(full))
     }
@@ -6969,6 +7002,7 @@ impl<'i, 'd> Run<'i, 'd> {
         let Some(Object::Array(items)) = found.object() else {
             return Ok(vec![None]);
         };
+        self.memo.again(found, items.len(), FREE)?;
         let mut out = Vec::with_capacity(items.len().min(64));
         for index in 0..items.len() {
             let item = match found.item(index) {
@@ -7279,7 +7313,7 @@ impl<'i, 'd> Run<'i, 'd> {
                 owned = changed;
                 &owned
             }
-        } else if image.filters.iter().any(|f| f.as_bytes() == b"JPXDecode") {
+        } else if image.filter_features.contains(&Feature::ImageJpx) {
             // DeviceRGB takes `/DefaultRGB`, `colr` 12 `/DefaultCMYK`; `colr` 17 and 16 gs does
             // not replace. The DeviceGray of 1 channel without a supported `colr` box takes
             // `/DefaultGray` (ISO 32000-2 §7.4.9, §8.6.5.6). Which `colr` it is, the render knows:
@@ -8355,36 +8389,85 @@ fn cell_start<'d>(parent: &GState<'d>, ctm: Matrix) -> GState<'d> {
 /// Transparency in the resources of the pattern `context`: class B is an ExtGState with `ca` or
 /// `CA` < 1 or `/SMask` not `/None`, an image with `/SMask`, a form with `/Group`; class C is only
 /// `/BM` not `/Normal` (and not `/Compatible`). Broken entries are not counted; a limit is an
-/// error.
-fn cell_transparency(
-    run: &mut Run<'_, '_>,
-    context: usize,
-) -> Result<crate::events::CellTransparency, Error> {
-    use crate::events::CellTransparency;
-    fn tolerant(found: Result<Option<Value>, Error>) -> Result<Option<Value>, Error> {
-        match found {
-            Ok(found) => Ok(found),
-            Err(error) if error.kind == ifpdf_model::ErrorKind::Limit => Err(error),
-            Err(_) => Ok(None),
-        }
-    }
-    fn entries(
-        run: &mut Run<'_, '_>,
-        context: usize,
-        category: Category,
-    ) -> Result<Vec<(Name, Value, Place)>, Error> {
-        match run.memo.entries(context, category) {
-            Ok(found) => Ok(found),
-            Err(error) if error.kind == ifpdf_model::ErrorKind::Limit => Err(error),
-            Err(_) => Ok(Vec::new()),
-        }
-    }
+/// error. The class is kept by the context, and by the sub-dictionaries, which many cells can
+/// share.
+fn cell_transparency(run: &mut Run<'_, '_>, context: usize) -> Result<CellTransparency, Error> {
     // `Force::opaque`: nothing of the cell's resources makes it transparent.
     if run.force.opaque {
         return Ok(CellTransparency::None);
     }
+    if let Some(class) = run.memo.cell(context) {
+        return Ok(class);
+    }
+    let states = cell_part(run, context, Category::ExtGState)?;
+    let class = if states != CellTransparency::Alpha
+        && cell_part(run, context, Category::XObject)? == CellTransparency::Alpha
+    {
+        CellTransparency::Alpha
+    } else {
+        states
+    };
+    run.memo.keep_cell(context, class);
+    Ok(class)
+}
+
+/// The class that the resources of `category` give a cell of the `context`
+/// ([`cell_transparency`]), read once for a sub-dictionary that is an object.
+fn cell_part(
+    run: &mut Run<'_, '_>,
+    context: usize,
+    category: Category,
+) -> Result<CellTransparency, Error> {
+    let sub = match run.memo.sub_end(context, category) {
+        Ok(sub) => sub,
+        Err(error) if error.kind == ErrorKind::Limit => return Err(error),
+        Err(_) => return Ok(CellTransparency::None),
+    };
+    if let Some(class) = sub.and_then(|sub| run.memo.cell_part(sub, category)) {
+        return Ok(class);
+    }
+    let class = cell_part_read(run, context, category)?;
+    if let Some(sub) = sub {
+        run.memo.keep_cell_part(sub, category, class)?;
+    }
+    Ok(class)
+}
+
+/// [`cell_part`], read.
+fn cell_part_read(
+    run: &mut Run<'_, '_>,
+    context: usize,
+    category: Category,
+) -> Result<CellTransparency, Error> {
+    fn tolerant(found: Result<Option<Value>, Error>) -> Result<Option<Value>, Error> {
+        match found {
+            Ok(found) => Ok(found),
+            Err(error) if error.kind == ErrorKind::Limit => Err(error),
+            Err(_) => Ok(None),
+        }
+    }
+    let entries = match run.memo.entries(context, category) {
+        Ok(found) => found,
+        Err(error) if error.kind == ErrorKind::Limit => return Err(error),
+        Err(_) => Vec::new(),
+    };
     let mut blend = false;
-    for (_, value, _) in entries(run, context, Category::ExtGState)? {
+    for (_, value, _) in entries {
+        if category == Category::XObject {
+            let subtype = tolerant(run.key(&value, b"Subtype"))?;
+            let key: &[u8] = match subtype
+                .as_ref()
+                .and_then(|found| found.object().and_then(Object::as_name))
+            {
+                Some(b"Image") => b"SMask",
+                Some(b"Form") => b"Group",
+                _ => continue,
+            };
+            if tolerant(run.key(&value, key))?.is_some() {
+                return Ok(CellTransparency::Alpha);
+            }
+            continue;
+        }
         for key in [b"ca".as_slice(), b"CA"] {
             let alpha =
                 tolerant(run.key(&value, key))?.and_then(|found| found.object().and_then(number));
@@ -8403,20 +8486,6 @@ fn cell_transparency(
                 other => other.and_then(Object::as_name),
             };
             blend |= !matches!(first, Some(b"Normal" | b"Compatible"));
-        }
-    }
-    for (_, value, _) in entries(run, context, Category::XObject)? {
-        let subtype = tolerant(run.key(&value, b"Subtype"))?;
-        let key: &[u8] = match subtype
-            .as_ref()
-            .and_then(|found| found.object().and_then(Object::as_name))
-        {
-            Some(b"Image") => b"SMask",
-            Some(b"Form") => b"Group",
-            _ => continue,
-        };
-        if tolerant(run.key(&value, key))?.is_some() {
-            return Ok(CellTransparency::Alpha);
         }
     }
     Ok(if blend {
@@ -11195,10 +11264,14 @@ fn usable_media(media: Option<crate::TargetMedia>, device: [f64; 6]) -> Option<c
 
 #[cfg(test)]
 mod tests {
-    use ifpdf_model::{Name, Object, Omitted};
+    use std::collections::BTreeSet;
 
+    use ifpdf_model::{Category, Document, Name, ObjId, Object, Omitted, Repaired};
+
+    use crate::events::{CellTransparency, Tiling};
+    use crate::memo::LOOKS;
     use crate::run::folds::file;
-    use crate::{Flow, Interpreter, Options, Paint, Sink};
+    use crate::{CalFault, Flow, Interpreter, Options, Outcome, Paint, Sink};
 
     /// The `/BM` of the state at each paint.
     struct Blends(Vec<Object>);
@@ -11240,5 +11313,206 @@ mod tests {
                 Object::Array(vec![Object::Null, name("Multiply")]),
             ]
         );
+    }
+
+    /// One page: the content, the resources, the objects from 5 on.
+    fn page(content: &str, resources: &str, objects: &[String]) -> Document {
+        let mut bodies = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 4 0 R /Resources << {resources} >> >>"
+            ),
+            stream("", content),
+        ];
+        bodies.extend_from_slice(objects);
+        file(&bodies)
+    }
+
+    fn stream(keys: &str, data: &str) -> String {
+        let length = data.len();
+        format!("<< {keys} /Length {length} >>\nstream\n{data}\nendstream")
+    }
+
+    /// The events of a run: the paints, the numbers among them of those left out and of those
+    /// repaired, the texts of both, the classes of the cells.
+    #[derive(Default)]
+    struct Seen {
+        paints: usize,
+        left: Vec<usize>,
+        mended: Vec<usize>,
+        texts: BTreeSet<String>,
+        cells: Vec<CellTransparency>,
+    }
+
+    impl Sink for Seen {
+        fn paint(&mut self, _: &Paint<'_>) -> Flow {
+            self.paints += 1;
+            Flow::Continue
+        }
+
+        // The record of a paint follows its event.
+        fn omitted(&mut self, record: Omitted) {
+            self.left.push(self.paints);
+            self.texts.insert(record.text);
+        }
+
+        fn takes_repairs(&self) -> bool {
+            true
+        }
+
+        fn repaired(&mut self, record: Repaired) {
+            self.mended.push(self.paints);
+            self.texts.insert(record.text.to_string());
+        }
+
+        fn tiles(&mut self, tiling: &Tiling<'_>) -> Option<usize> {
+            self.cells.push(tiling.transparency);
+            Some(0)
+        }
+    }
+
+    /// A run of the page of `doc` under the gs reading; [`LOOKS`] holds its looks.
+    fn run(doc: &Document) -> (Outcome, Seen) {
+        let mut interpreter = Interpreter::new(doc, Options::default()).unwrap().value;
+        interpreter.set_gs_reading(true);
+        let page = doc.page(1).unwrap().unwrap();
+        let mut seen = Seen::default();
+        LOOKS.with(|looks| looks.borrow_mut().clear());
+        let outcome = interpreter.run(&page, &mut seen).unwrap();
+        (outcome, seen)
+    }
+
+    /// The looks of `kind` at the object `number` in the last run.
+    fn looks(kind: &str, number: u32, category: Option<Category>) -> usize {
+        let look = (kind, ObjId::new(number, 0), category);
+        LOOKS.with(|looks| {
+            looks
+                .borrow()
+                .iter()
+                .filter(|found| **found == look)
+                .count()
+        })
+    }
+
+    /// A Cal dictionary is read once for all its paints, and its answer serves neither another
+    /// dictionary of the object nor the other family.
+    #[test]
+    fn a_cal_dictionary_is_read_once_a_run() {
+        let fill = "0 0 1 1 re f ";
+        let content = format!("/A cs {}", fill.repeat(50));
+        let doc = page(
+            &content,
+            "/ColorSpace << /A [/CalRGB 5 0 R] >>",
+            &["<< /WhitePoint [1 1 1] >>".to_owned()],
+        );
+        let (_, seen) = run(&doc);
+        assert_eq!((seen.paints, seen.left), (50, vec![]));
+        assert_eq!(looks("cal", 5, None), 1);
+
+        let turns =
+            |first: char, second: char| format!("/{first} cs {fill} /{second} cs {fill}").repeat(2);
+        let spaces =
+            "<< /A [/CalRGB << /WhitePoint [1 1 1] >>] /B [/CalRGB << /WhitePoint [1 1] >>] >>";
+        let doc = page(&turns('A', 'B'), "/ColorSpace 5 0 R", &[spaces.to_owned()]);
+        let (_, seen) = run(&doc);
+        assert_eq!((seen.paints, seen.left), (4, vec![2, 4]));
+
+        // Without `/WhitePoint` a CalRGB is left out (Table 63) and a CalGray is drawn (Table 62).
+        let texts = BTreeSet::from([
+            CalFault::NoWhite.note().to_owned(),
+            crate::space::CALGRAY_NO_WHITE.to_owned(),
+        ]);
+        for (content, rgb, gray) in [
+            (turns('A', 'B'), vec![1, 3], vec![2, 4]),
+            (turns('B', 'A'), vec![2, 4], vec![1, 3]),
+        ] {
+            let spaces = "/ColorSpace << /A [/CalRGB 5 0 R] /B [/CalGray 5 0 R] >>";
+            let doc = page(&content, spaces, &["<< /BlackPoint [0 0 0] >>".to_owned()]);
+            let (_, seen) = run(&doc);
+            assert_eq!((seen.left, seen.mended), (rgb, gray));
+            assert_eq!(seen.texts, texts);
+        }
+    }
+
+    /// A tiling cell with `resources`.
+    fn cell(resources: &str) -> String {
+        let keys = "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9";
+        stream(
+            &format!("{keys} /Resources << {resources} >>"),
+            "0 0 5 5 re f",
+        )
+    }
+
+    /// The class of a cell is read once for all its paints, and a shared sub-dictionary once
+    /// for all its cells; each cell keeps its own class.
+    #[test]
+    fn the_class_of_a_cell_is_read_once_a_run() {
+        let fill = "0 0 1 1 re f ";
+        let own = cell("/ExtGState << /G << /ca 1 >> >> /XObject << /X 6 0 R >>");
+        let image = "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+        let doc = page(
+            &format!("/Pattern cs /P scn {}", fill.repeat(50)),
+            "/Pattern << /P 5 0 R >>",
+            &[own, stream(image, "a")],
+        );
+        let (_, seen) = run(&doc);
+        assert_eq!(seen.cells, [CellTransparency::None; 50]);
+        for category in [Category::ExtGState, Category::XObject] {
+            assert_eq!(looks("entries", 5, Some(category)), 1, "{category:?}");
+        }
+
+        let paint = |count: usize| {
+            let content: String = (0..count).map(|at| format!("/P{at} scn {fill}")).collect();
+            let listed: String = (0..count)
+                .map(|at| format!("/P{at} {} 0 R ", 6 + at))
+                .collect();
+            (
+                format!("/Pattern cs {content}"),
+                format!("/Pattern << {listed} >>"),
+            )
+        };
+        let (content, resources) = paint(20);
+        let mut objects = vec!["<< /G << /ca 0.5 >> >>".to_owned()];
+        objects.extend(vec![cell("/ExtGState 5 0 R"); 20]);
+        let (_, seen) = run(&page(&content, &resources, &objects));
+        assert_eq!(seen.cells, [CellTransparency::Alpha; 20]);
+        assert_eq!(looks("entries", 5, Some(Category::ExtGState)), 1);
+
+        let (content, resources) = paint(3);
+        let objects = [
+            "<< /G << /BM /Multiply >> >>".to_owned(),
+            cell("/ExtGState 5 0 R"),
+            cell("/ExtGState << /G << /ca 0.5 >> >>"),
+            cell("/XObject 5 0 R"),
+        ];
+        let twice = content.repeat(2);
+        let classes = [
+            CellTransparency::Blend,
+            CellTransparency::Alpha,
+            CellTransparency::None,
+        ];
+        let (_, seen) = run(&page(&twice, &resources, &objects));
+        assert_eq!(seen.cells, [classes, classes].concat());
+    }
+
+    /// The filters of a form that is not drawn are gone through once.
+    #[test]
+    fn the_filters_of_an_undrawn_form_are_read_once() {
+        let form = "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Filter [/AHx /Foo]";
+        let doc = page(
+            &"/F Do ".repeat(20),
+            "/XObject << /F 5 0 R >>",
+            &[stream(form, "00>")],
+        );
+        let (outcome, seen) = run(&doc);
+        assert_eq!((seen.paints, seen.left), (0, vec![0; 20]));
+        assert_eq!(looks("filter", 5, None), 1);
+        // One for each place, up to the cap of equal texts.
+        assert!(outcome.repairs.len() > 1);
+        for note in &outcome.repairs {
+            let text = "Do: form with filter /Foo: the form is not drawn";
+            assert!(note.text.starts_with(text), "{}", note.text);
+        }
     }
 }

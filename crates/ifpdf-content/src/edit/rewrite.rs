@@ -1,16 +1,16 @@
 //! The by-span edit of streams: only the needed segment of the unpacked stream changes, the rest
 //! byte for byte; `/PieceInfo` is R15.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::sync::Arc;
 
 use ifpdf_model::{
-    Body, Bytes, Dict, Document, EditOptions, Error, ErrorKind, Name, ObjId, Object, PageEdit, Put,
-    Resources, StreamData, Warning,
+    Body, Bytes, Dict, Document, EditOptions, Error, ErrorKind, Name, ObjId, Object, Page,
+    PageEdit, Put, Resources, StreamData, Warning,
 };
 
-use super::names::{Link, StreamMemo, frame_of, page_streams};
-use super::scan::lexemes;
-use super::{Budget, Frame, Lookup, Steps, inline_components, limits, page_content};
+use super::names::{Link, Lists, PartsId, Roots, frame_of, page_streams};
+use super::scan::{Lexemes, Truncated, lexemes};
+use super::{Budget, Frame, Held, Lookup, Steps, inline_components, limits, page_content};
 use crate::content::Content;
 use crate::events::{Pos, Span, StreamRef};
 
@@ -44,7 +44,8 @@ pub struct Rewritten {
     pub warnings: Vec<Warning>,
     /// The pages (numbers from 1) and the forms of the rewritten streams that need `/LastModified`:
     /// only with [`Prepared::commit_untouched`] (the caller sets it); with [`Prepared::commit`] and
-    /// [`Rewrite::apply`] it is empty: the date is already set.
+    /// [`Rewrite::apply`] it is empty: the date is already set. A page that cannot be read is never
+    /// among them, though it may use the stream, and gets no `/LastModified`.
     pub pages: Vec<usize>,
     pub forms: Vec<ObjId>,
 }
@@ -63,71 +64,296 @@ fn unsupported(object: Option<ObjId>, message: impl Into<String>) -> Error {
 }
 
 /// The 'stream → pages' index (Zh9): the `/Contents` parts of pages and the streams reachable
-/// through the resources and `/AP`.
+/// through the resources and `/AP`. What pages share is kept once: the lists by their place, and for
+/// a part and a stream the first two pages that use it. Which pages more is an answer of its own
+/// ([`Index::pages_of`], [`Index::listed`]).
 struct Index {
-    parts: Vec<Vec<ObjId>>,
-    pages: Vec<Option<ObjId>>,
-    part_pages: BTreeMap<ObjId, BTreeSet<usize>>,
-    stream_pages: BTreeMap<ObjId, BTreeSet<usize>>,
-    /// The first path to a stream from a page (the name lookup at the callers).
+    /// A page that cannot be read fails only the edits that touch it: it is kept as its error and
+    /// uses nothing.
+    pages: Vec<Result<PageAt, Error>>,
+    /// The first of them.
+    unread: Option<usize>,
+    parts: BTreeMap<ObjId, Users>,
+    /// How many pages of the index have a list of parts, at most two.
+    met: Vec<u8>,
+    /// The first path to a stream from a page (the name lookup at the callers), and its second page.
     links: BTreeMap<ObjId, Link>,
+    lists: Lists,
+    /// The stream last asked for in [`Index::reaches`] and the lists that lead to it.
+    asked: Option<(ObjId, Vec<bool>)>,
+}
+
+/// The first two pages of a part, in page order; 0 is none.
+#[derive(Clone, Copy)]
+struct Users {
+    first: u32,
+    second: u32,
+}
+
+/// A page of the index: its object, its parts and the lists that it starts from.
+struct PageAt {
+    id: Option<ObjId>,
+    parts: PartsId,
+    roots: Roots,
+}
+
+/// Where parts stand ([`Index::listed`]), both ascending.
+#[derive(Default)]
+struct Listed {
+    /// A part, a list that has it and a position there.
+    places: Vec<(ObjId, PartsId, u32)>,
+    /// A list of them and a page that has it.
+    pages: Vec<(PartsId, u32)>,
+}
+
+impl Listed {
+    /// The places of `part`.
+    fn of(&self, part: ObjId) -> &[(ObjId, PartsId, u32)] {
+        let from = self.places.partition_point(|(id, ..)| *id < part);
+        let to = self.places.partition_point(|(id, ..)| *id <= part);
+        self.places.get(from..to).unwrap_or_default()
+    }
+
+    /// The pages of `list`.
+    fn pages(&self, list: PartsId) -> &[(PartsId, u32)] {
+        let from = self.pages.partition_point(|(id, _)| *id < list);
+        let to = self.pages.partition_point(|(id, _)| *id <= list);
+        self.pages.get(from..to).unwrap_or_default()
+    }
 }
 
 impl Index {
-    fn build(doc: &Document) -> Result<Index, Error> {
-        let count = doc.page_count();
-        let mut index = Index {
-            parts: Vec::with_capacity(count),
-            pages: Vec::with_capacity(count),
-            part_pages: BTreeMap::new(),
-            stream_pages: BTreeMap::new(),
+    fn new(limits: &crate::Limits) -> Index {
+        Index {
+            pages: Vec::new(),
+            unread: None,
+            parts: BTreeMap::new(),
+            met: Vec::new(),
             links: BTreeMap::new(),
-        };
-        let mut memo = StreamMemo::new();
-        for number in 1..=count {
-            let page = doc
-                .page(number)
-                .ok_or_else(|| argument(format!("no page {number}")))??;
-            let parts: Vec<ObjId> = page
-                .contents()?
-                .value
-                .iter()
-                .map(|part| part.id().unwrap_or_else(|| part.holder()))
-                .collect();
-            for part in &parts {
-                index.part_pages.entry(*part).or_default().insert(number);
-            }
-            for stream in page_streams(doc, number, &page, &mut memo, &mut index.links)? {
-                index.stream_pages.entry(stream).or_default().insert(number);
-            }
-            index.parts.push(parts);
-            index.pages.push(page.id());
+            lists: Lists::within(Held::new(limits)),
+            asked: None,
+        }
+    }
+
+    fn build(doc: &Document, limits: &crate::Limits) -> Result<Index, Error> {
+        let mut index = Index::new(limits);
+        for number in 1..=doc.page_count() {
+            index.add(doc, number)?;
         }
         Ok(index)
     }
 
+    /// The page `number` comes after those before it.
+    fn add(&mut self, doc: &Document, number: usize) -> Result<(), Error> {
+        let page = doc
+            .page(number)
+            .ok_or_else(|| argument(format!("no page {number}")))?;
+        let at = u32::try_from(number)
+            .map_err(|_| Error::new(ErrorKind::Limit, "too many pages to edit"))?;
+        self.lists.held().charge(size_of::<PageAt>(), None)?;
+        let found = match page.and_then(|page| self.read(doc, &page, at)) {
+            Err(error) if error.kind == ErrorKind::Limit => return Err(error),
+            Err(error) => {
+                let size = super::name_weight(error.message.len());
+                self.lists.held().charge(size, error.object)?;
+                self.unread.get_or_insert(number);
+                Err(error)
+            }
+            Ok(page) => {
+                self.meet(page.parts, at)?;
+                Ok(page)
+            }
+        };
+        self.pages.push(found);
+        Ok(())
+    }
+
+    fn read(&mut self, doc: &Document, page: &Page<'_>, number: u32) -> Result<PageAt, Error> {
+        let parts = self.lists.parts(doc, page)?;
+        let roots = page_streams(doc, number, page, &mut self.lists, &mut self.links)?;
+        Ok(PageAt {
+            id: page.id(),
+            parts,
+            roots,
+        })
+    }
+
+    /// The error of a page that cannot be read, where the edit `edit` needs it: the page itself is
+    /// edited, or a page alone with what the unread one may use as well: a form, or parts that one
+    /// span joins. A single part is copied instead.
+    fn unread_by(&self, edit: &Edit) -> Option<Error> {
+        let Scope::Page(page) = edit.scope else {
+            return None;
+        };
+        let error = |page: usize| {
+            self.pages
+                .get(page.checked_sub(1)?)?
+                .as_ref()
+                .err()
+                .cloned()
+        };
+        let one = |pos: Pos| match pos.stream {
+            StreamRef::Contents { part, .. } => Some(part),
+            StreamRef::Object(_) => None,
+        };
+        error(page).or_else(|| {
+            let (from, to) = (one(edit.span.from), one(edit.span.to));
+            match from.is_some() && from == to {
+                true => None,
+                false => error(self.unread?),
+            }
+        })
+    }
+
+    /// The page `number` uses the parts of `list`: the third page of a list changes nothing.
+    fn meet(&mut self, list: PartsId, number: u32) -> Result<(), Error> {
+        let at = list as usize;
+        if self.met.len() <= at {
+            self.met.resize(at + 1, 0);
+        }
+        let Some(met) = self.met.get_mut(at).filter(|met| **met < 2) else {
+            return Ok(());
+        };
+        *met += 1;
+        let first = *met == 1;
+        let ids = Arc::clone(self.lists.part_ids(list));
+        if first {
+            // With the reading of the list, one look at each entry.
+            self.lists.held().work(ids.len())?;
+        } else {
+            self.lists.pass(ids.len())?;
+        }
+        for part in ids.iter() {
+            match self.parts.entry(*part) {
+                btree_map::Entry::Occupied(mut users) => {
+                    let users = users.get_mut();
+                    if users.first != number && users.second == 0 {
+                        users.second = number;
+                    }
+                }
+                btree_map::Entry::Vacant(users) => {
+                    let size = size_of::<(ObjId, Users)>();
+                    self.lists.held().charge(size, Some(*part))?;
+                    users.insert(Users {
+                        first: number,
+                        second: 0,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn page(&self, page: usize) -> Option<&PageAt> {
+        self.pages.get(page.checked_sub(1)?)?.as_ref().ok()
+    }
+
+    /// The pages that could be read, with their numbers.
+    fn read_pages(&self) -> impl Iterator<Item = (usize, &PageAt)> {
+        let pages = (1..).zip(&self.pages);
+        pages.filter_map(|(number, page)| Some((number, page.as_ref().ok()?)))
+    }
+
     fn parts_of(&self, page: usize) -> &[ObjId] {
-        page.checked_sub(1)
-            .and_then(|at| self.parts.get(at))
-            .map_or(&[][..], Vec::as_slice)
+        self.page(page)
+            .map_or(&[], |page| self.lists.part_ids(page.parts))
+    }
+
+    /// The part stands in `/Contents` of `page` more than once.
+    fn twice(&self, part: ObjId, page: usize) -> bool {
+        self.page(page)
+            .is_some_and(|page| self.lists.twice(page.parts, part))
     }
 
     /// The part belongs to another page, twice to this one, or to a form as well.
     fn shared_part(&self, part: ObjId, page: usize) -> bool {
         let others = self
-            .part_pages
+            .parts
             .get(&part)
-            .is_some_and(|pages| pages.iter().any(|other| *other != page));
-        let twice = self.parts_of(page).iter().filter(|id| **id == part).count() > 1;
-        others || twice || self.stream_pages.contains_key(&part)
+            .is_some_and(|users| users.second != 0 || users.first as usize != page);
+        others || self.twice(part, page) || self.links.contains_key(&part)
     }
 
-    /// The pages affected by the edit of the stream `id`.
-    fn users(&self, id: ObjId) -> BTreeSet<usize> {
+    /// Whether `page` reaches the stream `id` through its resources or annotations.
+    fn reaches(&mut self, page: usize, id: ObjId) -> Result<bool, Error> {
+        let Some(link) = self.links.get(&id) else {
+            return Ok(false);
+        };
+        if link.page as usize == page || link.second as usize == page {
+            return Ok(true);
+        }
+        if link.second == 0 {
+            return Ok(false);
+        }
+        if self.asked.as_ref().is_none_or(|(asked, _)| *asked != id) {
+            let marks = self.lists.leading(&BTreeSet::from([id]))?;
+            self.asked = Some((id, marks));
+        }
+        let marks = self.asked.as_ref().map(|(_, marks)| marks);
+        Ok(marks.is_some_and(|marks| self.page(page).is_some_and(|page| page.leads(marks))))
+    }
+
+    /// The pages affected by the edit of the streams `ids`, for all of them together: one pass over
+    /// the lists and one over the pages, where one of them has more than one page.
+    fn pages_of(&mut self, ids: &BTreeSet<ObjId>) -> Result<BTreeSet<usize>, Error> {
         let mut out = BTreeSet::new();
-        out.extend(self.part_pages.get(&id).into_iter().flatten());
-        out.extend(self.stream_pages.get(&id).into_iter().flatten());
-        out
+        let (mut parts, mut streams) = (BTreeSet::new(), BTreeSet::new());
+        for id in ids {
+            let part = self.parts.get(id).map(|users| (users.first, users.second));
+            let stream = self.links.get(id).map(|link| (link.page, link.second));
+            for (users, several) in [(part, &mut parts), (stream, &mut streams)] {
+                if let Some((first, second)) = users {
+                    out.insert(first as usize);
+                    if second != 0 {
+                        several.insert(*id);
+                    }
+                }
+            }
+        }
+        if parts.is_empty() && streams.is_empty() {
+            return Ok(out);
+        }
+        let marks = match streams.is_empty() {
+            true => Vec::new(),
+            false => self.lists.leading(&streams)?,
+        };
+        let listed = self.listed(&parts)?;
+        self.lists.pass(self.pages.len())?;
+        out.extend(listed.pages.iter().map(|(_, page)| *page as usize));
+        let leading = self.read_pages().filter(|(_, page)| page.leads(&marks));
+        out.extend(leading.map(|(number, _)| number));
+        Ok(out)
+    }
+
+    /// Where the parts `parts` stand: one pass over the lists and one over the pages.
+    fn listed(&mut self, parts: &BTreeSet<ObjId>) -> Result<Listed, Error> {
+        let mut out = Listed::default();
+        if parts.is_empty() {
+            return Ok(out);
+        }
+        out.places = self.lists.places_of(parts)?;
+        let mut lists: Vec<PartsId> = out.places.iter().map(|(_, list, _)| *list).collect();
+        lists.sort_unstable();
+        lists.dedup();
+        self.lists.pass(self.pages.len())?;
+        for (number, page) in (1u32..).zip(&self.pages) {
+            let Ok(page) = page else { continue };
+            if lists.binary_search(&page.parts).is_ok() {
+                let size = size_of::<(PartsId, u32)>();
+                self.lists.held().charge(size, page.id)?;
+                out.pages.push((page.parts, number));
+            }
+        }
+        out.pages.sort_unstable();
+        Ok(out)
+    }
+}
+
+impl PageAt {
+    /// Whether one of the lists of `marks` is one that the page starts from.
+    fn leads(&self, marks: &[bool]) -> bool {
+        let mut roots = self.roots.iter().flatten();
+        roots.any(|list| marks.get(*list as usize) == Some(&true))
     }
 }
 
@@ -188,7 +414,9 @@ impl Rewrite {
 
     /// Apply all edits with one `edit_pages` (R14): the 'stream to pages' index once per call; the
     /// checks of places, tokens and scopes before the edit (on an error the document is as before);
-    /// the `/PieceInfo` of pages and forms in the same transaction (R15). The same as
+    /// the `/PieceInfo` of pages and forms in the same transaction (R15). A page that cannot be read
+    /// fails only the edits of [`Scope::Page`] that touch it or what it may share; an edit of
+    /// [`Scope::Object`] goes on as if that page were not there. The same as
     /// [`Rewrite::prepare`] and [`Prepared::commit`] in one `edit_pages`.
     pub fn apply(self, doc: &mut Document, options: &EditOptions) -> Result<Rewritten, Error> {
         if self.edits.is_empty() {
@@ -202,7 +430,7 @@ impl Rewrite {
     /// by streams and scopes, the checks of places and tokens, the new stream data. The document
     /// does not change; on an error there are no edits.
     pub fn prepare(self, doc: &Document) -> Result<Prepared, Error> {
-        Ok(self.prepare_by(doc, false)?.0)
+        Ok(self.prepare_within(doc, &limits(doc), false)?.0)
     }
 
     /// As [`Rewrite::prepare`], but an edit that cannot be made is given back with its reason, and
@@ -210,20 +438,21 @@ impl Rewrite {
     /// across parts may have been made in one part only. `Err` is a limit, or what concerns no
     /// single stream.
     pub fn prepare_each(self, doc: &Document) -> Result<(Prepared, Vec<(Span, Error)>), Error> {
-        self.prepare_by(doc, true)
+        self.prepare_within(doc, &limits(doc), true)
     }
 
     /// [`Rewrite::prepare_each`] with `each`; without it the first edit that cannot be made ends
     /// the call.
-    fn prepare_by(
+    pub(super) fn prepare_within(
         self,
         doc: &Document,
+        limits: &crate::Limits,
         each: bool,
     ) -> Result<(Prepared, Vec<(Span, Error)>), Error> {
         if self.edits.is_empty() {
             return Ok(Default::default());
         }
-        let index = Index::build(doc)?;
+        let mut index = Index::build(doc, limits)?;
         let mut groups = Groups::default();
         let spans: Vec<Span> = self.edits.iter().map(|edit| edit.span).collect();
         // The edits given back by their number, and the streams that cannot be edited.
@@ -235,7 +464,12 @@ impl Rewrite {
         for (seq, edit) in self.edits.into_iter().enumerate() {
             let (StreamRef::Object(from) | StreamRef::Contents { id: from, .. }) =
                 edit.span.from.stream;
-            if let Err(error) = split(&index, &mut groups, seq, edit, doc.page_count()) {
+            if let Some(error) = index.unread_by(&edit) {
+                streams.add(from, error.clone())?;
+                edits.insert(seq, error);
+                continue;
+            }
+            if let Err(error) = split(&mut index, &mut groups, seq, edit, doc.page_count()) {
                 streams.add(error.object.unwrap_or(from), error.clone())?;
                 edits.insert(seq, error);
             }
@@ -249,7 +483,7 @@ impl Rewrite {
                 streams.add(*id, error)?;
             }
         }
-        let written = prepare(doc, &index, &groups, &mut streams)?;
+        let written = prepare(doc, limits, &mut index, &groups, &mut streams)?;
         for ((id, _), pieces) in &groups.pieces {
             if let Some(error) = streams.streams.get(id) {
                 for piece in pieces {
@@ -261,9 +495,14 @@ impl Rewrite {
             .into_iter()
             .filter_map(|(seq, error)| Some((*spans.get(seq)?, error)))
             .collect();
+        let in_place = written.iter().filter(|stream| stream.key.1.is_none());
+        let in_place: BTreeSet<ObjId> = in_place.map(|stream| stream.key.0).collect();
+        let pages = index.pages_of(&in_place)?;
+        let forms = in_place.into_iter();
         let prepared = Prepared {
-            index: Some(index),
             written,
+            pages,
+            forms: forms.filter(|id| index.links.contains_key(id)).collect(),
         };
         Ok((prepared, back))
     }
@@ -290,8 +529,10 @@ impl Refused {
 /// transaction.
 #[derive(Default)]
 pub struct Prepared {
-    index: Option<Index>,
     written: Vec<Written>,
+    /// The pages that the streams written in place affect, and those of them that are forms.
+    pages: BTreeSet<usize>,
+    forms: Vec<ObjId>,
 }
 
 impl Prepared {
@@ -340,8 +581,10 @@ impl Prepared {
     ) -> Result<(Rewritten, Vec<usize>, Vec<ObjId>), Error> {
         let mut out = Rewritten::default();
         let mut copies: BTreeMap<usize, BTreeMap<ObjId, ObjId>> = BTreeMap::new();
-        let mut touched: BTreeSet<usize> = pages.iter().copied().collect();
-        let mut all_forms: Vec<ObjId> = forms.to_vec();
+        let mut touched = self.pages;
+        touched.extend(pages);
+        let mut all_forms = self.forms;
+        all_forms.extend(forms);
         for stream in self.written {
             let new = match stream.key.1 {
                 Some(page) => {
@@ -372,12 +615,6 @@ impl Prepared {
                             Err(argument(format!("object {} is not a stream", id.num)))
                         }
                     })?;
-                    if let Some(index) = &self.index {
-                        touched.extend(index.users(id));
-                        if index.stream_pages.contains_key(&id) {
-                            all_forms.push(id);
-                        }
-                    }
                     id
                 }
             };
@@ -402,7 +639,7 @@ impl Prepared {
 
 /// Lay out an edit by streams and regions (R14, 'Region', 'Span across a part boundary').
 fn split(
-    index: &Index,
+    index: &mut Index,
     groups: &mut Groups,
     seq: usize,
     edit: Edit,
@@ -418,7 +655,7 @@ fn split(
             if n == 0 || n > count {
                 return Err(argument(format!("page number {n} is outside 1..={count}")));
             }
-            if index.pages.get(n - 1).copied().flatten().is_none() {
+            if index.page(n).and_then(|page| page.id).is_none() {
                 return Err(unsupported(
                     None,
                     format!("dictionary of page {n} is direct in /Kids: the edit is not supported"),
@@ -433,14 +670,17 @@ fn split(
                 return Err(argument("span ends in different streams"));
             }
             if let Some(n) = page {
-                let pages = index.stream_pages.get(&a);
-                if !pages.is_some_and(|pages| pages.contains(&n)) {
+                let alone = index
+                    .links
+                    .get(&a)
+                    .is_some_and(|link| link.page as usize == n && link.second == 0);
+                if !alone && !index.reaches(n, a)? {
                     return Err(argument(format!(
                         "stream {} is unreachable from page {n}",
                         a.num
                     )));
                 }
-                if pages.is_some_and(|pages| pages.len() > 1) || index.part_pages.contains_key(&a) {
+                if !alone || index.parts.contains_key(&a) {
                     return Err(unsupported(
                         Some(a),
                         format!(
@@ -486,33 +726,45 @@ fn split(
                         bytes,
                         seq,
                     };
-                    if let Some(first) = index.part_pages.get(&a).and_then(|p| p.first()) {
-                        groups.page_of.entry(a).or_insert(*first);
+                    if let Some(first) = index.parts.get(&a).map(|users| users.first) {
+                        groups.page_of.entry(a).or_insert(first as usize);
                     }
                     groups.push((a, None), scope, piece);
                     return Ok(());
                 }
-                None => (1..=count)
-                    .find(|n| {
-                        let parts = index.parts_of(*n);
+                None => {
+                    let at = |index: &Index, n| {
+                        let parts = index.parts_of(n);
                         parts.get(i) == Some(&a) && parts.get(j) == Some(&b)
-                    })
+                    };
+                    let users = index.parts.get(&a).copied();
+                    let first = users.map(|users| users.first as usize);
+                    match first.filter(|n| at(index, *n)) {
+                        Some(first) => Some(first),
+                        // Another page is an error too: which one, the pages tell.
+                        None if users.is_some_and(|users| users.second != 0) => {
+                            index.lists.pass(count)?;
+                            (1..=count).find(|n| at(index, *n))
+                        }
+                        None => None,
+                    }
                     .ok_or_else(|| {
                         argument(format!(
                             "no page with the parts {} and {} at positions {i} and {j}",
                             a.num, b.num
                         ))
-                    })?,
+                    })?
+                }
             };
-            let parts = index.parts_of(owner);
             if i == j {
-                if index.parts_of(owner).iter().filter(|id| **id == a).count() > 1 {
+                if index.twice(a, owner) {
                     return Err(unsupported(
                         Some(a),
                         format!("part {} appears in /Contents of page {owner} twice", a.num),
                     ));
                 }
-                let copy = index.shared_part(a, owner).then_some(owner);
+                let copy = index.unread.is_some() || index.shared_part(a, owner);
+                let copy = copy.then_some(owner);
                 groups.page_of.entry(a).or_insert(owner);
                 let piece = Piece {
                     from: offset(from),
@@ -524,7 +776,8 @@ fn split(
                 groups.push((a, copy), scope, piece);
                 return Ok(());
             }
-            let touched = parts.get(i..=j).unwrap_or_default();
+            index.lists.held().work(j - i)?;
+            let touched = index.parts_of(owner).get(i..=j).unwrap_or_default();
             if let Some(shared) = touched.iter().find(|id| index.shared_part(**id, owner)) {
                 return Err(unsupported(
                     Some(*shared),
@@ -597,6 +850,8 @@ type Border = (usize, usize);
 struct Borders {
     budget: Budget,
     pages: BTreeMap<usize, Option<Vec<Border>>>,
+    /// Where the parts of the call stand, found at the first refusal.
+    listed: Option<Listed>,
 }
 
 impl Borders {
@@ -605,29 +860,69 @@ impl Borders {
     fn of(
         &mut self,
         doc: &Document,
-        index: &Index,
+        index: &mut Index,
+        groups: &Groups,
         key: Key,
         limits: &crate::Limits,
         steps: &std::rc::Rc<Steps>,
     ) -> Result<Option<Border>, Error> {
         let (id, copy) = key;
-        let pages: Vec<usize> = match copy {
-            Some(page) => vec![page],
-            None if index.stream_pages.contains_key(&id) => return Ok(None),
-            None => (index.part_pages.get(&id).into_iter().flatten().copied()).collect(),
+        if copy.is_none() && index.links.contains_key(&id) {
+            return Ok(None);
+        }
+        let listed = match &mut self.listed {
+            Some(listed) => listed,
+            None => {
+                let ids = groups.pieces.keys().map(|(id, _)| *id).collect();
+                self.listed.insert(index.listed(&ids)?)
+            }
+        };
+        let places = listed.of(id);
+        // The pages in their order, each with its list.
+        let pages: Vec<(usize, PartsId)> = match copy {
+            Some(page) => {
+                let at = index.page(page).map(|at| (page, at.parts));
+                at.into_iter().collect()
+            }
+            None => {
+                let mut lists: Vec<PartsId> = places.iter().map(|(_, list, _)| *list).collect();
+                lists.dedup();
+                let mut pages = Vec::new();
+                for list in lists {
+                    let having = listed.pages(list);
+                    index.lists.pass(having.len())?;
+                    pages.extend(having.iter().map(|(list, page)| (*page as usize, *list)));
+                }
+                pages.sort_unstable();
+                pages
+            }
         };
         let mut found = None;
-        for page in pages {
-            let parts = index.parts_of(page);
+        for (page, list) in pages {
+            let count = index.lists.part_ids(list).len();
             // A part that is the whole content has no neighbours.
-            let known = match parts {
-                [_] => Some(&[(0, 0)][..]),
-                _ => self.page(doc, page, limits, steps)?,
+            let known = match count {
+                1 => Some(&[(0, 0)][..]),
+                _ => Borders::page(
+                    &mut self.pages,
+                    &mut self.budget,
+                    index.lists.held(),
+                    (doc, page),
+                    limits,
+                    steps,
+                )?,
             };
-            let Some(borders) = known.filter(|borders| borders.len() == parts.len()) else {
+            let Some(borders) = known.filter(|borders| borders.len() == count) else {
                 return Ok(None);
             };
-            for (_, border) in parts.iter().zip(borders).filter(|(part, _)| **part == id) {
+            let from = places.partition_point(|(_, at, _)| *at < list);
+            let to = places.partition_point(|(_, at, _)| *at <= list);
+            let places = places.get(from..to).unwrap_or_default();
+            index.lists.pass(places.len())?;
+            let borders = places
+                .iter()
+                .filter_map(|(.., at)| borders.get(*at as usize));
+            for border in borders {
                 if *found.get_or_insert(*border) != *border {
                     return Ok(None);
                 }
@@ -636,22 +931,24 @@ impl Borders {
         Ok(found.filter(|border| *border != (0, 0)))
     }
 
-    /// The borders of the parts of `page`, kept for the call.
-    fn page(
-        &mut self,
-        doc: &Document,
-        page: usize,
+    /// The borders of the parts of `page`, kept in `pages` for the call and charged to `held`.
+    fn page<'p>(
+        pages: &'p mut BTreeMap<usize, Option<Vec<Border>>>,
+        budget: &mut Budget,
+        held: &mut Held,
+        (doc, page): (&Document, usize),
         limits: &crate::Limits,
         steps: &std::rc::Rc<Steps>,
-    ) -> Result<Option<&[Border]>, Error> {
-        if !self.pages.contains_key(&page) {
-            let found = match borders(doc, page, &mut self.budget, limits, steps) {
+    ) -> Result<Option<&'p [Border]>, Error> {
+        if let btree_map::Entry::Vacant(slot) = pages.entry(page) {
+            let found = match borders(doc, page, budget, limits, steps) {
                 Err(error) if error.kind == ErrorKind::Limit => return Err(error),
                 found => found.ok().flatten(),
             };
-            self.pages.insert(page, found);
+            held.charge(found.as_deref().map_or(0, size_of_val), None)?;
+            slot.insert(found);
         }
-        Ok(self.pages.get(&page).and_then(Option::as_deref))
+        Ok(pages.get(&page).and_then(Option::as_deref))
     }
 }
 
@@ -671,31 +968,42 @@ fn borders(
     let frame = Frame::page(&page, steps);
     let lookup = Lookup::Frame(&frame);
     let space = |object: &Object| inline_components(doc, &lookup, object);
-    let tokens = lexemes(&content, &limits.operands, &space);
+    let found = part_borders(
+        lexemes(&content, &limits.operands, &space),
+        content.part_bounds(),
+    );
     steps.check()?;
-    let Some(tokens) = tokens else {
-        return Ok(None);
-    };
-    let mut at = 0usize;
+    Ok(found.ok())
+}
+
+/// The borders of the parts `bounds` of the content of `tokens`.
+fn part_borders(
+    mut tokens: Lexemes<'_>,
+    bounds: impl Iterator<Item = (usize, usize)>,
+) -> Result<Vec<Border>, Truncated> {
+    let mut token = tokens.next()?;
     let mut out = Vec::new();
-    for (from, to) in content.part_bounds() {
-        while tokens.get(at).is_some_and(|(_, end)| *end <= from) {
-            at += 1;
+    for (from, to) in bounds {
+        while token.is_some_and(|(_, end)| end <= from) {
+            token = tokens.next()?;
         }
-        let head = match tokens.get(at) {
-            Some((start, end)) if *start < from => (*end).min(to) - from,
+        let head = match token {
+            Some((start, end)) if start < from => end.min(to) - from,
             _ => 0,
         };
-        while tokens.get(at).is_some_and(|(_, end)| *end <= to) {
-            at += 1;
+        while token.is_some_and(|(_, end)| end <= to) {
+            token = tokens.next()?;
         }
-        let tail = match tokens.get(at) {
-            Some((start, _)) if *start < to => to - (*start).max(from + head),
+        let tail = match token {
+            Some((start, _)) if start < to => to - start.max(from + head),
             _ => 0,
         };
         out.push((head, tail));
     }
-    Ok(Some(out))
+    while token.is_some() {
+        token = tokens.next()?;
+    }
+    Ok(out)
 }
 
 /// The data, the checks and the new streams of all groups, before the transaction. The streams are
@@ -706,16 +1014,17 @@ fn borders(
 /// nothing of it is written.
 fn prepare(
     doc: &Document,
-    index: &Index,
+    limits: &crate::Limits,
+    index: &mut Index,
     groups: &Groups,
     refused: &mut Refused,
 ) -> Result<Vec<Written>, Error> {
-    let limits = limits(doc);
     let file_bytes = limits.operands.file_bytes;
     let steps = Steps::new();
     let mut borders = Borders {
         budget: Budget::repeats(limits.decoded),
         pages: BTreeMap::new(),
+        listed: None,
     };
     let mut current: Option<(ObjId, Dict, Arc<[u8]>)> = None;
     let mut held = 0usize;
@@ -741,21 +1050,23 @@ fn prepare(
         let Some((_, dict, original)) = &current else {
             return Ok(None);
         };
-        let rewritten = |border| {
+        let rewritten = |links: &BTreeMap<ObjId, Link>, border| {
             rewrite_stream(
-                doc, index, groups, id, dict, original, border, pieces, &limits, file_bytes, &steps,
+                doc, links, groups, id, dict, original, border, pieces, limits, file_bytes, &steps,
             )
         };
         // A part that its neighbours cut a token of is refused alone, or its bytes read as other
         // tokens: once more between its borders. The first refusal stands where that does not
         // help.
-        let data = match rewritten((0, 0)) {
+        let data = match rewritten(&index.links, (0, 0)) {
             Err(first) if first.kind != ErrorKind::Limit => {
-                match borders.of(doc, index, *key, &limits, &steps)? {
-                    Some(border) => rewritten(border).map_err(|second| match second.kind {
-                        ErrorKind::Limit => second,
-                        _ => first,
-                    })?,
+                match borders.of(doc, index, groups, *key, limits, &steps)? {
+                    Some(border) => {
+                        rewritten(&index.links, border).map_err(|second| match second.kind {
+                            ErrorKind::Limit => second,
+                            _ => first,
+                        })?
+                    }
                     None => return Err(first),
                 }
             }
@@ -809,7 +1120,7 @@ fn prepare(
 #[allow(clippy::too_many_arguments)]
 fn rewrite_stream(
     doc: &Document,
-    index: &Index,
+    links: &BTreeMap<ObjId, Link>,
     groups: &Groups,
     id: ObjId,
     dict: &Dict,
@@ -874,7 +1185,7 @@ fn rewrite_stream(
             .page(number)
             .transpose()?
             .map(|page| Frame::page(&page, steps)),
-        None => match frame_of(doc, &index.links, id, steps, limits)? {
+        None => match frame_of(doc, links, id, steps, limits)? {
             Some(frame) => Some(frame),
             None => match dict.get(b"Resources") {
                 Some(_) => match doc.value(id)? {
@@ -893,73 +1204,14 @@ fn rewrite_stream(
         None => Lookup::Dict(&empty, steps),
     };
     let space = |object: &Object| inline_components(doc, &lookup, object);
-    let lex = |bytes: &[u8]| {
-        let content = Content::single(bytes.into(), StreamRef::Object(id));
-        lexemes(&content, &limits.operands, &space)
-    };
-    // The tokens between the borders, by their places in the whole of `bytes`.
-    let (head, tail) = border;
-    let between = |bytes: &[u8]| {
-        let inner = bytes.get(head..bytes.len().checked_sub(tail)?)?;
-        let mut tokens = lex(inner)?;
-        for (start, end) in &mut tokens {
-            *start += head;
-            *end += head;
-        }
-        Some(tokens)
-    };
-    let before = between(original).ok_or_else(|| {
-        unsupported(
-            Some(id),
-            format!(
-                "stream {} ends with a truncated token: edit by span is not supported",
-                id.num
-            ),
-        )
-    })?;
-    steps.check()?;
-    // Edit ends are on token boundaries, not inside `BI … EI`.
-    let inside = |at: usize| {
-        let k = before.partition_point(|(start, _)| *start < at);
-        k > 0
-            && before
-                .get(k - 1)
-                .is_some_and(|(start, end)| *start < at && at < *end)
-    };
-    for piece in &sorted {
-        let bordered = piece.from < head || piece.to > len - tail;
-        if bordered || inside(piece.from) || inside(piece.to) {
-            return Err(argument(format!(
-                "span {}..{} of stream {} cuts a token or an inline image",
-                piece.from, piece.to, id.num
-            )));
-        }
-    }
-    // The new data and the expected tokens.
-    // The capacity is by an estimate of the result length: no doubling on growth (the edit memory).
+    // The new data. The capacity is by an estimate of the result length: no doubling on growth (the
+    // edit memory).
     let mut out: Vec<u8> = Vec::with_capacity(grown);
-    // The expected tokens are segments of the source and of the replacements, without copies.
-    let mut expected: Vec<&[u8]> = Vec::new();
-    let mut lexeme = 0usize;
     let mut at = 0usize;
-    let source: &[u8] = original;
+    // How far what stays after a piece has moved.
+    let mut moved: Vec<usize> = Vec::with_capacity(sorted.len());
     for piece in &sorted {
-        keep_lexemes(
-            source,
-            &before,
-            &mut out,
-            &mut expected,
-            &mut lexeme,
-            at,
-            piece.from,
-        );
-        // The tokens of the segment leave.
-        while let Some((_, end)) = before.get(lexeme) {
-            if *end > piece.to {
-                break;
-            }
-            lexeme += 1;
-        }
+        out.extend_from_slice(original.get(at..piece.from).unwrap_or_default());
         if let Some(first) = piece.bytes.first()
             && out.last().is_some_and(|last| regular(*last))
             && regular(*first)
@@ -976,13 +1228,6 @@ fn rewrite_stream(
             out.push(b' ');
         }
         out.extend_from_slice(&piece.bytes);
-        let replaced = lex(&piece.bytes)
-            .ok_or_else(|| argument("edit by span broke the tokens: a truncated replacement"))?;
-        expected.extend(
-            replaced
-                .iter()
-                .map(|(start, end)| piece.bytes.get(*start..*end).unwrap_or_default()),
-        );
         if let Some(last) = piece.bytes.last()
             && original.get(piece.to).is_some_and(|next| regular(*next))
             && regular(*last)
@@ -990,29 +1235,81 @@ fn rewrite_stream(
             out.push(b' ');
         }
         at = piece.to;
+        moved.push(out.len().wrapping_sub(at));
     }
-    keep_lexemes(
-        source,
-        &before,
-        &mut out,
-        &mut expected,
-        &mut lexeme,
-        at,
-        len,
-    );
-    if out.as_slice() == original.as_ref() {
-        return Ok(None);
-    }
-    let after = between(&out).ok_or_else(|| {
-        argument("edit by span broke the tokens: a truncated token in the result")
+    out.extend_from_slice(original.get(at..).unwrap_or_default());
+    let changed = out.as_slice() != original.as_ref();
+    // The tokens lie between the borders.
+    let (head, tail) = border;
+    let between = |bytes: &[u8]| -> Option<Content> {
+        let inner = bytes.get(head..bytes.len().checked_sub(tail)?)?;
+        Some(Content::single(inner.into(), StreamRef::Object(id)))
+    };
+    let source = match border {
+        (0, 0) => Some(Content::single(Arc::clone(original), StreamRef::Object(id))),
+        _ => between(original),
+    };
+    let result = match changed {
+        true => between(&out),
+        false => None,
+    };
+    let read = Reading {
+        id,
+        limits: &limits.operands,
+        space: &space,
+    };
+    let mut check = Check {
+        result: result
+            .as_ref()
+            .map(|content| (content, read.tokens(content))),
+        truncated: changed && result.is_none(),
+        differs: false,
+    };
+    let walked = match &source {
+        Some(source) => side_by_side(&read, source, head, (&sorted, &moved), &mut check),
+        None => Err(Truncated),
+    };
+    // The errors in their order, whichever was met first.
+    let walked = walked.map_err(|Truncated| {
+        unsupported(
+            Some(id),
+            format!(
+                "stream {} ends with a truncated token: edit by span is not supported",
+                id.num
+            ),
+        )
     })?;
     steps.check()?;
-    let same = after.len() == expected.len()
-        && after
-            .iter()
-            .zip(&expected)
-            .all(|((start, end), want)| out.get(*start..*end) == Some(*want));
-    if !same {
+    // Edit ends are on token boundaries, not inside `BI … EI`.
+    let bordered = |piece: &Piece| piece.from < head || piece.to > len - tail;
+    let cut = sorted
+        .iter()
+        .position(bordered)
+        .into_iter()
+        .chain(walked.cut)
+        .min();
+    if let Some(piece) = cut.and_then(|cut| sorted.get(cut)) {
+        return Err(argument(format!(
+            "span {}..{} of stream {} cuts a token or an inline image",
+            piece.from, piece.to, id.num
+        )));
+    }
+    if walked.replacement {
+        return Err(argument(
+            "edit by span broke the tokens: a truncated replacement",
+        ));
+    }
+    if !changed {
+        return Ok(None);
+    }
+    check.end();
+    if check.truncated {
+        return Err(argument(
+            "edit by span broke the tokens: a truncated token in the result",
+        ));
+    }
+    steps.check()?;
+    if check.differs {
         return Err(argument(format!(
             "edit by span broke the tokens of stream {}: the tokens of the result are not equal to the tokens of the source and the replacements",
             id.num
@@ -1021,27 +1318,172 @@ fn rewrite_stream(
     Ok(Some(out))
 }
 
-/// An untouched segment `from..to` of the source goes to the result, its tokens (`before`, from the
-/// number `lexeme`) go to the expected ones.
-fn keep_lexemes<'s>(
-    source: &'s [u8],
-    before: &[(usize, usize)],
-    out: &mut Vec<u8>,
-    expected: &mut Vec<&'s [u8]>,
-    lexeme: &mut usize,
-    from: usize,
-    to: usize,
-) {
-    out.extend_from_slice(source.get(from..to).unwrap_or_default());
-    while let Some((start, end)) = before.get(*lexeme) {
-        if *end > to {
-            break;
+/// The tokens of the result, asked for one by one as the source and the replacements give
+/// them: no token is kept. Without a result there is nothing to compare.
+struct Check<'c> {
+    result: Option<(&'c Content, Lexemes<'c>)>,
+    truncated: bool,
+    differs: bool,
+}
+
+impl<'c> Check<'c> {
+    /// The next token of the result; `None` at its end and past an error.
+    fn token(&mut self) -> Option<&'c [u8]> {
+        let (content, tokens) = self.result.as_mut()?;
+        match tokens.next() {
+            Ok(found) => {
+                found.map(|(start, end)| content.bytes.get(start..end).unwrap_or_default())
+            }
+            Err(Truncated) => {
+                self.truncated = true;
+                self.result = None;
+                None
+            }
         }
-        if *start >= from {
-            expected.push(source.get(*start..*end).unwrap_or_default());
-        }
-        *lexeme += 1;
     }
+
+    /// The next token of the result is `want`. A difference does not end the walk: a truncated
+    /// token after it is the error to name.
+    fn expect(&mut self, want: &[u8]) {
+        if self.result.is_some() && self.token() != Some(want) {
+            self.differs = true;
+        }
+    }
+
+    /// [`Check::expect`] of a token that stays: it is a copy where the edit has moved it, so the
+    /// bytes are compared only for a token at another place.
+    fn expect_at<'w>(&mut self, place: (usize, usize), want: impl FnOnce() -> &'w [u8]) {
+        let Some((content, tokens)) = self.result.as_mut() else {
+            return;
+        };
+        match tokens.next() {
+            Ok(Some(found)) if found == place => {}
+            Ok(found) => {
+                let found = found.map(|(start, end)| content.bytes.get(start..end));
+                self.differs |= found.flatten() != Some(want());
+            }
+            Err(Truncated) => {
+                self.truncated = true;
+                self.differs = true;
+                self.result = None;
+            }
+        }
+    }
+
+    /// Nothing more is expected.
+    fn end(&mut self) {
+        while self.token().is_some() {
+            self.differs = true;
+        }
+    }
+}
+
+/// How the tokens of the stream `id` are read.
+struct Reading<'r> {
+    id: ObjId,
+    limits: &'r ifpdf_model::Limits,
+    space: &'r dyn Fn(&Object) -> Option<usize>,
+}
+
+impl Reading<'_> {
+    fn tokens<'c>(&'c self, content: &'c Content) -> Lexemes<'c> {
+        lexemes(content, self.limits, self.space)
+    }
+}
+
+/// What [`side_by_side`] met: the first piece that cuts a token of the source, and whether a
+/// replacement ends in one.
+#[derive(Default)]
+struct Walked {
+    cut: Option<usize>,
+    replacement: bool,
+}
+
+/// One pass over the tokens of `source`, which begins at the offset `head` of the stream: those that
+/// the pieces leave, and the tokens of the replacements in their places, go to `check`. The source
+/// is read to its end, whatever is met: that it is truncated is the first error.
+fn side_by_side(
+    read: &Reading<'_>,
+    source: &Content,
+    head: usize,
+    (pieces, moved): (&[Piece], &[usize]),
+    check: &mut Check<'_>,
+) -> Result<Walked, Truncated> {
+    let mut walked = Walked::default();
+    let replace = |piece: &Piece, walked: &mut Walked, check: &mut Check<'_>| {
+        if piece.bytes.is_empty() || walked.replacement {
+            return;
+        }
+        let content = Content::single(piece.bytes.as_slice().into(), StreamRef::Object(read.id));
+        let mut tokens = read.tokens(&content);
+        loop {
+            match tokens.next() {
+                Ok(Some((start, end))) => {
+                    check.expect(content.bytes.get(start..end).unwrap_or_default());
+                }
+                Ok(None) => return,
+                Err(Truncated) => {
+                    walked.replacement = true;
+                    return;
+                }
+            }
+        }
+    };
+    let ends = (0..).zip(pieces);
+    let mut ends = ends
+        .flat_map(|(k, piece)| [(k, piece.from), (k, piece.to)])
+        .peekable();
+    let mut tokens = read.tokens(source);
+    // The pieces not met yet, and whether the replacement of the first is given.
+    let mut left = pieces;
+    let mut given = false;
+    // The next end of a piece: a token up to it stays, as most do.
+    let mut next = ends.peek().map_or(usize::MAX, |(_, at)| *at);
+    let mut shift = 0usize;
+    while let Some((start, end)) = tokens.next()? {
+        let bytes = || source.bytes.get(start..end).unwrap_or_default();
+        if !given && end + head <= next {
+            check.expect_at((start.wrapping_add(shift), end.wrapping_add(shift)), bytes);
+            continue;
+        }
+        let bytes = bytes();
+        let (start, end) = (start + head, end + head);
+        // The ends ascend with the pieces: the first inside a token is of the first piece that cuts.
+        while let Some((k, at)) = ends.next_if(|(_, at)| *at < end) {
+            if at > start && walked.cut.is_none() {
+                walked.cut = Some(k);
+            }
+        }
+        next = ends.peek().map_or(usize::MAX, |(_, at)| *at);
+        let mut leaves = false;
+        while let Some((piece, rest)) = left.split_first() {
+            if end <= piece.from {
+                break;
+            }
+            if !given {
+                replace(piece, &mut walked, check);
+                given = true;
+            }
+            if end <= piece.to {
+                leaves = true;
+                break;
+            }
+            left = rest;
+            given = false;
+        }
+        if !leaves {
+            check.expect(bytes);
+        }
+        let passed = (pieces.len() - left.len()).checked_sub(1);
+        shift = passed.and_then(|at| moved.get(at)).map_or(0, |by| *by);
+    }
+    if given {
+        left = left.get(1..).unwrap_or_default();
+    }
+    for piece in left {
+        replace(piece, &mut walked, check);
+    }
+    Ok(walked)
 }
 
 /// The dictionary and the data of the new stream (R14 'Stream write'): without a filter, without a
@@ -1097,7 +1539,283 @@ fn stream_put(
 
 #[cfg(test)]
 mod tests {
+    use super::super::files::{document, form, raw, stream};
     use super::*;
+
+    /// Numbers that only look random, the same at each run (xorshift).
+    struct Draw(u64);
+
+    impl Draw {
+        fn below(&mut self, count: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as usize % count
+        }
+
+        /// One of `count` objects from the number `first`.
+        fn one(&mut self, first: usize, count: usize) -> String {
+            format!("{} 0 R ", first + self.below(count))
+        }
+
+        /// Up to three entries of a dictionary, each one of `count` objects from `first`.
+        fn entries(&mut self, first: usize, count: usize) -> String {
+            let names = 0..self.below(4);
+            names
+                .map(|k| format!("/N{k} {}", self.one(first, count)))
+                .collect()
+        }
+
+        /// A `/Resources` dictionary: its categories direct, shared, or behind two references.
+        fn resources(&mut self) -> String {
+            let forms = match self.below(5) {
+                0 => String::new(),
+                1 => format!("/XObject << {} >>", self.entries(FORMS, 8)),
+                2 => "/XObject 36 0 R".into(),
+                _ => format!("/XObject {}", self.one(23, 3)),
+            };
+            let fonts = match self.below(4) {
+                0 | 1 => String::new(),
+                2 => format!("/Font << {} >>", self.entries(FONTS, 2)),
+                _ => format!("/Font {}", self.one(26, 2)),
+            };
+            format!("<< {forms} {fonts} >>")
+        }
+
+        /// The entries of a page.
+        fn page(&mut self) -> String {
+            let resources = match self.below(3) {
+                0 => self.one(28, 2),
+                _ => self.resources(),
+            };
+            let annots = match self.below(4) {
+                0 => String::new(),
+                1 => format!("/Annots [{}]", self.one(ANNOTS, 2)),
+                2 => "/Annots 37 0 R".into(),
+                _ => format!("/Annots {}", self.one(32, 2)),
+            };
+            let contents = match self.below(5) {
+                0 => format!("/Contents {}", self.one(PARTS, 4)),
+                1 => "/Contents 38 0 R".into(),
+                2 => format!("/Contents [{}]", self.parts()),
+                _ => format!("/Contents {}", self.one(34, 2)),
+            };
+            format!("/Resources {resources} {annots} {contents}")
+        }
+
+        /// Parts of a page, now and then a form among them.
+        fn parts(&mut self) -> String {
+            let count = self.below(4);
+            (0..count)
+                .map(|_| match self.below(8) {
+                    0 => self.one(FORMS, 8),
+                    _ => self.one(PARTS, 4),
+                })
+                .collect()
+        }
+    }
+
+    const FORMS: usize = 3;
+    const PARTS: usize = 11;
+    const FONTS: usize = 15;
+    const GLYPHS: usize = 17;
+    const ANNOTS: usize = 30;
+
+    /// A document of 6 pages, 8 forms, 4 parts and 2 Type 3 fonts that share dictionaries and
+    /// arrays at random; the last page is a direct dictionary in `/Kids`. With `both`, a glyph
+    /// procedure may stand in both fonts.
+    fn random(draw: &mut Draw, both: bool) -> Document {
+        let first = 39;
+        let kids: String = (0..5).map(|k| format!("{} 0 R ", first + k)).collect();
+        let last = draw.page();
+        let mut all = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            format!(
+                "<< /Type /Pages /Kids [{kids} << /Type /Page /Parent 2 0 R \
+                 /MediaBox [0 0 99 99] {last} >>] /Count 6 >>"
+            ),
+        ];
+        for _ in 0..8 {
+            let own = match draw.below(3) {
+                0 => String::new(),
+                1 => format!("/Resources {}", draw.one(28, 2)),
+                _ => format!("/Resources {}", draw.resources()),
+            };
+            all.push(form(&own, "a"));
+        }
+        all.extend((0..4).map(|_| stream("", "a")));
+        for font in 0..2 {
+            let glyphs = match both {
+                true => draw.entries(GLYPHS, 4),
+                false => draw.entries(GLYPHS + 2 * font, 2),
+            };
+            let resources = draw.resources();
+            all.push(format!(
+                "<< /Type /Font /Subtype /Type3 /CharProcs << {glyphs} >> /Resources {resources} >>"
+            ));
+        }
+        for _ in 0..4 {
+            let own = match draw.below(3) {
+                0 => format!("/Resources {}", draw.resources()),
+                _ => String::new(),
+            };
+            all.push(stream(&own, "a"));
+        }
+        all.push("null".into());
+        all.push("null".into());
+        all.extend((0..3).map(|_| format!("<< {} >>", draw.entries(FORMS, 8))));
+        all.extend((0..2).map(|_| format!("<< {} >>", draw.entries(FONTS, 2))));
+        all.extend((0..2).map(|_| draw.resources()));
+        for _ in 0..2 {
+            let look = match draw.below(2) {
+                0 => draw.one(FORMS, 8),
+                _ => format!("<< {} >>", draw.entries(FORMS, 8)),
+            };
+            all.push(format!(
+                "<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP << /N {look} >> >>"
+            ));
+        }
+        for _ in 0..2 {
+            let count = draw.below(3);
+            let items: String = (0..count).map(|_| draw.one(ANNOTS, 2)).collect();
+            all.push(format!("[{items}]"));
+        }
+        all.extend((0..2).map(|_| format!("[{}]", draw.parts())));
+        all.extend([draw.one(23, 3), draw.one(32, 2), draw.one(34, 2)]);
+        assert_eq!(all.len() + 1, first);
+        for _ in 0..5 {
+            let entries = draw.page();
+            all.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] {entries} >>"
+            ));
+        }
+        raw(&all, &ifpdf_model::Limits::default())
+    }
+
+    type Path = (u32, Option<ObjId>, bool, Option<ObjId>);
+
+    fn path(link: &Link) -> Path {
+        (link.page, link.holder, link.bound, link.caller)
+    }
+
+    /// Two users for a stream and lists that two pages have walked answer as the pages taken
+    /// one by one, where nothing is shared between two walks.
+    #[test]
+    fn two_users_answer_as_the_pages_alone() {
+        let mut draw = Draw(0x5147_6000_2026_1231);
+        let (mut shared, mut third) = (0, 0);
+        for turn in 0..40 {
+            let both = turn % 2 == 1;
+            let doc = random(&mut draw, both);
+            let limits = limits(&doc);
+            let mut index = Index::build(&doc, &limits).unwrap();
+            let alone: Vec<Index> = (1..=6)
+                .map(|number| {
+                    let mut index = Index::new(&limits);
+                    index.add(&doc, number).unwrap();
+                    index
+                })
+                .collect();
+            let parts = |page: usize| -> &[ObjId] { alone[page - 1].parts_of(1) };
+            let ids = (3..39).map(|number| ObjId::new(number, 0));
+            let mut all = BTreeSet::new();
+            for id in ids.clone() {
+                let label = format!("document {turn}, object {}", id.num);
+                let using = |has: &dyn Fn(usize) -> bool| -> Vec<usize> {
+                    (1..=6).filter(|page| has(*page)).collect()
+                };
+                let having = using(&|page| parts(page).contains(&id));
+                let reaching = using(&|page| alone[page - 1].links.contains_key(&id));
+                let two = |pages: &[usize]| {
+                    let at = |k: usize| pages.get(k).map_or(0, |page| *page as u32);
+                    (at(0), at(1))
+                };
+                let users = index
+                    .parts
+                    .get(&id)
+                    .map(|users| (users.first, users.second));
+                assert_eq!(users.unwrap_or_default(), two(&having), "{label}: part");
+                let users = index.links.get(&id).map(|link| (link.page, link.second));
+                assert_eq!(users.unwrap_or_default(), two(&reaching), "{label}: stream");
+                if !both && let Some(first) = reaching.first() {
+                    let want = path(&alone[first - 1].links[&id]);
+                    assert_eq!(path(&index.links[&id]), want, "{label}: path");
+                }
+                for page in 1..=6 {
+                    let times = parts(page).iter().filter(|part| **part == id).count();
+                    let others = having.iter().any(|other| *other != page);
+                    let want = others || times > 1 || !reaching.is_empty();
+                    assert_eq!(index.shared_part(id, page), want, "{label}, page {page}");
+                    let want = reaching.contains(&page);
+                    assert_eq!(
+                        index.reaches(page, id).unwrap(),
+                        want,
+                        "{label}, page {page}"
+                    );
+                }
+                let listed = index.listed(&BTreeSet::from([id])).unwrap();
+                let mut places: Vec<(usize, usize)> = Vec::new();
+                for (_, list, at) in listed.of(id) {
+                    let pages = listed.pages(*list).iter();
+                    places.extend(pages.map(|(_, page)| (*page as usize, *at as usize)));
+                }
+                places.sort_unstable();
+                let want: Vec<(usize, usize)> = (1..=6)
+                    .flat_map(|page| {
+                        let places = parts(page).iter().enumerate();
+                        places
+                            .filter(|(_, part)| **part == id)
+                            .map(move |(at, _)| (page, at))
+                    })
+                    .collect();
+                assert_eq!(places, want, "{label}: places");
+                let want: BTreeSet<usize> = having.iter().chain(&reaching).copied().collect();
+                let pages = index.pages_of(&BTreeSet::from([id])).unwrap();
+                assert_eq!(pages, want, "{label}: pages");
+                shared += usize::from(want.len() > 1);
+                third += usize::from(reaching.len() > 2);
+                all.extend(want);
+            }
+            assert_eq!(
+                index.pages_of(&ids.collect()).unwrap(),
+                all,
+                "document {turn}"
+            );
+        }
+        assert!(
+            shared > 200 && third > 100,
+            "{shared} shared, {third} of three pages"
+        );
+    }
+
+    /// A glyph procedure of two fonts has the resources of both (ISO 32000-2, 9.6.4). What the page
+    /// itself names keeps its first path; what the font met second alone leads to has the page too.
+    ///
+    #[test]
+    fn a_glyph_of_two_fonts_has_the_resources_of_both() {
+        let font = |entries: &str| {
+            format!("<< /Type /Font /Subtype /Type3 /CharProcs << /g 5 0 R >> {entries} >>")
+        };
+        let doc = document(
+            &[
+                font("/Resources << /XObject << /X 6 0 R /Y 7 0 R >> >>"),
+                font("/Resources << >>"),
+                stream("", "a"),
+                form("", "a"),
+                form("", "a"),
+            ],
+            &["/Resources << /XObject << /X 6 0 R >> /Font << /A 3 0 R /B 4 0 R >> >>".into()],
+        );
+        let id = |number| ObjId::new(number, 0);
+        let mut index = Index::build(&doc, &limits(&doc)).unwrap();
+        // A list is taken from its end: the font met first is `/B`.
+        assert_eq!(index.links[&id(5)].holder, Some(id(4)));
+        assert_eq!(index.links[&id(6)].caller, None);
+        let hidden = index.links.get(&id(7)).expect("behind the second font");
+        assert_eq!((hidden.page, hidden.second), (1, 0));
+        let pages = index.pages_of(&BTreeSet::from([id(7)])).unwrap();
+        assert_eq!(pages, BTreeSet::from([1]));
+    }
 
     /// A page of 100 parts, each ending inside an inline image that the next one ends, all edited in
     /// one call: the joined content is read for the borders once, not once for each part.
@@ -1145,17 +1863,24 @@ mod tests {
         file.extend(trailer.bytes());
         let doc = Document::open(Bytes::from(file), &ifpdf_model::Limits::default()).unwrap();
 
-        let index = Index::build(&doc).unwrap();
         let (limits, steps) = (limits(&doc), Steps::new());
+        let mut index = Index::build(&doc, &limits).unwrap();
+        // All parts are asked for in one call.
+        let mut groups = Groups::default();
+        for part in 0..PARTS {
+            let id = ObjId::new((first + part) as u32, 0);
+            groups.pieces.insert((id, None), Vec::new());
+        }
         let mut borders = Borders {
             // Less than two readings of the page.
             budget: Budget::repeats(2 * length - 1),
             pages: BTreeMap::new(),
+            listed: None,
         };
         let mut rewrite = Rewrite::new();
         for part in 0..PARTS {
             let id = ObjId::new((first + part) as u32, 0);
-            let border = borders.of(&doc, &index, (id, None), &limits, &steps);
+            let border = borders.of(&doc, &mut index, &groups, (id, None), &limits, &steps);
             let head = if part > 0 { "(d EI".len() } else { 0 };
             let tail = match part + 1 < PARTS {
                 true => "BI /W 5 /H 1 /CS /G /BPC 8 ID ab".len(),
@@ -1177,5 +1902,67 @@ mod tests {
             rewrite.replace(Scope::Object, span, b"1".to_vec());
         }
         assert_eq!(rewrite.prepare(&doc).unwrap().written.len(), PARTS);
+    }
+
+    /// What the pages of a document share is read once and walked by two pages: at most twice its
+    /// entries and ten steps a page. The edits of a page look at each of its parts once together.
+    ///
+    #[test]
+    fn the_index_walks_what_pages_share_twice() {
+        const N: usize = 300;
+        let each = |count: usize, text: &dyn Fn(usize) -> String| -> String {
+            (0..count).map(text).collect()
+        };
+        let look = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP << /N 5 0 R >> >>";
+        let parts = |count: usize| {
+            let mut objects = vec![format!("[{}]", each(count, &|k| format!("{} 0 R ", 4 + k)))];
+            objects.extend(vec![stream("", "a"); count]);
+            objects
+        };
+        let mut forms = vec![format!(
+            "<< {} >>",
+            each(N, &|k| format!("/X{k} {} 0 R ", 4 + k))
+        )];
+        forms.extend(vec![form("", ""); N]);
+        let annots = vec![
+            format!("[{}]", "4 0 R ".repeat(N)),
+            look.into(),
+            form("", ""),
+        ];
+        let rows = [
+            ("/XObject", forms, "/Resources << /XObject 3 0 R >>"),
+            ("/Annots", annots, "/Annots 3 0 R"),
+            ("/Contents", parts(N), "/Contents 3 0 R"),
+        ];
+        for (label, objects, page) in rows {
+            let doc = document(&objects, &vec![page.to_string(); N]);
+            let steps = Index::build(&doc, &limits(&doc)).unwrap().lists.steps();
+            assert!(steps >= N, "{label}: {steps}");
+            assert!(steps <= (2 + 10) * N, "{label}: {steps}");
+        }
+        const PARTS: usize = 1_000;
+        let doc = document(&parts(PARTS), &["/Contents 3 0 R".to_string()]);
+        let mut index = Index::build(&doc, &limits(&doc)).unwrap();
+        let mut groups = Groups::default();
+        for part in 0..PARTS {
+            let at = |offset| Pos {
+                stream: StreamRef::Contents {
+                    part: part as u32,
+                    id: ObjId::new((4 + part) as u32, 0),
+                },
+                offset,
+            };
+            let edit = Edit {
+                scope: Scope::Page(1),
+                span: Span {
+                    from: at(0),
+                    to: at(1),
+                },
+                bytes: b"b".to_vec(),
+            };
+            split(&mut index, &mut groups, part, edit, 1).unwrap();
+        }
+        assert_eq!(groups.pieces.len(), PARTS);
+        assert_eq!(index.lists.steps(), PARTS);
     }
 }

@@ -37,6 +37,7 @@ use ifpdf_raster::{Area, Coverage, Fill, Frame, Path, Rule, Runs, Work};
 use crate::band::Band;
 use crate::geometry::Layout;
 use crate::list::{Job, Pipeline, Target};
+use crate::live::Live;
 use crate::{Bits, ColorSpent, Error, Features, Options, Plane, Plates, Samples, Spent};
 pub(crate) use areas::{AreaRecord, Nodes};
 pub(crate) use jump::Run;
@@ -499,7 +500,7 @@ pub(crate) struct Device<'d> {
     pub(crate) last_op: Option<ifpdf_content::Pos>,
     /// The soft masks the compositor leaves out: the paints drawn under
     /// one birth its record.
-    mask_drops: Vec<MaskDrop>,
+    mask_drops: Live<ifpdf_content::SoftMask, MaskDrop>,
     /// The mask being opened is left out (reason, code, text, per paint): [`Device::mask_drop`].
     mask_left: Option<(&'static str, &'static str, String, bool)>,
     /// The note of a group colour space §11.6.6 excludes, for the record of what it leaves out.
@@ -538,8 +539,11 @@ pub(crate) struct Device<'d> {
     pub(crate) records_depth: u32,
     /// The page shadings.
     pub(crate) shading: crate::shading::Page,
-    /// The regions drawn with tiling patterns, waiting for tiles.
-    tiling_queue: Vec<tiles::Pending>,
+    /// The areas drawn with tiling patterns, waiting for tiles.
+    tiling_queue: tiles::Queue,
+    /// The last answer of [`Device::tiles_again`] began such an area, not more tiles of the one
+    /// before.
+    tiling_next: bool,
     /// Implicit groups of `B`, `b`, `Tr` 2, 6 with a tiling part, open across events.
     ///
     fs_open: Vec<tiles::FsOpen>,
@@ -1527,7 +1531,8 @@ impl<'d> Device<'d> {
             },
             error: None,
             unexpected: Features::new(),
-            tiling_queue: Vec::new(),
+            tiling_queue: tiles::Queue::default(),
+            tiling_next: false,
             fs_open: Vec::new(),
             fs_want: None,
             fs_next: None,
@@ -1564,7 +1569,7 @@ impl<'d> Device<'d> {
             culled: None,
             colour_out: ColourOut::default(),
             last_op: None,
-            mask_drops: Vec::new(),
+            mask_drops: Live::new(),
             mask_left: None,
             group_text: None,
             resources: None,
@@ -2078,7 +2083,13 @@ impl<'d> Device<'d> {
         let same = 2 * size_of::<Weak<Clip>>() + size_of::<Clip>() + 2 * size_of::<usize>();
         let same = (self.same.capacity() as u64).saturating_mul(same as u64);
         let bounds = bounds.saturating_add(same);
+        // The marks of a cell being recorded.
+        let record = match &self.target {
+            Target::Record(record) => record.bytes(),
+            _ => 0,
+        };
         self.planes_memory
+            .saturating_add(record)
             .saturating_add(live)
             .saturating_add(self.sources_memory())
             .saturating_add(held)
@@ -2203,7 +2214,7 @@ impl<'d> Device<'d> {
     /// An operator whose operands and state the device does not read
     /// ([`OpKind::Name`] with its name, [`OpKind::Quiet`] without).
     pub(crate) fn operator_stateless(&mut self, name: Option<OpName>) -> Flow {
-        if self.error.is_some() {
+        if self.stopped() {
             return Flow::Stop;
         }
         self.fs_operator();
@@ -3876,7 +3887,28 @@ impl<'d> Device<'d> {
 
     fn fail(&mut self, error: Error) -> Flow {
         self.error = Some(error);
-        Flow::Stop
+        match self.stopped() {
+            true => Flow::Stop,
+            false => Flow::Continue,
+        }
+    }
+
+    /// Whether the run is over: an error stands. A refusal of memory while the marks of a cell are
+    /// kept is none: they give way, the run of the cell goes on, and what it painted is thrown away,
+    /// for the tiles then go one by one.
+    pub(crate) fn stopped(&mut self) -> bool {
+        if let Some(Error::Limit {
+            what: "memory",
+            need,
+            ..
+        }) = self.error
+            && let Target::Record(record) = &mut self.target
+            && !record.cells.is_empty()
+        {
+            record.give_way(Some(need));
+            self.error = None;
+        }
+        self.error.is_some()
     }
 
     /// The guard of a fill of text or a stencil mask with a tiling pattern past the region
@@ -4494,7 +4526,13 @@ impl Device<'_> {
                 self.image_cut.scopes.push(own);
             }
             Ok(None) => {}
-            Err(error) => return self.fail(error),
+            Err(error) => {
+                if self.fail(error) == Flow::Stop {
+                    return Flow::Stop;
+                }
+                // The exit from the region takes its entry back.
+                self.image_cut.scopes.push(false);
+            }
         }
         // A pattern tile: the base and the tile offset.
         if let Scope::Pattern { tile: Some(_), .. } = scope {
@@ -4638,10 +4676,8 @@ struct ColourOut {
     note: Option<(&'static str, &'static str, String)>,
 }
 
-/// A soft mask the compositor leaves out.
+/// A soft mask the compositor leaves out, of the state of the paints under it.
 pub(crate) struct MaskDrop {
-    /// The mask of the state of the paints under it.
-    holder: Weak<ifpdf_content::SoftMask>,
     /// The record: the mask's (born once, at the first paint drawn under it), or the note of
     /// every paint under it, each left out whole (`per_paint`).
     record: ifpdf_model::Omitted,
@@ -4768,14 +4804,17 @@ impl Device<'_> {
         record: ifpdf_model::Omitted,
         per_paint: bool,
     ) {
-        self.mask_drops
-            .retain(|drop| drop.holder.strong_count() > 0);
-        self.mask_drops.push(MaskDrop {
-            holder: Arc::downgrade(holder),
+        self.mask_drops.sweep(|_, _| {});
+        // The first of a mask answers for it: what it has said is not said again.
+        if self.mask_drops.number(holder).is_some() {
+            return;
+        }
+        let drop = MaskDrop {
             record,
             per_paint,
             said: false,
-        });
+        };
+        self.mask_drops.push(Arc::downgrade(holder), drop);
     }
 
     /// The records of the soft masks left out that `paint` is drawn under.
@@ -4783,11 +4822,8 @@ impl Device<'_> {
         let Some(holder) = paint.state.soft_mask.as_ref() else {
             return;
         };
-        let Some(drop) = self
-            .mask_drops
-            .iter_mut()
-            .find(|drop| std::ptr::eq(drop.holder.as_ptr(), Arc::as_ptr(holder)))
-        else {
+        let number = self.mask_drops.number(holder);
+        let Some(drop) = number.and_then(|number| self.mask_drops.get_mut(number)) else {
             return;
         };
         if drop.per_paint {
@@ -5157,7 +5193,7 @@ impl Sink for Device<'_> {
             OpKind::Name(name) => return self.operator_stateless(Some(name)),
             OpKind::Quiet => return self.operator_stateless(None),
         }
-        if self.error.is_some() {
+        if self.stopped() {
             return Flow::Stop;
         }
         self.fs_operator();
@@ -5205,7 +5241,7 @@ impl Sink for Device<'_> {
     }
 
     fn paint(&mut self, paint: &Paint<'_>) -> Flow {
-        if self.error.is_some() {
+        if self.stopped() {
             return Flow::Stop;
         }
         self.frame_reads = true;
@@ -5346,7 +5382,7 @@ impl Sink for Device<'_> {
     }
 
     fn enter(&mut self, scope: &Scope<'_>) -> Flow {
-        if self.error.is_some() {
+        if self.stopped() {
             return Flow::Stop;
         }
         self.outer_track(scope, true);
@@ -5368,7 +5404,7 @@ impl Sink for Device<'_> {
 
     fn tiles(&mut self, tiling: &ifpdf_content::Tiling<'_>) -> Option<usize> {
         // No tiles in a records run: a nested cell runs for records too.
-        if self.error.is_some() || self.records_depth > 0 {
+        if self.stopped() || self.records_depth > 0 {
             return Some(0);
         }
         let depth = self.tilings_depth();
@@ -5381,7 +5417,7 @@ impl Sink for Device<'_> {
     }
 
     fn tiles_again(&mut self) -> Option<usize> {
-        if self.error.is_some() || self.records_depth > 0 {
+        if self.stopped() || self.records_depth > 0 {
             return None;
         }
         self.tiles_again_answer()

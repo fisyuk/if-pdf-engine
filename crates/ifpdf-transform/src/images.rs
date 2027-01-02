@@ -31,6 +31,9 @@ use crate::plan::{ImageEncode, Model};
 use crate::rows::{Pixels, Rows};
 use crate::spaces::Rewrite;
 
+/// The span of an inline image, its new `BI … EI` text (`None`: kept), the places of the calls.
+pub(crate) type InlineText = (Span, Option<Arc<[u8]>>, BTreeSet<String>);
+
 /// New dictionary of an image stream; `data`: new encoded data (`None`: kept).
 pub(crate) struct ImageEdit {
     pub id: ObjId,
@@ -49,8 +52,10 @@ pub(crate) struct Images {
     pub removed_refs: usize,
     /// New data bytes (in `Limits::memory`).
     pub bytes: usize,
-    /// Inline images, one entry per call: span, new `BI … EI` text (`None`: kept), place.
-    pub inline: Vec<(Span, Option<Vec<u8>>, String)>,
+    /// Inline images, one entry per record.
+    pub inline: Vec<InlineText>,
+    /// What the filters of the inline images gave since the last look, in units of 64 bytes.
+    pub given: u64,
     /// New 1-bit `/Mask` image masks in place of colour keys (T16): number (after the new
     /// tint functions), dictionary, Flate data.
     pub masks: Vec<(ObjId, Dict, Bytes)>,
@@ -74,6 +79,65 @@ pub(crate) struct Converted {
     matte: Option<Vec<f64>>,
     /// What the decoder repaired or read its own way.
     notes: Vec<Note>,
+}
+
+impl ImageEdit {
+    /// What its dictionary holds.
+    pub(crate) fn bytes(&self) -> usize {
+        crate::spaces::weight_of(&self.dict)
+    }
+}
+
+impl Images {
+    /// Takes the images of `other`; its masks are then under the numbers of their images.
+    pub(crate) fn join(&mut self, mut other: Images) {
+        for (mask, _, _) in &mut other.masks {
+            let own = Object::Ref(*mask);
+            let of = |edit: &&ImageEdit| edit.dict.get(b"Mask") == Some(&own);
+            if let Some(image) = other.edits.iter().find(of) {
+                *mask = image.id;
+            }
+        }
+        self.edits.append(&mut other.edits);
+        self.masks.append(&mut other.masks);
+        self.notes.append(&mut other.notes);
+        self.converted += other.converted;
+        self.spaces += other.spaces;
+        self.removed_refs += other.removed_refs;
+        for (note, places) in other.decoded {
+            self.decoded.entry(note).or_default().extend(places);
+        }
+    }
+}
+
+/// The image `id` in the Indexed space `space` with its table `table` over `name`, and whether a
+/// reference is gone from it; nothing else of it changes.
+pub(crate) fn respaced(
+    id: ObjId,
+    image: &Image,
+    space: &ColorSpace,
+    name: &'static [u8],
+    table: Vec<u8>,
+) -> Option<(ImageEdit, bool)> {
+    let (Src::Value(value), ColorSpace::Indexed { hival, .. }) = (&image.dict, space) else {
+        return None;
+    };
+    let mut dict = value.dict()?.clone();
+    let old = dict.get(b"ColorSpace").or_else(|| dict.get(b"CS"));
+    let gone = old.is_some_and(contains_ref);
+    let array = vec![
+        Object::Name(Name::new(&b"Indexed"[..])),
+        Object::Name(Name::new(name)),
+        Object::Int(i64::from(*hival)),
+        Object::Str(table),
+    ];
+    set(&mut dict, b"ColorSpace", Some(Object::Array(array)));
+    let edit = ImageEdit {
+        id,
+        dict,
+        data: None,
+    };
+    Some((edit, gone))
 }
 
 impl Converted {
@@ -107,13 +171,14 @@ const CACHE: usize = 1 << 20;
 /// From how many pixels the rows of an image go to several threads.
 const PIXELS: u64 = 32_768;
 
-/// Images of [`Collected::images`] in number order: refusals into `out`, edits out.
+/// Images of [`Collected::images`] in number order: refusals into `out`, edits out. `work`: the
+/// bound of [`Collected::work`] for the inline ones.
 pub(crate) fn decide(
     doc: &Document,
     colors: &mut Colors<'_>,
     out: &mut Collected,
     rewrite: &mut Rewrite<'_>,
-    memory: usize,
+    (memory, work): (usize, u64),
 ) -> Result<Images, Error> {
     let used = std::mem::take(&mut out.images);
     let mut images = Images::default();
@@ -250,8 +315,17 @@ pub(crate) fn decide(
                 let result = match reused {
                     Some(result) => result,
                     None => {
-                        let result =
-                            convert(colors, image, space, *way, encode, left, matte.as_ref())?;
+                        // Each is decoded once: what its filters give is not counted here.
+                        let mut room = Work::new(left);
+                        let result = convert(
+                            colors,
+                            image,
+                            space,
+                            *way,
+                            encode,
+                            &mut room,
+                            matte.as_ref(),
+                        )?;
                         // A try converts here what the run then writes.
                         if (out.unconverted.on || out.strict.is_some()) && matte.is_none() {
                             colors
@@ -350,7 +424,7 @@ pub(crate) fn decide(
         }
         images.masks.push((id, dict, Bytes::from(data)));
     }
-    decide_inline(doc, colors, out, &mut images, memory)?;
+    decide_inline(doc, colors, out, &mut images, (memory, work))?;
     Ok(images)
 }
 
@@ -574,7 +648,7 @@ fn mask_stream(width: u32, height: u32, rows: &[u8]) -> std::io::Result<(Dict, V
 }
 
 /// Result of one inline image call: new text (`None`: kept) or a refusal.
-type InlineResult = Result<Option<Vec<u8>>, Refusal>;
+type InlineResult = Result<Option<Arc<[u8]>>, Refusal>;
 
 /// Results of one (span, way) of [`decide_inline`], one per distinct space.
 type InlineBucket = Vec<(Arc<ColorSpace>, InlineResult)>;
@@ -587,14 +661,14 @@ fn decide_inline(
     colors: &mut Colors<'_>,
     out: &mut Collected,
     images: &mut Images,
-    memory: usize,
+    (memory, work): (usize, u64),
 ) -> Result<(), Error> {
     let uses = std::mem::take(&mut out.inline_images);
     let pdf2 = doc.version().major >= 2;
     // Keyed by (span, way), so a hostile stream of many distinct spans stays linear; the
     // map is only looked up, never iterated, so output order does not depend on it.
     let mut done: HashMap<(SetKey, Way), InlineBucket> = HashMap::new();
-    for used in &uses {
+    for used in uses {
         let bucket = done.entry((SetKey(used.span), used.way)).or_default();
         let found = bucket
             .iter()
@@ -603,7 +677,11 @@ fn decide_inline(
         let result = match found {
             Some(result) => result,
             None => {
-                let result = inline_text(colors, used, images, memory, pdf2)?;
+                let result = inline_text(colors, &used, images, (memory, pdf2, false))?;
+                out.work = (out.work).saturating_add(std::mem::take(&mut images.given));
+                if out.work > work {
+                    return Err(Error::new(code::LIMIT, "work limit exceeded"));
+                }
                 bucket.push((used.space.clone(), result.clone()));
                 result
             }
@@ -618,25 +696,80 @@ fn decide_inline(
             result => result,
         };
         match result {
-            Ok(text) => images.inline.push((used.span, text, used.place.clone())),
-            Err((code, why)) => out.refuse(
-                code,
-                &why,
-                used.place.clone(),
-                Unit::Stream(used.span.from.stream.id()),
-            ),
+            Ok(text) => images.inline.push((used.span, text, used.places)),
+            Err((code, why)) => {
+                for place in used.places {
+                    let unit = Unit::Stream(used.span.from.stream.id());
+                    out.refuse(code, &why, place, unit);
+                }
+            }
         }
     }
     Ok(())
 }
 
-/// New text of one inline image call (decision 1, step 1.2).
-fn inline_text(
+/// New text of one inline image in a list of chosen objects: its space is named in the image
+/// itself, so that no entry of the resources changes.
+pub(crate) fn inline_chosen(
     colors: &mut Colors<'_>,
     used: &InlineUse,
     images: &mut Images,
     memory: usize,
     pdf2: bool,
+) -> Result<InlineResult, Error> {
+    let (Src::Inline(Object::Dict(dict)), kind) = (&used.image.dict, used.kind) else {
+        return Ok(Ok(None));
+    };
+    if used.span.from.stream != used.span.to.stream {
+        let text = "inline image lies in two parts of /Contents";
+        return Ok(Err((code::NOT_READY, text.to_string())));
+    }
+    if kind == Kind::Translate {
+        return inline_text(colors, used, images, (memory, pdf2, true));
+    }
+    let short = |name: &[u8]| match name {
+        b"DeviceCMYK" => "/CMYK",
+        b"DeviceRGB" => "/RGB",
+        _ => "/G",
+    };
+    let space = match used.space.as_ref() {
+        ColorSpace::Indexed { hival, .. } => {
+            let (name, table) = match crate::spaces::indexed_device(colors, &used.space, used.way) {
+                Ok(made) => made,
+                Err(text) => return Ok(Err((code::NOT_READY, text))),
+            };
+            let mut array = format!("[/I {} {hival} ", short(name)).into_bytes();
+            object_bytes(&mut array, &Object::Str(table));
+            array.push(b']');
+            array
+        }
+        _ => {
+            let name = kind.device_name(colors.target.model.device());
+            let old = dict.get(b"CS").or_else(|| dict.get(b"ColorSpace"));
+            let old = old.and_then(Object::as_name).unwrap_or_default();
+            if old == name || name_token(old) == short(name) {
+                return Ok(Ok(None));
+            }
+            short(name).as_bytes().to_vec()
+        }
+    };
+    let Some(data) = used.image.inline_data() else {
+        let text = "inline image data unreadable";
+        return Ok(Err((code::NOT_READY, text.into())));
+    };
+    let text = inline_bytes(dict, Some(space), None, data, pdf2);
+    images.bytes = images.bytes.saturating_add(text.len());
+    images.spaces += 1;
+    Ok(Ok(Some(text.into())))
+}
+
+/// New text of one inline image call (decision 1, step 1.2); `named`: the image names its space
+/// itself, whatever entry it named before.
+fn inline_text(
+    colors: &mut Colors<'_>,
+    used: &InlineUse,
+    images: &mut Images,
+    (memory, pdf2, named): (usize, bool, bool),
 ) -> Result<InlineResult, Error> {
     let Src::Inline(Object::Dict(dict)) = &used.image.dict else {
         return Ok(Ok(None));
@@ -654,7 +787,8 @@ fn inline_text(
         Model::Gray => "/G",
     };
     let cs = dict.get(b"CS").or_else(|| dict.get(b"ColorSpace"));
-    let resource = matches!(cs, Some(Object::Name(n)) if !crate::pass::inline_device(n.as_bytes()));
+    let resource =
+        !named && matches!(cs, Some(Object::Name(n)) if !crate::pass::inline_device(n.as_bytes()));
     match used.kind {
         Kind::Translate => {
             let Some(encode) = colors.target.image_encode else {
@@ -664,15 +798,12 @@ fn inline_text(
                 )));
             };
             let left = memory.saturating_sub(images.bytes);
-            let encoded = match convert(
-                colors,
-                &used.image,
-                &used.space,
-                used.way,
-                encode,
-                left,
-                None,
-            )? {
+            let mut work = Work::new(left);
+            let (image, space) = (&used.image, &used.space);
+            let made = convert(colors, image, space, used.way, encode, &mut work, None);
+            let given = left.saturating_sub(work.left()) as u64 / 64;
+            images.given = images.given.saturating_add(given);
+            let encoded = match made? {
                 Ok(converted) => {
                     for note in converted.notes {
                         let places = images.decoded.entry(note).or_default();
@@ -689,7 +820,7 @@ fn inline_text(
             let text = inline_bytes(dict, cs, Some(&encoded), &encoded.data, pdf2);
             images.bytes = images.bytes.saturating_add(text.len());
             images.converted += 1;
-            Ok(Ok(Some(text)))
+            Ok(Ok(Some(text.into())))
         }
         Kind::Object if matches!(cs, Some(Object::Array(_))) => {
             let ColorSpace::Indexed { base, hival, .. } = used.space.as_ref() else {
@@ -711,7 +842,7 @@ fn inline_text(
             let text = inline_bytes(dict, Some(array), None, data, pdf2);
             images.bytes = images.bytes.saturating_add(text.len());
             images.spaces += 1;
-            Ok(Ok(Some(text)))
+            Ok(Ok(Some(text.into())))
         }
         Kind::Object | Kind::Identity | Kind::GrayDevice => {
             // The space follows its resource, the text stays.
@@ -857,7 +988,8 @@ fn object_bytes(out: &mut Vec<u8>, object: &Object) {
 }
 
 /// Decoded, converted and encoded data of `image` (an inline one with its data from the
-/// content stream) in `space` at `way`. `Err`: a limit (`pdf.limit`, the run fails);
+/// content stream) in `space` at `way`. `work`: the memory it may take; what its filters gave is
+/// gone from it, after an error too. `Err`: a limit (`pdf.limit`, the run fails);
 /// `Ok(Err)`: a refusal of this image.
 fn convert(
     colors: &mut Colors<'_>,
@@ -865,17 +997,17 @@ fn convert(
     space: &Arc<ColorSpace>,
     way: Way,
     encode: ImageEncode,
-    memory: usize,
+    work: &mut Work,
     matte: Option<&Matte>,
 ) -> Result<Result<Converted, Refusal>, Error> {
+    let memory = work.left();
     let limit = u64::try_from(memory).unwrap_or(u64::MAX);
     let limits = ifpdf_image::Limits {
         image_bytes: limit,
         codec_memory: limit,
     };
-    let mut work = Work::new(memory);
     let doc = colors.doc;
-    let mut opened = match ifpdf_image::open(doc, image, image.inline_data(), &limits, &mut work) {
+    let mut opened = match ifpdf_image::open(doc, image, image.inline_data(), &limits, work) {
         Ok(opened) => opened,
         Err(e) => return image_error(&e),
     };
@@ -975,7 +1107,7 @@ fn convert(
         }
         _ => None,
     };
-    let rows = opened.rows(&mut work, |y, row| {
+    let rows = opened.rows(work, |y, row| {
         if let Some(key) = &key {
             let start = mask.len();
             mask.resize(start + mask_row, 0);

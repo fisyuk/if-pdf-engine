@@ -146,6 +146,56 @@ fn unembedded_is_substituted_like_render() {
     assert_eq!(font_objects(&out), 0);
 }
 
+/// An embedded program that is not read counts as none: a Type 1 program with `/WeightVector`, and
+/// data that do not decode. Without the choice the text is refused, with it each such font is told
+/// once, with the reason.
+#[test]
+fn an_embedded_program_that_is_not_read_is_substituted_aloud() {
+    for why in ["/WeightVector", "does not decode"] {
+        let mut doc = only("cases.pdf", "t1");
+        let font = page_font(&doc, "T1");
+        let font = dict(&doc, font.as_ref_id().unwrap());
+        let descriptor = font.get(b"FontDescriptor").unwrap().as_ref_id().unwrap();
+        let file = dict(&doc, descriptor).get(b"FontFile").unwrap().as_ref_id();
+        let file = file.unwrap();
+        if why == "/WeightVector" {
+            let program = data(&doc, file);
+            let end = b"currentdict end";
+            let at = program.windows(end.len()).position(|w| w == end).unwrap();
+            let (head, tail) = program.split_at(at);
+            let program = [head, b"/WeightVector [0.5 0.5] def\n", tail].concat();
+            put_stream(&mut doc, file, &program);
+        } else {
+            let raw = ifpdf_model::Bytes::from(b"no zlib data".to_vec());
+            let put = Put::Stream {
+                dict: dict_of(&[("Filter", name("FlateDecode"))]),
+                data: StreamData::Encoded(raw.slice(0..raw.len())),
+            };
+            doc.batch(|b| b.put(file, put)).unwrap();
+        }
+        // Two shows, one warning.
+        let page = dict(&doc, doc.page(1).unwrap().unwrap().id().unwrap());
+        let content = page.get(b"Contents").unwrap().as_ref_id().unwrap();
+        let twice = [page_data(&doc, 1), page_data(&doc, 1)].join(&b'\n');
+        put_stream(&mut doc, content, &twice);
+        let mut refused = open(&saved(&doc));
+        let no_choice = TextPaths {
+            unembedded: None,
+            ..plan()
+        };
+        let error = run(&mut refused, &no_choice, &Limits::default()).unwrap_err();
+        assert_eq!(error.code, codes::UNEMBEDDED, "{error}");
+        assert!(error.text.contains(why), "{error}");
+        let (_, report) = translated(doc);
+        let told = report
+            .warnings
+            .iter()
+            .filter(|w| w.code == codes::SUBSTITUTED);
+        let told: Vec<_> = told.map(|w| &w.text).collect();
+        assert!(told.len() == 1 && told[0].contains(why), "{told:?}");
+    }
+}
+
 /// Text in a font with a broken CMap, set inside the text object, is translated as the render
 /// draws it: an unknown `/Encoding` name in the stand-in, a CMap stream with a `bfchar` entry by
 /// its codes. Catches the pass leaving the show as it is, and the note of the CMap taken for a
@@ -3779,5 +3829,287 @@ fn notes_beside_the_text_do_not_refuse() {
         assert!(support::ink(&src, 1, 72) > 0, "{what}: an empty page");
         assert!(w.0 <= E72 && w.1 <= E300, "{what}: {w:?}");
         assert_eq!(font_objects(&out), 0, "{what}");
+    }
+}
+
+/// A document of `objects`, numbered from 1; the catalogue is the first.
+fn written(objects: &[String]) -> Document {
+    let size = objects.len() + 1;
+    let mut file = "%PDF-1.7\n".to_owned();
+    let mut table = format!("xref\n0 {size}\n0000000000 65535 f \n");
+    for (i, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", file.len());
+        file += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+    }
+    let xref = file.len();
+    file += &format!("{table}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+    open(file.as_bytes())
+}
+
+fn written_stream(keys: &str, data: &str) -> String {
+    format!(
+        "<< {keys} /Length {} >>\nstream\n{data}\nendstream",
+        data.len()
+    )
+}
+
+/// The name of a form is the first that neither an `/XObject` it goes into nor a page that shows it
+/// has; the new entries stand by holder, then by form, and `/XObject` stays in its place. Page 2 has the lower object number.
+#[test]
+fn a_form_name_avoids_what_its_pages_have() {
+    // The names of page 1 and of page 2 that begin with `TP`, in their order, their contents and the
+    // keys of their `/Resources`.
+    let names = |xobjects: [&str; 2], contents: [&str; 2]| {
+        let page = |n: usize| {
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {} 0 R \
+                 /Resources << /Font << /T 7 0 R >> {} /ProcSet [/PDF] >> >>",
+                n + 4,
+                xobjects[n - 1]
+            )
+        };
+        let show = |n: usize| written_stream("", contents[n - 1]);
+        let glyph = |side: u32| {
+            let proc = format!("1000 0 0 0 1000 1000 d1 0 0 {side} {side} re f");
+            written_stream("", &proc)
+        };
+        let form = "/Type /XObject /Subtype /Form /BBox [0 0 9 9]";
+        let mut doc = written(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [4 0 R 3 0 R] /Count 2 >>".to_owned(),
+            page(2),
+            page(1),
+            show(1),
+            show(2),
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FirstChar 65 /LastChar 66 \
+             /FontMatrix [0.001 0 0 0.001 0 0] /Widths [1000 1000] /CharProcs << /A 8 0 R /B 9 0 R >> \
+             /Encoding << /Differences [65 /A /B] >> >>"
+                .to_owned(),
+            glyph(300),
+            glyph(400),
+            "<< /Old 11 0 R >>".to_owned(),
+            written_stream(form, "q Q"),
+        ]);
+        run(&mut doc, &plan(), &Limits::default()).unwrap();
+        [1, 2].map(|n| {
+            let page = dict(&doc, doc.page(n).unwrap().unwrap().id().unwrap());
+            let Some(Object::Dict(res)) = page.get(b"Resources") else {
+                panic!("no /Resources");
+            };
+            let all = match res.get(b"XObject") {
+                Some(Object::Ref(id)) => dict(&doc, *id),
+                Some(Object::Dict(all)) => all.clone(),
+                other => panic!("/XObject is {other:?}"),
+            };
+            let all: Vec<String> = all
+                .iter()
+                .map(|(name, _)| String::from_utf8_lossy(name.as_bytes()).into_owned())
+                .filter(|name| name.starts_with("TP"))
+                .collect();
+            (
+                all,
+                String::from_utf8_lossy(&page_data(&doc, n)).into_owned(),
+                res.iter()
+                    .map(|(key, _)| String::from_utf8_lossy(key.as_bytes()).into_owned())
+                    .collect::<Vec<_>>(),
+            )
+        })
+    };
+    let show = |text: &str| format!("BT /T 20 Tf 10 100 Td ({text}) Tj ET");
+    let (a, b, ab) = (show("A"), show("B"), show("AB"));
+    let [one, two] = names(["", "/XObject << /TP1 11 0 R >>"], [&a, &ab]);
+    assert_eq!(one.0, ["TP1_1"], "(a) page 1");
+    assert_eq!(two.0, ["TP1", "TP1_1", "TP2"], "(a) page 2");
+    assert_eq!(two.2, ["XObject", "ProcSet"], "(a) page 2");
+    assert!(
+        one.1.contains("/TP1_1 Do") && two.1.contains("/TP1_1 Do"),
+        "(a)"
+    );
+    let [one, two] = names(["/XObject << /TP2 11 0 R >>", ""], [&a, &ab]);
+    assert_eq!(one.0, ["TP2", "TP1"], "(b) page 1");
+    assert_eq!(two.0, ["TP1", "TP2"], "(b) page 2");
+    let [one, two] = names(["", ""], [&a, &format!("/TP1 Do {ab}")]);
+    assert_eq!(one.0, ["TP1_1"], "(c) page 1");
+    assert_eq!(two.0, ["TP1_1", "TP2"], "(c) page 2");
+    let [one, two] = names(["/XObject 10 0 R"; 2], [&b, &a]);
+    assert_eq!(one.0, ["TP2", "TP1"], "(d)");
+    assert_eq!(one.0, two.0, "(d)");
+    assert!(
+        one.1.contains("/TP1 Do") && two.1.contains("/TP2 Do"),
+        "(d)"
+    );
+}
+
+/// Each pair of a stream and a page that runs it is in `Limits::memory`, also where nothing else of
+/// the page is.
+#[test]
+fn the_pages_of_a_stream_are_counted() {
+    let (pages, forms) = (50, 400);
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 9 9]";
+    let list = |from: usize, count: usize| -> String {
+        (from..from + count).map(|i| format!("{i} 0 R ")).collect()
+    };
+    let (first_form, first_page) = (5, 5 + forms);
+    let inner: String = (0..forms)
+        .map(|i| format!("/X{i} {} 0 R ", first_form + i))
+        .collect();
+    let calls: String = (0..forms).map(|i| format!("/X{i} Do ")).collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {pages} >>",
+            list(first_page, pages)
+        ),
+        written_stream("", "/X Do"),
+        written_stream(
+            &format!("{form} /Resources << /XObject << {inner} >> >>"),
+            &calls,
+        ),
+    ];
+    objects.extend((0..forms).map(|_| written_stream(form, "q Q")));
+    objects.extend((0..pages).map(|_| {
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 3 0 R \
+         /Resources << /XObject << /X 4 0 R >> >> >>"
+            .to_owned()
+    }));
+    run(&mut written(&objects), &plan(), &Limits::default()).unwrap();
+    let limits = Limits {
+        memory: 256 << 10,
+        ..Limits::default()
+    };
+    let error = run(&mut written(&objects), &plan(), &limits).unwrap_err();
+    assert_eq!(error.code, codes::LIMIT, "{error}");
+    assert!(error.text.contains("memory"), "{error}");
+}
+
+/// The `/FontMatrix` of a Type 3 font is copied into the form of each glyph, and each copy is in
+/// `Limits::bytes`: under one bound two forms with a long one pass and eight do not.
+#[test]
+fn the_matrix_of_each_type3_form_is_counted() {
+    let matrix = format!("[0.001{} 0 0 0.001 0 0]", "0".repeat(10_000));
+    let turned = |text: &str| {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+             /Resources << /Font << /T 5 0 R >> >> >>"
+                .to_owned(),
+            written_stream("", &format!("BT /T 20 Tf 10 100 Td ({text}) Tj ET")),
+            format!(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FirstChar 65 \
+                 /LastChar 72 /FontMatrix {matrix} /Widths [{}] /CharProcs << {} >> \
+                 /Encoding << /Differences [65 /A /B /C /D /E /F /G /H] >> >>",
+                "1000 ".repeat(8),
+                "ABCDEFGH"
+                    .chars()
+                    .zip(6..)
+                    .map(|(c, n)| format!("/{c} {n} 0 R "))
+                    .collect::<String>(),
+            ),
+        ];
+        objects.extend((1..=8).map(|side| {
+            let proc = format!("1000 0 0 0 1000 1000 d1 0 0 {side}00 {side}00 re f");
+            written_stream("", &proc)
+        }));
+        let limits = Limits {
+            bytes: 50_000,
+            ..Limits::default()
+        };
+        run(&mut written(&objects), &plan(), &limits)
+    };
+    assert_eq!(turned("AB").unwrap().forms, 2);
+    let error = turned("ABCDEFGH").unwrap_err();
+    assert_eq!(error.code, codes::LIMIT, "{error}");
+    assert!(error.text.contains("bytes"), "{error}");
+}
+
+/// The forms are entered where the interpreter looks for them: past a reference to a reference, in
+/// place of an `/XObject` that is none, and in the resources that a page inherits past a
+/// `/Resources` that is `null`. A form with such a `/Resources` is written as one without the key.
+#[test]
+fn forms_are_entered_where_their_names_are_read() {
+    let own = "<< /Font << /T 5 0 R >> >>";
+    let with = |xobject: &str| format!("<< /Font << /T 5 0 R >> /XObject {xobject} >>");
+    // `/Resources` of the page and of its parent, and the objects 7 to 9.
+    let cases = [
+        (
+            "7 0 R",
+            "null",
+            ["8 0 R", "9 0 R", own],
+            "a chain to /Resources",
+        ),
+        (
+            &with("7 0 R"),
+            "null",
+            ["8 0 R", "<< >>", "null"],
+            "a chain to /XObject",
+        ),
+        (
+            "7 0 R",
+            "null",
+            [&with("8 0 R"), "9 0 R", "null"],
+            "/XObject to null",
+        ),
+        (
+            &with("77 0 R"),
+            "null",
+            ["null"; 3],
+            "/XObject to no object",
+        ),
+        (
+            &with("7 0 R"),
+            "null",
+            ["<< /Length 0 >> stream\n\nendstream", "null", "null"],
+            "/XObject to a stream",
+        ),
+        ("null", own, ["null"; 3], "/Resources null"),
+        ("7 0 R", own, ["null"; 3], "/Resources to null"),
+    ];
+    for (page, parent, rest, what) in cases {
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources {parent} >>"),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+                 /Resources {page} >>"
+            ),
+            written_stream("", "BT /T 20 Tf 10 100 Td (A) Tj ET"),
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FirstChar 65 /LastChar 65 \
+             /FontMatrix [0.001 0 0 0.001 0 0] /Widths [1000] /CharProcs << /A 6 0 R >> \
+             /Encoding << /Differences [65 /A] >> >>"
+                .to_owned(),
+            written_stream("", "1000 0 0 0 1000 1000 d1 0 0 300 300 re f"),
+        ];
+        objects.extend(rest.map(str::to_owned));
+        let mut doc = written(&objects);
+        let report = run(&mut doc, &plan(), &Limits::default()).unwrap();
+        assert_eq!(report.forms, 1, "{what}");
+        let doc = open(&saved(&doc));
+        assert!(count(&page_data(&doc, 1), b"/TP1 Do") == 1, "{what}");
+        let page = doc.page(1).unwrap().unwrap();
+        let found = page
+            .resources()
+            .lookup(ifpdf_model::Category::XObject, b"TP1");
+        assert!(found.unwrap().value.is_some(), "{what}: the form is lost");
+    }
+    let form = |resources: &str| {
+        let keys = format!("/Type /XObject /Subtype /Form /BBox [0 0 200 200] {resources}");
+        let (doc, _) = translated(written(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+             /Resources << /Font << /T 6 0 R >> /XObject << /X 5 0 R >> >> >>"
+                .to_owned(),
+            written_stream("", "/X Do"),
+            written_stream(&keys, "BT /T 20 Tf 10 100 Td (A) Tj ET"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            "null".to_owned(),
+        ]));
+        data(&doc, ObjId { num: 5, r#gen: 0 })
+    };
+    let without = form("");
+    assert_eq!(count(&without, b"Tj"), 0);
+    for resources in ["/Resources null", "/Resources 7 0 R"] {
+        assert_eq!(form(resources), without, "{resources}");
     }
 }

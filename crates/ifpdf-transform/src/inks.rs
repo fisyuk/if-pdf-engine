@@ -5,17 +5,18 @@
 //! ICCBased N = 4 alternate is compared with P (T3), without colour — with the render profile, as
 //! in `ifpdf-inks`.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use ifpdf_content::{ColorSpace, Span, Src};
 use ifpdf_inks::walk::Step;
 use ifpdf_inks::{Destination, Output, Place, Ticket};
-use ifpdf_model::{Dict, Document, Name, ObjId, Object};
+use ifpdf_model::{Document, Name, ObjId, Object, Value};
 
 use crate::error::{Error, code};
-use crate::pass::{Collected, Colors, ResEntry, same_profile};
+use crate::pass::{Collected, Colors, Places, ResEntry, ValueAt, same_profile};
 use crate::plan::{ColorTarget, InksScope, Model};
 use crate::report::Warning;
-use crate::spaces::Sampled;
+use crate::spaces::{ENTRY, Sampled};
 
 /// Result of the step in [`crate::Report::inks`].
 #[non_exhaustive]
@@ -195,7 +196,7 @@ pub(crate) fn compose(
     // the pass keeps one use per definition: two definitions with one tint function record
     // and different alternates get a composition each. Functions are added in the order
     // the pass met their definitions.
-    let slots: BTreeMap<usize, &ifpdf_inks::DefinitionKey> = out
+    let slots: BTreeMap<usize, &Arc<ifpdf_inks::DefinitionKey>> = out
         .inks_definitions
         .iter()
         .map(|(key, slot)| (*slot, key))
@@ -210,7 +211,7 @@ pub(crate) fn compose(
             );
         }
         if let (Some(Some(sampled)), Some(key)) = (results.into_iter().next(), slots.get(&slot)) {
-            add(&mut alternates, (*key).clone(), sampled, model)?;
+            add(&mut alternates, (***key).clone(), sampled, model)?;
         }
     }
     for round in 0..2 {
@@ -229,7 +230,12 @@ pub(crate) fn compose(
             step.report = report_of(&step.plan);
         }
     }
-    self::alternates(doc, step, model, &alternates)
+    self::alternates(doc, step, colors, &alternates)?;
+    out.work = out.work.saturating_add(colors.take_scanned());
+    match out.work > limits.work {
+        true => Err(crate::spaces::over("work")),
+        false => Ok(()),
+    }
 }
 
 /// Failure of the in-memory document of composed functions.
@@ -319,27 +325,42 @@ fn unreached(
 ) -> Result<bool, Error> {
     let model = colors.target.model;
     // Definitions the pass met, with a composition or «as it is».
-    let reached: BTreeSet<ifpdf_inks::DefinitionKey> =
-        out.inks_definitions.keys().cloned().collect();
+    let reached: BTreeSet<_> = out.inks_definitions.keys().cloned().collect();
     let mut grew = false;
     for replaced in step.plan.replaced() {
-        if !off(doc, model, alternates, &replaced) {
+        if !off(doc, colors, alternates, &replaced) {
             continue;
         }
-        let Some((alternate, tint, inputs)) = definition_at(doc, &replaced.place) else {
+        let Some(definition) = definition_at(doc, &replaced.place) else {
             continue;
         };
-        let Some(key) = ifpdf_inks::definition_key(doc, &alternate, &tint) else {
+        let Some(key) = colors.keys.of(doc, &definition) else {
             continue;
         };
-        if alternates.map.contains_key(&key) || reached.contains(&key) {
+        *bytes = bytes.saturating_add(std::mem::take(&mut colors.keys.stored));
+        out.work = out.work.saturating_add(colors.take_scanned());
+        if out.work > limits.work {
+            return Err(crate::spaces::over("work"));
+        }
+        if *bytes > limits.memory {
+            return Err(crate::spaces::over("memory"));
+        }
+        if alternates.map.contains_key(&*key) || reached.contains(&key) {
             continue;
         }
-        let Some(space) = alternate_space(doc, &alternate) else {
+        let Definition {
+            alternate,
+            tint,
+            inputs,
+        } = definition;
+        let (Some(alternate), Some(tint)) = (alternate.object(), tint.object()) else {
+            continue;
+        };
+        let Some(space) = alternate_space(doc, alternate) else {
             continue;
         };
         let composed = colors.kind(&space).inks_composed(model);
-        let src = match &tint {
+        let src = match tint {
             Object::Ref(id) => doc.value(*id).ok().flatten().map(Src::Value),
             direct => Some(Src::Inline(direct.clone())),
         };
@@ -360,7 +381,7 @@ fn unreached(
                 if sampled.ceiling {
                     out.coarse.insert(place_text(&replaced.place));
                 }
-                add(alternates, key, &sampled, model)?;
+                add(alternates, (*key).clone(), &sampled, model)?;
                 grew = true;
             }
             Err(crate::spaces::Refused::Limit) => {
@@ -372,96 +393,132 @@ fn unreached(
     Ok(grew)
 }
 
-/// The alternate, the tint function record and the number of inputs of the definition
-/// written at `place`, read from the source document: a Separation or DeviceN space, also
-/// as the base of Indexed or a pattern space.
-fn definition_at(doc: &Document, place: &Place) -> Option<(Object, Object, usize)> {
-    let deref = |object: &Object| match object {
-        Object::Ref(id) => {
-            let value = doc.value(*id).ok()??;
-            match value.object() {
-                Some(object) => Some(object.clone()),
-                None => value.dict().cloned().map(Object::Dict),
-            }
-        }
-        other => Some(other.clone()),
-    };
+/// A Separation or DeviceN of the file, as it is written there.
+pub(crate) struct Definition {
+    /// Its alternate, at the end of one reference.
+    pub alternate: Value,
+    /// The record of its tint function: a reference stays one.
+    pub tint: Value,
+    /// The number of its names.
+    inputs: usize,
+}
+
+/// `value`, or what it refers to.
+fn followed(doc: &Document, value: Value) -> Option<Value> {
+    match value.object() {
+        Some(Object::Ref(id)) => doc.value(*id).ok()?,
+        _ => Some(value),
+    }
+}
+
+/// The definition written at `place`, read from the source document: a Separation or DeviceN space,
+/// also as the base of Indexed or a pattern space.
+fn definition_at(doc: &Document, place: &Place) -> Option<Definition> {
     let (holder, path, keyed): (ObjId, &[Step], bool) = match place {
         Place::Entry { holder, path } => (*holder, path, false),
         Place::Shading { holder, path } => (*holder, path, true),
         Place::Image(id) => (*id, &[], true),
     };
-    let mut object = deref(&Object::Ref(holder))?;
+    let mut value = doc.value(holder).ok()??;
     for step in path {
-        let next = match (step, &object) {
-            (Step::Key(name), Object::Dict(dict)) => dict.get(name.as_bytes())?,
-            (Step::Index(index), Object::Array(items)) => items.get(*index)?,
-            _ => return None,
+        let next = match step {
+            Step::Key(name) => value.key(name.as_bytes()),
+            Step::Index(index) => value.item(*index),
         };
-        object = deref(next)?;
+        value = followed(doc, next?)?;
     }
     if keyed {
-        let Object::Dict(dict) = &object else {
-            return None;
-        };
-        object = space_of(dict)?.clone();
+        value = space_of(&value)?;
     }
-    definition_in(doc, &object)
+    definition_in(doc, value)
 }
 
 /// The colour space record of an image or shading dictionary: `/ColorSpace`, or `/CS`, by which
 /// `ifpdf-inks` converts an image without it.
-fn space_of(dict: &Dict) -> Option<&Object> {
-    dict.get(b"ColorSpace").or_else(|| dict.get(b"CS"))
+fn space_of(holder: &Value) -> Option<Value> {
+    holder.key(b"ColorSpace").or_else(|| holder.key(b"CS"))
 }
 
-/// [`definition_at`] of the colour space record `space` (a reference or the direct value).
-fn definition_in(doc: &Document, space: &Object) -> Option<(Object, Object, usize)> {
-    let deref = |object: &Object| match object {
-        Object::Ref(id) => doc.value(*id).ok()??.object().cloned(),
-        other => Some(other.clone()),
-    };
-    let mut object = deref(space)?;
+/// The definition in the colour space record `space` (a reference or the direct value).
+pub(crate) fn definition_in(doc: &Document, space: Value) -> Option<Definition> {
+    let mut space = followed(doc, space)?;
     for _ in 0..4 {
-        let Object::Array(items) = &object else {
-            return None;
-        };
-        match items.first().and_then(Object::as_name)? {
+        let family = space.item(0)?;
+        match family.object()?.as_name()? {
             family @ (b"Separation" | b"DeviceN") => {
                 let inputs = match family {
                     b"Separation" => 1,
-                    _ => match deref(items.get(1)?)? {
+                    _ => match followed(doc, space.item(1)?)?.object()? {
                         Object::Array(names) => names.len(),
                         _ => return None,
                     },
                 };
-                return Some((deref(items.get(2)?)?, items.get(3)?.clone(), inputs));
+                let alternate = followed(doc, space.item(2)?)?;
+                alternate.object()?;
+                return Some(Definition {
+                    alternate,
+                    tint: space.item(3)?,
+                    inputs,
+                });
             }
-            b"Indexed" | b"Pattern" => object = deref(items.get(1)?)?,
+            b"Indexed" | b"Pattern" => space = followed(doc, space.item(1)?)?,
             _ => return None,
         }
     }
     None
 }
 
-/// The map key of the definition whose colour space record in the file is `space`
-/// ([`definition_in`]): the key [`unreached`] and [`off`] give the same definition.
-pub(crate) fn key_in(doc: &Document, space: &Object) -> Option<ifpdf_inks::DefinitionKey> {
-    let (alternate, tint, _) = definition_in(doc, space)?;
-    ifpdf_inks::definition_key(doc, &alternate, &tint)
+/// The definition in the colour space ([`space_of`]) of `holder`: an image or shading dictionary or
+/// stream, or a reference to one.
+pub(crate) fn definition_of(doc: &Document, holder: &Value) -> Option<Definition> {
+    let holder = followed(doc, holder.clone())?;
+    definition_in(doc, space_of(&holder)?)
 }
 
-/// [`key_in`] of the colour space ([`space_of`]) of `holder`: an image or shading dictionary or stream,
-/// or a reference to one.
-pub(crate) fn key_of(
-    doc: &Document,
-    holder: &ifpdf_model::Value,
-) -> Option<ifpdf_inks::DefinitionKey> {
-    let space = match holder.object() {
-        Some(Object::Ref(id)) => space_of(doc.value(*id).ok()??.dict()?)?.clone(),
-        _ => space_of(holder.dict()?)?.clone(),
-    };
-    key_in(doc, &space)
+/// The map keys of definitions ([`ifpdf_inks::definition_key`]), each written once for the alternate
+/// and the tint function: many definitions can share a long one.
+#[derive(Default)]
+pub(crate) struct Keys {
+    known: BTreeMap<[ValueAt; 2], Option<Arc<ifpdf_inks::DefinitionKey>>>,
+    /// The bytes written and looked up by, in units of 64, and those kept: not yet in a count.
+    pub work: u64,
+    pub stored: usize,
+}
+
+impl Keys {
+    /// The key of `definition`, for one look-up by it.
+    pub(crate) fn of(
+        &mut self,
+        doc: &Document,
+        definition: &Definition,
+    ) -> Option<Arc<ifpdf_inks::DefinitionKey>> {
+        let place = |value: &Value| (value.holder(), value.path().to_vec());
+        // The key writes the number of this reference, not of the object where its chain ends.
+        let tint = match definition.tint.object()? {
+            Object::Ref(id) => (*id, Vec::new()),
+            _ => place(&definition.tint),
+        };
+        let at = [place(&definition.alternate), tint];
+        let (mut work, mut stored) = (0, 0);
+        let key = self.known.entry(at).or_insert_with_key(|at| {
+            let (alternate, tint) = (definition.alternate.object()?, definition.tint.object()?);
+            let key = ifpdf_inks::definition_key(doc, alternate, tint)?;
+            let steps = at.iter().map(|(_, path)| size_of_val(&**path));
+            stored = ENTRY + steps.sum::<usize>() + key.0.len() + key.1.len();
+            work = units(&key);
+            Some(Arc::new(key))
+        });
+        work += key.as_ref().map_or(1, |key| units(key));
+        let key = key.clone();
+        self.work = self.work.saturating_add(work);
+        self.stored = self.stored.saturating_add(stored);
+        key
+    }
+}
+
+/// What writing `key` or a look-up by it counts.
+pub(crate) fn units(key: &ifpdf_inks::DefinitionKey) -> u64 {
+    1 + (key.0.len() + key.1.len()) as u64 / 64
 }
 
 /// Output off the target after the alternate map (decision 5): a definition the map did not
@@ -474,14 +531,14 @@ pub(crate) fn key_of(
 fn alternates(
     doc: &Document,
     prepared: &Prepared,
-    model: Model,
+    colors: &mut Colors<'_>,
     map: &ifpdf_inks::Alternates,
 ) -> Result<(), Error> {
     let mut places: Vec<String> = prepared
         .plan
         .replaced()
         .iter()
-        .filter(|r| off(doc, model, map, r))
+        .filter(|r| off(doc, colors, map, r))
         .map(|r| place_text(&r.place))
         .collect();
     if places.is_empty() {
@@ -504,14 +561,14 @@ fn alternates(
     }
 }
 
-/// The output of `replaced` is off the target of `model` (see [`alternates`]).
+/// The output of `replaced` is off the target (see [`alternates`]).
 fn off(
     doc: &Document,
-    model: Model,
+    colors: &mut Colors<'_>,
     map: &ifpdf_inks::Alternates,
     replaced: &ifpdf_inks::Replaced,
 ) -> bool {
-    match (model, replaced.output) {
+    match (colors.target.model, replaced.output) {
         (_, None) => false,
         (Model::Cmyk, Some(output)) => output == Output::Alternate,
         (Model::Gray, Some(output)) => output != Output::DeviceGray,
@@ -519,10 +576,11 @@ fn off(
         // `ifpdf-inks` reports DeviceRGB as «alternate as in the file»: the place is on the
         // target if its definition is in the map or has DeviceRGB itself.
         (Model::Rgb, Some(Output::Alternate)) => {
-            definition_at(doc, &replaced.place).is_none_or(|(alternate, tint, _)| {
-                alternate.as_name() != Some(&b"DeviceRGB"[..])
-                    && ifpdf_inks::definition_key(doc, &alternate, &tint)
-                        .is_none_or(|key| !map.map.contains_key(&key))
+            definition_at(doc, &replaced.place).is_none_or(|definition| {
+                let name = definition.alternate.object().and_then(Object::as_name);
+                name != Some(&b"DeviceRGB"[..])
+                    && (colors.keys.of(doc, &definition))
+                        .is_none_or(|key| !map.map.contains_key(&*key))
             })
         }
         (Model::Rgb, Some(_)) => true,
@@ -726,31 +784,34 @@ pub(crate) fn check_three(
 /// indirect `/ColorSpace` dictionary is itself plus `[name]`; a direct one — the holder of the
 /// resource dictionary and the path through `/Resources` (if the resource dictionary is direct) and
 /// `/ColorSpace`.
-pub(crate) fn entry_path(doc: &Document, entry: &ResEntry) -> Option<(ObjId, Vec<Step>)> {
+pub(crate) fn entry_path(
+    doc: &Document,
+    places: &Places,
+    entry: &ResEntry,
+) -> Option<(ObjId, Vec<Step>)> {
     let (dict, name) = entry;
-    let value = doc.value(dict.holder).ok()??;
-    let holder = value.dict()?;
-    let resources = match dict.indirect {
-        true => holder.clone(),
-        false => match holder.get(b"Resources")? {
-            Object::Dict(d) => d.clone(),
-            _ => return None,
-        },
-    };
-    let key = |k: &[u8]| Step::Key(ifpdf_model::Name::new(k));
-    match resources.get(b"ColorSpace")? {
-        Object::Ref(id) => Some((*id, vec![Step::Key(name.clone())])),
-        Object::Dict(_) => {
-            let mut path = Vec::new();
-            if !dict.indirect {
-                path.push(key(b"Resources"));
+    places.read(doc, *dict, |resources| {
+        let (holder, mut path) = match resources.get(b"ColorSpace")? {
+            Object::Ref(id) => (*id, Vec::new()),
+            Object::Dict(_) => {
+                let mut path = steps(&places.path(*dict));
+                path.push(Step::Key(ifpdf_model::Name::new(&b"ColorSpace"[..])));
+                (dict.holder, path)
             }
-            path.push(key(b"ColorSpace"));
-            path.push(Step::Key(name.clone()));
-            Some((dict.holder, path))
-        }
-        _ => None,
-    }
+            _ => return None,
+        };
+        path.push(Step::Key(name.clone()));
+        Some((holder, path))
+    })
+}
+
+/// The path of a value in the words of `ifpdf-inks`.
+pub(crate) fn steps(path: &[ifpdf_model::Step]) -> Vec<Step> {
+    let step = |step: &ifpdf_model::Step| match step {
+        ifpdf_model::Step::Key(key) => Step::Key(key.name().clone()),
+        ifpdf_model::Step::Index(index) => Step::Index(*index),
+    };
+    path.iter().map(step).collect()
 }
 
 #[cfg(test)]
@@ -758,6 +819,38 @@ mod tests {
     use super::*;
     use ifpdf_content::{Pos, StreamRef};
     use ifpdf_model::Name;
+
+    /// The key writes the number of the reference to the tint function, so two that lead to one
+    /// function give two keys, and two definitions with one reference share theirs.
+    #[test]
+    fn a_key_is_that_of_the_reference() {
+        let objects = [
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Kids[]/Count 0>>",
+            "[[/Separation/A 4 0 R 5 0 R][/Separation/B 4 0 R 6 0 R][/Separation/C 4 0 R 5 0 R]]",
+            "[/Lab<</WhitePoint[0.95 1 1.09]>>]",
+            "<</FunctionType 2/Domain[0 1]/C0[0 0 0]/C1[1 0 0]/N 1>>",
+            "5 0 R",
+        ];
+        let objects = objects.map(|object| object.as_bytes().to_vec());
+        let bytes = ifpdf_model::Bytes::from(ifpdf_cos::testing::document(&objects));
+        let doc = Document::open(bytes, &ifpdf_model::Limits::default()).expect("open");
+        let all = doc.value(ObjId { num: 3, r#gen: 0 }).expect("read");
+        let mut keys = Keys::default();
+        let found = [0, 1, 2].map(|index| {
+            let space = all.as_ref().and_then(|all| all.item(index)).expect("space");
+            let definition = definition_in(&doc, space.clone()).expect("definition");
+            let Some(Object::Array(items)) = space.object() else {
+                panic!("array");
+            };
+            let key = keys.of(&doc, &definition).expect("key");
+            let own = ifpdf_inks::definition_key(&doc, &items[2], &items[3]);
+            assert_eq!(Some(&*key), own.as_ref(), "{index}");
+            key
+        });
+        assert_ne!(found[0], found[1]);
+        assert!(Arc::ptr_eq(&found[0], &found[2]));
+    }
 
     fn span(id: u32, from: u64, to: u64) -> Span {
         let at = |offset| Pos {

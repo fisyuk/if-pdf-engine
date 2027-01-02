@@ -1165,3 +1165,204 @@ fn direct_entry_scan_is_charged() {
     assert_eq!(error.code, ifpdf_transform::code::LIMIT, "{error}");
     assert_eq!(saved(&crowded), before);
 }
+
+/// The cells of a mesh count at their size in memory, which is many times that of the data read and
+/// of the data written, and so do both generations of a split. Every row is converted with the
+/// default memory.
+#[test]
+fn mesh_cells_count_against_memory() {
+    let outcome = |shading: &[u8], memory: Option<usize>| {
+        let mut limits = Limits::default();
+        limits.memory = memory.unwrap_or(limits.memory);
+        let report = run(&mut mesh_doc(shading), &plan(), &limits);
+        report.map(|report| report.mesh_splits).map_err(|e| e.code)
+    };
+    let refused = Err(ifpdf_transform::code::LIMIT.to_string());
+    let mut rows = Vec::new();
+    for kind in [4, 5, 6] {
+        let dict = format!(
+            "/ShadingType {kind} /ColorSpace /DeviceRGB /BitsPerCoordinate 1 /BitsPerComponent 1 \
+             /BitsPerFlag 2 /VerticesPerRow 2 /Decode [0 1 0 1 0 1 0 1 0 1]"
+        );
+        let cells = stream(&dict, &vec![0; 129_030]);
+        assert_eq!(outcome(&cells, None), Ok(0), "type {kind}");
+        rows.push((kind, outcome(&cells, Some(2 << 20))));
+    }
+    // 400 triangles. Each split makes four of one, so the splits tell how many there were before
+    // the last one. A written triangle is three vertices of a flag, two coordinates and 4 x 16 bits.
+    let two = red_blue_mesh(4);
+    let start = two.windows(7).position(|w| w == b"stream\n").expect("data") + 7;
+    let data = two[start..start + 24].repeat(200);
+    let dict = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 \
+                /BitsPerFlag 8 /Decode [0 100 0 100 0 1 0 1 0 1]";
+    let mesh = stream(dict, &data);
+    let splits = outcome(&mesh, None).expect("split");
+    let (mut last, mut all) = (400, 400);
+    while all < splits {
+        last *= 4;
+        all += last;
+    }
+    assert_eq!(all, splits);
+    let written = 4 * last * 3 * 11;
+    rows.push((0, outcome(&mesh, Some(written + written / 2))));
+    assert!(rows.iter().all(|(_, made)| *made == refused), "{rows:?}");
+}
+
+/// The dictionaries that the conversion copies count: patterns with a heavy key.
+#[test]
+fn shading_dictionaries_count_against_memory() {
+    const COUNT: usize = 100;
+    let heavy = "0 ".repeat(10_000);
+    let patterns: Vec<Vec<u8>> = (0..COUNT)
+        .map(|_| {
+            format!(
+                "<< /PatternType 2 /Own [{heavy}] /Shading << /ShadingType 2 /ColorSpace /DeviceRGB \
+                 /Coords [0 0 9 0] /Function {RED_BLUE} >> >>"
+            )
+            .into_bytes()
+        })
+        .collect();
+    let names: String = (0..COUNT)
+        .map(|i| format!("/P{i} {} 0 R ", 5 + i))
+        .collect();
+    let content: String = (0..COUNT)
+        .map(|i| format!("/Pattern cs /P{i} scn 0 0 1 1 re f "))
+        .collect();
+    let outcome = |memory: usize| {
+        let resources = format!("/Pattern << {names}>>");
+        let mut doc = doc(9, 9, &resources, content.as_bytes(), &patterns);
+        let mut limits = Limits::default();
+        limits.memory = memory;
+        let report = run(&mut doc, &plan(), &limits);
+        report.map(|report| report.shadings).map_err(|e| e.code)
+    };
+    assert_eq!(outcome(Limits::default().memory), Ok(COUNT));
+    assert_eq!(
+        outcome(4 << 20),
+        Err(ifpdf_transform::code::LIMIT.to_string())
+    );
+}
+
+/// The bounds of a stitching function inside another are jumps of the whole function (ISO 32000-2,
+/// 7.10.4): each is a bound of what is written, once, with its two colours beside it.
+#[test]
+fn bounds_of_nested_functions() {
+    let flat = |c: &str| format!("<< /FunctionType 2 /Domain [0 1] /C0 [{c}] /C1 [{c}] /N 1 >>");
+    let stitch = |domain: &str, bounds: &str, encode: &str, parts: &str| {
+        format!(
+            "<< /FunctionType 3 /Domain [{domain}] /Bounds [{bounds}] /Encode [{encode}] \
+             /Functions [{parts}] >>"
+        )
+    };
+    // One output that jumps from 1 to 0 at `inner`; `turned`: from 0 to 1.
+    let jump = |inner: &str, turned: bool| {
+        let (a, b) = if turned { ("0", "1") } else { ("1", "0") };
+        stitch("0 1", inner, "0 1 0 1", &format!("{} {}", flat(a), flat(b)))
+    };
+    let shading = |domain: &str, function: &str| {
+        format!(
+            "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Domain [{domain}] \
+             /Function {function} >>"
+        )
+    };
+    let number = |v: &Object| match v {
+        Object::Int(v) => *v as f32,
+        Object::Real(v) => v.value() as f32,
+        other => panic!("{other:?}"),
+    };
+    // The bounds written, and of each piece whether it has one colour alone.
+    let written = |name: &str, shading: &str| -> (Vec<f32>, Vec<bool>) {
+        let mut doc = painted(100, 20, shading, &[]);
+        run(&mut doc, &plan(), &Limits::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let Some(Object::Dict(function)) = dict(&doc, 5).get(b"Function").cloned() else {
+            panic!("{name}: no function");
+        };
+        let list = |key: &[u8]| match function.get(key) {
+            Some(Object::Array(items)) => items.to_vec(),
+            other => panic!("{name}: {other:?}"),
+        };
+        let parts = list(b"Functions");
+        let pieces = parts.iter().map(|piece| {
+            let num = piece.as_ref_id().expect("a stream").num;
+            let data = decoded(&doc, num);
+            let size = 4 * int(&dict(&doc, num), b"BitsPerSample").expect("bits") as usize / 8;
+            data.chunks(size)
+                .all(|sample| Some(sample) == data.get(..size))
+        });
+        let pieces = pieces.collect();
+        (list(b"Bounds").iter().map(number).collect(), pieces)
+    };
+    // The jump of the second stands at 0.2 + 0.5 · 0.2.
+    let second = format!("{} {} {}", flat("1"), jump("0.5", false), flat("0"));
+    let second = stitch("0 1", "0.2 0.4", "0 1 0 1 0 1", &second);
+    for (name, first) in [
+        ("forward", stitch("0 1", "", "0 1", &jump("0.3", false))),
+        ("backwards", stitch("0 1", "", "1 0", &jump("0.7", true))),
+    ] {
+        let found = written(
+            name,
+            &shading("0 1", &format!("[{first} {second} {}]", flat("0"))),
+        );
+        assert_eq!(found, (vec![0.2, 0.3, 0.4], vec![true; 4]), "{name}");
+    }
+    // A bound that falls on the end of the domain is none.
+    let end = format!("{} {}", flat("1 0 0"), {
+        let parts = format!("{} {}", flat("0 1 0"), flat("0 0 1"));
+        stitch("0 1", "0.5", "0 1 0 1", &parts)
+    });
+    let end = stitch("0 0.3", "0.1", "0 1 0 0.5", &end);
+    assert_eq!(written("end", &shading("0 0.3", &end)).0, [0.1]);
+
+    // Each of six levels names the next ten times.
+    let chain = |bounds: &str, encode: &str| {
+        let mut levels: Vec<Vec<u8>> = (7..13)
+            .map(|next| {
+                let parts = format!("{next} 0 R ").repeat(10);
+                stitch("0 1", bounds, &encode.repeat(10), &parts).into_bytes()
+            })
+            .collect();
+        let parts = format!("{} {}", flat("1 0 0"), flat("0 0 1"));
+        levels.push(stitch("0 1", "0.5", "0 1 0 1", &parts).into_bytes());
+        levels
+    };
+    let limited = |levels: &[Vec<u8>]| {
+        let mut doc = painted(100, 20, &shading("0 1", "6 0 R"), levels);
+        let mut limits = Limits::default();
+        limits.work = 100_000;
+        let code = |error: ifpdf_transform::Error| error.code.to_string();
+        run(&mut doc, &plan(), &limits).map(|_| ()).map_err(code)
+    };
+    let limit = Err(ifpdf_transform::code::LIMIT.to_string());
+    // The bounds of a level are one number in `f32`, so ten to the power of six visits find few.
+    let close: String = (1..10).map(|i| format!("0.500000000{i} ")).collect();
+    assert_eq!(
+        limited(&chain(&close, "0 1 ")),
+        limit.clone(),
+        "ten times six"
+    );
+    // Nine of the ten intervals of a level lie outside what enters it: nothing is gone through for them.
+    let apart: String = (1..10).map(|i| format!("0.{i} ")).collect();
+    assert_eq!(
+        limited(&chain(&apart, "0 0.05 ")),
+        Ok(()),
+        "empty intervals"
+    );
+
+    // Each visit of one function counts all its numbers.
+    let many = |length: usize| {
+        let bounds: String = (1..length)
+            .map(|i| format!("{} ", i as f64 / 1e4))
+            .collect();
+        let parts = format!("{} ", flat("1 0 0")).repeat(length);
+        let long = stitch("0 1", &bounds, &"0 1 ".repeat(length), &parts);
+        let outer = stitch(
+            "0 1",
+            &apart,
+            &"0.00001 0.00002 ".repeat(10),
+            &"7 0 R ".repeat(10),
+        );
+        vec![outer.into_bytes(), long.into_bytes()]
+    };
+    assert_eq!(limited(&many(10)), Ok(()), "a short function");
+    assert_eq!(limited(&many(10_000)), limit, "a long function");
+}

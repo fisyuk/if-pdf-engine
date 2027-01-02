@@ -988,3 +988,59 @@ mod entries {
         }
     }
 }
+
+/// On each of two pages two annotations, one of them hidden, lead to one dictionary of three states
+/// and show different ones. The state that the hidden one shows is without a call for the other, so
+/// two are unselected and none is counted as not printed; the second page adds only the stream that
+/// the first does not have. A shown state of no area is not painted: for the hidden annotation it
+/// is one more stream without a call.
+#[test]
+fn states_shared_by_annotations() {
+    for (height, non_printing) in [(9, 0), (0, 1)] {
+        states_shared(height, non_printing);
+    }
+}
+
+fn states_shared(height: u8, non_printing: usize) {
+    let form = |color: &str, height: u8| {
+        let own = format!("/Type /XObject /Subtype /Form /BBox [0 0 9 {height}] /Resources << >>");
+        inputs::stream(&own, format!("{color} rg 0 0 9 9 re f").as_bytes())
+    };
+    let annot = |ap: u32, state: &str, flags: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [0 0 9 9] /F {flags} /AS /{state} \
+             /AP {ap} 0 R >>"
+        )
+    };
+    let page = |ap: u32| {
+        let annots = annot(ap, "A", 4) + &annot(ap, "B", 2);
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /Contents 5 0 R /Annots [{annots}] >>"
+        )
+        .into_bytes()
+    };
+    let bytes = inputs::pdf(
+        &[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+            page(6),
+            page(7),
+            inputs::stream("", b"0 0 1 rg 0 0 1 1 re f"),
+            b"<< /N << /A 8 0 R /B 9 0 R /C 10 0 R >> >>".to_vec(),
+            b"<< /N << /A 8 0 R /B 9 0 R /C 10 0 R >> /D << /X 11 0 R >> >>".to_vec(),
+            form("1 0 0", height),
+            form("0 1 0", 9),
+            form("0 0 1", 9),
+            form("1 1 0", 9),
+        ],
+        "1.7",
+    );
+    let mut doc = open(&bytes);
+    let report = run(&mut doc, &plan(Some(colors()), None), &Limits::default()).expect("run");
+    let u = &report.uncalled;
+    assert_eq!(
+        (u.unselected, u.down, u.non_printing),
+        (2, 1, non_printing),
+        "height {height}: {report}"
+    );
+}

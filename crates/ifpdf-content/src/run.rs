@@ -14,7 +14,7 @@ use ifpdf_model::{
 };
 
 use crate::census::Feature;
-use crate::color::{Color, ColorSpace, Src};
+use crate::color::{ColorSpace, Src};
 use crate::content::{Content, EndSearch};
 use crate::events::{
     Caller, Flow, Operator, Outer, Paint, PaintKind, PaintLayers, Scope, Sink, Span,
@@ -25,6 +25,7 @@ use crate::inks::Registrar;
 use crate::left_out::LeftOut;
 use crate::matrix::Matrix;
 use crate::memo::{IccRead, Memo, limit};
+use crate::read::{FREE, Reads};
 use crate::repairs::Cause;
 use crate::state::{Clip, FillRule, GState, Group, Path, Segment, SoftMask};
 use crate::{Inks, Interpreter, Outcome, Spent};
@@ -344,6 +345,11 @@ pub struct ScopeKey {
     /// in `starts`.
     pub(crate) links: Option<Box<[usize]>>,
 }
+
+/// The units of [`crate::Limits::work`] for each of the [`starts`] of a region's key: the key goes
+/// through them before it is known that the region repeats. Measured (M3): 57 to 68 ns a start, and
+/// a unit is about 25 ns ([`CANCEL_POLL`]).
+const START_WORK: u64 = 3;
 
 /// The link of a colour without a pattern.
 const NO_START: usize = usize::MAX;
@@ -2268,6 +2274,10 @@ impl<'i, 'd> Run<'i, 'd> {
         // `inks` executes mask groups as forms, with repeat skipping: their features are in the
         // census; they give no spot colourants (`Mode::mask`).
         self.ask_inherited(&mut new);
+        let starts = new.key.as_ref().and_then(|key| key.starts.as_ref());
+        if let Some(starts) = starts {
+            self.charge(START_WORK.saturating_mul(starts.len() as u64))?;
+        }
         let internal_skip = self.repeat_of(new.key.as_ref()).is_some();
         if internal_skip {
             return Ok(false);
@@ -2277,6 +2287,7 @@ impl<'i, 'd> Run<'i, 'd> {
             Flow::Continue => {}
             Flow::Skip => {
                 self.sink.leave(&new.scope.view());
+                self.charge(REGION_WORK)?;
                 return Ok(false);
             }
             Flow::Stop => {
@@ -2982,6 +2993,20 @@ impl<'i, 'd> Run<'i, 'd> {
         }
     }
 
+    /// The fault of the tint function of `space` by the check of the target
+    /// ([`crate::TintCheck::fault`]); an array of the function that an earlier one went through
+    /// counts again ([`crate::Limits::items`]).
+    pub(crate) fn tint_fault(&mut self, space: &ColorSpace) -> Result<Option<String>, Error> {
+        let it = self.it;
+        let Some(check) = &it.tint_check else {
+            return Ok(None);
+        };
+        let memo = &mut self.memo;
+        check.fault_telling(it.doc, space, &mut |list, elements| {
+            memo.again(list, elements, FREE)
+        })
+    }
+
     /// With the stop variant of the document, a paint `name` of the fill or the stroke colour whose
     /// Separation or DeviceN space the target paints through a tint function that leaves fewer
     /// results than outputs ([`crate::TintCheck`]) goes to [`Run::stop_repair`], once per paint,
@@ -2989,33 +3014,56 @@ impl<'i, 'd> Run<'i, 'd> {
     /// without the stop variant or a check, never asked. Inside a soft mask group ([`Mode::mask`])
     /// the check is told so: there every colourant is painted through the tint function.
     ///
-    pub(crate) fn tint_stop(&mut self, name: &[u8], fill: bool, stroke: bool, at: usize) {
+    pub(crate) fn tint_stop(
+        &mut self,
+        name: &[u8],
+        fill: bool,
+        stroke: bool,
+        at: usize,
+    ) -> Result<(), Error> {
         let it = self.it;
         if !it.gs_stop {
-            return;
+            return Ok(());
         }
         let Some(check) = &it.tint_check else {
-            return;
+            return Ok(());
         };
         let Some(frame) = self.frame() else {
-            return;
+            return Ok(());
         };
         if frame.mode.uncolored || frame.mode.d1 {
-            return;
+            return Ok(());
         }
         let mask = frame.mode.mask;
-        let tinted = |color: &Color<'_>| {
-            matches!(
-                *color.space,
+        let colors = [
+            (fill, "fill", &frame.state.fill),
+            (stroke, "stroke", &frame.state.stroke),
+        ];
+        let colors = colors.map(|(asked, which, color)| {
+            let space = &*color.space;
+            let tinted = matches!(
+                space,
                 ColorSpace::Separation { .. } | ColorSpace::DeviceN { .. }
-            ) && check.fewer(it.doc, &color.space, &color.components, mask)
-        };
-        let which = if fill && tinted(&frame.state.fill) {
-            "fill"
-        } else if stroke && tinted(&frame.state.stroke) {
-            "stroke"
-        } else {
-            return;
+            );
+            (asked && tinted).then(|| {
+                (
+                    which,
+                    Arc::clone(&color.space),
+                    Arc::clone(&color.components),
+                )
+            })
+        });
+        let memo = &mut self.memo;
+        let mut which = None;
+        for (of, space, components) in colors.into_iter().flatten() {
+            let walk = &mut |list: &Value, elements| memo.again(list, elements, FREE);
+            if check.fewer_telling(it.doc, &space, &components, mask, walk)? {
+                which = Some(of);
+                break;
+            }
+        }
+        let Some(which) = which else {
+            return Ok(());
         };
         self.stop_repair(
             format!(
@@ -3024,6 +3072,7 @@ impl<'i, 'd> Run<'i, 'd> {
             ),
             at,
         );
+        Ok(())
     }
 
     /// A drawn gs repair kind that gs stops on under `-dPDFSTOPONERROR` in every stream kind, also
@@ -3069,12 +3118,14 @@ impl<'i, 'd> Run<'i, 'd> {
     }
 
     /// The `pdfwrite` stop of [`Run::pdfwrite_stop`] without a note: the text with
-    /// [`ifpdf_model::GS_STOP`] once in [`Outcome::pdfwrite_stops`](crate::Outcome::pdfwrite_stops)
-    /// (the note of a `#00` name in a property list is the reader's).
+    /// [`ifpdf_model::GS_STOP`] in [`Outcome::pdfwrite_stops`](crate::Outcome::pdfwrite_stops), the
+    /// first of the run alone: gs stops there, and a page can hold any number of texts. (the note
+    /// of a `#00` name in a property list is the reader's.)
+    ///
     pub(crate) fn pdfwrite_mark(&mut self, text: &str) {
-        let stop = format!("{text}{}", ifpdf_model::GS_STOP);
-        if !self.pdfwrite_stops.contains(&stop) {
-            self.pdfwrite_stops.push(stop);
+        if self.pdfwrite_stops.is_empty() {
+            self.pdfwrite_stops
+                .push(format!("{text}{}", ifpdf_model::GS_STOP));
         }
     }
 

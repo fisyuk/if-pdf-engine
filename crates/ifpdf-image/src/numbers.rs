@@ -99,23 +99,31 @@ impl Rules {
 }
 
 /// The sample numbers of the image by `/Decode` (§3.2–3.5).
+///
+/// [`Decode::numbers`] reads the fields at every pixel, some two at a time. Such a load over the
+/// end of a memory page takes many times longer, and a value on the stack lies where the length of
+/// the command line and of the environment puts it. So the alignment is not less than the size, and
+/// no field pair ever lies on two pages.
 #[derive(Clone, Debug)]
+#[repr(align(128))]
 pub struct Decode {
     bits: u8,
-    pairs: Vec<(f32, f32)>,
+    pairs: Box<[(f32, f32)]>,
     kind: DecodeKind,
     rules: Rules,
     /// The byte table of each component for 2^bps inputs (bps ≤ 8).
-    tables: Vec<[u8; 256]>,
+    tables: Box<[[u8; 256]]>,
     /// F = f32(f32(D1 − D0)/255) for 8 bits of the 'arbitrary' type (§3.3).
-    factor8: Vec<f32>,
+    factor8: Box<[f32]>,
     /// The table L of 16 numbers for 1, 2, 4 bits of the 'arbitrary' type (§3.3).
-    lookup: Vec<[f32; 16]>,
+    lookup: Box<[[f32; 16]]>,
     /// F16 = f32((D1 − D0)/32760) for 16 bits (§3.5).
-    factor16: Vec<f32>,
+    factor16: Box<[f32]>,
     /// The pairs as written in the file, in double: for [`Decode::exact`].
-    exact: Vec<(f64, f64)>,
+    exact: Box<[(f64, f64)]>,
 }
+
+const _: () = assert!(size_of::<Decode>() <= align_of::<Decode>());
 
 impl Decode {
     /// `pairs` are the pairs of all components: the missing ones are already [0 1] (E11), the extra
@@ -172,10 +180,10 @@ impl Decode {
             .collect();
         Decode {
             bits,
-            pairs: pairs.to_vec(),
+            pairs: pairs.into(),
             kind,
             rules,
-            tables,
+            tables: tables.into(),
             factor8,
             lookup,
             factor16,

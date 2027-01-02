@@ -232,6 +232,48 @@ fn compose_pixels_limit_is_for_page_not_band() {
     }
 }
 
+/// In more nested knockout groups than the price of a row covers, the levels that a row looks at
+/// for its backdrop count by rows, so `Spent` but for its memory, and the plates, are those of one
+/// band at any number of them.
+#[test]
+fn levels_of_nested_groups_count_the_same_in_bands() {
+    const LEVELS: usize = 80;
+    let doc = {
+        let mut pdf = Pdf::new("0 0 60 60", "/F0 Do");
+        pdf.resources = "/XObject << /F0 5 0 R >> /ExtGState << /T << /ca 0.5 >> >>".into();
+        for k in 1..=LEVELS {
+            let (next, call) = match k < LEVELS {
+                true => (format!("/XObject << /F {} 0 R >>", 5 + k), " /F Do"),
+                false => (String::new(), ""),
+            };
+            let paint = format!("/T gs 0 0.5 0 0 k {0} {0} 30 30 re f{call}", k % 30);
+            pdf.objects.push(stream(
+                &format!(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 60 60] /Group << /S /Transparency \
+                     /K true >> /Resources << {next} /ExtGState << /T << /ca 0.5 >> >> >>"
+                ),
+                paint.as_bytes(),
+            ));
+        }
+        open(&pdf.bytes())
+    };
+    let run = |doc: &ifpdf_model::Document, rows: u32, threads: usize| {
+        let page = doc.page(1).expect("page 1").expect("page");
+        let mut options = Options::new(72);
+        (options.band_rows, options.threads) = (rows, threads);
+        let rendered = ifpdf_render::render(doc, &page, &options).expect("drawn");
+        let mut spent = rendered.spent;
+        spent.memory = 0;
+        (rendered.plates, spent)
+    };
+    let (plates, spent) = run(&doc, u32::MAX, 1);
+    for (rows, threads) in [(7, 1), (7, 4), (25, 4)] {
+        let (banded, counted) = run(&doc, rows, threads);
+        assert!(banded == plates, "rows {rows}: other plates");
+        assert_eq!(format!("{counted:?}"), format!("{spent:?}"), "rows {rows}");
+    }
+}
+
 /// Limits with a small phase A memory (R3: an estimate by the caps of caches and buffers), so that
 /// the pass plan is visible on a small page.
 fn small_a(options: &mut Options) {

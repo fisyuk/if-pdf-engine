@@ -5128,8 +5128,9 @@ pub fn r8() -> Vec<Case> {
                 Some(b"/F 40 Tf"),
             )
             .procs(&[]),
-        // A Type 3 width at a < 0 or b ≠ 0: gs shifts in x by sign(W)·|(W·a, W·b)| and is
-        // silent.
+        // A Type 3 width at a < 0 or b ≠ 0: the glyph moves by W·a, the horizontal component of
+        // its width (ISO 32000-2 Table 110, `Widths`), and the next one tells it; gs moves by
+        // sign(W)·|(W·a, W·b)| and is silent.
         Case::new(
             "t3_mirrored_matrix",
             t,
@@ -5137,10 +5138,10 @@ pub fn r8() -> Vec<Case> {
                 "/FontBBox [-1000 0 0 1000] /FontMatrix [-0.001 0 0 0.001 0 0]",
                 b"0 0 0 1 k BT /F 40 Tf 100 10 Td <2727> Tj ET",
             ),
-            OneNe,
+            One,
         )
-        .note("pdf.gs_reading", "Type 3 font FontMatrix", 4, Some(b"/F 40 Tf"))
-        .widths(&[Some(1.0), Some(1.0)])
+        .note("pdf.by_standard", "a Type 3 glyph moves by", 3, None)
+        .widths(&[Some(-1.0), Some(-1.0)])
         .procs(&[15, 15]),
         Case::new(
             "t3_rotated_matrix",
@@ -5149,10 +5150,10 @@ pub fn r8() -> Vec<Case> {
                 "/FontBBox [0 0 1000 1000] /FontMatrix [0 0.001 -0.001 0 0 0]",
                 b"0 0 0 1 k BT /F 40 Tf 60 10 Td <2727> Tj ET",
             ),
-            OneNe,
+            One,
         )
-        .note("pdf.gs_reading", "Type 3 font FontMatrix", 4, Some(b"/F 40 Tf"))
-        .widths(&[Some(1.0), Some(1.0)])
+        .note("pdf.by_standard", "a Type 3 glyph moves by", 3, None)
+        .widths(&[Some(0.0), Some(0.0)])
         .procs(&[15, 15]),
         // Without a `/FontBBox` of four numbers gs does not load the font and silently substitutes
         // its own.

@@ -10,7 +10,7 @@ use ifpdf_model::{Error, ErrorKind, Name, ObjId, Object, Rect, Value};
 use crate::cmap::{self, CMap, CMapFault, CMapFaultKind};
 use crate::matrix::Matrix;
 use crate::memo::{ENTRY, Memo, Place};
-use crate::read::{Reads, gs_number, number, resolve};
+use crate::read::{FREE, Reads, gs_number, number, resolve};
 use crate::substitute::Substitute;
 
 /// A glyph of a showing: the code, the width in text space units (`w0` §9.4.4: `/Widths` / 1000,
@@ -540,23 +540,33 @@ impl Font {
     }
 
     /// The width `w0` of a code in text space units by the standard; `None` means it is not in the
-    /// PDF (from the program or unknown).
+    /// PDF (from the program or unknown). For a Type 3 font it is W·a of its `/FontMatrix` with its
+    /// sign, 0 at a = 0: under a rotation only the horizontal component of the transformed width is
+    /// used (ISO 32000-2 Table 110, `Widths`).
     pub fn width(&self, code: u32) -> Option<f64> {
         match self.raw_width(code) {
-            Width::Widths(w) | Width::Cid(w) => Some(self.text_width(w.exact)),
+            Width::Widths(w) | Width::Cid(w) => Some(self.text_width(w.exact, false)),
             Width::Program | Width::Unknown => None,
         }
     }
 
-    /// The width `w0` in text units from thousandths. For Type 3 it is the length of the vector
-    /// FontMatrix·(W, 0) with the sign of W, an offset along x, as gs does: at a < 0 or b ≠ 0
-    /// the standard offsets along the vector, gs along x (class 1≠, a `Tf` note).
+    /// The width `w0` in text units from thousandths. For Type 3 it is W·a ([`Font::width`]); in gs
+    /// mode (`gs_mode`) the length of the vector FontMatrix·(W, 0) with the sign of W, as gs does.
     ///
-    pub(crate) fn text_width(&self, raw: f64) -> f64 {
+    pub(crate) fn text_width(&self, raw: f64, gs_mode: bool) -> f64 {
         match &self.type3 {
-            Some(type3) => type3_width(raw, type3.matrix[0], type3.matrix[1]),
+            Some(type3) if gs_mode => type3_width(raw, type3.matrix[0], type3.matrix[1]),
+            Some(type3) => horizontal(raw, type3.matrix[0]),
             None => raw / 1000.0,
         }
+    }
+
+    /// The `/FontMatrix` of a Type 3 font turns or mirrors its widths (a < 0 or b ≠ 0): the standard
+    /// and gs then move a glyph of a width unlike 0 by unlike amounts.
+    pub(crate) fn type3_turned(&self) -> bool {
+        self.type3
+            .as_ref()
+            .is_some_and(|type3| type3.matrix[0] < 0.0 || type3.matrix[1] != 0.0)
     }
 
     /// The width of a Type 3 code by the standard (0 outside FirstChar…LastChar, Table 110) is not
@@ -766,11 +776,13 @@ fn number_of(reads: &mut dyn Reads, value: Option<Value>) -> Result<Option<Num>,
 }
 
 /// An array of numbers; an element is a number or a reference to a number. `None` means not an
-/// array or a non-number is present.
-fn numbers(reads: &mut dyn Reads, value: &Value) -> Result<Option<Vec<Num>>, Error> {
+/// array or a non-number is present. Past the first walk of the array more than `free` elements are
+/// charged ([`Reads::again`]), before the copy takes memory.
+fn numbers(reads: &mut dyn Reads, value: &Value, free: usize) -> Result<Option<Vec<Num>>, Error> {
     let Some(Object::Array(items)) = value.object() else {
         return Ok(None);
     };
+    reads.again(value, items.len(), free)?;
     let mut out = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let found = match item {
@@ -941,7 +953,7 @@ fn simple_widths(
     let Some(widths) = get(reads, value, b"Widths")? else {
         return Ok(Ok(Widths::Program));
     };
-    let Some(widths) = numbers(reads, &widths)? else {
+    let Some(widths) = numbers(reads, &widths, FREE)? else {
         notes.push((
             "pdf.content",
             "font /Widths is not an array of numbers: widths from the program".into(),
@@ -1093,7 +1105,7 @@ fn type0(
     };
     let vertical = if wmode1 {
         let default = match get(reads, &descendant, b"DW2")? {
-            Some(dw2) => match numbers(reads, &dw2)? {
+            Some(dw2) => match numbers(reads, &dw2, FREE)? {
                 Some(values) if values.len() >= 2 => [
                     values.first().copied().unwrap_or(Num::new(880.0)),
                     values.get(1).copied().unwrap_or(Num::new(-1000.0)),
@@ -1300,6 +1312,7 @@ fn w_ranges(reads: &mut dyn Reads, w: &Value) -> Result<(WRanges, bool), Error> 
         return Ok((ranges, true));
     };
     let len = items.len();
+    reads.again(w, len, FREE)?;
     let mut fault = false;
     let mut index = 0;
     while index < len {
@@ -1342,8 +1355,19 @@ fn w_ranges(reads: &mut dyn Reads, w: &Value) -> Result<(WRanges, bool), Error> 
     Ok((ranges, fault))
 }
 
+/// The elements of the array `group` inside `/W` or `/W2` that are uncharged at each walk
+/// ([`Reads::again`]). None of an object of its own: each group over it keeps 16 bytes a number,
+/// so two million groups over 64 numbers would be 2 GB.
+fn group_free(group: &Value) -> usize {
+    match group.id() {
+        Some(_) => 0,
+        None => FREE,
+    }
+}
+
 /// The widths `items` of the array `array` for the CIDs from `first`: a segment for each run of
-/// numbers. `false` — an element is no number. Without `first` nothing is kept.
+/// numbers. `false` — an element is no number. Without `first` nothing is kept, and the walk is
+/// charged all the same.
 fn each_width(
     reads: &mut dyn Reads,
     array: &Value,
@@ -1351,6 +1375,7 @@ fn each_width(
     first: Option<u32>,
     ranges: &mut WRanges,
 ) -> Result<bool, Error> {
+    reads.again(array, items.len(), group_free(array))?;
     let mut good = true;
     let mut run: Vec<Num> = Vec::new();
     let mut close = |run: &mut Vec<Num>, end: usize| {
@@ -1391,6 +1416,7 @@ fn w2_ranges(
         return Ok(None);
     };
     let len = items.len();
+    reads.again(w2, len, FREE)?;
     let mut ranges = Vec::new();
     let mut index = 0;
     while index < len {
@@ -1406,7 +1432,7 @@ fn w2_ranges(
                 let Some(next) = next else {
                     return Ok(None);
                 };
-                let Some(values) = numbers(reads, &next)? else {
+                let Some(values) = numbers(reads, &next, group_free(&next))? else {
                     return Ok(None);
                 };
                 let triples: Vec<[Num; 3]> = values.as_chunks::<3>().0.to_vec();
@@ -1476,7 +1502,7 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
     if !matches!(matrix.object(), Some(Object::Array(items)) if items.len() == 6) {
         return Ok(Err("Type 3 font /FontMatrix is not 6 numbers".into()));
     }
-    let numbers6 = match numbers(reads, &matrix)? {
+    let numbers6 = match numbers(reads, &matrix, FREE)? {
         Some(numbers) => match <[Num; 6]>::try_from(numbers) {
             Ok(matrix) => matrix,
             Err(_) => return Ok(Err("Type 3 font /FontMatrix is not 6 numbers".into())),
@@ -1487,19 +1513,12 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
     let matrix_gs = numbers6.map(|n| n.gs);
     let degenerate = Matrix::new(matrix).singular();
     let mut notes = Vec::new();
-    if matrix[0] < 0.0 || matrix[1] != 0.0 {
-        notes.push((
-            "pdf.gs_reading",
-            "Type 3 font FontMatrix with a < 0 or b ≠ 0: the glyph is moved along x by sign(W)·|(W·a, W·b)|, not along the vector (ISO 32000-1 §9.6.5)"
-                .into(),
-        ));
-    }
     // The four Type 3 keys are required (§14): without a `/FontBBox` of four numbers gs does not
     // load the font and substitutes its own.
     let bbox = match get(reads, &value, b"FontBBox")? {
         Some(bbox) => {
             matches!(bbox.object(), Some(Object::Array(items)) if items.len() == 4)
-                && numbers(reads, &bbox)?.is_some()
+                && numbers(reads, &bbox, FREE)?.is_some()
         }
         None => false,
     };
@@ -1668,6 +1687,11 @@ fn type3(memo: &mut Memo<'_>, value: Value, place: Place) -> Result<Result<Font,
         bbox,
         place,
     }))
+}
+
+/// The Type 3 glyph width by the standard (ISO 32000-2 Table 110, `Widths`): W·a. A zero is +0.0.
+pub(crate) fn horizontal(w: f64, a: f64) -> f64 {
+    w * a + 0.0
 }
 
 /// The Type 3 glyph width by gs: sign(W)·|(W·a, W·b)|. The IEEE root of the sum of squares: for b =

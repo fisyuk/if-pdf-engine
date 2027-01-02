@@ -549,3 +549,25 @@ fn k4_kids_of_200_000_references() {
     assert_eq!(report.fields, ids(&[5, 6]));
     assert!(!report.acroform_removed);
 }
+
+/// Two pages share one array: an annotation leaves when it is paired with both of them and stays
+/// when it is paired with one.
+#[test]
+fn a_shared_array_leaves_with_all_its_pages() {
+    let make = || {
+        doc(
+            "/AcroForm << /Fields [5 0 R] >>",
+            ["6 0 R", "6 0 R"],
+            &[&widget("a"), "[5 0 R]"],
+        )
+    };
+    let links = |gone: &[(usize, u32)]| {
+        let gone: Vec<_> = gone
+            .iter()
+            .map(|(page, number)| (*page, id(*number)))
+            .collect();
+        unlink(&make(), &gone).expect("the links").report().clone()
+    };
+    assert_eq!(links(&[(1, 5)]), Unlinked::default());
+    assert_eq!(links(&[(1, 5), (2, 5)]).fields, ids(&[5]));
+}

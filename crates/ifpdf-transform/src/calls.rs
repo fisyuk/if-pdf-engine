@@ -22,15 +22,19 @@
 //! ([`Naming::held`]).
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::hash::{DefaultHasher, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ifpdf_content::Interpreter;
-use ifpdf_content::edit::{OpTarget, each_operator, resolve_dict};
-use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object, Page, Step};
+use ifpdf_content::edit::{OpTarget, each_operator};
+use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object, Page, Step, Value};
 
 use crate::pass::{
-    Collected, Colors, Drawn, EntryDict, Originals, Pass, ResDict, ShadingAt, Unit, ValueAt,
-    at_end, decode_cost, end_of, held_space, last, rect_key, space_objects,
+    Collected, Colors, Drawn, EntryDict, Held, KeepList, KeepMap, KeepSet, Lent, Originals, Pass,
+    Places, ResDict, ShadingAt, Unit, ValueAt, at_end, decode_cost, dict_at, end_of, held_space,
+    last, lent, lent_at, named, rect_key, space_objects,
 };
 use crate::report::Report;
 use crate::{Error, Limits, code, lexical};
@@ -52,16 +56,166 @@ enum Source {
     Stream(ObjId),
 }
 
-/// An appearance stream of an annotation.
+impl Held for Source {}
+
+/// The appearance streams of one entry of an annotation's `/AP`: one, or those of its states.
 pub(crate) struct View {
-    pub id: ObjId,
+    /// In order, each once.
+    pub ids: Arc<[ObjId]>,
+    /// The number of the dictionary of states in [`States`].
+    list: Option<usize>,
     /// The annotation; one without an object of its own by what holds it and its rectangle, as the
     /// interpreter tells of it.
     pub annotation: (ObjId, Option<[u64; 4]>),
     /// `as`, `down`, `roll`; `unp`: of an annotation that does not print.
     pub kind: &'static str,
-    /// The appearance that the pass paints, unless its `/BBox` has no width or height.
-    pub current: bool,
+    /// The appearance among them that the pass paints, unless its `/BBox` has no width or height.
+    pub current: Option<ObjId>,
+}
+
+/// The dictionaries of appearance states by where they stand, each read once: annotations can
+/// share them.
+#[derive(Default)]
+pub(crate) struct States(BTreeMap<ValueAt, (usize, Arc<[ObjId]>)>);
+
+impl Held for Arc<[ObjId]> {
+    fn held(&self) -> usize {
+        size_of_val::<[ObjId]>(self)
+    }
+}
+
+/// The streams of a view that no earlier view of the same dictionary went through.
+pub(crate) struct Fresh {
+    ids: Arc<[ObjId]>,
+    /// The current appearance, which the pass paints: not one of them.
+    but: Option<ObjId>,
+}
+
+impl Fresh {
+    fn of(view: &View) -> Fresh {
+        Fresh {
+            ids: view.ids.clone(),
+            but: view.current,
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = ObjId> + '_ {
+        let ids = self.ids.iter().copied();
+        ids.filter(|id| Some(*id) != self.but)
+    }
+}
+
+/// The dictionaries of states gone through under a `K`, each with the one stream left out then.
+pub(crate) struct Passed<K>(BTreeMap<(usize, K), Option<ObjId>>);
+
+impl<K> Default for Passed<K> {
+    fn default() -> Self {
+        Passed(BTreeMap::new())
+    }
+}
+
+impl<K: Ord + Held> Passed<K> {
+    /// What `view` adds under `key`: all its streams but the current one; of a dictionary already
+    /// gone through, the one left out then, if this view has another current one.
+    pub(crate) fn fresh(&mut self, view: &View, key: K, stored: &mut usize) -> Fresh {
+        let Some(list) = view.list else {
+            return Fresh::of(view);
+        };
+        let mut first = false;
+        let left = self.0.keep_at((list, key), stored, || {
+            first = true;
+            view.current
+        });
+        if first {
+            return Fresh::of(view);
+        }
+        let ids = match left.filter(|id| Some(*id) != view.current) {
+            Some(id) => {
+                *left = None;
+                Arc::from([id])
+            }
+            None => Arc::from([]),
+        };
+        Fresh { ids, but: None }
+    }
+}
+
+/// A signature, and the stream left out when a dictionary of states was gone through under it.
+type Under = (usize, Option<ObjId>);
+
+/// The signatures of the pages that lead to each stream without calls: one, or many.
+#[derive(Default)]
+pub(crate) struct Signed {
+    /// `None`: many.
+    of: BTreeMap<ObjId, Option<usize>>,
+    /// The first two signatures under which each dictionary of states was gone through: after two
+    /// its streams have many, but those left out.
+    lists: BTreeMap<usize, [Option<Under>; 2]>,
+}
+
+impl Signed {
+    pub(crate) fn many(&self, id: ObjId) -> bool {
+        self.of.get(&id).is_some_and(Option::is_none)
+    }
+
+    fn sign(&mut self, id: ObjId, signature: usize, stored: &mut usize) {
+        let known = self.of.keep_at(id, stored, || Some(signature));
+        if *known != Some(signature) {
+            *known = None;
+        }
+    }
+
+    pub(crate) fn view(&mut self, view: &View, signature: usize, stored: &mut usize) {
+        let mut left: [Option<ObjId>; 2] = [None; 2];
+        let all = match view.list {
+            None => true,
+            Some(list) => {
+                let known = self.lists.keep_at(list, stored, || [None; 2]);
+                let under =
+                    |slot: &&mut Option<Under>| slot.is_none_or(|(known, _)| known == signature);
+                match known.iter_mut().find(under) {
+                    Some(Some((_, out))) => {
+                        left[0] = *out;
+                        if *out != view.current {
+                            *out = None;
+                        }
+                        false
+                    }
+                    Some(slot) => {
+                        *slot = Some((signature, view.current));
+                        true
+                    }
+                    None => {
+                        left = known.map(|slot| slot?.1);
+                        false
+                    }
+                }
+            }
+        };
+        let more: &[ObjId] = if all { &view.ids } else { &[] };
+        for id in more.iter().copied().chain(left.into_iter().flatten()) {
+            if Some(id) != view.current {
+                self.sign(id, signature, stored);
+            }
+        }
+    }
+}
+
+impl Held for [Option<Under>; 2] {}
+
+/// The names of the steps are those of the file.
+impl Held for Vec<Step> {
+    fn held(&self) -> usize {
+        self.capacity() * size_of::<Step>()
+    }
+}
+
+/// The value at the end of the references of `value`, not copied.
+fn value_end(doc: &Document, value: Value) -> Option<Value> {
+    match value.object() {
+        Some(object @ Object::Ref(_)) => doc.value(end_of(doc, object)?).ok()?,
+        _ => Some(value),
+    }
 }
 
 /// The appearance streams of the page's annotations: the roots of the walks of streams without
@@ -72,12 +226,13 @@ pub(crate) struct View {
 pub(crate) fn views(
     doc: &Document,
     page: &Page<'_>,
+    states: &mut States,
+    (work, stored): (&mut u64, &mut usize),
     each: &mut dyn FnMut(&Dict),
 ) -> Result<Vec<View>, Error> {
     let mut views = Vec::new();
     for annotation in &page.annotations()?.value {
-        let dict = annotation.dict();
-        each(dict);
+        each(annotation.dict());
         let selected = match annotation.appearance() {
             ifpdf_model::Appearance::Stream(value) => value.id(),
             _ => None,
@@ -86,27 +241,30 @@ pub(crate) fn views(
         let rect = annotation.rect.map(rect_key);
         let direct = (annotation.value.holder(), rect);
         let place = annotation.id.map_or(direct, |id| (id, None));
-        let Some(ap) = dict
-            .get(b"AP")
-            .and_then(|ap| resolve_dict(doc, ap).ok().flatten())
+        let Some(ap) = (annotation.value.key(b"AP"))
+            .and_then(|ap| value_end(doc, ap))
+            .filter(|ap| ap.object().is_some())
         else {
             continue;
         };
         for (key, kind) in [(&b"N"[..], "as"), (&b"D"[..], "down"), (&b"R"[..], "roll")] {
-            for id in appearance_streams(doc, &ap, key) {
-                views.push(View {
-                    id,
-                    annotation: place,
-                    kind: if printed { kind } else { "unp" },
-                    current: printed && kind == "as" && Some(id) == selected,
-                });
-            }
+            let Some((list, ids)) = states.of(doc, &ap, key, work, stored) else {
+                continue;
+            };
+            let current = selected.filter(|id| printed && kind == "as" && ids.contains(id));
+            views.push(View {
+                ids,
+                list,
+                annotation: place,
+                kind: if printed { kind } else { "unp" },
+                current,
+            });
         }
     }
     Ok(views)
 }
 
-/// Whether the interpreter left out the appearance `view` of a page for a fault. One whose `/BBox`
+/// Whether the interpreter left out the current appearance of a `view` of a page for a fault. One whose `/BBox`
 /// has no width or height paints nothing (ISO 32000-2, 8.10.1), and no record tells of it.
 pub(crate) fn left_out(doc: &Document, out: &Collected, view: &View) -> bool {
     let (id, rect) = view.annotation;
@@ -121,7 +279,7 @@ pub(crate) fn left_out(doc: &Document, out: &Collected, view: &View) -> bool {
         None => records.next().is_some(),
     };
     let area = || {
-        let sides = stream_of(doc, view.id, |dict| last(doc, dict.get(b"BBox")?))?;
+        let sides = stream_of(doc, view.current?, |dict| last(doc, dict.get(b"BBox")?))?;
         let Object::Array(sides) = sides else {
             return None;
         };
@@ -145,26 +303,41 @@ pub(crate) fn icons(doc: &Document, annotation: &Dict, ids: &mut BTreeSet<ObjId>
     }
 }
 
-/// The streams of an `/AP` entry `key`: a stream or a dictionary of states.
-fn appearance_streams(doc: &Document, ap: &Dict, key: &[u8]) -> Vec<ObjId> {
-    let Some(entry) = ap.get(key) else {
-        return Vec::new();
-    };
-    if let Some(id) = entry.as_ref_id()
-        && doc
-            .get(id)
-            .ok()
-            .flatten()
-            .is_some_and(|p| matches!(p.body, Body::Stream(_)))
-    {
-        return vec![id];
+impl States {
+    /// The streams of the entry `key` of `ap`: a stream, or a dictionary of states with its number.
+    fn of(
+        &mut self,
+        doc: &Document,
+        ap: &Value,
+        key: &[u8],
+        work: &mut u64,
+        stored: &mut usize,
+    ) -> Option<(Option<usize>, Arc<[ObjId]>)> {
+        let entry = ap.key(key)?;
+        if let Some(id) = entry.object().and_then(Object::as_ref_id)
+            && doc
+                .get(id)
+                .ok()
+                .flatten()
+                .is_some_and(|p| matches!(p.body, Body::Stream(_)))
+        {
+            return Some((None, Arc::from([id])));
+        }
+        let states = value_end(doc, entry)?;
+        let Some(Object::Dict(dict)) = states.object() else {
+            return None;
+        };
+        let next = self.0.len();
+        let at = (states.holder(), states.path().to_vec());
+        let (list, ids) = self.0.keep_at(at, stored, || {
+            *work = work.saturating_add(dict.len() as u64);
+            let mut ids: Vec<ObjId> = dict.iter().filter_map(|(_, v)| v.as_ref_id()).collect();
+            ids.sort();
+            ids.dedup();
+            (next, ids.into())
+        });
+        Some((Some(*list), ids.clone()))
     }
-    let Some(states) = resolve_dict(doc, entry).ok().flatten() else {
-        return Vec::new();
-    };
-    let mut ids: Vec<ObjId> = states.iter().filter_map(|(_, v)| v.as_ref_id()).collect();
-    ids.sort();
-    ids
 }
 
 /// An `/XObject` dictionary with what the walk knows of it.
@@ -190,33 +363,81 @@ struct Node {
 }
 
 impl Node {
-    fn add(&mut self, sources: &[(Source, bool)], signature: usize) {
-        self.signatures.insert(signature);
+    fn add(&mut self, sources: &[(Source, bool)], signature: usize, stored: &mut usize) {
+        self.signatures.keep(signature, stored);
         for source in sources {
             self.paged |= !source.1;
-            if self.known.insert(*source) {
-                self.sources.push(*source);
+            if self.known.keep(*source, stored) {
+                self.sources.keep_last(*source, stored);
             }
         }
     }
 }
 
-/// The pages by the signature of their `/Default*`: the signature and the first page of each.
+/// The pages by the signature of their `/Default*`: whether there is any, and the first page of each.
 #[derive(Default)]
 pub(crate) struct Signatures {
-    known: BTreeMap<Vec<String>, usize>,
-    first: Vec<(bool, usize)>,
+    /// The signatures by the number of each of the three values.
+    known: BTreeMap<[Option<usize>; 3], usize>,
+    pub first: Vec<(bool, usize)>,
+    /// The values by where they stand: each is read once.
+    places: BTreeMap<ValueAt, usize>,
+    /// Those of different content.
+    values: Vec<Value>,
+    /// Their numbers by a hash of the content: an equal hash is not an equal value yet.
+    hashes: BTreeMap<u64, Vec<usize>>,
+    /// What was read and compared, in units of 64 bytes of text.
+    pub work: u64,
+}
+
+/// A hash of a text that is not stored, and its length.
+struct TextHash(DefaultHasher, u64);
+
+impl std::fmt::Write for TextHash {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0.write(text.as_bytes());
+        self.1 += text.len() as u64;
+        Ok(())
+    }
 }
 
 impl Signatures {
-    pub(crate) fn of(&mut self, signature: Vec<String>, page: usize) -> usize {
-        let defaults = !signature.is_empty();
+    /// The number of the signature of `page`, whose default colour spaces are `values` (ISO 32000-2,
+    /// 8.6.5.6). Equal content under two objects is one signature.
+    pub(crate) fn of(&mut self, values: [Option<Value>; 3], page: usize) -> usize {
+        let key = values.map(|value| value.map(|value| self.value(value)));
         let next = self.first.len();
-        let index = *self.known.entry(signature).or_insert(next);
+        let index = *self.known.entry(key).or_insert(next);
         if index == next {
-            self.first.push((defaults, page));
+            self.first.push((key.iter().any(Option::is_some), page));
         }
         index
+    }
+
+    fn value(&mut self, value: Value) -> usize {
+        self.work += 1;
+        let at = (value.holder(), value.path().to_vec());
+        if let Some(number) = self.places.get(&at) {
+            return *number;
+        }
+        let mut text = TextHash(DefaultHasher::new(), 0);
+        // The writer never fails.
+        let _ = write!(text, "{:?}", value.object());
+        let size = text.1 / 64;
+        self.work += size;
+        let alike = self.hashes.entry(text.0.finish()).or_default();
+        self.work += size * alike.len() as u64;
+        let same = |number: &&usize| {
+            let known = self.values.get(**number);
+            known.is_some_and(|known| known.object() == value.object())
+        };
+        let number = alike.iter().find(same).copied().unwrap_or_else(|| {
+            alike.push(self.values.len());
+            self.values.push(value);
+            self.values.len() - 1
+        });
+        self.places.insert(at, number);
+        number
     }
 }
 
@@ -248,7 +469,60 @@ pub(crate) struct Calls<'a, 'c, 'd> {
     /// reach was not read to the end within it.
     pub share: (u64, bool),
     /// The names of the Type 3 fonts met there, one copy of each.
-    pub fonts: BTreeMap<FontAt, Rc<FontNames>>,
+    pub fonts: BTreeMap<ResDict, Rc<FontNames>>,
+    pub once: Once,
+}
+
+/// What [`Calls::unshown`] does not read again for the same names and page.
+#[derive(Default)]
+pub(crate) struct Once {
+    /// The categories and the lists of glyphs that many dictionaries can share, and how each was
+    /// read: [`Once::adds`].
+    lists: BTreeMap<(&'static str, ObjId), Reading>,
+    /// The resource dictionaries of the template pages.
+    templates: BTreeSet<ResDict>,
+}
+
+/// What a list is read for: the names of the font that has it, the signature of the page.
+type ReadFor = (Option<ResDict>, usize);
+
+/// How a list was read.
+struct Reading {
+    first: ReadFor,
+    /// For another font or page too: no stream of it is alone then ([`Calls::attempt`]), and a third
+    /// one changes nothing.
+    other: bool,
+    /// Its font is painted and lost.
+    lost: bool,
+}
+
+impl Held for Reading {}
+
+impl Once {
+    /// Whether another reading of `list` can change what its streams become: past the share only
+    /// such a one is made, three for a list at most.
+    fn adds(
+        &mut self,
+        list: (&'static str, ObjId),
+        by: ReadFor,
+        lost: bool,
+        stored: &mut usize,
+    ) -> bool {
+        let mut new = false;
+        let known = self.lists.keep_at(list, stored, || {
+            new = true;
+            Reading {
+                first: by,
+                other: false,
+                lost,
+            }
+        });
+        let other = by != known.first;
+        let adds = new || lost && !known.lost || other && !known.other;
+        known.other |= other;
+        known.lost |= lost;
+        adds
+    }
 }
 
 /// The names in force in the glyphs of a Type 3 font (9.6.4): one copy for all of them.
@@ -257,14 +531,6 @@ pub(crate) struct FontNames {
     pub names: Dict,
     /// The values in `names`: the work of a walk that reads them.
     pub size: u64,
-}
-
-/// Where the `/Resources` of a Type 3 font stand; the second: written in a font that is written in a
-/// `/Font` dictionary.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum FontAt {
-    Res(ResDict),
-    Entry(EntryDict, Name),
 }
 
 /// The rounds of the streams that no page shows: `all` of them are named and none is tried, since
@@ -289,7 +555,7 @@ struct Shy {
     states: Vec<(Name, lexical::Caller)>,
     signatures: BTreeSet<usize>,
     /// Of a glyph: the names of its fonts by their place; `None`: a font has none.
-    fonts: BTreeMap<Option<FontAt>, Rc<FontNames>>,
+    fonts: BTreeMap<Option<ResDict>, Rc<FontNames>>,
 }
 
 /// The streams to try, and those of them that a page paints.
@@ -357,6 +623,8 @@ struct Outside {
     dicts: Vec<(Names, bool, bool)>,
     /// What was already looked at, by its part.
     known: BTreeSet<(&'static str, ObjId, bool)>,
+    /// The resource dictionaries that [`Calls::resources`] gave to `dicts`, as in `known`.
+    given: BTreeSet<(ResDict, bool)>,
 }
 
 /// The `/XObject` where a content looks first; `None`: there is none, or it has no place of its own.
@@ -387,6 +655,11 @@ impl Outside {
     /// Whether `id` is new as `part`: what was seen outside masks is not looked at again in one.
     fn once(&mut self, part: &'static str, id: ObjId, masked: bool) -> bool {
         !self.known.contains(&(part, id, false)) && self.known.insert((part, id, masked))
+    }
+
+    /// The same for a resource dictionary.
+    fn dict_once(&mut self, dict: ResDict, masked: bool) -> bool {
+        !self.given.contains(&(dict, false)) && self.given.insert((dict, masked))
     }
 
     /// The same for a content or a `/CharProcs`: one seen without an `/XObject` named all it can.
@@ -439,10 +712,13 @@ where
         self.unshown(pages, &state)
     }
 
-    /// The end of a round past the limit of work.
+    /// The end of a round past a limit.
     fn past_limit(&self) -> Result<(), Error> {
         match self.out.refusals.contains_key(code::LIMIT) {
             true => Ok(()),
+            false if self.out.stored > self.limits.memory => {
+                Err(Error::new(code::LIMIT, "memory limit exceeded"))
+            }
             false => Err(Error::new(code::LIMIT, "work limit exceeded")),
         }
     }
@@ -488,7 +764,7 @@ where
             let Some(page) = self.doc.page(index + 1) else {
                 continue;
             };
-            if let Some(dict) = ResDict::of(page?.resources()) {
+            if let Some(dict) = self.colors.places.of(page?.resources()) {
                 let source = [(Source::Page(index + 1), false)];
                 self.resources(state, dict, &source, *signature);
             }
@@ -499,7 +775,7 @@ where
             }
             if !font && !masked {
                 let read = self.out.read_on.entry(id).or_default();
-                read.insert(signature);
+                read.keep(signature, &mut self.out.stored);
                 self.out.ran.insert(id);
             }
             if font {
@@ -664,9 +940,15 @@ where
         self.out.work = self.out.work.saturating_add(units);
     }
 
-    /// Past the limit of work: the run ends with `pdf.limit` ([`crate::run`]).
+    /// The look-ups and the new paths of [`Places`] count in the set at work.
+    fn count_places(&mut self) {
+        self.spend(self.colors.places.take_work());
+        self.out.stored += self.colors.places.take_stored();
+    }
+
+    /// Past the limit of work or of memory: the run ends with `pdf.limit` ([`crate::run`]).
     fn over(&self) -> bool {
-        self.out.work > self.limits.work
+        self.out.work > self.limits.work || self.out.stored > self.limits.memory
     }
 
     /// The streams that a walk read since the last call.
@@ -696,7 +978,7 @@ where
     /// The resource dictionary of the Type 3 font `id`: in force in all its glyphs.
     fn font(&mut self, state: &mut State, id: ObjId, masked: bool, signature: usize) {
         self.spend(1);
-        let Some(font) = dict_of(self.doc, id) else {
+        let Some(font) = lent_at(self.doc, id) else {
             return;
         };
         self.glyphs_outside(state, Some(id), &font, masked);
@@ -737,7 +1019,7 @@ where
         while let Some((names, masked, forms)) = state.outside.dicts.pop() {
             self.spend(1);
             let found = match names {
-                Names::At(dict) => resources_of(self.doc, dict),
+                Names::At(dict) => resources_of(self.doc, &self.colors.places, dict),
                 Names::Here(dict) => Some(dict),
             };
             let Some(found) = found else { continue };
@@ -748,8 +1030,9 @@ where
                 if end_of(self.doc, value).is_some_and(|id| !state.outside.once(part, id, masked)) {
                     continue;
                 }
-                let entries = at_end(self.doc, value, |object| object.as_dict().cloned());
-                let entries = entries.unwrap_or_default();
+                let Some(entries) = lent(self.doc, value) else {
+                    continue;
+                };
                 self.spend(entries.len() as u64);
                 for (_, value) in entries.iter() {
                     if self.over() {
@@ -818,10 +1101,9 @@ where
                 _ => Names::Here(dict.clone()),
             },
             Some(value) => match end_of(self.doc, value) {
-                Some(holder) if state.outside.once("below", holder, masked) => Names::At(ResDict {
-                    holder,
-                    indirect: true,
-                }),
+                Some(holder) if state.outside.once("below", holder, masked) => {
+                    Names::At(ResDict::object(holder))
+                }
                 _ => return,
             },
             None => return,
@@ -854,7 +1136,7 @@ where
             let read = each_operator(self.doc, OpTarget::Stream(id), &mut |record| {
                 *work = work.saturating_add(1);
                 if record.name.as_slice() == b"Do"
-                    && let Some(name) = record.operands.first().and_then(Object::as_name)
+                    && let Some(name) = named(b"Do", &record.operands)
                 {
                     found.insert(Name::new(name));
                 }
@@ -939,10 +1221,9 @@ where
     ) {
         let masked = sources.iter().all(|(_, masked)| *masked);
         if !masked {
-            self.dicts.insert((dict, signature));
+            (self.dicts).keep((dict, signature), &mut self.out.stored);
         }
-        let part = if dict.indirect { "resources" } else { "holder" };
-        if state.outside.once(part, dict.holder, masked) {
+        if state.outside.dict_once(dict, masked) {
             state.outside.dicts.push((Names::At(dict), masked, false));
         }
         // Many pages and streams share a dictionary: it is read once.
@@ -951,19 +1232,28 @@ where
             if let Some(at) = at
                 && let Some(node) = state.nodes.get_mut(&at)
             {
-                node.add(sources, signature);
+                node.add(sources, signature, &mut self.out.stored);
                 state.fresh.insert(at);
             }
             return;
         }
         state.read.insert(dict, None);
-        let Some(found) = resources_of(self.doc, dict) else {
+        let Some(found) = resources_of(self.doc, &self.colors.places, dict) else {
             return;
         };
-        let mut path = Vec::new();
-        if !dict.indirect {
-            path.push(Name::new(&b"Resources"[..]));
-        }
+        // An array holds no resource dictionary that a walk of calls reads.
+        let keys = self
+            .colors
+            .places
+            .path(dict)
+            .into_iter()
+            .map(|step| match step {
+                Step::Key(key) => Some(key.name().clone()),
+                Step::Index(_) => None,
+            });
+        let Some(mut path) = keys.collect::<Option<Vec<Name>>>() else {
+            return;
+        };
         let at = self.names(state, dict.holder, &path, &found, sources, signature);
         state.read.insert(dict, at);
         // A painted Type 3 font written in the resource dictionary itself.
@@ -979,11 +1269,11 @@ where
         let fonts = match found.get(b"Font") {
             Some(Object::Dict(fonts)) => {
                 path.push(Name::new(&b"Font"[..]));
-                fonts.clone()
+                Lent::Here(fonts)
             }
             _ => {
                 path.clear();
-                dict_of(self.doc, holder).unwrap_or_default()
+                lent_at(self.doc, holder).unwrap_or_default()
             }
         };
         self.spend(fonts.iter().count() as u64);
@@ -1004,7 +1294,7 @@ where
                 }
                 Some(own) => {
                     if let Some(id) = end_of(self.doc, own)
-                        && let Some(own) = dict_of(self.doc, id)
+                        && let Some(own) = lent_at(self.doc, id)
                     {
                         self.names(state, id, &[], &own, &glyphs, signature);
                     }
@@ -1031,10 +1321,10 @@ where
             std::collections::btree_map::Entry::Vacant(node) => {
                 let shared = match found.get(b"XObject") {
                     Some(Object::Dict(_)) => None,
-                    _ => dict_of(self.doc, at.holder),
+                    _ => lent_at(self.doc, at.holder),
                 };
                 let dict = shared
-                    .as_ref()
+                    .as_deref()
                     .or_else(|| found.get(b"XObject").and_then(Object::as_dict));
                 let mut entries = BTreeMap::new();
                 for (name, value) in dict.into_iter().flat_map(|dict| dict.iter()) {
@@ -1062,7 +1352,7 @@ where
                 Some(())
             })
         });
-        node.add(sources, signature);
+        node.add(sources, signature, &mut self.out.stored);
         state.fresh.insert(at.clone());
         self.spend(cost);
         Some(at)
@@ -1154,11 +1444,12 @@ where
             let mut visit = |record: ifpdf_content::edit::OpRecord| {
                 *work = work.saturating_add(1);
                 if record.name.as_slice() == b"Do"
-                    && let Some(name) = record.operands.first().and_then(Object::as_name)
+                    && let Some(name) = named(b"Do", &record.operands)
                     && let Some((id, form)) = entries.get(&Name::new(name))
                     && names.insert(Name::new(name))
                     && *form
-                    && dict_of(doc, *id).is_some_and(|dict| dict.get(b"Resources").is_none())
+                    && dict_at(doc, *id, |dict| Some(dict.get(b"Resources").is_none()))
+                        == Some(true)
                 {
                     nested.push(*id);
                 }
@@ -1180,8 +1471,8 @@ where
             }
             for id in nested {
                 let source = (Source::Stream(id), masked);
-                if node.known.insert(source) {
-                    node.sources.push(source);
+                if node.known.keep(source, &mut self.out.stored) {
+                    node.sources.keep_last(source, &mut self.out.stored);
                 }
             }
             if self.out.work > limit {
@@ -1263,7 +1554,7 @@ where
             self.out.mask_images.insert(id);
             return Ok(());
         }
-        let dict = dict_of(self.doc, id).unwrap_or_default();
+        let dict = lent_at(self.doc, id).unwrap_or_default();
         if dict
             .get(b"ImageMask")
             .is_some_and(|mask| is_true(self.doc, mask))
@@ -1518,11 +1809,13 @@ where
             let shy = waiting.stream(id);
             let state = (Name::new(intent), caller);
             if !shy.states.contains(&state) {
-                shy.states.push(state);
+                shy.states.keep_last(state, &mut self.out.stored);
                 self.report.uncalled.hidden += 1;
             }
             let signature = page.checked_sub(1).and_then(|page| pages.get(page));
-            shy.signatures.extend(signature);
+            if let Some(signature) = signature {
+                shy.signatures.keep(*signature, &mut self.out.stored);
+            }
         }
         for id in std::mem::take(&mut self.unentered) {
             if waiting.streams.contains_key(&id) {
@@ -1565,7 +1858,7 @@ where
             for (dict, signature) in dicts {
                 // Past the share each dictionary is read once more at most.
                 let known = read.range((dict, 0)..=(dict, usize::MAX)).next().is_some();
-                if !(known && self.spent()) && read.insert((dict, signature)) {
+                if !(known && self.spent()) && read.keep((dict, signature), &mut self.out.stored) {
                     self.gather(dict, signature, &mut waiting, &mut shadings);
                 }
             }
@@ -1581,7 +1874,7 @@ where
         }
         for id in shadings {
             // A cell tried since then may paint it.
-            let shading = dict_of(doc, id).and_then(|dict| end_of(doc, dict.get(b"Shading")?));
+            let shading = dict_at(doc, id, |dict| end_of(doc, dict.get(b"Shading")?));
             let painted = |at: &ShadingAt| self.out.shadings.contains_key(at);
             if painted(&ShadingAt::Pattern(id))
                 || shading.is_some_and(|shading| painted(&ShadingAt::Object(shading)))
@@ -1603,7 +1896,7 @@ where
             shown.extend(pages.filter_map(|page| page.id()));
         }
         for id in templates {
-            if !shown.contains(&id) && dict_of(doc, id).is_some() {
+            if !shown.contains(&id) && dict_at(doc, id, |_| Some(())).is_some() {
                 self.name(id);
                 self.template(id);
             }
@@ -1669,12 +1962,12 @@ where
         waiting: &mut Waiting,
         shadings: &mut BTreeSet<ObjId>,
     ) {
-        let doc = self.doc;
-        let Some(found) = resources_of(doc, dict) else {
+        let (doc, places) = (self.doc, &self.colors.places.clone());
+        let Some(found) = resources_of(doc, places, dict) else {
             return;
         };
         let relative = Name::new(&b"RelativeColorimetric"[..]);
-        let mut add = |id: ObjId, lost: bool, font: Option<(Option<FontAt>, Rc<FontNames>)>| {
+        let mut add = |id: ObjId, lost: bool, font: Option<(Option<ResDict>, Rc<FontNames>)>| {
             let shy = waiting.stream(id);
             if shy.states.is_empty() {
                 shy.states.push((
@@ -1688,14 +1981,23 @@ where
                 waiting.lost(id);
             }
         };
-        let of = |key: &[u8]| {
-            let entries = found.get(key);
-            entries.and_then(|value| at_end(doc, value, |value| value.as_dict().cloned()))
+        let spent = self.out.work >= self.share.0;
+        let mut of = |key: &'static str| {
+            let value = found.get(key.as_bytes())?;
+            let id = end_of(doc, value);
+            // What a page lost stands in it whoever names it; the signature is that of the page.
+            let (by, held) = ((None, signature), &mut self.out.stored);
+            let known = id.is_some_and(|id| !self.once.adds((key, id), by, false, held));
+            if known && spent {
+                return None;
+            }
+            lent(doc, value)
         };
+        let (patterns, states, named) = (of("Pattern"), of("ExtGState"), of("Font"));
         let mut cost = 1u64;
         // Many names can lead to one large object: it is read once.
         let mut seen: BTreeSet<ObjId> = BTreeSet::new();
-        for (name, value) in of(b"Pattern").unwrap_or_default().iter() {
+        for (name, value) in patterns.iter().flat_map(|held| held.iter()) {
             cost += 1;
             let id = end_of(doc, value);
             if id.is_some_and(|id| !seen.insert(id)) {
@@ -1727,10 +2029,10 @@ where
                     };
                     let known = at.as_ref().is_some_and(painted)
                         || end_of(doc, &shading).is_some_and(|id| painted(&ShadingAt::Object(id)));
-                    let space = held_space(doc, &shading);
                     if !known
-                        && space
-                            .is_some_and(|space| lexical::translatable(doc, self.colors, &space, 0))
+                        && held_space(doc, &shading, |space| {
+                            lexical::translatable(doc, self.colors, space, 0)
+                        }) == Some(true)
                     {
                         match (id, sub_dict(&found, dict, b"Pattern")) {
                             (Some(id), _) => {
@@ -1739,12 +2041,16 @@ where
                             // Written directly: its holder is named. The holder is converted, and
                             // with it the objects that both refer to: no originals.
                             (None, EntryDict::Sub(holder)) => {
-                                if !self.lost(&written_in(doc, &found, dict, b"Pattern", name)) {
+                                if !self
+                                    .lost(&written_in(doc, places, &found, dict, b"Pattern", name))
+                                {
                                     self.name(holder);
                                 }
                             }
                             (None, EntryDict::Res(at)) => {
-                                if !self.lost(&written_in(doc, &found, dict, b"Pattern", name)) {
+                                if !self
+                                    .lost(&written_in(doc, places, &found, dict, b"Pattern", name))
+                                {
                                     self.name(at.holder);
                                 }
                             }
@@ -1755,37 +2061,53 @@ where
         }
         // `/Font` of a graphics state names its font by a reference (Table 57).
         let mut fonts: BTreeSet<ObjId> = BTreeSet::new();
-        for (_, value) in of(b"ExtGState").unwrap_or_default().iter() {
+        for (_, value) in states.iter().flat_map(|held| held.iter()) {
             cost += 1;
             let pair = at_end(doc, value, |state| font_of(doc, state));
             fonts.extend(pair.as_ref().and_then(Object::as_ref_id));
         }
         let fonts = fonts.into_iter().map(|id| (None, Object::Ref(id)));
-        let named = of(b"Font").unwrap_or_default();
+        let named = named.unwrap_or_default();
         let named = named
             .iter()
             .map(|(name, value)| (Some(name.clone()), value.clone()));
+        let mut seen: BTreeSet<ObjId> = BTreeSet::new();
         for (name, value) in named.chain(fonts) {
             cost += 1;
-            let font = at_end(doc, &value, |font| {
-                let font = font.as_dict()?;
-                is_name(doc, font.get(b"Subtype")?, b"Type3").then(|| font.clone())
-            });
-            let Some(font) = font else { continue };
-            let at = match (end_of(doc, &value), &name) {
+            let id = end_of(doc, &value);
+            if id.is_some_and(|id| !seen.insert(id)) {
+                continue;
+            }
+            // Not copied: the list of glyphs can be written in it.
+            let Some(font) = lent(doc, &value) else {
+                continue;
+            };
+            let kind = font.get(b"Subtype");
+            if !kind.is_some_and(|kind| is_name(doc, kind, b"Type3")) {
+                continue;
+            }
+            let procs = font.get(b"CharProcs").and_then(|procs| end_of(doc, procs));
+            let at = match (id, &name) {
                 (Some(id), _) => Some((id, Vec::new())),
-                (None, Some(name)) => Some(written_in(doc, &found, dict, b"Font", name)),
+                (None, Some(name)) => Some(written_in(doc, places, &found, dict, b"Font", name)),
                 (None, None) => None,
             };
-            let lost = at.is_some_and(|at| self.out.lost.contains(&at));
-            let entry = name.map(|name| (sub_dict(&found, dict, b"Font"), name));
-            let names = self.font_names(end_of(doc, &value), &font, entry);
+            let lost = at.as_ref().is_some_and(|at| self.out.lost.contains(at));
+            let names = self.font_names(at, &font);
+            // A list with no object of its own goes by its font.
+            let list = (procs.map(|id| ("CharProcs", id))).or(id.map(|id| ("Type3", id)));
+            let (by, held) = ((names.0, signature), &mut self.out.stored);
+            if list.is_some_and(|list| !self.once.adds(list, by, lost, held) && spent) {
+                continue;
+            }
             for (glyph, _) in self.shy_glyphs(&font) {
+                crate::rows::steps(1);
                 if let Source::Stream(id) = glyph {
                     add(id, lost, Some(names.clone()));
                 }
             }
         }
+        crate::rows::steps(cost as usize);
         self.charge(cost);
     }
 
@@ -1837,7 +2159,9 @@ where
                     (true, Some(font)) => font.dict,
                     _ => lexical::res_holder(self.doc, *id),
                 };
-                self.dicts.extend(own.map(|dict| (dict, *signature)));
+                if let Some(dict) = own {
+                    (self.dicts).keep((dict, *signature), &mut self.out.stored);
+                }
             }
             return Ok(());
         }
@@ -1862,27 +2186,21 @@ where
         glyphs
     }
 
-    /// The names of the Type 3 font `font`, the object `id` or the `entry` of a `/Font` dictionary,
-    /// and their place. They are copied once, and the copy counts in the share.
-    fn font_names(
-        &mut self,
-        id: Option<ObjId>,
-        font: &Dict,
-        entry: Option<(EntryDict, Name)>,
-    ) -> (Option<FontAt>, Rc<FontNames>) {
+    /// The names of the Type 3 font `font`, which stands at `at`, and their place. They are copied
+    /// once, and the copy counts in the share.
+    fn font_names(&mut self, at: Option<ValueAt>, font: &Dict) -> (Option<ResDict>, Rc<FontNames>) {
         let doc = self.doc;
         let value = font.get(b"Resources");
-        let holder = value.and_then(|value| end_of(doc, value));
-        let dict = value.and(holder.or(id)).map(|at| ResDict {
-            holder: at,
-            indirect: holder.is_some(),
+        let dict = value.and_then(|value| match (end_of(doc, value), at) {
+            (Some(id), _) => Some(ResDict::object(id)),
+            (None, Some((holder, mut path))) => {
+                path.push(Step::Key(Name::new(&b"Resources"[..]).into()));
+                Some(self.colors.places.at(holder, &path))
+            }
+            (None, None) => None,
         });
-        let entry = value
-            .and(entry)
-            .map(|(dict, name)| FontAt::Entry(dict, name));
-        let at = dict.map(FontAt::Res).or(entry);
-        if let Some(names) = at.as_ref().and_then(|at| self.fonts.get(at)) {
-            return (at, names.clone());
+        if let Some(names) = dict.and_then(|dict| self.fonts.get(&dict)) {
+            return (dict, names.clone());
         }
         let names = value.and_then(|value| at_end(doc, value, |value| value.as_dict().cloned()));
         let names = names.unwrap_or_default();
@@ -1891,10 +2209,10 @@ where
         });
         self.charge(size);
         let names = Rc::new(FontNames { dict, names, size });
-        if let Some(at) = &at {
-            self.fonts.insert(at.clone(), names.clone());
+        if let Some(dict) = dict {
+            self.fonts.insert(dict, names.clone());
         }
-        (at, names)
+        (dict, names)
     }
 
     /// A glyph whose first operator is `d1` sets no colour (9.6.4).
@@ -1922,18 +2240,25 @@ where
         if self.naming.all || self.spent() {
             return Ok(false);
         }
+        // Work was spent on it, were it on the look-ups alone: these can go past the share.
         self.naming.tried.set(true);
+        self.count_places();
+        if self.spent() {
+            return Ok(false);
+        }
+        let known = self.colors.places.bytes();
         // Its second walk takes as much.
         let limit = self.out.work + (end - self.out.work) / 2;
         let mut own = Collected::default();
         own.work = self.out.work;
-        own.uncalled_bytes = self.out.uncalled_bytes;
+        own.stored = self.out.stored;
         own.unconverted = std::mem::take(&mut self.out.unconverted);
         own.strict = Some(strict(got));
         let real = std::mem::replace(self.out, own);
         // The profiles that a try reads are told by its second walk.
-        let damaged = std::mem::take(&mut self.colors.damaged);
+        let damaged = self.colors.swap_damaged(Default::default());
         let walked = walk(self, limit);
+        self.count_places();
         let mut own = std::mem::replace(self.out, real);
         // The run writes a shading and a tint function once. The comparisons are work of the try,
         // whether it holds or not.
@@ -1969,12 +2294,15 @@ where
                 }
             }
         }
-        self.colors.damaged = damaged;
+        self.colors.swap_damaged(damaged);
         self.out.tried = true;
         self.out.unconverted = own.unconverted;
         *got = own.strict.unwrap_or_default().got;
-        // What a try did past its own limit counts too, to the end of the share.
+        // What a try did past its own limit counts too, to the end of the share; and the paths that
+        // it met stay in the table.
         self.out.work = own.work.min(end);
+        self.out.stored += self.colors.places.bytes() - known;
+        self.colors.places.take_stored();
         Ok(whole)
     }
 
@@ -2051,16 +2379,15 @@ where
                     own
                 }
             };
-            let of = |key: &[u8]| {
-                let value = own.get(key);
-                value.and_then(|value| at_end(doc, value, |value| value.as_dict().cloned()))
-            };
+            let of = |key: &[u8]| lent(doc, own.get(key)?);
             defaults |= of(b"ColorSpace").is_some_and(|spaces| {
                 [&b"DefaultGray"[..], b"DefaultRGB", b"DefaultCMYK"]
                     .iter()
                     .any(|name| spaces.get(name).is_some())
             });
-            let objects = of(b"XObject").unwrap_or_default();
+            let Some(objects) = of(b"XObject") else {
+                continue;
+            };
             self.out.work = self.out.work.saturating_add(objects.len() as u64);
             for (_, value) in objects.iter() {
                 let Some((id, form)) =
@@ -2076,7 +2403,8 @@ where
                 }
                 if !form {
                     if !strict.images.known.contains_key(&id) {
-                        strict.images.push(id, (relative.clone(), None));
+                        let drawn = (relative.clone(), None);
+                        strict.images.push(id, drawn, &mut self.out.stored);
                     }
                     continue;
                 }
@@ -2163,7 +2491,7 @@ where
         if inks.is_some_and(|inks| inks.image(id).is_some()) {
             return false;
         }
-        let dict = dict_of(self.doc, id).unwrap_or_default();
+        let dict = lent_at(self.doc, id).unwrap_or_default();
         let (mask, space) = (dict.get(b"ImageMask"), dict.get(b"ColorSpace"));
         let space = space.filter(|space| last(self.doc, space) != Some(Object::Null));
         let left = self.limits.work.saturating_sub(self.out.work);
@@ -2280,7 +2608,7 @@ where
     /// A template page: all that its `/Resources` reaches, and its contents.
     fn template(&mut self, id: ObjId) {
         let doc = self.doc;
-        let Some(page) = dict_of(doc, id) else { return };
+        let Some(page) = lent_at(doc, id) else { return };
         let mut kept = Kept::new();
         match page
             .get(b"Contents")
@@ -2293,15 +2621,18 @@ where
             Some((id, _)) => self.out.originals.streams.extend(id),
             None => {}
         }
+        // Many template pages share a dictionary: it is gone through once.
         if let Some(dict) = own_resources(doc, id)
-            && let Some(names) = resources_of(doc, dict)
+            && (self.once.templates).keep(dict, &mut self.out.stored)
+            && let Some(names) = resources_of(doc, &self.colors.places, dict)
         {
             self.out.originals.dicts.insert(dict);
             for (key, entries) in names.iter() {
-                let entries = at_end(doc, entries, |entries| entries.as_dict().cloned());
-                for (name, value) in entries.unwrap_or_default().iter() {
+                let entries = lent(doc, entries);
+                for (name, value) in entries.iter().flat_map(|held| held.iter()) {
+                    crate::rows::steps(1);
                     self.charge(1);
-                    let at = entry_at(&names, dict, key.as_bytes(), name);
+                    let at = Some((&names, dict, name));
                     self.original(key.as_bytes(), value, at, &mut kept);
                 }
             }
@@ -2353,21 +2684,21 @@ where
                 let value =
                     sub.and_then(|sub| at_end(doc, sub, |sub| sub.as_dict()?.get(&name).cloned()));
                 if let Some(value) = value {
-                    let at = dict
-                        .and_then(|dict| entry_at(names, dict, category, &Name::new(&name[..])));
+                    let name = Name::new(name);
+                    let at = dict.map(|dict| (names, dict, &name));
                     self.original(category, &value, at, &mut next);
                 }
             }
         }
     }
 
-    /// The entry `value` of a category, found by a named stream; `at`: the place of a direct shading
-    /// or shading pattern.
+    /// The entry `value` of a category, found by a named stream; `at`: the names, their place and
+    /// the one of the entry, where a direct shading, shading pattern or font is written.
     fn original(
         &mut self,
         category: &[u8],
         value: &Object,
-        at: Option<ShadingAt>,
+        at: Option<(&Dict, ResDict, &Name)>,
         next: &mut Kept,
     ) {
         let doc = self.doc;
@@ -2375,9 +2706,7 @@ where
         self.charge(1);
         let kept = &mut self.out.originals;
         let space = |spaces: &mut BTreeSet<ObjId>, holder: &Object| {
-            if let Some(space) = held_space(doc, holder) {
-                space_objects(doc, &space, spaces);
-            }
+            held_space(doc, holder, |space| space_objects(doc, space, spaces));
         };
         match (category, id) {
             (b"ColorSpace", _) => {
@@ -2405,7 +2734,9 @@ where
                     _ => id.map(ShadingAt::Object),
                 };
                 let shading_id = shading.as_ref().and_then(|value| end_of(doc, value));
-                kept.shadings.extend(own.or(at));
+                let written =
+                    || at.and_then(|(names, dict, name)| entry_at(names, dict, category, name));
+                kept.shadings.extend(own.or_else(written));
                 kept.shadings.extend(shading_id.map(ShadingAt::Object));
                 if let Some(shading) = shading {
                     space(&mut kept.spaces, &shading);
@@ -2418,7 +2749,15 @@ where
                 });
                 if let Some(font) = font {
                     kept.objs.extend(id);
-                    let (_, names) = self.font_names(id, &font, None);
+                    let at = match (id, at) {
+                        (Some(id), _) => Some((id, Vec::new())),
+                        (None, Some((names, dict, name))) => {
+                            let places = &self.colors.places;
+                            Some(written_in(doc, places, names, dict, b"Font", name))
+                        }
+                        (None, None) => None,
+                    };
+                    let (_, names) = self.font_names(at, &font);
                     for (glyph, _) in self.shy_glyphs(&font) {
                         if let Source::Stream(id) = glyph {
                             next.push((id, Some(names.clone())));
@@ -2505,7 +2844,7 @@ pub(crate) fn walk(
     };
     let (defaults, page) = known.first.get(signature).copied().unwrap_or_default();
     report.uncalled.unused_forms += 1;
-    out.extra.push((page, id));
+    out.extra.keep_last((page, id), &mut out.stored);
     out.signature = signature;
     let answer = lexical::walk(
         doc,
@@ -2539,22 +2878,22 @@ fn sub_dict(names: &Dict, dict: ResDict, category: &[u8]) -> EntryDict {
 /// Where the entry `name` of a category is written, unless it refers to an object.
 fn written_in(
     doc: &Document,
+    places: &Places,
     names: &Dict,
     dict: ResDict,
     category: &'static [u8],
     name: &Name,
 ) -> ValueAt {
-    let step = |name: Name| Step::Key(name.into());
     let sub = names.get(category).and_then(|value| end_of(doc, value));
     let (holder, mut path) = match sub {
         Some(id) => (id, Vec::new()),
-        None if dict.indirect => (dict.holder, vec![step(Name::new(category))]),
         None => {
-            let steps = [&b"Resources"[..], category].map(|key| step(Name::new(key)));
-            (dict.holder, steps.to_vec())
+            let mut path = places.path(dict);
+            path.push(Step::Key(Name::new(category).into()));
+            (dict.holder, path)
         }
     };
-    path.push(step(name.clone()));
+    path.push(Step::Key(name.clone().into()));
     (holder, path)
 }
 
@@ -2653,37 +2992,17 @@ fn references(object: &Object, next: &mut Vec<ObjId>) -> u64 {
     }
 }
 
-/// The dictionary of an object: a dictionary or a stream dictionary.
-fn dict_of(doc: &Document, id: ObjId) -> Option<Dict> {
-    let parsed = doc.get(id).ok()??;
-    match &parsed.body {
-        Body::Object(Object::Dict(dict)) => Some(dict.clone()),
-        Body::Stream(stream) => Some(stream.dict.clone()),
-        Body::Object(_) => None,
-    }
-}
-
 /// The resource dictionary that the object `id` names in its `/Resources`.
 fn own_resources(doc: &Document, id: ObjId) -> Option<ResDict> {
-    match dict_of(doc, id)?.get(b"Resources")? {
-        Object::Dict(_) => Some(ResDict {
-            holder: id,
-            indirect: false,
-        }),
-        value => Some(ResDict {
-            holder: end_of(doc, value)?,
-            indirect: true,
-        }),
-    }
+    dict_at(doc, id, |dict| match dict.get(b"Resources")? {
+        Object::Dict(_) => Some(ResDict::own(id)),
+        value => Some(ResDict::object(end_of(doc, value)?)),
+    })
 }
 
 /// The resource dictionary `dict`.
-fn resources_of(doc: &Document, dict: ResDict) -> Option<Dict> {
-    let found = dict_of(doc, dict.holder)?;
-    match dict.indirect {
-        true => Some(found),
-        false => found.get(b"Resources")?.as_dict().cloned(),
-    }
+fn resources_of(doc: &Document, places: &Places, dict: ResDict) -> Option<Dict> {
+    places.read(doc, dict, |found| Some(found.clone()))
 }
 
 /// What `read` finds in the dictionary of the stream `id`.
@@ -2919,7 +3238,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn target() -> crate::ColorTarget {
+    pub(crate) fn target() -> crate::ColorTarget {
         let builtin = ifpdf_color::Profiles::builtin();
         let profile = |bytes: &[u8]| std::sync::Arc::<[u8]>::from(bytes);
         let gray = profile(ifpdf_color::transform_api::gray(&builtin));
@@ -2957,6 +3276,24 @@ pub(crate) mod tests {
     /// The rounds of [`Calls::finish`] over the one page: the streams named in each, and the work of
     /// those with `all` after it.
     fn rounds(doc: &Document, work: u64, all: bool, count: usize) -> Vec<(usize, u64)> {
+        let after = finished(doc, work, all, count, &[], false);
+        let after = after.into_iter().map(|(out, used)| {
+            assert!(out.refusals.is_empty(), "{:?}", out.refusals);
+            (out.named.len(), used)
+        });
+        after.collect()
+    }
+
+    /// The same with what each round leaves. `lost`: the objects that a page paints with and the
+    /// interpreter lost; `apart`: the pages after the first have a `/Default*`.
+    fn finished(
+        doc: &Document,
+        work: u64,
+        all: bool,
+        count: usize,
+        lost: &[u32],
+        apart: bool,
+    ) -> Vec<(Collected, u64)> {
         let target = target();
         let limits = Limits {
             work,
@@ -2969,11 +3306,20 @@ pub(crate) mod tests {
         let mut colors = Colors::new(doc, &target, converter);
         let interpreter = Interpreter::with_layers(doc, doc.layers_ignored(), Default::default());
         let mut signatures = Signatures::default();
-        let pages = [signatures.of(Vec::new(), 1)];
+        let mut pages = vec![signatures.of([None, None, None], 1); doc.page_count()];
+        if apart {
+            let space = doc.value(ObjId { num: 1, r#gen: 0 }).expect("value");
+            pages[1..].fill(signatures.of([space, None, None], 2));
+        }
         let (tried, used) = (Cell::new(false), Cell::new(0));
         let mut after = Vec::new();
         for _ in 0..count {
             let mut out = Collected::default();
+            let lost = lost.iter().map(|num| ObjId {
+                num: *num,
+                r#gen: 0,
+            });
+            out.lost.extend(lost.map(|id| (id, Vec::new())));
             let calls = Calls {
                 doc,
                 interpreter: &interpreter,
@@ -2996,10 +3342,10 @@ pub(crate) mod tests {
                 },
                 share: (u64::MAX, false),
                 fonts: BTreeMap::new(),
+                once: Once::default(),
             };
             calls.finish(&pages).expect("no refusal");
-            assert!(out.refusals.is_empty(), "{:?}", out.refusals);
-            after.push((out.named.len(), used.get()));
+            after.push((out, used.get()));
         }
         after
     }
@@ -3097,6 +3443,28 @@ pub(crate) mod tests {
         assert_eq!(rounds(&doc, 10_000, false, 1), [(2, 0)]);
     }
 
+    /// The look-ups of a try that go past the share end it before its walk.
+    #[test]
+    fn look_ups_past_the_share_end_a_try() {
+        // The font is written in the page: the way to its `/Resources` has a long name to count.
+        let name = "F".repeat(20_000);
+        let font = "<</Type/Font/Subtype/Type3/CharProcs<</a 4 0 R>>/Resources<<>>>>";
+        let glyph = stream("", "9 0 d0 0 1 0 0 k 0 0 1 1 re f");
+        let doc = page(&format!("/Font<</{name} {font}>>"), vec![glyph]);
+        let id = ObjId { num: 4, r#gen: 0 };
+        let found: Vec<(bool, bool)> = (1..=40)
+            .map(|step| {
+                let (out, _) = finished(&doc, 50 * step, false, 1, &[], false).remove(0);
+                (out.named.contains(&id), out.walk_streams.contains(&id))
+            })
+            .collect();
+        println!("{found:?}");
+        // A larger limit never leaves as written what a smaller one converts.
+        assert!(found.iter().all(|(named, read)| named != read), "{found:?}");
+        assert!(found.is_sorted_by_key(|(_, read)| *read), "{found:?}");
+        assert!(found.first() != found.last(), "{found:?}");
+    }
+
     /// The rounds that name every stream: their work together keeps within one share, half of the
     /// work, and no round refuses the file.
     #[test]
@@ -3174,6 +3542,237 @@ pub(crate) mod tests {
             ("many dictionaries", passed(deep(200)), passed(deep(400))),
         ] {
             assert!(two <= 2 * one, "{what}: {one} and {two}");
+        }
+    }
+
+    /// A font that many names of one dictionary lead to is read once for it, and past the share a
+    /// category or a list of glyphs that many dictionaries share, or the dictionary of many
+    /// template pages, is not read again for the same names and page.
+    #[test]
+    fn a_font_of_many_names_is_read_once() {
+        let idle = |from: usize, count: usize| -> String {
+            (0..count).map(|i| format!("/N{i} {from} 0 R")).collect()
+        };
+        let fonts = |uses: usize, size: usize| {
+            let font = format!(
+                "<</Type/Font/Subtype/Type3/CharProcs<<{}>>>>",
+                idle(5, size)
+            );
+            let glyph = stream("", "9 0 d0 0 1 0 0 k 0 0 1 1 re f");
+            page(&format!("/Font<<{}>>", idle(4, uses)), vec![font, glyph])
+        };
+        // Pages from object 4 on, each with a dictionary of its own over the object 3.
+        let shared = |category: &str, value: &str, uses: usize, size: usize| {
+            let kids: String = (4..4 + uses).map(|i| format!("{i} 0 R ")).collect();
+            let list = idle(4 + uses, size);
+            let mut all = vec![
+                "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+                format!("<</Type/Pages/Kids[{kids}]/Count {uses}>>"),
+                format!("<<{list}>>"),
+            ];
+            let page =
+                format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Resources<</{category}>>>>");
+            all.extend(vec![page; uses]);
+            all.push(value.to_string());
+            document(&all)
+        };
+        let glyphs = "Font<</F<</Type/Font/Subtype/Type3/CharProcs 3 0 R>>>>";
+        let other = "Font<</F<</Type/Font/Subtype/Type3/CharProcs 3 0 R/Resources<</Font<<>>>>>>>>";
+        // The list is written in the font, which each page names in a dictionary of its own.
+        let written = |uses: usize, size: usize| {
+            let kids: String = (5..5 + uses).map(|i| format!("{i} 0 R ")).collect();
+            let list = idle(4, size);
+            let mut all = vec![
+                "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+                format!("<</Type/Pages/Kids[{kids}]/Count {uses}>>"),
+                format!("<</Type/Font/Subtype/Type3/CharProcs<<{list}>>>>"),
+                stream("", "9 0 d0 0 1 0 0 k 0 0 1 1 re f"),
+            ];
+            let names = "/Resources<</Font<</F 3 0 R>>>>";
+            let page = format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]{names}>>");
+            all.extend(vec![page; uses]);
+            document(&all)
+        };
+        let templates = |uses: usize, size: usize| {
+            let names: String = (0..uses)
+                .map(|i| format!("(a{i:03}) {} 0 R ", 6 + i))
+                .collect();
+            let mut all = vec![
+                format!("<</Type/Catalog/Pages 2 0 R/Names<</Templates<</Names[{names}]>>>>>>"),
+                "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_string(),
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Resources<<>>>>".to_string(),
+                format!("<</ExtGState<<{}>>>>", idle(5, size)),
+                "<<>>".to_string(),
+            ];
+            let template = "<</Type/Template/MediaBox[0 0 9 9]/Resources 4 0 R>>";
+            all.extend(vec![template.to_string(); uses]);
+            document(&all)
+        };
+        type File<'a> = Box<dyn Fn(usize, usize) -> Document + 'a>;
+        let glyph = stream("", "9 0 d0 0 1 0 0 k 0 0 1 1 re f");
+        let cell = stream("/PatternType 1/PaintType 2", "");
+        // The share is half of the work: a whole one, and one that the first list spends.
+        let rows: [(&str, u64, File<'_>); 9] = [
+            ("one font", u64::MAX, Box::new(fonts)),
+            ("one font, no share", 1_500, Box::new(fonts)),
+            (
+                "patterns",
+                1_500,
+                Box::new(|u, l| shared("Pattern 3 0 R", &cell, u, l)),
+            ),
+            (
+                "states",
+                1_500,
+                Box::new(|u, l| shared("ExtGState 3 0 R", "<<>>", u, l)),
+            ),
+            (
+                "fonts",
+                1_500,
+                Box::new(|u, l| shared("Font 3 0 R", "<</Subtype/Type1>>", u, l)),
+            ),
+            (
+                "glyphs",
+                1_500,
+                Box::new(|u, l| shared(glyphs, &glyph, u, l)),
+            ),
+            ("glyphs of a font", 1_500, Box::new(written)),
+            (
+                "glyphs for other names",
+                1_500,
+                Box::new(|u, l| shared(other, &glyph, u, l)),
+            ),
+            ("templates", 1_500, Box::new(templates)),
+        ];
+        for (name, work, file) in rows {
+            let of = |uses: usize| {
+                let [short, long] = [1, 1_000].map(|size| {
+                    let doc = file(uses, size);
+                    crate::rows::tests::steps::taken(|| drop(rounds(&doc, work, true, 1)))
+                });
+                long.saturating_sub(short)
+            };
+            let (few, half, many) = (of(1), of(50), of(100));
+            println!("{name}: {few} {half} {many}");
+            assert!(few > 900, "{name}: {few} names are not read at all");
+            assert!(many < 3 * few, "{name}: {few} {many}");
+            assert!(2 * many < 3 * half, "{name}: {half} {many}");
+            // Nor is it copied for each.
+            let copied = |uses: usize| {
+                let [short, long] = [1, 1_000].map(|size| {
+                    let doc = file(uses, size);
+                    crate::rows::tests::heap::taken(|| drop(rounds(&doc, work, true, 1)))
+                });
+                long.saturating_sub(short)
+            };
+            let (half, many) = (copied(50), copied(100));
+            println!("{name}: {half} {many} bytes");
+            assert!(2 * many < 3 * half, "{name}: {half} {many} bytes");
+        }
+    }
+
+    /// What a page paints and the interpreter lost comes out past the share as within it, whatever
+    /// of its list was read before: converted, or refused where a second font or page has the
+    /// stream too.
+    #[test]
+    fn what_is_lost_is_read_past_the_share() {
+        const COUNT: usize = 1_000;
+        // Pages 4 and 5, each with a dictionary of its own; 3 is a list of one stream, 6.
+        let file = |stream: &str, categories: [&str; 2], rest: &[&str]| {
+            let list: String = (0..COUNT).map(|i| format!("/N{i} 6 0 R")).collect();
+            let mut all = vec![
+                "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+                "<</Type/Pages/Kids[4 0 R 5 0 R]/Count 2>>".to_string(),
+                format!("<<{list}>>"),
+            ];
+            all.extend(categories.map(|names| {
+                format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Resources<<{names}>>>>")
+            }));
+            all.push(stream.to_string());
+            all.extend(rest.iter().map(|object| object.to_string()));
+            document(&all)
+        };
+        let glyph = stream("", "9 0 d0 0 1 0 0 k 0 0 1 1 re f");
+        let cell = "/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/Resources<<>>";
+        let cell = stream(cell, "0 1 0 0 k 0 0 1 1 re f");
+        let font = "<</Type/Font/Subtype/Type3/CharProcs 3 0 R>>";
+        let named = "<</Type/Font/Subtype/Type3/CharProcs 3 0 R/Resources<</Font<<>>>>>>";
+        let holder = "<</F 8 0 R>>";
+        let fonts = ["/Font<</F 7 0 R>>", "/Font<</F 8 0 R>>"];
+        let category = ["/Font 9 0 R"; 2];
+        // The lost objects, `/Default*` of the second page, and whether the run is refused.
+        type Row<'a> = (&'a str, Document, &'a [u32], bool, bool);
+        let rows: [Row<'_>; 8] = [
+            (
+                "lost after",
+                file(&glyph, fonts, &[font, font]),
+                &[8],
+                false,
+                false,
+            ),
+            (
+                "lost before",
+                file(&glyph, fonts, &[font, font]),
+                &[7],
+                false,
+                false,
+            ),
+            (
+                "names after",
+                file(&glyph, fonts, &[font, named]),
+                &[8],
+                false,
+                true,
+            ),
+            (
+                "names before",
+                file(&glyph, fonts, &[font, named]),
+                &[7],
+                false,
+                true,
+            ),
+            (
+                "names, both",
+                file(&glyph, fonts, &[named, named]),
+                &[7, 8],
+                false,
+                true,
+            ),
+            (
+                "a font of two pages",
+                file(&glyph, [fonts[1]; 2], &[font, font]),
+                &[8],
+                true,
+                true,
+            ),
+            (
+                "a category of two pages",
+                file(&glyph, category, &[font, font, holder]),
+                &[8],
+                true,
+                true,
+            ),
+            (
+                "patterns of two pages",
+                file(&cell, ["/Pattern 3 0 R"; 2], &[]),
+                &[6],
+                true,
+                true,
+            ),
+        ];
+        for (name, doc, lost, apart, refused) in rows {
+            // The first list, 1,000 names, spends the small share, half of the work.
+            for work in [1 << 20, 1_500] {
+                let (out, _) = finished(&doc, work, false, 1, lost, apart).remove(0);
+                let refusals = out.refusals.get(code::NOT_READY);
+                let told = refusals.is_some_and(|kinds| kinds.contains_key(LOST));
+                let glyph = ObjId { num: 6, r#gen: 0 };
+                let (named, read) = (
+                    out.named.contains(&glyph),
+                    out.walk_streams.contains(&glyph),
+                );
+                let found = (told, named, read);
+                assert_eq!(found, (refused, false, !refused), "{name}, work {work}");
+            }
         }
     }
 }

@@ -1420,3 +1420,122 @@ fn tables_of_shared_subfunctions() {
         (true, false, false, true)
     );
 }
+
+/// The run of a page that sets each of `holders` Separation spaces and paints in it. The tint
+/// function of each is `function`; `objects` are the further objects. `stop`: the paint asks for the
+/// function, as under the stop variant of the gs reading; otherwise `cs` does.
+fn spaces_run(
+    holders: usize,
+    function: &str,
+    objects: &BTreeMap<u32, Vec<u8>>,
+    stop: bool,
+    items: usize,
+) -> Result<usize, ifpdf_model::Error> {
+    use ifpdf_color::function::{TintTarget, tint_check, tint_check_faults};
+    let listed: String = (0..holders)
+        .map(|at| format!("/R{at} [/Separation /S{at} /DeviceGray {function}] "))
+        .collect();
+    let content: String = (0..holders)
+        .map(|at| format!("/R{at} cs 0 0 9 9 re f "))
+        .collect();
+    let resources = format!("<</ColorSpace <<{listed}>>>>");
+    let bytes = file(content.as_bytes(), &resources, objects);
+    let doc = match stop {
+        true => ifpdf_model::Document::open_gs_reading_stop(
+            ifpdf_model::Bytes::from(bytes),
+            &ifpdf_model::Limits::default(),
+            ifpdf_model::Repair::off(),
+        )
+        .expect("document"),
+        false => open(bytes),
+    };
+    let mut options = ifpdf_content::Options::default();
+    options.limits.items = items;
+    let mut interpreter = ifpdf_content::Interpreter::new(&doc, options)
+        .expect("interpreter")
+        .value;
+    interpreter.set_gs_reading(stop);
+    let check = if stop { tint_check } else { tint_check_faults };
+    interpreter.set_tint_check(check(Limits::default(), TintTarget::Every));
+    let page = doc.page(1).expect("page 1").expect("page");
+    let outcome = interpreter.run(&page, &mut ifpdf_content::NoSink)?;
+    Ok(outcome.spent.items)
+}
+
+/// A long array of a tint function counts whole in `Limits::items` at each colour space after the
+/// first that goes through it, and a function that the spaces share is gone through once. A page
+/// with short arrays is the same but for what the long ones count.
+#[test]
+fn a_shared_array_of_tint_functions_is_charged() {
+    let list = |item: &str, count: usize| format!("[{}]", format!("{item} ").repeat(count));
+    let two = "/FunctionType 2 /Domain [0 1] /N 1";
+    let three = "/FunctionType 3 /Domain [0 1]";
+    // The function and how often it goes through `count` elements.
+    let rows = [
+        ("/C0", format!("<<{two} /C0 20 0 R>>"), 1),
+        ("/C1", format!("<<{two} /C1 20 0 R>>"), 1),
+        ("/C0 and /C1", format!("<<{two} /C0 20 0 R /C1 21 0 R>>"), 2),
+        ("/Domain", "<</FunctionType 2 /Domain 20 0 R>>".into(), 1),
+        ("/Range", format!("<<{two} /Range 20 0 R>>"), 1),
+        (
+            "/Bounds",
+            format!("<<{three} /Functions [] /Bounds 20 0 R>>"),
+            1,
+        ),
+        (
+            "/Encode",
+            format!("<<{three} /Functions [] /Bounds [] /Encode 20 0 R>>"),
+            1,
+        ),
+        (
+            "/Functions",
+            format!("<<{three} /Functions 22 0 R /Bounds 23 0 R /Encode 24 0 R>>"),
+            4,
+        ),
+        (
+            "a function of a function",
+            format!("<<{three} /Functions [<<{two} /C0 20 0 R>>] /Bounds [] /Encode [0 1]>>"),
+            1,
+        ),
+        (
+            "a function object of functions",
+            format!("<<{three} /Functions [25 0 R] /Bounds [] /Encode [0 1]>>"),
+            1,
+        ),
+        ("one function", "25 0 R".into(), 0),
+    ];
+    let run = |function: &str, holders, count: usize, stop, items| {
+        let mut objects = BTreeMap::new();
+        for num in [20, 21] {
+            objects.insert(num, list("0", count).into_bytes());
+        }
+        objects.insert(22, list("26 0 R", count).into_bytes());
+        // One number less: the count below takes it for a whole one.
+        objects.insert(23, list("0", count - 1).into_bytes());
+        objects.insert(24, list("0 1", count).into_bytes());
+        let inner = format!("<<{two} /C0 {}>>", list("0", count));
+        objects.insert(25, inner.into_bytes());
+        objects.insert(26, format!("<<{two}>>").into_bytes());
+        spaces_run(holders, function, &objects, stop, items)
+    };
+    for (name, function, lists) in &rows {
+        for stop in [false, true] {
+            let more = |holders| {
+                let of = |count| run(function, holders, count, stop, 4_000_000).expect("a run");
+                of(1_000) - of(32)
+            };
+            let less = usize::from(*name == "/Functions");
+            let each = lists * 1_000 - less;
+            // The run reads the object that the spaces name as their function, once.
+            let object = if *name == "one function" { 968 } else { 0 };
+            let counts = [1, 2, 3, 5].map(more).map(|count| count - object);
+            assert_eq!(counts, [0, each, 2 * each, 4 * each], "{name}, {stop}");
+        }
+    }
+    let (_, first, _) = &rows[0];
+    for stop in [false, true] {
+        run(first, 10, 1_000, stop, 20_000).expect("within the limit");
+        let error = run(first, 100, 1_000, stop, 20_000).expect_err("past the limit");
+        assert_eq!(error.kind, ifpdf_model::ErrorKind::Limit, "{error:?}");
+    }
+}

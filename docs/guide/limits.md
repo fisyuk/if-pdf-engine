@@ -193,7 +193,7 @@ The content-stream interpreter: one run per page, taken by rendering, `info`, se
 | Field | Default | Meaning |
 |---|---|---|
 | `operators` | 268435456 (2^28) | operators run per run, repeated forms included |
-| `items` | 4000000 | items of objects read in full per run; also, each time a DeviceN space held in objects of the file is read, the elements of its names array and of its `/Colorants` past 64 and of `/Components` of its `/Process` past 4 |
+| `items` | 4000000 | items of objects read in full per run; also, each time a DeviceN space held in objects of the file is read, the elements of its names array and of its `/Colorants` past 64 and of `/Components` of its `/Process` past 4; a list of more than 64 elements that several holders share (`/Widths`, `/W`, `/W2` and `/DW2` of fonts, `/D`, `/BM` and `/HT` of a graphics state dictionary, the `/ExtGState` of a shading pattern, `/Decode` and `/Mask` of images, the arrays of a colour space, among them those of the tint function of a space that `cs`, `CS` or the `/DA` of an annotation sets) whole at each holder after the first, and an array inside `/W` or `/W2` that is an object of its own at any length; where an image has both the long and the short name of a key, the value of the short one at each comparison after the first: its elements at all levels and 1/64 of the bytes it takes in memory, where that is more than 64 |
 | `decoded` | 268435456 (2^28) | decoded stream bytes per run, each stream once; a stream whose filters before the last give more than its data counts what they gave, and one that fails to decode counts too and is not decoded again |
 | `segments` | 1048576 (2^20) | path segments in open paths and clipping chains per run |
 | `depth` | 1024 (2^10) | nesting depth of graphics regions: forms, patterns, glyphs |
@@ -201,18 +201,22 @@ The content-stream interpreter: one run per page, taken by rendering, `info`, se
 | `marks` | 100000 | depth of `BMC` and `BDC` marked content |
 | `operands` | defaults of `ifpdf_model::Limits` | limits of operand values, those of the file reader |
 | `bytes` | 17179869184 (2^34) | bytes through the lexer per run, repeats and inline image data included |
-| `work` | 2147483648 (2^31) | work of the interpreter per run, a unit being about the price of a number: 1 for a token and for each element inside an array or a dictionary, 1 more for a name or a string that is an operand, 3 more for an operator, 32 for an inline image and for a form, a pattern cell, a glyph procedure, an annotation appearance or a soft mask group entered, 4 for a warning; what a failed or a repeated reading of an operand costs counts too; 1 for each 32 bytes gone through to find where the coded data of a filtered inline image end |
+| `work` | 2147483648 (2^31) | work of the interpreter per run, a unit being about the price of a number: 1 for a token and for each element inside an array or a dictionary, 1 more for a name or a string that is an operand, 3 more for an operator, 32 for an inline image and for a form, a pattern cell, a glyph procedure, an annotation appearance or a soft mask group, entered or left out by what reads the page, 4 for a warning, 3 for each nested pattern start in the colours of a region asked for in the count of inks and in the census, repeats included; what a failed or a repeated reading of an operand costs counts too; 1 for each 32 bytes gone through to find where the coded data of a filtered inline image end. One content edit call has the same bound for the walks over what its pages share: 1 for each entry of a list of resources, parts or appearances passed, 1 for each resource name put into a set of a page, 2 for each name that a form lends to a page, 1 and its items for each object read for them |
 | `glyphs` | 268435456 (2^28) | glyphs shown per run, hidden and repeated ones included |
 | `warnings` | 4096 (2^12) | distinct warnings and repairs kept; beyond it, one count per code |
-| `held` | 268435456 (2^28) | bytes the run holds for file data: resources and parsed caches (estimate); also what one content edit call keeps for its pages: plans, resource names, lists of streams; and what one embedding keeps of the fonts of the document (then plus 512 for each byte of its sources, at most 2147483648 (2^31) more); each different parse of a colour space is counted once and stays counted to the end of the run |
+| `held` | 268435456 (2^28) | bytes the run holds for file data: resources and parsed caches (estimate); also what one content edit call keeps for its pages: plans, resource names, lists of streams, the parts of the content and which pages use them; and what one embedding keeps of the fonts of the document (then plus 512 for each byte of its sources, at most 2147483648 (2^31) more); each different parse of a colour space is counted once and stays counted to the end of the run |
 | `tiles` | 16777216 (2^24) | tiling-pattern cells run per page |
 
 An edit of page content (`ifpdf_content::edit`) takes its decompression budget from `decoded`:
 a decode that gave less than its work (a large middle of a filter chain, a failure, one that ends
 in an image filter) counts its work. One call also takes at most 4194304 (2^22) steps to find
 colour spaces by name in the calling streams and pages and to read those of inline images; this
-bound is not a field. Past it the call ends with `pdf.limit`; `scan_buffer`, which returns no
-error, then takes every colour space but a device name as one that does not parse.
+bound is not a field. Past it the call ends with `pdf.limit`; `scan_buffer` and `buffer_names`
+go on and take every colour space but a device name as one that does not parse. The names and the
+unknown operators that a scan lists (of the latter at most 1024) count in `held`: past it `scan`
+ends with `pdf.limit`, and `scan_buffer`, which returns no error, ends there and sets `broken`.
+`buffer_names` takes the bytes for the distinct names that it keeps; past them it ends with
+`pdf.limit`.
 
 The search for where the coded data of a filtered inline image end also has a fixed bound of
 its own for each content stream, 2^28 bytes read, inflated or decoded; it is not a field. It
@@ -240,7 +244,7 @@ Transparency flattening of a document conversion. It has no `Default`: the value
 
 | Field | Default | Meaning |
 |---|---|---|
-| `content` | defaults of `ifpdf_content::Limits` | the interpreter run of each page; its `decoded` also bounds the streams read for the names that annotations kept on a flattened page take from it: that many bytes for one stream, four times as many for all of them in a document (1 GiB at the default) |
+| `content` | defaults of `ifpdf_content::Limits` | the interpreter run of each page; its `decoded` also bounds the streams read for the names that annotations kept on a flattened page take from it: that many bytes for one stream, four times as many for all of them in a document (1 GiB at the default); its `held` also bounds the distinct names of each such stream |
 | `walk` | 16777216 (2^24) | dictionary entries walked per document; the search for those names has a count of its own, of dictionary entries and names, where the names of a stream count again for each such page; also, in a count of its own, the elements of the optional content arrays read for the annotations, and for all content where a version below 1.5 resolves it (`version.lower`); also, in a count of its own, the elements of the `/Annots` arrays, each as 4 and again for each page that shares the array (at most 4194304 elements at the default); lowering the version counts the annotations so too, 1 more for each appearance state, and, by itself, what it writes again in the page content (`version.lower`) |
 | `bytes` | 1073741824 (2^30) | bytes of compressed rasters per document; lowering the version counts so the CFF tables that replace OpenType fonts (`version.lower`) |
 | `pixels` | 274877906944 (2^38) | pixels of one page raster |
@@ -431,8 +435,9 @@ repeated many thousands of times reach the bound. The conversion also spends the
 composing the functions of shadings (one for each link of a composition and for each full 128
 bytes of its program) and on comparing colour spaces. A hit gives `pdf.limit`.
 
-The conversion keeps at most 100,000 nested `q` in the content of one page or form, also a form
-that no page draws. A hit gives `pdf.limit`.
+The conversion keeps at most 100,000 nested `q` in the content of one page or form, also of an
+appearance that the page does not show. A hit gives `pdf.limit`. An object that `/Resources` only
+name does not end the run: it is left out or stays as written (`transform.uncalled`).
 
 The conversion of inks given in Lab, RGB or gray to CMYK builds at most 64 colour links in a
 file, one for each pair of alternate space and paint setting. Past this bound, or another one
@@ -474,7 +479,7 @@ The file reader: every operation opens its input with it. A hit gives `pdf.limit
 | `index_bytes` | 2147483648 (2^31) | bytes of memory reckoned for the cross-reference index at open; while `by_length` is true, one open has at most 2^27 + 64 × the file length |
 | `sections` | 256 | cross-reference sections: tables and streams |
 | `depth` | 64 | nesting depth of arrays and dictionaries; levels of one visibility expression (`/VE`), across its references, at most 256 |
-| `items` | 1000000 | elements of one array or pairs of one dictionary; also, summed over one call of `Layers::alternates`: 1 plus the number of layers per entry of `/Configs`, the items of the objects read, and the elements of `/Order`, `/RBGroups` and `/Locked` walked or taken over from `/D` and of each `/Intent` read, one that several layers share once, with one more for every 16 bytes, or part of them, of a label, of `/Name` and of a name of `/Intent`; and, for `/D` by itself, the elements of its `/Order`, `/RBGroups` and `/Locked` with its labels counted the same way |
+| `items` | 1000000 | elements of one array or pairs of one dictionary; also, summed over one call of `Layers::alternates`: 1 plus the number of layers per entry of `/Configs`, the items of the objects read, and the elements of `/Order`, `/RBGroups` and `/Locked` walked or taken over from `/D` and of each `/Intent` read, one that several layers share once, with one more for every 16 bytes, or part of them, of a label, of `/Name` and of a name of `/Intent`; and, for `/D` by itself, the elements of its `/Order`, `/RBGroups` and `/Locked` with its labels counted the same way; also, summed over one call that transfers pages, the layers copied for the `/AS` entries of `/D` out of `/OCGs` arrays that are objects of their own |
 | `value_items` | 1000000 | elements and pairs of one value read in full; elements of one visibility expression |
 | `cache_items` | 4000000 | elements and pairs of values kept in the object cache; 0 turns the cache off. The walk and the conversion of `ifpdf-inks` each hold at most as many, beside the cache, of the objects they read by reference |
 | `structural` | 1073741824 (2^30) | decoded bytes of cross-reference and object streams at open; while `by_length` is true, one open has at most 2^26 + 16 × the file length |
@@ -553,11 +558,11 @@ Page rendering: every raster device, preview and separation. Above 600 ppi, `ifp
 
 | Field | Default | Meaning |
 |---|---|---|
-| `memory` | 4294967296 (2^32) | bytes of render memory per page (estimate): planes, clip cache, fill structures; for a large sheet see "In a library" above |
+| `memory` | 4294967296 (2^32) | bytes of render memory per page (estimate): planes, clip cache, fill structures, the marks of a pattern cell kept to repeat it (on a page without transparency, marks that do not fit are dropped and the tiles drawn one by one; where they are more than `tiles` or the rest of `work` allows, the page is refused by `memory`); for a large sheet see "In a library" above |
 | `edges` | 4194304 (2^22) | edges of one fill or clip area after flattening |
 | `records` | 33554432 (2^25) | scanline records of one fill or clip area |
-| `pixels` | 274877906944 (2^38) | samples written per page, one per pixel for all plates, in a transparent page one for each plane. Beside its samples a span of a fill, a stroke or a glyph counts 8, a segment of a shading, a mark of the compositor other than an image's and a row of a group or a mask 64, a pixel of a shading of types 1 and 4 to 7 64, a row of a shading, or a pixel of one painted column by column, that meets nothing of a region that is no rectangle 64, and a pixel under `Hue`, `Saturation`, `Color` or `Luminosity` 32 |
-| `work` | 4294967296 (2^32) | drawing work per page: 1 for an edge and for a record of a fill, a stroke or a clip area, for a painted span of an image, and for each segment that a clip other than a rectangle has in the box of an image or a stencil mask beyond the first on a row; 4 for a clip built and, beside that, 1 for each item and subpath of a clip path that lies beside the clip around it and for each glyph and each outline segment read of a text clip that is empty or changes nothing; 1 for each row of a rectangle filled under a clip other than a rectangle with transparency, a blend mode or overprint; 1/8 for each segment that a fill, a stroke, a clip or the first paint of a Type 3 glyph is cut into by a clip other than a rectangle; in a window, the edges of a path again for each further round of the search for its pixels; 128 for an image or a stencil mask drawn and for the mask of an image; 64 for a shading operator and for a glyph shown; 1/16 for a sample that a skewed image examines and does not paint and for a pixel of a repeated pattern cell, and 4 for a span of it, both in every tile of the box of the painted area, outside a window too; 1/4 for a sample or a row that a skewed image drawn by the greatest tint (`ImageFilter::Greatest`) examines; of the `/Interpolate` filter, 1/128 for a multiplication of its pass along the rows and 1/8 for one of its pass down the columns. A page whose passes each interpret it again may take four times this in all |
+| `pixels` | 274877906944 (2^38) | samples written per page, one per pixel for all plates, in a transparent page one for each plane. Beside its samples a span of a fill, a stroke or a glyph counts 8, a segment of a shading, a mark of the compositor other than an image's and a row of a group or a mask 64, a row begun in more than 64 nested groups 1 more for each level past them that it looks at for its backdrop, a pixel of a shading of types 1 and 4 to 7 64, a row of a shading, or a pixel of one painted column by column, that meets nothing of a region that is no rectangle 64, and a pixel under `Hue`, `Saturation`, `Color` or `Luminosity` 32 |
+| `work` | 4294967296 (2^32) | drawing work per page: 1 for an edge and for a record of a fill, a stroke or a clip area, for a painted span of an image, and for each segment that a clip other than a rectangle has in the box of an image or a stencil mask beyond the first on a row; 4 for a clip built and, beside that, 1 for each item and subpath of a clip path that lies beside the clip around it and for each glyph and each outline segment read of a text clip that is empty or changes nothing; 1 for each row of a rectangle filled under a clip other than a rectangle with transparency, a blend mode or overprint; 1/8 for each segment that a fill, a stroke, a clip or the first paint of a Type 3 glyph is cut into by a clip other than a rectangle; in a window, the edges of a path again for each further round of the search for its pixels; 128 for an image or a stencil mask drawn and for the mask of an image; 64 for a shading operator and for a glyph shown; 1/16 for a sample that a skewed image examines and does not paint and for a pixel of a repeated pattern cell, and 4 for a span of it, both in every tile of the box of the painted area, in a window of less than half the page's rows, not a rough one (`Options::rough_window`), only in the rows of the tiles it shows, with 1/16 for each row of the cell and with what is read of the other tiles to find where the marks lie; 1/4 for a sample or a row that a skewed image drawn by the greatest tint (`ImageFilter::Greatest`) examines; of the `/Interpolate` filter, 1/4 for a weight of its two axes, 1/128 for a multiplication of its pass along the rows and 1/8 for one of its pass down the columns. A page whose passes each interpret it again may take four times this in all |
 | `image_bytes` | 1073741824 (2^30) | bytes of one image's data or decoded output |
 | `codec_memory` | 1073741824 (2^30) | bytes of codec memory for one image |
 | `image_work` | 34359738368 (2^35) | bytes decoded by images per page, repeats included; for JPEG 2000 at least one per decoded sample; for JBIG2 one for each pixel of its page, regions and symbols, in each pass over the data, and before symbols are decoded a bound on their pixels; the output of every filter (before an image codec and for `/JBIG2Globals` too) and at least half of what the first one read, also where the image is then not drawn; the rows a stencil is filled up with where its data end early; and the items an array of an image (`/Decode`, a colour key `/Mask`, `/DecodeParms`, the `/Range` of its space) has over the number the standard allows, each at its size in memory |
@@ -614,11 +619,14 @@ The text of a page. A hit of `glyphs`, or of a font limit, gives `text.limit` an
 Turning text into outlines. A hit gives `transform.limit`. Two bounds are fixed and are not
 fields. Comparing the outlines that repeated runs of a content stream need, and measuring those
 of the text that a Type 3 glyph shows, stop together at 2^31 pieces, segments and points per
-document (`transform.limit`, `comparisons`). Comparing glyph boxes under transparency at
-`/TK true` stops at 2^24 pairs in one text object and 2^30 in a document, and the conversion
-is then refused with `transform.text_not_ready`; with a list (`RunOptions::only`) the items of
-that text object are left with that code instead. With a list, a page whose run hits a limit
-of the interpreter (`content`) likewise leaves the items that it reaches, and the run goes on.
+document (`transform.limit`, `comparisons`). The same bound, per document, also covers the
+names looked up for the glyph forms, and the entries passed and the items compared in the
+search for the name of a Type 3 font that is written directly in a dictionary. Comparing glyph
+boxes under transparency at `/TK true` stops at 2^24 pairs in one text object and 2^30 in a
+document, and the conversion is then refused with `transform.text_not_ready`; with a list
+(`RunOptions::only`) the items of that text object are left with that code instead. With a
+list, a page whose run hits a limit of the interpreter (`content`) likewise leaves the items
+that it reaches, and the run goes on.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -626,19 +634,25 @@ of the interpreter (`content`) likewise leaves the items that it reaches, and th
 | `fonts` | defaults of `ifpdf_font::Limits` | font loading |
 | `forms` | 1048576 (2^20) | glyph forms created per document |
 | `segments` | 16777216 (2^24) | segments and points of all glyph outlines per document |
-| `bytes` | 1073741824 (2^30) | bytes of new streams and replacements per document |
-| `memory` | 1073741824 (2^30) | bytes of memory while collecting (estimate) |
+| `bytes` | 1073741824 (2^30) | bytes of new streams and replacements per document, with the `/FontMatrix` that each form of a Type 3 glyph takes over (an estimate, 64 bytes an item and the digits of reals); in a count of their own, also the bytes decoded of streams that no page runs, read to see whether they show text. Past it for these the run goes on and their fonts stay, with the warning `transform.text_fonts_remain`, and for an appearance `transform.text_kept` |
+| `memory` | 1073741824 (2^30) | bytes of memory of the conversion (estimate): what is collected from the pages, the names of the pages that the names of the glyph forms must avoid, the direct `/Resources` of Type 3 fonts and, for each stream, the pages that run it |
 | `holders` | 16777216 (2^24) | objects walked over the input holders, per document |
 | `reachable` | 16777216 (2^24) | objects walked after the edit, per document; in counts of their own, also those walked before it with `RunOptions::keep_unreachable`, and, with a list (`RunOptions::only`), the objects and values reached from the pages whose run fails |
 
 ## `ifpdf_transform::Limits`
 
 Document conversion (`pdfwrite` and its colour, ink and transparency steps). A hit gives `pdf.limit`.
+A run over a list of chosen objects (`run_with` with `RunOptions::only`) counts to the same limits: to `memory` also what it keeps for the items, to `work` also the values it goes over from a page whose run fails, the entries of the resource dictionaries where it looks for other users and for free names, and each conversion of an inline image or a mesh.
+
+The conversion and the black paint keep at most 100,000 nested `q` in the content of one page or
+form, also of an appearance that the page does not show. A hit gives `pdf.limit`. In an object that
+`/Resources` only name it ends the black paint alone: the conversion leaves the object out or as
+written (`transform.uncalled`).
 
 | Field | Default | Meaning |
 |---|---|---|
-| `work` | 4294967296 (2^32) | operators and events of the pass over all streams, per document; a stream read outside the run of the pages also counts one for each 64 encoded and one for each 64 decoded bytes; telling apart the results of tint functions that several rendering intents need counts one for each byte of their samples; comparing the samples of converted tint functions to find equal ones counts one for each 64 bytes; what no page shows is converted within half of the work that is left, and a pass that such an object ends in a refusal is made again without it and does not count; that half holds for all such passes of a run together |
-| `memory` | 1073741824 (2^30) | bytes of new streams and objects written, per document; the pass counts against it what it keeps for them before that: the converted tables and functions, each `cs` or `CS` through a resource name with its values and paintings, and the colour profiles of JPEG 2000 images without `/ColorSpace`, each once |
+| `work` | 4294967296 (2^32) | operators and events of the pass over all streams, per document; a stream read outside the run of the pages also counts one for each 64 encoded and one for each 64 decoded bytes; telling apart the results of tint functions that several rendering intents need counts one for each byte of their samples; comparing the samples of converted tint functions to find equal ones counts one for each 64 bytes; comparing tint functions, tables and colour spaces to find equal ones counts what the comparison goes through; the decoding of streams by the black paint counts as that of the conversion, and an inline image counts one for each 64 bytes that each of its filters gives; what is read of the three `/Default*` colour spaces, of functions, of JPEG 2000 codestreams and of the profiles that come from these counts one for each 64 bytes, and each state of an appearance and each item of an `/OutputIntents` array one; what no page shows is converted within half of the work that is left, and a pass that such an object ends in a refusal is made again without it and does not count; that half holds for all such passes of a run together |
+| `memory` | 1073741824 (2^30) | bytes of new streams and objects written, per document; before that the conversion counts against it what it keeps, at its size in memory: a record for each operator that sets a colour, for each painting and each place where an object is used, the converted tables and functions, the colour profiles of JPEG 2000 images without `/ColorSpace`, each once, the cells of meshes, before and after a split, the dictionaries of shadings and patterns that are written anew, the states of appearances and the texts of messages; each pass over the document begins from zero, and the black paint has a count of its own; the functions read are held apart from it, within `decoded` of `ifpdf_color::Limits` |
 | `depth` | 64 | nesting depth of forms |
 | `color` | defaults of `ifpdf_color::Limits` | colour conversion |
 | `flatten` | none | transparency flattening; none: the values for the render resolution |

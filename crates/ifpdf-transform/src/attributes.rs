@@ -22,7 +22,8 @@ pub(crate) struct Colorant {
 /// Parsed DeviceN attributes.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Attributes {
-    pub colorants: Vec<Colorant>,
+    /// The number that `parse` was given for `/Colorants`: many spaces can share one dictionary.
+    pub colorants: Option<usize>,
     /// `/Process /ColorSpace`.
     pub process: Option<Arc<ColorSpace>>,
 }
@@ -35,25 +36,19 @@ pub(crate) fn resolved(doc: &Document, value: Value) -> Option<Value> {
     }
 }
 
-/// The DeviceN attributes of `src`. `Err` — a `transform.not_ready` kind of refusal.
-pub(crate) fn parse(doc: &Document, src: &Src) -> Result<Attributes, &'static str> {
+/// The DeviceN attributes of `src`. `Err` — a `transform.not_ready` kind of refusal. `shared`: the
+/// number of a `/Colorants` dictionary, which [`colorants`] reads once.
+pub(crate) fn parse(
+    doc: &Document,
+    src: &Src,
+    shared: impl FnOnce(&Value) -> Result<usize, &'static str>,
+) -> Result<Attributes, &'static str> {
     let Src::Value(value) = src else {
         return Err("DeviceN attributes inline");
     };
     let mut out = Attributes::default();
     if let Some(colorants) = value.key(b"Colorants").and_then(|v| resolved(doc, v)) {
-        let Some(dict) = colorants.dict() else {
-            return Err("DeviceN /Colorants not a dictionary");
-        };
-        let names: Vec<Name> = dict.iter().map(|(name, _)| name.clone()).collect();
-        for name in names {
-            let entry = colorants
-                .key(name.as_bytes())
-                .and_then(|v| resolved(doc, v))
-                .ok_or("DeviceN /Colorants entry not readable")?;
-            out.colorants
-                .push(separation(doc, &entry, ifpdf_content::ink_name(&name))?);
-        }
+        out.colorants = Some(shared(&colorants)?);
     }
     if let Some(process) = value.key(b"Process").and_then(|v| resolved(doc, v)) {
         let space = process
@@ -63,6 +58,21 @@ pub(crate) fn parse(doc: &Document, src: &Src) -> Result<Attributes, &'static st
         out.process = Some(Arc::new(simple(doc, &space)?.0));
     }
     Ok(out)
+}
+
+/// The entries of the `/Colorants` dictionary `value`.
+pub(crate) fn colorants(doc: &Document, value: &Value) -> Result<Vec<Colorant>, &'static str> {
+    let Some(dict) = value.dict() else {
+        return Err("DeviceN /Colorants not a dictionary");
+    };
+    let entry = |(name, _): (&Name, &Object)| {
+        crate::rows::steps(1);
+        let entry = (value.key(name.as_bytes()))
+            .and_then(|v| resolved(doc, v))
+            .ok_or("DeviceN /Colorants entry not readable")?;
+        separation(doc, &entry, ifpdf_content::ink_name(name))
+    };
+    dict.iter().map(entry).collect()
 }
 
 /// A `/Colorants` entry — an array of Separations.

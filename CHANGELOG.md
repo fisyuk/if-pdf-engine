@@ -61,9 +61,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   order, radio-button groups and, for each layer, its `default` and `print` states, `locked`
   and `unchanged`. Ghostscript does not read `/Configs`, and the command line
   draws nothing by them.
-- The warning `transform.uncalled` of a colour conversion of `pdfwrite`: it counts and names
-  the forms and images left out because nothing paints them, and the objects that no page
-  shows and that stay as written.
+- The warning `transform.uncalled` of a colour conversion of `pdfwrite`. It counts and names
+  the forms and images left out because nothing paints them ("left out, as nothing paints
+  them"), and the objects that no page shows and that stay as written ("not converted in
+  full: N objects that no page shows").
 - `-dSAFER` now acts: anywhere on the line, with any value but `false`, no input reads its own
   folder unless a permit names it. With it a server can keep the uploads of all users in one
   folder: an upload that names another one (`/F` of a stream, `file` of a pdfmark definition
@@ -123,13 +124,16 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `/TR` and `/TR2` from every graphics state, before colour conversion, black paint and
   flattening. Unlike Ghostscript, `/TR` of a soft mask stays.
 - `-dHaveTransparency=false` works on `pdfwrite`; before, it stopped the run with
-  `switch.unsupported`. A transparent page becomes one image at `-r`, 720 ppi without it,
-  in the colour of `-sColorConversionStrategy`, else DeviceCMYK through the CMYK output
-  intent, else DeviceRGB; Ghostscript writes DeviceRGB also beside a CMYK output intent.
-  Its printed annotations are drawn into the image, so links whose border prints are lost.
-  Unlike Ghostscript, the other annotations stay, links of border width 0 among them, a
-  CMYK image keeps spot inks as `/DeviceN`, and two different resolutions in `-r` are
-  refused.
+  `switch.unsupported`. A transparent page becomes one image at `-r`, 720 ppi without it, in
+  the colour of `-sColorConversionStrategy`, else DeviceCMYK through the CMYK output intent,
+  else DeviceRGB; Ghostscript writes DeviceRGB also beside a CMYK output intent. An output
+  intent that a definition file or `-c` sets counts too, in place of that of the input. The
+  image follows `-dRenderIntent`, `-dVectorIntent`, `-dTextIntent`, `-dImageIntent`,
+  `-dKPreserve` and `-dBlackPtComp`, which is on without the key, also under `-dPDFX=4`,
+  `-dPDFA=2` and `=3`. Its printed annotations are drawn into the image, so links whose
+  border prints are lost. Unlike Ghostscript, the other annotations stay, links of border
+  width 0 among them, a CMYK image keeps spot inks as `/DeviceN`, and two different
+  resolutions in `-r` are refused.
 - `-dAutoRotatePages=/PageByPage` and `/All` work on `pdfwrite`; before, each stopped the
   run with `switch.unsupported`. They set `/Rotate` by the direction of the text. Unlike
   Ghostscript, a string that leaves the page or the clip counts by its characters inside,
@@ -156,6 +160,14 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   switch `-dWhiteIsOpaque`, which acts on `bbox` alone, they do. `-dFILTERIMAGE`,
   `-dFILTERTEXT`, `-dFILTERVECTOR`, `-dBlackText` and `-dBlackVector` are refused on it with
   `switch.unsupported`.
+- In the box of `bbox` a dash of length 0 with butt ends counts as the line across the path.
+  A line of width 0 along a side or an edge of a clip counts; one whose coordinates lie
+  thousands of points from the origin, brought back by `cm`, can be left out or cut short.
+  Stroked text under a matrix without an inverse does not count, as the page does not show
+  it.
+- `bbox` stops with `geometry.limit` on a damaged or hostile page whose box takes more than
+  a fixed amount of work or memory, for example one with very many dashed curves or very
+  many tints of a very long ink name. No key raises these bounds.
 - The box of `bbox` is not always that of Ghostscript, for example for text at a low
   resolution, where the engine gives the box of the glyph outlines. The differences are
   listed in [Ghostscript compatibility](docs/guide/compatibility.md).
@@ -175,7 +187,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   and `shade_pieces` grow with a supersampled raster of more than 600 ppi as their defaults do.
   A wrong name or count is refused with `switch.value`; for `memory` there is `--memory`.
 - `ifpdf info` prints `print_set` for each layer, and for each alternate configuration its
-  `intents` and the `counts` of its layers. The schema of the data is 22.
+  `intents` and the `counts` of its layers.
 
 #### ifpdf-blend
 
@@ -275,6 +287,15 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   given.
 - `edit::Rewrite::prepare_each`: as `prepare`, but an edit that cannot be made does not end
   the call. It is given back with its reason, as is every other edit of its stream.
+- `edit::Side` and `edit::Selection::add_side`: a list can name one side of a painting
+  operator, its fill or its stroke, or both; `Selection::side` gives the side named.
+- `edit::buffer_names` gives the distinct names of a content outside a document, each with the place
+  of its first use, and whether the content is broken. It takes the memory for the names; past it,
+  it ends with `pdf.limit`.
+- `edit::Reading` and `edit::each_operator_within`: as `each_operator`, but several calls share
+  what they may decode. A call past what is left fails with a limit error.
+- `edit::taken_by_page`: the resource names taken on each of the given pages, in the categories
+  and with the prefix asked for, found in one walk within a bound on memory.
 
 #### ifpdf-cos
 
@@ -285,13 +306,14 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Store::external_file` and `Store::external_bytes` do what the methods of `File` do, with
   the references of `/F` resolved in the store.
 - `Limits::by_length` (default `true`): `false`, for a file the user has chosen to trust,
-  lifts the two bounds of one open that follow the length of the file, on the
-  cross-reference index (128 MiB and 64 bytes per byte) and on the decompression of xref
-  streams and `/ObjStm` (64 MiB and 16 bytes per byte). These two are then bounded by
-  `index_bytes` and `structural` alone, so a file of a few kilobytes may take all of them.
+  lifts the three bounds of one open that follow the length of the file, on the
+  cross-reference index (128 MiB and 64 bytes per byte), on the decompression of xref
+  streams and `/ObjStm` (64 MiB and 16 bytes per byte) and on what the engine makes for
+  the file (256 MiB and its length). These three are then bounded by `index_bytes`,
+  `structural` and `file_bytes` alone, so a file of a few kilobytes may take all of them.
   Every other limit stays, and a save of the opened file is held to the same: a file saved
-  this way may exceed the two bounds itself and then opens only with `by_length` set to
-  `false`. The command line keeps the default and has no switch for it.
+  this way may exceed the first two bounds itself and then opens only with `by_length` set
+  to `false`. The command line keeps the default and has no switch for it.
 - `Name::shared`, and `Dict::pair` and `Dict::position`, which give a pair by its number in
   dictionary order and the number of a key.
 - `Limits::edit_items`: the array items and dictionary pairs that the changed objects of a
@@ -461,7 +483,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `print_set` of a layer, in `LayerData` and `AlternateLayer`: a print takes the state from `/AS`,
   also where it is the default one.
 - `AlternateConfig::intents` and `AlternateLayer::counts`: the intents of an alternate
-  configuration, and whether a layer has an effect under them. The schema of the data is 22.
+  configuration, and whether a layer has an effect under them.
 
 #### ifpdf-inks
 
@@ -765,10 +787,33 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `Report::states` counts the changed states.
 - `Report::uncalled_kept`: the number of objects that no page shows and that are not
   converted in full.
-- The warning `transform.uncalled` has a second text, "not converted in full: N objects that
-  no page shows", with the places of the objects.
 - `code` has `GS_READING`, `GS_REPAIR`, `IMAGE` and `BY_STANDARD`, the codes of the new warnings of a
   colour conversion.
+- `run_with` with `RunOptions`: `only` converts the colour of the objects in a list
+  (`Selection`, exported here too with `Side`): image and shading objects, and paths, shows,
+  `sh`, inline images and the `Do` of image masks. `RunReport::items` gives for each its
+  outcome (`Outcome`) and the pages.
+- What is not in the list keeps its colour to the last number, streams keep their bytes
+  outside the changes, and what `run` would refuse in it ends no run. An image or shading
+  object is converted for all that draw it.
+- The plan has `colors` alone, and an absent `blend` is `Keep`. Another step, `blend:
+  Replace`, `output_intent: Drop`, or an item that is not in the document or has no colour of
+  its own is `transform.color_plan`, and nothing is changed. An empty list changes nothing.
+  `keep_unconverted` has no effect: each item is left by itself.
+- Where something that is not in the list, or stays itself, also uses what an item needs
+  changed, the item is `Outcome::Shared` and names it. With `copy_shared` a path, show or
+  image mask can get a colour of its own, and `sh` copies of its shading; image and shading
+  objects are never copied.
+- An item that cannot be converted is `Outcome::Left` with the code and text of the reason,
+  and the others are still converted. A spot colour keeps its definition: such an item is
+  `Unchanged` where the alternate space needs no conversion, and `transform.spot_definition`
+  where it would. A coloured tiling pattern or a shading pattern is left when a painting
+  operator uses it; name its own operators or its shading instead.
+- A page whose run fails, a limit of the interpreter included, leaves the items it reaches,
+  and a page that does not open leaves all items. Neither ends the run; a limit of `Limits`
+  does.
+- An output intent of the document that differs from the destination is
+  `transform.intent_mismatch`, as in `run`; one of a page leaves the items of that page.
 
 #### ifpdf-version
 
@@ -826,9 +871,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - With an annotation switch (`-dPreserveAnnots`, `-dShowAnnots`, `-dPrinted`,
   `-dShowAcroForm`) the form widgets of joined inputs are treated as those of the first;
   before, such a run stopped with `switch.unsupported` or warned that they were dropped.
-- A later input whose repeated annotations, pages and form fields would take more than
-  256 MiB in the output stops with `pdf.limit`, and so do joined inputs where the `/DR` of
-  a form uses one dictionary for more than eight categories of resources.
+- An input joined after the first, or one whose page list takes a page again, stops with
+  `pdf.limit` where its repeated annotations, pages and form fields would take more than
+  256 MiB and its own length in the output. So do joined inputs where the `/DR` of a form
+  uses one dictionary for more than eight categories of resources.
 - `-dPDFX=4` removes `/HalftoneName` from a halftone of type 1 or 5 that defines its screen
   without it, and `/TransferFunction /Identity` where ISO 15930-7, 6.13 forbids it, also when the
   file gets no claim. `-dPDFX=1` and `=3` do so only when the input or the definition file states
@@ -982,13 +1028,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   field, the smaller of that and 12 points in a `FreeText`. Where Ghostscript shows no
   text for it (`0.0` or `-0`, and any zero in a `FreeText`), there is a `pdf.by_standard`
   note.
-- A character the `/DA` font has no code for is shown in another face of the engine
-  (Liberation, Symbol, ZapfDingbats, PDFE CJK Sans), with a `pdf.by_standard` note;
-  Ghostscript takes no other face. This holds for a string with a byte order mark and for
-  text in a stand-in face of the engine. It is left out, with `render.unmodelled`, where no face
-  has it, in vertical writing and in a `Stamp` caption. Flattening
-  (`-dPreserveAnnots=false`) refuses a text that takes a character or a white space from
-  another face (`annots.own_view`).
+- A character the `/DA` font has no code for is shown in another face of the engine (Liberation,
+  Symbol, ZapfDingbats, PDFE CJK Sans), with a `pdf.by_standard` note; Ghostscript takes no
+  other face. This holds for every string: one without a byte order mark is read in
+  PDFDocEncoding (ISO 32000-2, 7.9.2.2), also in the font that `/DA` names. It is left out, with
+  `render.unmodelled`, where no face has it, in vertical writing and in a `Stamp` caption.
+  Flattening (`-dPreserveAnnots=false`) refuses a text that takes a character or a white space
+  from another face (`annots.own_view`).
 - A `/Pattern` colour of `/DA` paints the text and the border of a `FreeText`, and the text
   of a field; before, the annotation was left out. Flattening refuses it
   (`annots.own_view`).
@@ -1064,8 +1110,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   output, and gives a direct `/Info` dictionary an object of its own; an `/Info` of another
   kind in the trailer is left out of the output.
 - Where `pdfwrite` mends a page that is a stream or has the `/Type` of something else, the
-  page gets a new object and the old one stays, since the file can use it otherwise too. A
-  link, a bookmark or a destination that names the old object no longer leads to the page.
+  page gets a new object and the old one stays, since the file can use it otherwise too.
 - A file whose page tree lists no page, and has lost none, now opens: a raster device warns
   with `pages.none` and exits with 0, as in Ghostscript; `pdfwrite` refuses with
   `pages.none`.
@@ -1177,8 +1222,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   sheets of A0 at 600 ppi full of tiny spans. The limits are shared, so a page that uses
   several of these at once is refused sooner. Production pages measured at 600 ppi stay at
   least 4.7 times below the limits; large sheets that need `--memory` raised, 1.8 times.
-  Ghostscript has no such limits. A caller of the library can raise every limit; the command
-  line has a key for `memory` alone.
+  Ghostscript has no such limits. A caller of the library can raise every limit; on the
+  command line `--memory` raises `memory`, and `--limit` raises `work`, `pixels`, `image_work`
+  and `shade_pieces`.
 - Now drawn, refused before with `render.limit`: more of the skewed images with samples finer
   than the pixels, of the images under `/Interpolate` that are shown far reduced, and of the
   finely turned hatches, such as one with a step of .01 pt over A4 at 600 ppi.
@@ -1205,9 +1251,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   has no width or height, button icons, overlays of redactions, appearances of `/Names /AP`
   and images of `/Alternates` are converted. One that cannot be converted in full stays as
   written, is named in the warning `transform.uncalled`, and no longer refuses the file.
-- Unpainted shading patterns and the template pages of `/Names /Templates` stay as written,
-  and the same warning names them; for a shading pattern written directly in a resource
-  dictionary it names the object that holds it.
+- A shading pattern that nothing paints, not even one of these objects, and the template
+  pages of `/Names /Templates` stay as written, and the same warning names them; for a
+  shading pattern written directly in a resource dictionary it names the object that holds
+  it.
 - A colour conversion no longer refuses `/UseBlackPtComp` in a graphics state: it follows
   `ON` and `OFF`.
 - A colour conversion also follows `/RI` and `/UseBlackPtComp` in the `/ExtGState` of a
@@ -1222,8 +1269,7 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   past the first 16, their number.
 - A tile that the header of a JPEG 2000 image declares and the data do not hold is reported
   as `pdf.image`, with the number of such tiles; Ghostscript gives no message. A version
-  change (`-dCompatibilityLevel`) that has to rewrite such an image refuses it as damaged;
-  before, it converted it without a word.
+  change (`-dCompatibilityLevel`) that has to rewrite such an image refuses it as damaged.
 - `/BitsPerComponent` of a JPEG 2000 image or `/SMask` that is not 1, 2, 4, 8 or 16 gives
   `pdf.by_standard`: it is ignored, the data give the depth (ISO 32000-2, Table 87). A JPEG
   2000 `/SMask` without the key no longer gets the note that it is absent.
@@ -1244,9 +1290,6 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - At `-dPDFX=1`, `=3` and `-dPDFA=1` a `-sDefaultGrayProfile`, `-sDefaultRGBProfile` or
   `-sDefaultCMYKProfile` of another colour space than its key names now stops a run that can
   flatten with `profile.space` (before, the keys were not read).
-- `-dHaveTransparency=false` now follows `-dRenderIntent`, `-dVectorIntent`, `-dTextIntent`,
-  `-dImageIntent` and `-dKPreserve` too. Under `-dPDFX=4`, `-dPDFA=2` and `=3` its CMYK image
-  has black point compensation (before, none).
 - Of an `-r` of two values the image of a page flattened by a version below 1.4, `-dPDFX=1`,
   `=3` or `-dPDFA=1` takes the larger, with the warning `switch.ignored` (before, the first
   value below 1.4, without a message); Ghostscript writes both resolutions.
@@ -1339,12 +1382,11 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `pdf.output_intent` line gives the reason.
 - The same conversion keeps what covers under overprint mode 1 (ISO 32000-2, 8.6.7): an RGB, gray or
   ICC-based colour that becomes a CMYK colour with a zero is written in DeviceN of the four process
-  inks, with a `pdf.by_standard` line. Until now it was written in DeviceCMYK, as Ghostscript does, and
-  the colour beneath showed through, with a `transform.opm_zero` line. Where such a colour
+  inks, with a `pdf.by_standard` line. Until now it was written in DeviceCMYK, as Ghostscript does,
+  and the colour beneath showed through, with a `transform.opm_zero` line. Where such a colour
   cannot be written so, the run stops with `transform.not_ready`: on a page without a resource
-  dictionary, in a resource dictionary shared with a mask, and in an appearance or a form that
-  the page does not show without a resource dictionary of its own.
-  `-difPDFKeepUnconverted=true` leaves the object as written.
+  dictionary and in a resource dictionary shared with a mask. `-difPDFKeepUnconverted=true` leaves
+  the object as written.
 - The `g3`, `g4` and `crle` compressions of 1-bit TIFF take far less CPU time, and `tiffsep1`
   screens and encodes its plates on every thread.
 - `-dBufferSpace`, `-dBandBufferSpace` and `-dMaxBitmap` now act on the CMYK and separation
@@ -1404,15 +1446,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `-dNoOutputFonts` refuses, with `transform.text_context`, a form XObject called both at
   `/TK false` and at `/TK true` that shows a `d0` glyph of several paints which is
   transparent itself, in an opaque show.
-- The `bbox` device counts long ink names against its bound on the stored points of a page
-  too: a page of very many tints of a very long ink name gives `geometry.limit`.
 - `-dPDFA` embeds the fonts of layers that are off and of the states of printed annotations
   that are not in effect. Before, a font that only such content uses stayed unembedded in a
   file written with the PDF/A claim.
-- `-dPDFA` takes out, under every `-dPDFACompatibilityPolicy`, a key that PDF/A forbids or
-  limits when it refers to null or to no object, such as `/TR`, `/HTP` or
-  `/NeedAppearances`, also from a file that conforms and has its claim. Such a file could be
-  written with a claim that did not hold, or without a claim. Reported with `pdfa.fixed`.
 - `-dPDFA` takes out a chain of references that leads back to itself, under any key; in an
   array the item becomes null. Before, it could stay in a file written with a claim, which
   a validator could not check. Reported with `pdfa.fixed`, which names the first 20 places in
@@ -1520,11 +1556,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - On the 1-bit devices (`tiffsep1`, `pngmono`) the filter of `/Interpolate true` draws an
   image outside a tiling pattern cell only where it is enlarged to 4 pixels a sample or more
   along an axis, and a stencil mask is drawn as with `-dNOINTERPOLATE`, as in Ghostscript.
-- The same conversion removes the `/Process` of a DeviceN space in another space than DeviceCMYK or
-  the output profile, and writes an NChannel as a DeviceN, as `=Gray` and `=RGB` do. Until now the run
-  stopped with `transform.not_ready`. Where an NChannel names a component of a CMYK `/Process` with
-  another profile, a `pdf.gs_reading` line tells how its number was read. Where Ghostscript differs
-  is listed in [Ghostscript compatibility](docs/guide/compatibility.md).
+- `pdfwrite -sColorConversionStrategy=CMYK` removes the `/Process` of a DeviceN space in another
+  space than DeviceCMYK or the output profile, and writes an NChannel as a DeviceN, as `=Gray` and
+  `=RGB` do. Until now the run stopped with `transform.not_ready`. Where an NChannel names a
+  component of a CMYK `/Process` with another profile, a `pdf.gs_reading` line tells how its number
+  was read. Where Ghostscript differs is listed in
+  [Ghostscript compatibility](docs/guide/compatibility.md).
 - `pdfwrite` with a colour conversion converts a page or a form with a transparency group in a Device
   space under a `/Default*` space, unless `-sBlendConversionStrategy=None` is given or a soft mask
   uses that `/Default*` space too. Until now it stopped with `transform.not_ready`.
@@ -1555,12 +1592,11 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   that leads to two objects in turn, no longer ends with `pdf.limit` at the item limit. The
   report lists the names of the space at each image, so with thousands of images it can take
   more than a gigabyte of memory.
-- A conversion by `-sColorConversionStrategy` converts more of what no page shows: named
-  spaces (ICCBased, CalGray, CalRGB, Lab, and Separation over one of these or a Device
-  space), images, shadings, shading patterns and tiling patterns in the `/D`, `/R` and other
-  `/N` appearances of annotations, in annotations that do not print, in patterns, glyphs,
-  icons and forms that nothing paints. Objects that `transform.uncalled` listed as "not
-  converted in full" for these are converted now.
+- A conversion by `-sColorConversionStrategy` converts more of what no page shows: named spaces
+  (ICCBased, CalGray, CalRGB, Lab, and Separation over one of these or a Device space), images,
+  shadings, shading patterns and tiling patterns in the `/D`, `/R` and other `/N` appearances of
+  annotations, in annotations that do not print, in patterns, glyphs, icons and forms that
+  nothing paints.
 - Under `-dPDFX=1`, `=3` and `-dPDFA=1` a transparent page becomes an image before the image keys
   run, where the output condition is known: `-dColorImageResolution`, `-dPDFSETTINGS` and the other
   image keys now act on it, as at a version below 1.4 and as in Ghostscript. An annotation without
@@ -1591,13 +1627,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   but always of 256 MiB; it was 256 MiB everywhere. A longer file is refused with `pdf.limit`
   before it is read, by `ifpdf info` too, which before read it whole first. No key changes this
   bound.
-- `pdfwrite` writes an output of up to 2 GiB. What the repeated annotations, pages and form
-  fields of an input joined after the first, or of one whose page list takes a page again, may
-  take in the output is 256 MiB and the length of that input, for each input by itself; it was
-  256 MiB.
-- `-dPDFA` counts a key whose value is null, or a reference to nothing, as absent. At a key
-  that PDF/A forbids, such a reference is still taken out of the file, and a direct null now
-  stays in it.
+- `pdfwrite` writes an output of up to 2 GiB.
+- `-dPDFA` counts a key whose value is null, or a reference to null or to no object, as
+  absent. At a key that PDF/A forbids or limits, such as `/TR`, `/HTP` or
+  `/NeedAppearances`, such a reference is taken out of the file as a fix (`pdfa.fixed`)
+  under every `-dPDFACompatibilityPolicy`, also from a file that conforms and has its claim;
+  a direct null stays. Before, `=0` wrote no claim, or one that did not hold, `=1` reported
+  a removal and `=2` stopped.
 - `-dPDFA=2` and `=3` treat an annotation whose `/F` refers to nothing as one without `/F`
   (6.3.2-1), and an embedded file whose `/F` or `/UF` does as one without that key (6.8-2);
   a missing `/UF` is written from `/F`.
@@ -1648,6 +1684,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - An annotation of a type the standard does not define with the flag `Invisible` is neither
   printed nor shown, and flattening takes it out of the file. Ghostscript draws and stamps
   it. The former `pdf.gs_reading` note is gone.
+- A glyph of a Type 3 font moves by the horizontal component of its width through
+  `/FontMatrix`, with its sign (ISO 32000-2, Table 110), on the page, in the outlines of
+  `-dNoOutputFonts`, in the `bbox` device and in `txtwrite`. Before, as in Ghostscript, it
+  moved by the length of the whole vector, so where the first number of the matrix is negative
+  or the second is not 0 the letters after the first now stand elsewhere. The page reports
+  `pdf.by_standard` where a glyph is shown after such a move, and such a font no longer gives
+  the `pdf.gs_reading` warning.
 - An ICC profile with a multi-process tag (`multiProcessElementsType`) that would take more
   than 1024 steps for one colour, or 2^(channels + 3) if that is more, is not supported. A
   JPEG 2000 image whose header has more than 255 `cdef` or `cmap` rows, or more than 255
@@ -1658,6 +1701,17 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `/Matte` of more than 32 numbers: the image is converted without a warning, and the wrong
   `/Matte` stays in the file. When rendered, such an image is still not drawn, and the
   `pdf.content` warning now says that the `/Matte` has more numbers than an image has components.
+- `pdfwrite` with `-sColorConversionStrategy` and `-dPreserveSeparation=false` or
+  `-dPreserveDeviceN=false` stops with `inks.malformed` on two kinds of broken input that it
+  converted before: an NChannel space whose tint function has another number of inputs than the
+  space has names, and a shading in a spot colour space with more functions than the space has
+  components.
+- A page that shares a long list (`/Widths`, `/W`, `/D` or `/Decode`, for example) among very
+  many fonts, graphics states, images or colour spaces now counts it toward the item limit again
+  at each further holder, and can be refused with `pdf.limit`. An ordinary page counts as
+  before.
+- The count of further cases in a repeated warning ("more such cases") no longer grows with each
+  paint by the same pattern: it counts the cases, not the paints.
 - While `pdfwrite` embeds the fonts that a file does not embed, what it keeps of the fonts of
   the document is bounded: 256 MiB, plus 512 bytes for each byte of the input files, at most
   2 GiB more. Beyond that the run ends with `transform.embed_limit`. For very many fonts it
@@ -1701,6 +1755,18 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `docs/guide/limits.md`). Inline images are not changed on a page whose `/Contents`
   shares a stream with earlier pages once 34359738368 bytes of such streams were read again
   (`transform.image_kept`).
+- A page with several inherited `/Resources` entries that refer to missing objects has one
+  `pdf.missing_object` warning: it names the nearest entry and counts the others. Before,
+  each entry had a warning of its own.
+- A join writes once a group of `/RBGroups` or an entry of `/AS` that an input after the
+  first refers to several times, and a nested `/Order` array that it reaches through
+  different objects. Before, it wrote them once for each reference.
+- A join ends with `pdf.limit` where the `/AS` entries of an input after the first would
+  copy more than 1,000,000 layers out of shared `/OCGs` arrays. Such a file was accepted
+  before.
+- `pdfwrite` counts more of what a conversion keeps against its memory limit of 1 GiB: a
+  document with very many colour operators or very large mesh shadings may now end with
+  `pdf.limit` where it was converted before. No key raises this limit.
 - `-dPDFA`: when annotations are removed, pages that share one `/Annots` array kept as an
   object of its own still share it; before, each of them got an array of its own.
 - `-dPDFA`: `pdfa.kept` counts fewer places in two cases. A shading pattern under a
@@ -1714,6 +1780,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   past a limit and is not read; `ifpdf info` notes the limit. So is a packet whose `rdf:RDF`
   elements lie inside properties, when its properties, read once for each `rdf:RDF` around
   them, come to more than 1114112 values or 67108864 bytes of names and values.
+- Colour conversion and black text and vector: more than 100,000 nested `q` in an appearance
+  that the page does not show, and for black text and vector also in a form that is only
+  named in `/Resources`, ends the run with `pdf.limit`; such a file was converted before.
 - An `Indexed` image of up to 8 bits over an `ICCBased` or `Lab` base, with
   `/Interpolate true`, the default `/Decode` and no stream `/Mask`, is now smoothed. Before,
   it was drawn without smoothing, with a `pdf.by_standard` note. Over `ICCBased` it matches
@@ -1730,6 +1799,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 
 - `Work` counts 64 more for each row that a group or a mask makes, closes or fills, and 32
   more for each pixel under `Hue`, `Saturation`, `Color` or `Luminosity`.
+- `Work::pixels` counts 1 more for each level past 64 that a row begun in nested groups looks at for
+  its backdrop.
+- `Work::memory` and `Mask::bytes` count the rows of a group or a mask by blocks of 64 as they are
+  first painted, and nothing for the height of one that nothing touches.
 
 #### ifpdf-color
 
@@ -1752,6 +1825,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Quirks::LONG_NUMBER` now stands for a number of a type 4 function that is read whole where
   Ghostscript cuts, wraps or refuses it; its note is `pdf.by_standard`.
 - `Converter::register` takes the space as `&Arc<ColorSpace>`, not `&ColorSpace`.
+- New `Purse::walk`, with a default that does nothing: what a function parse tells before it goes
+  through an array of the file.
 
 #### ifpdf-conform
 
@@ -1834,6 +1909,33 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `Image` have a method of this name. It says that the space is a default space that replaced a
   Device space in a soft mask. `Color`, `ColorOwned` and `PatternRef` have the method
   `default_for_mask`, true also for a default space applied outside the mask that inherits it.
+- `Font::width` of a Type 3 font is the horizontal component of the width through
+  `/FontMatrix`, with its sign, 0 where the matrix turns by 90 degrees, no longer the length
+  of the vector. `Glyph::width` follows it, and keeps the length in gs mode
+  (`Interpreter::set_gs_mode`).
+- `Limits::items` counts a list of more than 64 elements that several holders share at each
+  holder after the first, and an array inside `/W` or `/W2` that is an object of its own so at
+  any length.
+- `Limits::work` counts 3 for each nested pattern start in the colours of a region asked for
+  in the count of inks and in the census, repeats included.
+- `Spent::held` also counts what a run now keeps to recognise a shared list or dictionary
+  that it has already gone through.
+- `Walked::items` counts every entry of a resource sub-dictionary that the search for
+  transparency goes through, also one that leads nowhere.
+- `Outcome::pdfwrite_stops` holds at most one text, the first of the run.
+- A `/ToUnicode` map whose `bfrange` arrays in one section hold more than 1048576 items is
+  no longer used: `load_tounicode` returns an error and `tounicode_chain` gives no map.
+- `edit::Scan::names` has each distinct name once by its first place as an operand, and once as
+  the space of an inline image; `edit::Scan::unknown` has the first 1,024 places.
+  `edit::operators` gives every operator with its place. Both lists count in `Limits::held`: past
+  it `edit::scan` ends with `pdf.limit`, and `edit::scan_buffer` ends there and sets `broken`.
+- One edit call is bounded by `Limits::work` too, and more of what it keeps counts in
+  `Limits::held`.
+- `Limits::work` counts 32 for a form, a cell, a glyph procedure, an appearance or a soft mask group
+  that the `Sink` leaves out, as for one that is entered.
+- `Limits::items` now counts the long arrays of tint functions too: an array of more than 64
+  elements counts whole each time after the first that tint functions go through it. An
+  ordinary page counts as before.
 
 #### ifpdf-cos
 
@@ -1880,11 +1982,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - What the engine makes for an opened file does not follow the larger default: while
   `Limits::by_length` is true, the edits, copied names and strings, rewritten content and
   converted images and external stream files of a file have at most 256 MiB + the length of the
-  file, never more than the value given. A caller that raised `file_bytes` for an opened file
-  and makes more than that sets `by_length` to `false`, which now lifts this bound too, beside
-  those of `index_bytes` and `structural`. `Store::limits` gives the value in force. A saved
-  file may be as long as the value given, and a document made with `Store::new` or
-  `Document::new` keeps it.
+  file, never more than the value given. A caller that raised `file_bytes` for an opened file and
+  makes more than that sets `by_length` to `false`, which lifts this bound too, beside those of
+  `index_bytes` and `structural`. `Store::limits` gives the value in force. A saved file may be
+  as long as the value given, and a document made with `Store::new` or `Document::new` keeps it.
 
 #### ifpdf-downsample
 
@@ -1916,6 +2017,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   count of its own (`flatten.limit`). `transparent` answers `true` for a file over that count,
   and for a transparent page where an appearance that is not drawn cannot be judged; the step
   that writes the document gives the error.
+- A stream read for the names that annotations kept on a flattened page take from it is
+  refused with `flatten.limit` when its distinct names need more than `content.held` bytes.
 
 #### ifpdf-font
 
@@ -1994,8 +2097,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   for the group, and a dash array of eight numbers or more that a stroke uses, 1 for each
   eight, once for each array (each run of the operator `d` makes a new one).
 - `Limits::flattened` counts the spans a clip cuts a line into, all but the first of each
-  segment. `PageGeometry::ink`, `PageGeometry::edges`, `PageGeometry::extent` and the
-  `bbox` device end with `geometry.limit` past it.
+  segment. `PageGeometry::ink`, `PageGeometry::edges` and `PageGeometry::extent` end with
+  `geometry.limit` past it.
 - `PageGeometry::edges`: `Answer::work` counts the numbers of a dash array of eight or more,
   1 for each eight at each use, and the sweep of a segment that a clip cuts into more than
   eight spans, past the first 65,536 units of such sweeps in a query.
@@ -2008,6 +2111,15 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Limits::flattened`, and `Answer::work` for a segment that a clip cuts into more than eight
   spans, also count the spans made by the ends of clip edges beside a line. For a thin line
   `Answer::work` of such a segment also counts the clip edges within the rounding of its stroke.
+- `edges`, strokes as outlines: a dash of length 0 with butt ends is one `Edge::Hairline`
+  of two points, the line across the path, as ISO 32000-2, 8.5.3.2 paints it. It was a ring
+  along the path, a quarter of the tolerance wide.
+- Text under a matrix without an inverse has an empty `Object::bounds`; its object stays in
+  `PageGeometry::objects`, so the numbers of the others do not change. Stroked, such text has
+  no edges, as it has none on the page, and the warning `geometry.content` no longer counts it.
+- `edges`, strokes as outlines: to keep the tolerance, a curve under a wide pen can be split
+  further, so the outline has more points and takes more of the query's budget. A stroke of very
+  many curves is split as before, and `Hit::tolerance` tells how far its cut ends may lie.
 
 #### ifpdf-icc
 
@@ -2219,9 +2331,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Document::drop_null_kids` mends the whole page tree, not only skipped `/Kids` items:
   `/Count`, `/Kids`, `/Type`, and pages and nodes that are streams. A stream, or an object of
   another `/Type` such as a form or the catalog, that `/Kids` lists as a page or node stays as
-  it is, and the page or node gets a new object; a link or destination to the old object no
-  longer leads to the page. Only a dictionary whose `/Parent` is a node of the tree that keeps
-  its number is mended in place.
+  it is, and the page or node gets a new object. Only a dictionary whose `/Parent` is a node
+  of the tree that keeps its number is mended in place.
 - New: `Document::mends_page_tree` names the first place `drop_null_kids` would mend, or
   `None`. Until `drop_null_kids`, an edit of a page or node that is a stream refuses with
   `pdf.unsupported`.
@@ -2255,6 +2366,11 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `OwnField::text` takes one more argument, `cells`, the number of cells of a comb field.
 - `Annotation::printed` and `Annotation::shown` are false for an annotation that `Invisible`
   hides. `RichMedia` and `Projection` count as types of the standard.
+- A page with several inherited `/Resources` entries that refer to missing objects has one
+  `pdf.missing_object` warning, as for `/MediaBox`, `/CropBox` and `/Rotate`.
+- `Transfer` writes a shared group of `/RBGroups`, entry of `/AS` or nested `/Order` array
+  once, and refuses with `pdf.limit` past `Limits::items` layers copied for `/AS` entries
+  out of shared `/OCGs` arrays.
 
 #### ifpdf-pdfa
 
@@ -2279,8 +2395,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `false` when a PDF/X claim of a conforming input is dropped or gets new dates.
 - `convert` still refuses a PDF 2.0 document with `pdfa.version`; lower it first with
   `ifpdf_version::lower`.
-- The check reads a `/BM` array as a reader does, by the first mode it recognises, when it
-  looks for transparency: `[/Foo /Normal]` is none.
+- In PDF/A-2 and PDF/A-3 the check reads a `/BM` array as a reader does, by the first mode it
+  recognises, when it looks for transparency: `[/Foo /Normal]` is none.
 - The check names the place of a finding in an annotation written directly in `/Annots`,
   for example `Annots[2]/AP`, or `[2]/AP` where the array is an object of its own.
 - The check also judges `/N` of an `/AP` dictionary that holds other keys, so such an
@@ -2405,11 +2521,12 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 
 #### ifpdf-raster
 
-- `Filter::work` is an eighth of the multiplications of the `/Interpolate` filter, and a
-  skewed image row counts a sixteenth of what it examines and does not paint, a quarter of
-  all it examines under the greatest tint.
-- `Filter::work` counts 1/128 of a multiplication along the rows of the image instead of 1/8; one
-  down the columns stays 1/8.
+- `Filter::work` counts 1/128 for each multiplication of the `/Interpolate` filter along the
+  rows of the image, 1/8 for each one down the columns and 1/4 for each weight of both axes;
+  before, it counted 1 for each multiplication. `Filter::new` refuses a filter whose weights
+  alone are over `Limits::work`, before it makes them. A skewed image row counts a sixteenth
+  of what it examines and does not paint, a quarter of all it examines under the greatest
+  tint.
 - `image::Placement::interpolation` gives `None` for an image with a side or the origin past
   8.4 million pixels.
 - `Stroke::grid` acts at `Stroke::output_pixel` 1 as well: a stroke of a pixel and wider that
@@ -2417,6 +2534,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `Work::records`, and with it `Limits::work`, also counts what a cut by a clip other than a
   rectangle writes, a clip path that lies beside the clip around it and the further rounds of
   a search for a pixel. `Limits::records` does not hold these prices.
+- `stroke_marks` takes one more argument, `left`, before `spent`. `None` gives the pieces the
+  renderer draws, as before; `Some` gives those of an outline that keeps the tolerance.
+- New `stroke_depths`: whether `stroke_marks` may split the curves of a stroke further to keep that
+  tolerance; not where they are too many, and then they are split as the renderer splits them. New
+  `StrokeWork::depths`: the points it made to look for that.
+- New `stroke::stroke_marks_charged`: `stroke_marks` that tells the chords of a dashed stroke's
+  curves before it goes over them.
 
 #### ifpdf-render
 
@@ -2613,8 +2737,6 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - With `Options::threads` over 1 the rows of a large image or stencil mask with `/Interpolate true`
   are filtered along their length on the worker threads, where `limits.memory` has room for them.
   The output does not depend on the number of threads; `Spent::memory` may.
-- `Limits::work` takes 1/128 of a unit for each sample and weight of the `/Interpolate` filter
-  along the rows of the image instead of 1/8.
 - `Options::glyph_bitmap_in_compositor` now also chooses, for the images of a `Process::Cmyk`
   render, the sample on an edge and the order of filter and colour conversion: `true` gives
   those of the composite devices, `false` (the default) those of the plates. `Rgb` and `Gray`
@@ -2641,6 +2763,14 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   also counts the rows of a shading that meet nothing of the clip or shape it is painted in, where that is not
   a rectangle. So a page near these limits can now be refused, and `Spent` reports the higher
   counts. See [Limits](docs/guide/limits.md).
+- `Limits::pixels` counts the levels past 64 that a row begun in nested transparency groups looks at
+  for its backdrop.
+- On a page without transparency `Limits::memory` and `Spent::memory` count the marks of a
+  pattern cell kept to repeat it, and a cell whose marks do not fit is drawn tile by tile. With
+  more tiles than `Limits::tiles`, or than the rest of `Limits::work` allows, the page is
+  refused with `render.limit` (`memory`); it could be drawn before, in memory that no limit
+  counted.
+- `Spent::memory` of a page with transparency groups or soft masks differs a little from before.
 - `KeptDocument` keeps no copy of the rows of an image without a filter: its record points
   into the bytes the document was opened from, takes little memory and is kept whatever the
   size of the image. If those bytes are a mapped file that is overwritten in place, the
@@ -2649,9 +2779,8 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   have two records.
 - An `ImageRecords` hook is no longer asked for or offered an image without a filter. The
   first draw of such an image after the file is opened again is not served by the hook.
-- A small window of a page with transparency and many large areas of a tall tiling pattern, from
-  about a hundred on, can now be refused with `render.limit` (`work`), as the whole page already
-  was.
+- The page record of a window that counts fewer rows of a repeated cell in this way serves
+  that window alone, and `Limits::cut_page_bytes` bounds it.
 
 #### ifpdf-separate
 
@@ -2698,6 +2827,18 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   in a document it is refused with `transform.text_not_ready`.
 - `Limits::memory` counts the numbers that the conversion keeps from a `TD` or a `"` by
   their length, so content with very long numbers can now stop with `transform.limit`.
+- A font whose embedded program is not read (a Type 1 program with `/WeightVector`, a damaged
+  one) counts as not embedded: without `TextPaths::unembedded` its text is refused with
+  `transform.text_unembedded`, where it was turned into the outlines of a substitute; with
+  `Unembedded::Substitute` the warning `transform.text_substituted` gives the reason.
+- `Limits::memory` also bounds the names of the pages that the glyph forms avoid, the direct
+  `/Resources` of Type 3 fonts and, for each stream, the pages that run it, so a conversion can
+  now stop with `transform.limit`.
+- `Limits::bytes` also bounds, in a count of their own, the bytes decoded of streams that no
+  page runs. Past it their fonts stay, with the usual warnings.
+- `Limits::bytes` also counts the `/FontMatrix` that each form of a Type 3 glyph takes over.
+- The fixed bound of `comparisons` also counts the names looked up for the glyph forms and the
+  search for the name of a Type 3 font written directly in a dictionary.
 
 #### ifpdf-transform
 
@@ -2772,6 +2913,14 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   and so are some spot colours under a `/DefaultRGB` in a soft mask; before, these runs were
   refused. Some runs that stay refused report `transform.context` where they reported
   `transform.not_ready`.
+- `Limits::memory` counts what the conversion keeps while it runs, at its size in memory,
+  beside the new streams and objects: a caller that sets a small one may get `pdf.limit`
+  earlier.
+- `Limits::work` also counts what is read of the `/Default*` colour spaces, appearance
+  states, functions, JPEG 2000 codestreams, their profiles and `/OutputIntents` arrays.
+- `Limits::work` also counts the comparison of tint functions, tables and colour spaces,
+  the decoding of streams by the black paint and what the filters of an inline image give:
+  a caller that sets a small one may get `pdf.limit` earlier.
 
 #### ifpdf-version
 
@@ -2781,8 +2930,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   the new variants of `Feature` break a `match` without a wildcard arm.
 - `census` lists `/BM` of a printed annotation without an appearance stream in a PDF 1.x
   file as `Feature::AnnotationBlend`, class `Refuse`, for a version below 1.4.
-- An image whose JPEG 2000 data do not hold all declared tiles, and that has to be
-  rewritten, is refused as damaged; before, it was converted.
+- An image whose JPEG 2000 data do not hold all declared tiles, and that has to be rewritten,
+  is refused as damaged. JPEG 2000 data behind a second filter, whose decoder warnings leave
+  the samples whole, are converted.
 - `Feature::Utf8` and `Lowered::strings` also cover text streams and the property lists of
   marked content.
 - `lower` also counts against `Limits::walk`, each by itself, the annotations with their
@@ -2902,8 +3052,6 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   values; equal repeats are written once.
 - `-dPDFA` takes a font whose `/FontFile*` key leads to null as not embedded and embeds a
   font for it; before, the claim was written with the font missing.
-- `-dPDFA=2` and `=3` no longer write the claim over a font that only hidden content uses
-  and that is not embedded.
 - `-dPDFA` no longer withholds the claim for a null item in `/Annots`, or for forms with
   their own `/Resources` drawn so often that the check ran over its step cap.
 - `-dPDFACompatibilityPolicy=1` with `-dPDFA` removes a forbidden `/TR` or `/HT` of a
@@ -2975,10 +3123,6 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `-dPDFA=2` and `=3` with `-dPDFACompatibilityPolicy=1` remove `/TR`, `/TR2` and a forbidden
   `/HT` also from a graphics state written directly in a `/Resources` dictionary that itself
   stands directly in the page tree and that a page inherits; before, the run stopped.
-- A key that PDF/A forbids no longer costs a file its claim when its value is null, or a
-  reference to null or to a missing object: `-dPDFA` takes such a reference out as a fix
-  (`pdfa.fixed`) under every `-dPDFACompatibilityPolicy`, and a direct null stays. Before,
-  `=0` wrote no claim, `=1` reported a removal and `=2` stopped.
 - `-dPDFA` writes the mode a reader takes in place of a `/BM` array such as `[/Foo /Normal]`,
   where the part allows that mode, and no longer counts that array as transparency.
 - `-dPDFA` no longer drops a claim without a warning: a PDF/X or PDF/A claim with
@@ -3078,9 +3222,6 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - An image with a JPEG 2000 `/SMask` whose `/BitsPerComponent` is not 1, 2, 4, 8 or 16, as
   12 for a 12-bit mask, is drawn; it was left out.
 - `/Interpolate` of an `/SMask` given as a reference is read; it was taken as absent.
-- `-dHaveTransparency=false` sees the output intent of a definition file or of `-c`: the image is
-  in DeviceCMYK beside a CMYK condition, and in DeviceRGB where the definition replaces the CMYK
-  condition of the input by one without a CMYK profile.
 - A small damaged file can no longer make the engine read thousands of times its size: after a
   rebuild of the cross-reference table, and for objects the table gives offset 0, the bytes
   that streams take past the next object, by `/Length` or up to `endstream`, are at most 4
@@ -3137,8 +3278,6 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   directly in its dictionary. The key is now removed with the fonts, a font written in the
   `/Font` array itself among them, and the other keys stay. An ExtGState stays whole where text that remains uses it or its font does not
   load.
-- The `bbox` device no longer leaves out of the box what is painted after a tiling pattern
-  cell or a `d1` glyph that leaves a layer that is off open.
 - `-dPDFA` could write a claim that did not hold for a font or the initial gray of a state
   of an annotation that is not in effect, or for the initial gray of a hidden layer. Such
   fonts are now embedded. Where no `/DefaultGray` or output intent covers such gray, the
@@ -3222,10 +3361,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - In the same conversion with `-dBlackText`, the paint after a black text could lose what covers in
   the same way. Where such a colour cannot be given back in a form that inherits it, the run now stops
   with `transform.not_ready`.
-- With `-dOverrideICC` in the same conversion, an ICC-based CMYK space in an appearance or a form that
-  the page does not show could stay in its profile or lose what covers under overprint mode 1, without
-  a message. It is now written as DeviceCMYK with the same numbers, and the rule is kept. Under a
-  `/Default*` space the run stops with `transform.not_ready`.
+- With `-dOverrideICC` in the same conversion, an ICC-based CMYK space in an appearance or a form
+  that the page does not show could stay in its profile or lose what covers under overprint mode 1,
+  without a message. It is now written as DeviceCMYK with the same numbers, and the rule is kept.
 - A form that sets colour values in the colour space of its callers, which call it in different
   spaces, stops the CMYK conversion with `transform.context` where they would need it written
   differently, as `=Gray` and `=RGB` do. Until now it was written with the values of one of them.
@@ -3237,10 +3375,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   JPEG scan was converted without a message. Data the engine cannot decode as Ghostscript does, such as
   a damaged CCITT row under `/DamagedRowsBeforeError`, stop the run with `transform.not_ready`;
   `-difPDFKeepUnconverted=true` leaves the image as written.
-- A CalCMYK space, or an `Indexed` or `Pattern` space over it or over a Device space, under a
-  `/Default*` space in a stream that no page shows stops the CMYK conversion with
-  `transform.not_ready`. Until now it was left unconverted without a message. Ghostscript does not
-  stop there.
+- A CalCMYK space, or an `Indexed` or `Pattern` space over it or over a Device space (with
+  `-dOverrideICC` an ICC-based CMYK space too), under a `/Default*` space in a stream that no page
+  shows stays as written in the CMYK conversion, with `transform.uncalled`. Until now it was left so
+  without a message.
 - A re-encoded JPEG 2000 image whose colour space stands under `/CS`, without `/ColorSpace`, keeps
   that space and its `/Decode`. Until now it got a Device space by the number of its components, and
   its colours changed.
@@ -3298,14 +3436,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   cannot be kept apart. The black paint keys leave such an appearance as written.
 - A conversion by `-sColorConversionStrategy` no longer ends with exit code 0 where a page paints
   a pattern, a Type 3 font, a printed appearance or an alternate image for printing that cannot
-  be read and that it cannot convert, also in a layer that is off. `transform.uncalled` listed it
-  as an object that no page shows, or nothing did; the run stops with `transform.not_ready` now,
-  and so it does for what such an object paints in turn. The same holds for an image without
-  data that a soft mask draws too, also where the page draws it only through a pattern, a glyph,
-  a form or an appearance without `/Resources`: whether the run stopped depended on the order of
-  the objects and on what else the page names. In such a place an image that has an alternate for
-  printing is converted too, and a form that cannot be read stops the run.
-  `-difPDFKeepUnconverted=true` leaves such an object as written, with a warning.
+  be read and that it cannot convert, also in a layer that is off: the run stops with
+  `transform.not_ready` now, and so it does for what such an object paints in turn. The same
+  holds for an image without data that a soft mask draws too, also where the page draws it only
+  through a pattern, a glyph, a form or an appearance without `/Resources`: whether the run
+  stopped depended on the order of the objects and on what else the page names. In such a place
+  an image that has an alternate for printing is converted too, and a form that cannot be read
+  stops the run. `-difPDFKeepUnconverted=true` leaves such an object as written, with a warning.
 - A conversion by a damaged ICC profile is no longer silent: `pdf.content` names the damaged
   ICCBased profiles of the file that it read, one that does not open included, and
   `render.profile` a damaged profile of the options, once a run. The colours are as before.
@@ -3392,11 +3529,22 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   wrong characters in a `/DA` font that is not embedded: a `/TrueType` font without
   `/Encoding`, a font whose `/Encoding` is a name the standard does not have, and Symbol or
   ZapfDingbats whose `/Flags` say they are not symbolic.
-- Some damaged and hostile files no longer end the program or hang it.
+- Overlapping glyphs of one show filled or stroked with a tiling pattern at `/TK false` now
+  build up under transparency, as separate objects (ISO 32000-2, 9.3.8). The pattern cell is
+  painted again for the further layers of overlap, so such a page takes longer. Ghostscript
+  paints a stroke, and any show under a soft mask, once.
+- Some damaged and hostile files no longer end the program or hang it: in a colour conversion, a
+  mesh shading of type 5 whose row is longer than its data; everywhere, functions of type 3 that
+  share their subfunctions again and again; under `-dPDFA`, chains of actions that share their
+  `/Next` lists, and XMP with a value type whose name has very many words.
 - Small damaged or hostile images, type 4 functions and ICC profiles that could take very much
   memory or time now end in a message or are read within the limits.
 - A `DeviceN` space of more than 8 colourants that a page sets again and again is no longer
   read through name by name at each setting of the space when the page is rendered.
+- Damaged or hostile pages that make the engine go through one long list or dictionary again for
+  each font, graphics state, image, form or pattern no longer exhaust the memory or run for
+  hours: they are read within the limits or refused with a clear message. The same holds for the
+  numbers of CalRGB and CalGray colour spaces and the members of a colour space array.
 - `txtwrite` gives the text of a page with very many glyphs of a Type 3 font that has its
   `/Encoding` in its own dictionary. Before, it ended with `pdf.limit`.
 - In a CID-keyed CFF font program with more than 256 Font DICTs, glyphs that need their Font
@@ -3405,13 +3553,6 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - Some small damaged or hostile files no longer cost time or memory far out of proportion to
   their size: in opening a damaged file, in page selection and joining, in reading output
   intents and their profiles, and in collecting warnings.
-- Measuring a page of a damaged file (the `bbox` device, page geometry, visible text) stays
-  within the limits in more cases, and ends with `geometry.limit` where they are passed.
-- The `bbox` device no longer leaves out, or takes too much of, a line of width 0 or a fill
-  without area along an edge of a clip that is not an upright rectangle, or through a corner of
-  it. A fill without area that the reading of its numbers in single precision puts off the edge
-  is judged where it then lies. A line of width 0 whose coordinates lie thousands of points from
-  the origin, brought back by `cm`, can still be left out or cut short.
 - `-dPDFX` on a damaged file ends within the limits.
 - `-dPDFX=4` finds breaches of the DeviceN mixing hints and process colour rules behind
   indirect values.
@@ -3423,6 +3564,26 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   parts of the `/Contents` of one page, or in a part that an earlier page shares.
 - Downsampling reports inline images as kept where the new content of all streams together is
   over the file limit; it counted them as changed though nothing was written.
+- In a join, a page whose `/Resources` leads through a chain of references to null or to a
+  missing object keeps the resources of its ancestor, as it does when it is read. So does a
+  page that stands in the page tree more than once, in every `pdfwrite` output: before, such a
+  page could be drawn with the resources of its other place.
+- Documents with deep page trees, shared layer lists or annotations that share their boxes
+  are processed with less processor time, and joins with shared layer lists also with less
+  memory. Some joins of files that refer to one shared list of `/RBGroups` very many times
+  were refused and are now written.
+- Converting the colours of a damaged file stays within the memory limit and ends with
+  `pdf.limit` where it is passed.
+- `pdfwrite` reads the `/Default*` colour spaces, output intents, JPEG 2000 images and
+  functions that pages and draws share once, not again for each use.
+- Pages that differ only in a colour space with another name beginning with `/Default` no
+  longer count as different: an appearance that no page shows and that they share is
+  converted, not kept as written.
+- The default colour spaces of a page count also where another entry of its `/ColorSpace` cannot
+  be read: such an appearance stays as written and is named where they differ.
+- Conversions that draw, flatten or remove annotations take less memory on documents whose
+  pages share much of their content, resources or annotations, and what an edit keeps or walks
+  for such a document is bounded: past a limit the conversion fails instead of going on.
 - `-dPDFA` of a damaged file ends within the limits in more cases. A page past the new
   bounds is not checked to the end, so the file does not get the PDF/A claim; a removal of
   annotations past its bound is refused.
@@ -3430,6 +3591,54 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   rules after the layer rules unchecked.
 - Removing the PDF/A claim no longer damages the XMP packet when one claim property lies
   inside another.
+- `-dNoOutputFonts` takes less memory where pages share their resources.
+- `-dNoOutputFonts` lost text and ended with exit code 0 where the `/Resources` of a page or a
+  form, or the `/XObject` in it, is a reference to an object that is itself only a reference;
+  where `/XObject` refers to `null`; and where `/Resources` is `null` or refers to it, so that a
+  page inherits its resources and a form uses those of the page. Where `/XObject` refers to a
+  missing object, the file was refused with `transform.text_not_ready`. The text is now turned
+  into outlines.
+- `-dNoOutputFonts` now warns with `transform.text_substituted`, naming the font and the reason,
+  when it turns text in a font whose embedded program is not read into the outlines of a
+  substitute.
+- Colour conversion and black text and vector: a damaged file that uses large objects very
+  many times, or calls forms in a chain that doubles at each step, could run for hours or
+  run out of memory. Far less is read again at each use now, and more of what is still
+  repeated counts against the limits of work and memory (`pdf.limit`).
+- Colour conversion: where pages draw one content stream and a named colour space or a
+  `/Default*` space differs between them, its colours could be converted for one page and
+  come out wrong on the other. Where the stream would have to differ for them, the run
+  stops with `transform.context` now; with `-difPDFKeepUnconverted=true` the stream is
+  left as written, with a warning. Ghostscript gives each page its own colour (measured at
+  `-sColorConversionStrategy=CMYK`, 10.08.0).
+- Colour conversion: a Type 3 font written directly in the `/Font` resources of a page,
+  with `/Resources` of its own, had a colour space or shading name that also stands in the
+  page's resources looked up there, so a glyph could change its colour and the page's
+  space could be rewritten in place of the font's. The glyphs of such a font that no page
+  shows, left as written before, are converted now.
+- Colour conversion, also of spot colours (`-dPreserveSeparation=false`,
+  `-dPreserveDeviceN=false`), and black text and vector: an operator with more operands
+  than it takes, such as `9 1 0 0 rg`, could be passed over, or its numbers converted
+  without its colour space. Its last operands count everywhere now, as on the page.
+- Colour conversion: a new colour space in a form that no page shows could get a name that
+  the form's `/Resources` already had, so an object was painted in the wrong space.
+- Colour conversion of shadings: a sharp colour step set by a function inside another
+  function could come out soft. The `/Bounds` of the converted function has it now.
+- `-sColorConversionStrategy=CMYK` under overprint mode 1: a colour set, or restored by
+  `Q`, inside an open path could be written so that its zeros left what lies beneath
+  showing where the source covers it. It covers it now.
+- Colour conversion: a `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` space was passed
+  over where another entry of the same `/ColorSpace` resources cannot be read; it counts
+  now.
+- Black text and vector: a form that the page calls and does not show, called with the
+  same numbers in two colour spaces, got the edit of its first call for both. The run
+  stops with `transform.context` now, as for a form that shows.
+- A damaged or hostile page whose tint functions share one long array is now held by the item
+  limit and, past it, refused with `pdf.limit`. A second key of one function over the same
+  array (`/C0` and `/C1`) counts too. This covers colour spaces that `cs`, `CS` or an
+  annotation's `/DA` sets, not a space that only an image names.
+- Colour conversion of images no longer takes up to several times longer for some lengths
+  of the command line or the environment. The output is the same.
 
 #### ifpdf-color
 
@@ -3519,6 +3728,10 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - `annots.xfa` is given where `/XFA` is one stream.
 - The repairs of a painted object also name operands dropped for their number of elements, and
   a string that ends inside a code of its composite font (reason `operands`).
+- Edits of documents whose pages share much of their content, resources or annotations take less
+  memory, and one that passes `Limits::held` or `Limits::work` ends with `pdf.limit`.
+- An edit through `edit::Rewrite` no longer fails for a page it does not touch that cannot be read.
+- A glyph procedure that stands in two Type 3 fonts is edited with the resources of both.
 
 #### ifpdf-cos
 
@@ -3582,11 +3795,28 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - A page whose coloured pattern cells are read again and again for the patterns painted
   with them ends with `geometry.limit` once the inks, links and cells read pass
   `Limits::points`.
+- Measuring a page of a damaged file (page geometry, and the visible text of `ifpdf-text`)
+  stays within the limits in more cases, and ends with `geometry.limit` where they are
+  passed.
 - `PageGeometry::ink` and `PageGeometry::edges`: a stroke's path or a thin line along an edge
   of a clip that is not an upright rectangle, or through a corner of it, gives the part inside
   the clip. A path that the reading of its numbers in single precision puts off the edge is
   judged where it then lies, and far from the origin, the sooner the finer the tolerance, some
   thin lines still come out wrong.
+- The outline of a stroke with butt or square ends keeps the tolerance where a curve or a dash
+  is cut too, where a wide pen could go several times farther. Where it cannot,
+  `Hit::tolerance` tells how far it may lie. A pen wider than its curve is long, and the tip of
+  a mitre joint between curves, can still go farther than told.
+- The outline of a pen wider than the turn of its curve no longer has false holes along the
+  inside of the turn. At a page's finest tolerance a round pen on a very tight arc can still
+  keep a narrow slit.
+- The outline of a stroke no longer runs in and back along a joint between neighbouring parts
+  of its path.
+- `edges` gives a line of width 0 that lies along a side of a rectangular clip. It could be lost
+  to rounding.
+- `edges`, strokes as outlines: each chord of a curve under a dash now takes one unit of the
+  query's budget, in a gap too. A query over very many dashed curves gives up where it ran on
+  past its budget; the outlines are the same.
 
 #### ifpdf-image
 
@@ -3743,6 +3973,13 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - Where `/OCProperties` is refused and optional content has no effect, a membership dictionary no
   longer gets a `pdf.by_standard` note about Ghostscript, of which the engine makes no claim
   there.
+- A page whose `/Resources` leads through a chain of references to null or to a missing object
+  keeps the resources of its ancestor in a transfer and after
+  `Document::split_repeated_pages`, as it does when it is read. `PageTree::holds` and
+  `PageTree::source` pass such an entry too.
+- Deep page trees, shared layer lists, annotation boxes, signature dictionaries and
+  destination names that many references lead to take less processor time and fewer
+  copies.
 
 #### ifpdf-pdfa
 
@@ -3900,9 +4137,32 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
   `Options::screen` (`tiffsep1`), which is drawn at 8 bits, and for a page with inks in
   `Options::unavailable`, which have no plates. It counted more, and a separation could be
   refused for work it would not do.
+- A render at `/TK false` builds up overlapping glyphs of a show painted by a tiling pattern
+  in the same way. Under `Options::gs_mode` only a fill without a soft mask does, as in
+  Ghostscript.
+- A shading whose colour space comes from the resources of the form that paints it (`/Default` or a
+  named alternate space) is drawn in the colours of that form; it could take those of a form before it.
+- A window of a page that its `KeptDocument` has no room to keep draws each object in its own colour,
+  line and clip; one object could take those of the object before it.
+- A Type 3 glyph with a soft mask in a pattern cell whose `/ExtGState` sets the font keeps its mask in a
+  window and with several threads; it could be drawn without it.
+- Pages with very many soft masks, groups, clips or marks in a pattern cell are drawn within
+  `Limits::memory` or refused with `render.limit`.
+- A page without transparency was refused where the repeated form of a pattern cell did not
+  fit in `Limits::memory`; the cell is now drawn tile by tile, within `Limits::tiles` and
+  `Limits::work`.
 - A window drawn with `Options::kept` after another window of the same page no longer loses parts
   of an area painted with a tall tiling pattern, or gets stray marks beside it, on a page with
   transparency. A debug build no longer panics there.
+- A window of less than half the page's rows, not a rough one (`Options::rough_window`), now
+  counts toward `Limits::work` only the rows it shows of a tiling pattern cell that is
+  repeated on a page with transparency. A page with many large patterned areas could be
+  refused with `render.limit` (`work`) in every small window. At 16 bits the tiles read outside
+  the window to find where the marks lie count as well, at most up to the count of the whole
+  page.
+- A window drawn with `Options::kept` after another window of the same page no longer loses
+  pattern tiles or gets stray ones when the page is close to `Limits::work`. Such a window is
+  rendered again from the content, and `KeptStats::redone` counts it.
 
 #### ifpdf-separate
 
@@ -3959,15 +4219,9 @@ Changes in `main` since 0.6.0. The version number changes only with a release.
 - A spot colour with a DeviceRGB alternate, converted to process inside a soft mask under a
   broken CalRGB `/DefaultRGB` for a CMYK or gray target, is converted from DeviceRGB; before, it
   was written with the numbers of a white or empty colour.
-
-#### ifpdf-version
-
-- JPEG 2000 data behind a second filter, whose decoder warnings leave the samples whole, are
-  converted; they were refused as damaged.
-- The `/Decode` of an `/Indexed` JPEG 2000 image with an opacity channel before the colour
-  channel is rewritten by the depth of the indices, not of the opacity channel.
-- A JPEG 2000 image is decoded once: an image with `/Decode` no longer counts a second
-  reading to the document's limit of decoded bytes.
+- `run_with` with `RunOptions`: with `only` and `copy_shared`, where one object is both
+  the `/ColorSpace` and the `/Shading` of resources, a new pattern space and a new shading
+  could get one name, so that `sh` painted nothing although its item was `Changed`.
 
 ### Removed
 

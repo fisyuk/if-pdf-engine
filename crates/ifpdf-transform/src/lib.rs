@@ -48,6 +48,7 @@ mod annots;
 mod attributes;
 mod black;
 mod calls;
+mod chosen;
 mod copies;
 mod entries;
 mod error;
@@ -69,8 +70,10 @@ mod workers;
 
 pub use annots::GlyphGauge;
 pub use black::{BlackPaint, BlackReport};
+pub use chosen::{Item, Outcome, RunOptions, RunReport, Target, run_with};
 pub use error::{Error, code};
 pub use ifpdf_color::{KeepBlack, KeepCmyk, KeepGray, KeepRgb};
+pub use ifpdf_content::edit::{Selection, Side};
 /// The inks step's options ([`Plan::inks`]), for callers without `ifpdf-inks` of their own.
 pub use ifpdf_inks::Convert as InksConvert;
 pub use inks::Inks;

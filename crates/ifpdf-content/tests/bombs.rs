@@ -2090,3 +2090,38 @@ fn prices_of_content() {
         );
     }
 }
+
+/// 100 groups of `/W` over one array of 100,000 numbers end at the limit of the items before the
+/// copies are made: nine groups and the array take some 32 MB, all of them 160.
+#[test]
+fn groups_over_one_long_array_are_not_built() {
+    let _serial = serial();
+    let groups: String = (0..100).map(|at| format!("{} 5 0 R ", at * 600)).collect();
+    let info = "<</Registry (Adobe) /Ordering (Identity) /Supplement 0>>";
+    let descendant = format!(
+        "<</Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo {info} /W [{groups}]>>"
+    );
+    let bytes = Page::new(b"BT /F 9 Tf <0001> Tj ET", b"<</Font <</F 6 0 R>>>>")
+        .obj(5, &cat(&[b"[", &repeat("0 ", 100_000), b"]"]))
+        .obj(
+            6,
+            b"<</Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [7 0 R]>>",
+        )
+        .obj(7, descendant.as_bytes())
+        .bytes();
+    let doc = document(bytes.clone(), Limits::default());
+    let options = Options {
+        limits: ifpdf_content::Limits {
+            items: 1_000_000,
+            ..ifpdf_content::Limits::default()
+        },
+        ..Options::default()
+    };
+    let interpreter = Interpreter::new(&doc, options).expect("interpreter").value;
+    let page = doc.page(1).expect("page 1").expect("page");
+    let before = CURRENT.load(std::sync::atomic::Ordering::Relaxed);
+    let result = measured(&page, &interpreter, bytes.len(), false);
+    let peak = PEAK.load(std::sync::atomic::Ordering::Relaxed) - before;
+    assert!(peak < 64 * MIB, "{peak}");
+    limit_kind(&result, "elements of read objects");
+}

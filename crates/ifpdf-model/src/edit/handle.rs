@@ -11,7 +11,7 @@ use ifpdf_cos::{
 };
 
 use super::dates;
-use super::pages::{EditOptions, Edited, Removed, Shape, argument, edit_warning};
+use super::pages::{EditOptions, Edited, Holders, Removed, Shape, argument, edit_warning};
 use super::{Batch, Open};
 use crate::document::{Document, info_in};
 use crate::read::{Ends, number, reach_in};
@@ -74,6 +74,7 @@ impl Document {
                 batch: Batch {
                     store: &mut *guard.store,
                     ends: Ends::default(),
+                    holders: Holders::default(),
                 },
                 tree: &self.tree,
                 shape: Shape::new(&self.tree),
@@ -532,7 +533,7 @@ impl<'a> PageEdit<'a> {
         }
         let mut above = Some(self.shape.parent_of(record)?);
         while let Some(node) = above {
-            let Some(source) = self.shape.source(node, RESOURCES, store) else {
+            let Some(source) = self.shape.source(node, RESOURCES, self.batch.reads()) else {
                 break;
             };
             let Some(holder) = self.tree.records.get(source) else {

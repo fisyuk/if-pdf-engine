@@ -331,10 +331,7 @@ fn da_color(
     let wrong = (space.components.as_ref()).is_some_and(|components| components.len() != count);
     // An uncoloured pattern is painted in a colour of the underlying space (ISO 32000-2 8.7.3.3).
     let colorless = count == 0 && pattern.as_ref().is_some_and(|info| info.uncolored);
-    let fault = match &run.it.tint_check {
-        Some(check) => check.fault(run.it.doc, &parsed).is_some(),
-        None => false,
-    };
+    let fault = run.tint_fault(&parsed)?.is_some();
     if wrong
         || colorless
         || fault

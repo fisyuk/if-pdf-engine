@@ -42,6 +42,7 @@ const BY_STANDARD: &str = "pdf.by_standard";
 
 /// `null` for a reference to a missing object read as null without a copy.
 static NULL: Object = Object::Null;
+use crate::tree::End;
 use crate::value::Value;
 
 mod alternates;
@@ -983,6 +984,8 @@ fn categories(reader: &mut Reader<'_>, entry: &Value, what: &str) -> Result<Cate
             Got::Absent | Got::Missing(_) => Some(&NULL),
         };
         let name = object.and_then(Object::as_name);
+        #[cfg(test)]
+        crate::steps::copied(1);
         let known = |category: &Category| name == Some(category.name().as_bytes());
         match Category::ALL.into_iter().find(known) {
             Some(category) => {
@@ -1054,7 +1057,9 @@ fn evaluated(
 /// Whether the standard applies an entry of the `/AS` of `/D` for the screen by its `/Category`. It
 /// decides a note, not the state taken, so a `/Category` that cannot be read refuses nothing: it is
 /// counted in `wrong` with those absent or no array, and the entry applies, as in [`evaluated`].
-/// `read` holds the answers of the arrays by reference: a shared one is walked once.
+/// `read` holds the answers of the arrays by reference, by the object at the end of its chain: a
+/// shared one is walked once. A chain that loops or an end that cannot be read stands under the
+/// reference itself.
 fn asked(
     reader: &mut Reader<'_>,
     entry: &Value,
@@ -1065,7 +1070,11 @@ fn asked(
     let shared = entry
         .dict()
         .and_then(|dict| dict.get(b"Category"))
-        .and_then(Object::as_ref_id);
+        .and_then(Object::as_ref_id)
+        .map(|id| match reader.end(id) {
+            Ok(End::At(end)) => end,
+            _ => id,
+        });
     let known = shared.and_then(|id| read.get(&id).copied());
     let (named, kind) = match known {
         Some(named) => (named, "read before"),
@@ -3941,5 +3950,62 @@ mod tests {
             let given: Vec<&str> = seen.warnings.iter().map(|note| note.code).collect();
             assert_eq!(given, codes, "{:?}", seen.warnings);
         }
+    }
+
+    /// A document with one layer and the `/AS` entries `entries` of `/D`, read for the screen: its
+    /// notes and the items counted.
+    fn categories_read(entries: &str, bodies: &[(u32, String)]) -> (Vec<String>, usize) {
+        let mut all = vec![
+            (
+                1,
+                format!(
+                    "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /AS \
+                     [{entries}] >> >> >>"
+                ),
+            ),
+            (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>".into(),
+            ),
+            (6, "<< /Type /OCG /Name (a) >>".into()),
+        ];
+        all.extend(bodies.iter().cloned());
+        let doc = crate::steps::open(&all);
+        let ((_, notes), _, copied) =
+            crate::steps::of(|| doc.chosen_layers(&LayerChoice::Screen).expect("the layers"));
+        (notes.into_iter().map(|note| note.text).collect(), copied)
+    }
+
+    /// A thousand entries whose `/Category` leads through an object of its own to one array of
+    /// 10,000 names.
+    #[test]
+    fn a_shared_category_is_read_once() {
+        let entries: String = (100..1_100)
+            .map(|at| format!("<< /Event /View /OCGs [6 0 R] /Category {at} 0 R >> "))
+            .collect();
+        let mut bodies = vec![(9, format!("[{}]", "/Zoom ".repeat(10_000)))];
+        bodies.extend((100..1_100).map(|at| (at, "9 0 R".into())));
+        let (_, read) = categories_read(&entries, &bodies);
+        eprintln!("T8: names read {read}");
+        assert!(read <= 30_000, "{read}");
+    }
+
+    /// Two entries whose `/Category` is a name: one note with the count and the kind of the first.
+    #[test]
+    fn a_shared_category_of_another_kind_is_told_once() {
+        let entry = "<< /Event /View /OCGs [6 0 R] /Category 9 0 R >> ";
+        let (notes, _) = categories_read(&entry.repeat(2), &[(9, "/View".into())]);
+        let notes: Vec<_> = notes
+            .iter()
+            .filter(|note| note.contains("/Category"))
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                "/AS: 2 entries have no /Category array, the first at index 0 (name) (Table 101: \
+              required): they apply"
+            ]
+        );
     }
 }

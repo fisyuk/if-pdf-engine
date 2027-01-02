@@ -101,16 +101,19 @@ impl Ctx<'_> {
 }
 
 /// The marks entry ([`super::stroke_marks`]): the window in `fixed` (`[x0, y0, x1, y1]`, closed;
-/// `None`: no window) and the callback that takes each piece and thin segment instead of a fill.
+/// `None`: no window), the overhang that is left where the pieces are those of an outline
+/// (`None`: the renderer's own) and the callback that takes each piece and thin segment instead
+/// of a fill.
 pub(crate) type Marks<'m> = (
     Option<[i64; 4]>,
+    Option<&'m mut i64>,
     &'m mut dyn FnMut(Mark) -> Result<(), Error>,
 );
 
 /// Hand `mark` to the marks callback when its box `bounds` meets the window (with no window, every
 /// mark); an empty box meets no window.
 fn give(
-    (window, out): &mut Marks<'_>,
+    (window, _, out): &mut Marks<'_>,
     bounds: Option<[i64; 4]>,
     mark: impl FnOnce() -> Mark,
 ) -> Result<(), Error> {
@@ -156,6 +159,9 @@ pub(crate) struct Step {
     pub(crate) nf: bool,
     pub(crate) close: bool,
     pub(crate) line: Option<Line>,
+    /// How far an outline goes beyond the stroke where a dash begins or ends on the segment, of a
+    /// solid line at the ends of its curve, in `fixed`; 0 for the renderer.
+    pub(crate) over: i64,
 }
 
 /// What takes the segments of a subpath.
@@ -183,6 +189,7 @@ impl Stream for Walker<'_, '_> {
     }
 
     fn push(&mut self, step: Step) -> Result<(), Error> {
+        self.tell(step.over);
         self.segment(step.e, step.nf, None, step.line)
     }
 
@@ -297,6 +304,18 @@ impl<'w, 'a> Walker<'w, 'a> {
     /// group).
     pub(crate) fn finish(&mut self) {
         self.spent.thin_frame = if self.thin_plain { self.contour } else { None };
+    }
+
+    /// The pieces are those of an outline ([`Marks`]), not the renderer's own.
+    fn outlined(&self) -> bool {
+        matches!(self.marks, Some((_, Some(_), _)))
+    }
+
+    /// The outline goes `over` beyond the stroke: the largest is left to the caller ([`Marks`]).
+    pub(crate) fn tell(&mut self, over: i64) {
+        if let Some((_, Some(left), _)) = &mut self.marks {
+            **left = over.max(**left);
+        }
     }
 
     /// Extend the contour box by the box `f`.
@@ -536,6 +555,9 @@ impl<'w, 'a> Walker<'w, 'a> {
             some: eff.some,
             across: None,
         };
+        if index == 0 && eff.zero && !eff.dot && ctx.s.cap == Cap::Butt && self.outlined() {
+            return self.zero_dash(&seg);
+        }
         // §5.4: the start of the second and following segments of a subpath erases the memory.
         if index >= 1 {
             self.gradient.memory = None;
@@ -592,6 +614,37 @@ impl<'w, 'a> Walker<'w, 'a> {
         }
         self.prev = Some(seg);
         Ok(())
+    }
+
+    /// A dash of length 0 with butt ends in an outline: the line across the path, without area (ISO
+    /// 32000-2, 8.5.3.2 and 8.4.3.3). The pixel along the path is the renderer's (10.7.4); its piece
+    /// is counted as there, before the window, which holds a query to its budget.
+    ///
+    fn zero_dash(&mut self, s: &Seg) -> Result<(), Error> {
+        let ctx = self.ctx;
+        let shape = Shape {
+            matrix: &ctx.matrix,
+            cap: ctx.s.cap,
+            check: ctx.check,
+            r0: ctx.s.reflected,
+        };
+        let mut outline = Outline::default();
+        piece::build(&mut outline, s, None, Start::Cap, End::Cap, &shape)?;
+        charge(
+            "stroke_edges",
+            &mut self.spent.edges,
+            outline.edges(ctx.tolerance),
+            ctx.s.limits.edges,
+        )?;
+        self.spent.pieces += 1;
+        let (a, b) = (add(s.o, s.p), sub(s.o, s.p));
+        match self.marks.as_mut() {
+            Some(marks) => {
+                let reach = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
+                give(marks, Some(reach), || Mark::Thin(a, b))
+            }
+            None => Ok(()),
+        }
     }
 
     /// The vertex type after `s` (§7.3).
@@ -675,6 +728,12 @@ impl<'w, 'a> Walker<'w, 'a> {
             && !matches!(end, End::Cap | End::NoJoin)
         {
             piece::under(&mut outline, s, n, ctx.s.reflected)?;
+        }
+        if let Some(n) = next.filter(|n| n.nf)
+            && matches!(end, End::Join(_) | End::Arc)
+            && self.outlined()
+        {
+            piece::swept(&mut outline, s, n);
         }
         self.fill(outline)
     }

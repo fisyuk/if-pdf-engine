@@ -1,16 +1,20 @@
 //! Writing: bytes of replacements, glyph forms, editing of resource dictionaries in the holders,
 //! freeing of the unreachable, in one transaction.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, OnceLock};
 
 use ifpdf_content::edit::{Rewrite, Scope};
-use ifpdf_cos::Entry;
+use ifpdf_cos::{Entry, Parsed};
 use ifpdf_font::{Outline, OutlineSegment};
 use ifpdf_model::{
-    Body, Bytes, Chain, Dict, Document, EditOptions, Name, ObjId, Object, Put, StreamData,
+    Body, Bytes, Chain, Dict, Document, EditOptions, Name, ObjId, Object, Put, Resources, Step,
+    StreamData,
 };
 
 use crate::collect::chosen::Chosen;
-use crate::collect::{COMPARED, Collected, Form, Op, Piece, Shape, Site, Stroke, Type3Form};
+use crate::collect::{
+    COMPARED, Collected, Form, Op, Piece, Shape, Site, Stroke, Type3Form, compare,
+};
 use crate::{Error, Report, codes};
 
 /// Number: rounding to `d` digits, then `number` (no exponent, −0 → 0).
@@ -555,8 +559,8 @@ fn type3_stream(
         }
     };
     let mut dict = form_dict(bbox, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])?;
-    dict.insert(Name::new("Matrix"), t.matrix.clone());
-    if let Some(Object::Ref(r)) = &t.resources {
+    dict.insert(Name::new("Matrix"), t.source.matrix.clone());
+    if let Some(Object::Ref(r)) = &t.source.resources {
         dict.insert(Name::new("Resources"), Object::Ref(*r));
     }
     if t.group {
@@ -602,53 +606,121 @@ pub(crate) enum Holder {
     In(ObjId),
 }
 
-pub(crate) fn get_dict(doc: &Document, o: &Object) -> Option<Dict> {
-    match o {
-        Object::Dict(d) => Some(d.clone()),
-        Object::Ref(r) => match &doc.get(*r).ok()??.body {
-            Body::Object(Object::Dict(d)) => Some(d.clone()),
-            Body::Stream(s) => Some(s.dict.clone()),
-            _ => None,
-        },
-        _ => None,
-    }
+/// A dictionary of the document without a copy of it: one written directly, or that of an object, which
+/// for a stream is its own.
+pub(crate) enum DictRef<'a> {
+    Direct(&'a Dict),
+    /// Made by [`dict_in`] alone: the object has a dictionary.
+    Parsed(Arc<Parsed>),
 }
 
-fn holder_dict(doc: &Document, id: ObjId) -> Option<Dict> {
-    match &doc.get(id).ok()??.body {
-        Body::Object(Object::Dict(d)) => Some(d.clone()),
-        Body::Stream(s) => Some(s.dict.clone()),
-        _ => None,
-    }
-}
+impl std::ops::Deref for DictRef<'_> {
+    type Target = Dict;
 
-/// Holder of the resources of the stream `stream` (of the page `page` for `/Contents` parts).
-pub(crate) fn stream_holder(doc: &Document, stream: ObjId, page: Option<usize>) -> Option<Holder> {
-    if let Some(n) = page {
-        let p = doc.page(n)?.ok()?;
-        let mut id = p.id()?;
-        for _ in 0..64 {
-            let d = holder_dict(doc, id)?;
-            match d.get(b"Resources") {
-                Some(Object::Ref(r)) => return Some(Holder::Dict(*r)),
-                Some(_) => return Some(Holder::In(id)),
-                None => id = d.get(b"Parent")?.as_ref_id()?,
+    fn deref(&self) -> &Dict {
+        static EMPTY: OnceLock<Dict> = OnceLock::new();
+        match self {
+            DictRef::Direct(dict) => dict,
+            DictRef::Parsed(parsed) => {
+                body_dict(parsed).unwrap_or_else(|| EMPTY.get_or_init(Dict::default))
             }
         }
-        return None;
     }
-    let d = holder_dict(doc, stream)?;
-    match d.get(b"Resources")? {
-        Object::Ref(r) => Some(Holder::Dict(*r)),
-        _ => Some(Holder::In(stream)),
+}
+
+fn body_dict(parsed: &Parsed) -> Option<&Dict> {
+    match &parsed.body {
+        Body::Object(Object::Dict(dict)) => Some(dict),
+        Body::Stream(stream) => Some(&stream.dict),
+        Body::Object(_) => None,
     }
+}
+
+/// The object at the end of the reference `id` (ISO 32000-2, 7.3.10).
+pub(crate) fn end(doc: &Document, id: ObjId) -> Option<ObjId> {
+    match doc.follow(id) {
+        Ok(Chain::End(end)) => Some(end),
+        _ => None,
+    }
+}
+
+/// The dictionary of the object `id`.
+pub(crate) fn dict_in(doc: &Document, id: ObjId) -> Option<DictRef<'static>> {
+    let parsed = doc.get(id).ok()??;
+    body_dict(&parsed)?;
+    Some(DictRef::Parsed(parsed))
+}
+
+/// The dictionary that `o` is, direct or by reference.
+pub(crate) fn dict_at<'a>(doc: &Document, o: &'a Object) -> Option<DictRef<'a>> {
+    match o {
+        Object::Dict(dict) => Some(DictRef::Direct(dict)),
+        Object::Ref(id) => dict_in(doc, end(doc, *id)?),
+        _ => None,
+    }
+}
+
+/// What a copy of `of` takes: 64 bytes an array item or a pair of a dictionary, as the store counts a
+/// parsed object, and the bytes of names, strings and reals.
+pub(crate) fn copy_weight<'a>(of: impl IntoIterator<Item = &'a Object>) -> usize {
+    const ITEM: usize = 64;
+    let mut sum = 0usize;
+    let mut stack: Vec<&Object> = of.into_iter().collect();
+    while let Some(o) = stack.pop() {
+        sum = sum.saturating_add(match o {
+            Object::Array(items) => {
+                stack.extend(items);
+                items.len().saturating_mul(ITEM)
+            }
+            Object::Dict(dict) => {
+                let mut names = 0usize;
+                for (name, value) in dict.iter() {
+                    names = names.saturating_add(name.as_bytes().len());
+                    stack.push(value);
+                }
+                dict.len().saturating_mul(ITEM).saturating_add(names)
+            }
+            Object::Name(name) => name.as_bytes().len(),
+            Object::Str(bytes) => bytes.len(),
+            Object::Real(real) => real.lexeme().len(),
+            _ => 0,
+        });
+    }
+    sum
+}
+
+/// Where the resources `of` lie; `None` for empty ones and for those of an object in another.
+fn holder_of(of: &Resources<'_>) -> Option<Holder> {
+    let holder = of.holder()?;
+    match of.path() {
+        [] => Some(Holder::Dict(holder)),
+        [Step::Key(key)] if key.name().as_bytes() == b"Resources" => Some(Holder::In(holder)),
+        _ => None,
+    }
+}
+
+/// Holder of the resources of the stream `stream` (of the page `page` for `/Contents` parts), where the
+/// interpreter reads them: past references, and of a page past an entry that is none.
+pub(crate) fn stream_holder(doc: &Document, stream: ObjId, page: Option<usize>) -> Option<Holder> {
+    if let Some(n) = page {
+        return holder_of(doc.page(n)?.ok()?.resources());
+    }
+    let stream = doc.value(stream).ok()??;
+    holder_of(&Resources::of(doc, &stream).ok()?.value?)
 }
 
 /// Resource dictionary of a holder.
-fn resources_of(doc: &Document, h: Holder) -> Option<Dict> {
+fn resources_of(doc: &Document, h: Holder) -> Option<Arc<Parsed>> {
+    let (Holder::Dict(id) | Holder::In(id)) = h;
+    doc.get(id).ok()?
+}
+
+/// The resource dictionary of `h` in its object `parsed`.
+fn resources_in(h: Holder, parsed: &Parsed) -> Option<&Dict> {
+    let dict = body_dict(parsed)?;
     match h {
-        Holder::Dict(id) => holder_dict(doc, id),
-        Holder::In(id) => get_dict(doc, holder_dict(doc, id)?.get(b"Resources")?),
+        Holder::Dict(_) => Some(dict),
+        Holder::In(_) => dict.get(b"Resources")?.as_dict(),
     }
 }
 
@@ -756,6 +828,57 @@ pub(crate) const KEPT_DR: &str = "/AcroForm /DR";
 pub(crate) const KEPT_TYPE3: &str = "Type 3 font resources";
 pub(crate) const KEPT_OTHER: &str = "reachable not through a resource dictionary";
 
+/// What a dictionary that [`holders`] walks is to the object that names it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Role {
+    Appearance,
+    States,
+    Form,
+    Font,
+    /// `/DR` or a kept `/Resources`: both go through [`Holders::keep`].
+    Kept,
+}
+
+/// What [`holders`] has walked: an object once in each role it has. In a damaged file one object is an
+/// `/AP` and its own states, and only the second walk finds what stands there.
+#[derive(Default)]
+struct Walks {
+    seen: BTreeSet<(Role, ObjId)>,
+    walked: Walked,
+}
+
+impl Walks {
+    /// The dictionary `o` to walk as `role`; `None` for an object that was walked so.
+    fn first<'a>(&mut self, doc: &Document, role: Role, o: &'a Object) -> Option<DictRef<'a>> {
+        let dict = match o {
+            Object::Ref(id) => {
+                let end = end(doc, *id)?;
+                if !self.seen.insert((role, end)) {
+                    return None;
+                }
+                dict_in(doc, end)?
+            }
+            o => dict_at(doc, o)?,
+        };
+        self.walked.add(role, dict.len());
+        Some(dict)
+    }
+}
+
+/// Entries that [`holders`] has walked, by [`Role`]: counted in the unit tests.
+#[derive(Default)]
+struct Walked(#[cfg(test)] [usize; 5]);
+
+impl Walked {
+    #[cfg_attr(not(test), allow(clippy::unused_self))]
+    fn add(&mut self, _role: Role, _entries: usize) {
+        #[cfg(test)]
+        {
+            self.0[_role as usize] += _entries;
+        }
+    }
+}
+
 /// Holders of resource dictionaries (R7), a walk by entry.
 pub(crate) struct Holders {
     /// All `/Resources` dictionaries by holders.
@@ -768,45 +891,56 @@ pub(crate) struct Holders {
     pub whole: BTreeSet<ObjId>,
     /// Annotation appearances with text that the pass did not execute.
     pub appearances: u64,
+    walks: Walks,
 }
 
 impl Holders {
-    /// The fonts and the ExtGStates of `res`, a dictionary that stays for the reason `why`.
-    fn keep(&mut self, doc: &Document, res: &Dict, why: &'static str) {
-        for f in fonts_of(doc, res) {
-            self.fonts.entry(f).or_insert(why);
-        }
+    /// The fonts and the ExtGStates of `res`, a dictionary that stays for the reason `why`. Of an object
+    /// that several holders name the first reason holds.
+    fn keep(&mut self, doc: &Document, res: &Object, why: &'static str) {
+        let Some(res) = self.walks.first(doc, Role::Kept, res) else {
+            return;
+        };
         let fonts = &mut self.fonts;
-        each_state(doc, res, &mut self.whole, &mut |_, state| {
-            if let Some(StateFont::Object(f)) = state_font(doc, state) {
-                fonts.entry(f).or_insert(why);
+        let names = res
+            .get(b"Font")
+            .and_then(|o| self.walks.first(doc, Role::Font, o));
+        for (_, font) in names.iter().flat_map(|names| names.iter()) {
+            if let Some(font) = font.as_ref_id().and_then(|id| end(doc, id)) {
+                fonts.entry(font).or_insert(why);
+            }
+        }
+        each_state(doc, &res, &mut self.whole, &mut |_, state| {
+            let object = |font: SetFont<'_>| match font {
+                SetFont::Object(font) => Some(font),
+                SetFont::Direct(..) => None,
+            };
+            if let Some(font) = set_font(doc, state, object) {
+                fonts.entry(font).or_insert(why);
             }
         });
     }
 }
 
 /// Streams of annotation appearances `/AP` (`/N`, `/D`, `/R`; a stream or a state dictionary).
-fn appearance_streams(doc: &Document, ap: &Dict, out: &mut BTreeSet<ObjId>) {
-    for key in [&b"N"[..], b"D", b"R"] {
-        let mut push = |o: &Object| {
-            if let Some(r) = o.as_ref_id()
-                && let Ok(Some(p)) = doc.get(r)
-            {
-                match &p.body {
-                    Body::Stream(_) => {
-                        out.insert(r);
-                    }
-                    Body::Object(Object::Dict(states)) => {
-                        for (_, v) in states.iter() {
-                            if let Some(r) = v.as_ref_id() {
-                                out.insert(r);
-                            }
-                        }
-                    }
-                    Body::Object(_) => {}
-                }
-            }
+fn appearance_streams(doc: &Document, ap: &Dict, out: &mut BTreeSet<ObjId>, walks: &mut Walks) {
+    let mut push = |o: &Object| {
+        let Some(id) = o.as_ref_id().and_then(|id| end(doc, id)) else {
+            return;
         };
+        if walks.seen.contains(&(Role::States, id)) {
+            return;
+        }
+        if let Ok(Some(p)) = doc.get(id)
+            && matches!(p.body, Body::Stream(_))
+        {
+            out.insert(id);
+        } else if let Some(states) = walks.first(doc, Role::States, &Object::Ref(id)) {
+            let streams = states.iter().filter_map(|(_, v)| v.as_ref_id());
+            out.extend(streams.filter_map(|id| end(doc, id)));
+        }
+    };
+    for key in [&b"N"[..], b"D", b"R"] {
         match ap.get(key) {
             Some(Object::Dict(states)) => states.iter().for_each(|(_, v)| push(v)),
             Some(o) => push(o),
@@ -833,22 +967,37 @@ impl StateFont {
     }
 }
 
-/// The font in `state`; `None` for a value that is no array of a font and a number.
-pub(crate) fn state_font(doc: &Document, state: &Dict) -> Option<StateFont> {
-    let resolve = |o: &Object| ifpdf_content::edit::resolve(doc, o).ok()?;
-    let Object::Array(a) = resolve(state.get(b"Font")?)? else {
-        return None;
+/// The font that an ExtGState sets.
+pub(crate) enum SetFont<'a> {
+    /// The object at the end of its reference.
+    Object(ObjId),
+    /// A dictionary written in the array; with the object that the array is, if it is one.
+    Direct(Option<ObjId>, &'a Dict),
+}
+
+/// What `f` makes of the font in `state`; `None` for a value that is no array of a font and a number.
+pub(crate) fn set_font<R>(
+    doc: &Document,
+    state: &Dict,
+    f: impl FnOnce(SetFont<'_>) -> Option<R>,
+) -> Option<R> {
+    let font = state.get(b"Font")?;
+    let at = match font {
+        Object::Ref(id) => Some(end(doc, *id)?),
+        _ => None,
     };
-    if !matches!(resolve(a.get(1)?)?, Object::Int(_) | Object::Real(_)) {
-        return None;
-    }
-    match a.first()? {
-        Object::Dict(font) => StateFont::direct(font),
-        font => match doc.follow(font.as_ref_id()?) {
-            Ok(Chain::End(end)) => Some(StateFont::Object(end)),
-            _ => None,
-        },
-    }
+    value(doc, font, |array| {
+        let Object::Array(a) = array else {
+            return None;
+        };
+        value(doc, a.get(1)?, |size| {
+            matches!(size, Object::Int(_) | Object::Real(_)).then_some(())
+        })?;
+        f(match a.first()? {
+            Object::Dict(font) => SetFont::Direct(at, font),
+            font => SetFont::Object(end(doc, font.as_ref_id()?)?),
+        })
+    })
 }
 
 /// Where an ExtGState of a resource dictionary is written.
@@ -868,10 +1017,7 @@ fn each_state(
     seen: &mut BTreeSet<ObjId>,
     f: &mut dyn FnMut(StateAt<'_>, &Dict),
 ) {
-    let end = |id: ObjId| match doc.follow(id) {
-        Ok(Chain::End(end)) => Some(end),
-        _ => None,
-    };
+    let end = |id: ObjId| end(doc, id);
     let mut walk = |states: &Dict, at: Option<ObjId>, seen: &mut BTreeSet<ObjId>| {
         for (name, state) in states.iter() {
             match state {
@@ -949,13 +1095,30 @@ impl StateFonts {
         all: &BTreeSet<Holder>,
         kept: &BTreeMap<Holder, &'static str>,
         mut whole: BTreeSet<ObjId>,
-    ) -> Self {
+        limits: &crate::Limits,
+    ) -> Result<Self, Error> {
         let mut out = StateFonts::default();
+        // Whether the font written directly in an array that is an object goes: asked once for it.
+        let mut arrays: BTreeMap<ObjId, bool> = BTreeMap::new();
+        let mut goes = |state: &Dict| {
+            let direct =
+                |font: &Dict| StateFont::direct(font).is_some_and(|f| c.gs_fonts.contains(&f));
+            let goes = |font: SetFont<'_>| {
+                Some(match font {
+                    SetFont::Object(id) => c.gs_fonts.contains(&StateFont::Object(id)),
+                    SetFont::Direct(None, font) => direct(font),
+                    SetFont::Direct(Some(at), font) => {
+                        *arrays.entry(at).or_insert_with(|| direct(font))
+                    }
+                })
+            };
+            set_font(doc, state, goes) == Some(true)
+        };
         // The names inside `res`; the objects go to `out`.
         let mut states = |out: &mut StateFonts, res: &Dict| {
             let mut inside = Vec::new();
             each_state(doc, res, &mut whole, &mut |at, state| {
-                if !state_font(doc, state).is_some_and(|f| c.gs_fonts.contains(&f)) {
+                if !goes(state) {
                     return;
                 }
                 match at {
@@ -972,19 +1135,26 @@ impl StateFonts {
         };
         if !c.gs_fonts.is_empty() {
             for h in all.iter().filter(|h| !kept.contains_key(h)) {
-                if let Some(res) = resources_of(doc, *h) {
-                    let names = states(&mut out, &res);
+                if let Some(parsed) = resources_of(doc, *h)
+                    && let Some(res) = resources_in(*h, &parsed)
+                {
+                    let names = states(&mut out, res);
                     if !names.is_empty() {
                         out.inside.insert(*h, names);
                     }
                 }
             }
         }
+        let mut memory = c.memory;
         for f in &c.forms {
             if let Form::Type3(t) = f
-                && let Some(Object::Dict(d)) = &t.resources
+                && let Some(Object::Dict(d)) = &t.source.resources
                 && !out.copies.contains_key(&t.font)
             {
+                memory = memory.saturating_add(copy_weight(&t.source.resources));
+                if memory > limits.memory {
+                    return Err(Error::limit("memory", limits.memory as u64));
+                }
                 let names = states(&mut out, d);
                 let mut copy = d.clone();
                 copy.remove(b"Font");
@@ -992,26 +1162,21 @@ impl StateFonts {
                 out.copies.insert(t.font.clone(), copy);
             }
         }
-        out
+        Ok(out)
     }
 }
 
-/// Fonts of the resource dictionary `res` (entries of `/Font`, direct or indirect).
-fn fonts_of(doc: &Document, res: &Dict) -> Vec<ObjId> {
-    res.get(b"Font")
-        .and_then(|f| get_dict(doc, f))
-        .map(|f| f.iter().filter_map(|(_, v)| v.as_ref_id()).collect())
-        .unwrap_or_default()
-}
-
 /// Holders of resource dictionaries (R7): a walk by entry; an unexecuted holder is a stream with
-/// text that the pass did not execute, a Type 3 dictionary, `/AcroForm /DR`.
+/// text that the pass did not execute, a Type 3 dictionary, `/AcroForm /DR`. The streams asked for
+/// text decode at most `bytes` together.
 pub(crate) fn holders(
     doc: &Document,
     executed: &BTreeSet<ObjId>,
     translated: &BTreeSet<ObjId>,
     limit: usize,
+    bytes: usize,
 ) -> Result<Holders, Error> {
+    let mut reading = ifpdf_content::edit::Reading::new(doc, bytes);
     let store = doc.store();
     let seen = reachable(store, limit)?;
     let mut appearance = BTreeSet::new();
@@ -1021,13 +1186,15 @@ pub(crate) fn holders(
         fonts: BTreeMap::new(),
         whole: BTreeSet::new(),
         appearances: 0,
+        walks: Walks::default(),
     };
     for id in &seen {
         if let Ok(Some(p)) = store.get(*id)
             && let Body::Object(Object::Dict(d)) = &p.body
-            && let Some(ap) = d.get(b"AP").and_then(|a| get_dict(doc, a))
+            && let Some(ap) = d.get(b"AP")
+            && let Some(ap) = out.walks.first(doc, Role::Appearance, ap)
         {
-            appearance_streams(doc, &ap, &mut appearance);
+            appearance_streams(doc, &ap, &mut appearance, &mut out.walks);
         }
     }
     for id in &seen {
@@ -1039,19 +1206,14 @@ pub(crate) fn holders(
             Body::Stream(s) => (&s.dict, true),
             _ => continue,
         };
-        if let Some(dr) = dict
-            .get(b"AcroForm")
-            .and_then(|a| get_dict(doc, a))
-            .and_then(|a| a.get(b"DR").and_then(|r| get_dict(doc, r)))
+        if let Some(form) = dict.get(b"AcroForm")
+            && let Some(form) = out.walks.first(doc, Role::Form, form)
+            && let Some(dr) = form.get(b"DR")
         {
-            out.keep(doc, &dr, KEPT_DR);
-            if let Some(Object::Ref(r)) = dict
-                .get(b"AcroForm")
-                .and_then(|a| get_dict(doc, a))
-                .and_then(|a| a.get(b"DR").cloned())
-            {
-                out.kept.entry(Holder::Dict(r)).or_insert(KEPT_DR);
+            if let Some(dr) = dr.as_ref_id().and_then(|id| end(doc, id)) {
+                out.kept.entry(Holder::Dict(dr)).or_insert(KEPT_DR);
             }
+            out.keep(doc, dr, KEPT_DR);
         }
         // A Type 3 dictionary holds its `/Resources` unexecuted only if the font stayed; for a
         // translated one its `/Font` follows R7.
@@ -1062,7 +1224,7 @@ pub(crate) fn holders(
         let unexecuted = stream
             && !executed.contains(id)
             && (dict.contains_key(b"Resources") || appearance.contains(id))
-            && crate::shows_text(doc, *id);
+            && crate::shows_text(&mut reading, *id);
         if unexecuted && appearance.contains(id) {
             out.appearances += 1;
         }
@@ -1070,7 +1232,10 @@ pub(crate) fn holders(
             continue;
         };
         let h = match res {
-            Object::Ref(r) => Holder::Dict(*r),
+            Object::Ref(r) => match end(doc, *r) {
+                Some(end) => Holder::Dict(end),
+                None => continue,
+            },
             _ => Holder::In(*id),
         };
         out.all.insert(h);
@@ -1084,9 +1249,7 @@ pub(crate) fn holders(
             continue;
         };
         out.kept.entry(h).or_insert(why);
-        if let Some(res) = get_dict(doc, res) {
-            out.keep(doc, &res, why);
-        }
+        out.keep(doc, res, why);
     }
     Ok(out)
 }
@@ -1122,7 +1285,13 @@ pub(crate) fn commit(
     report: &mut Report,
 ) -> Result<(), Error> {
     // Holders and form names are by entry.
-    let holders = holders(doc, &c.executed, &c.type3_fonts, limits.holders)?;
+    let holders = holders(
+        doc,
+        &c.executed,
+        &c.type3_fonts,
+        limits.holders,
+        limits.bytes,
+    )?;
     // One replacement per place: its variants must agree (R8), one d per stream.
     let mut spent = 0usize;
     let mut writes = Vec::new();
@@ -1149,7 +1318,7 @@ pub(crate) fn commit(
             });
         }
     }
-    let ready = ready(doc, c, writes, Some(holders), limits, None)?;
+    let ready = ready(doc, c, writes, Some(holders), limits, &mut spent, None)?;
     write(doc, c, ready, modified, keep_unreachable, limits, report)
 }
 
@@ -1164,13 +1333,14 @@ pub(crate) fn commit_chosen(
     limits: &crate::Limits,
     report: &mut Report,
 ) -> Result<(), Error> {
+    let mut spent = 0usize;
     loop {
         let (writes, places) = chosen.writes();
         if writes.is_empty() {
             return Ok(());
         }
         let mut failed = Vec::new();
-        let ready = ready(doc, c, writes, None, limits, Some(&mut failed))?;
+        let ready = ready(doc, c, writes, None, limits, &mut spent, Some(&mut failed))?;
         if failed.is_empty() {
             return write(doc, c, ready, modified, keep_unreachable, limits, report);
         }
@@ -1236,11 +1406,204 @@ struct Ready {
     prepared: ifpdf_content::edit::Prepared,
     names: Vec<Vec<u8>>,
     groups: BTreeMap<usize, (Vec<Piece>, f64)>,
-    targets: BTreeMap<Holder, BTreeSet<usize>>,
+    /// The holders that get forms, in their `/XObject` or in the object that it refers to.
+    gets: BTreeSet<Holder>,
+    /// The forms of a dictionary, in the order of the new entries.
+    entries: BTreeMap<Target, Vec<usize>>,
     puts: BTreeMap<usize, Put>,
     state_fonts: StateFonts,
     /// `None` with a list: no font leaves.
     holders: Option<Holders>,
+}
+
+/// A dictionary that gets the names of forms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Target {
+    /// The `/XObject` object of one or more holders.
+    Object(ObjId),
+    /// The direct `/XObject` of a holder; one that has none, or a reference to no dictionary, gets it.
+    In(Holder),
+}
+
+/// Where the names of the forms that the holder `h` gets are written.
+fn target(doc: &Document, h: Holder) -> Target {
+    let of = |parsed: &Parsed| {
+        let id = resources_in(h, parsed)?.get(b"XObject")?.as_ref_id()?;
+        let end = end(doc, id)?;
+        let dict = matches!(&doc.get(end).ok()??.body, Body::Object(Object::Dict(_)));
+        dict.then_some(Target::Object(end))
+    };
+    let found = resources_of(doc, h).and_then(|parsed| of(&parsed));
+    found.unwrap_or(Target::In(h))
+}
+
+/// The forms of each dictionary, in the order of its new entries: by holder, then by form. Each pair is
+/// an entry of the output, and more of them than `bound` are [`codes::LIMIT`].
+fn entries(
+    targets: &BTreeMap<Holder, (Target, BTreeSet<ObjId>)>,
+    uses: &BTreeMap<ObjId, BTreeSet<usize>>,
+    bound: usize,
+) -> Result<BTreeMap<Target, Vec<usize>>, Error> {
+    #[derive(Default)]
+    struct Of<'a> {
+        streams: BTreeSet<&'a ObjId>,
+        has: BTreeSet<usize>,
+        order: Vec<usize>,
+    }
+    let mut all: BTreeMap<Target, Of<'_>> = BTreeMap::new();
+    let mut pairs = 0usize;
+    for (target, streams) in targets.values() {
+        let of = all.entry(*target).or_default();
+        let from = of.order.len();
+        for stream in streams {
+            // The holders of one dictionary mostly run the same streams.
+            if !of.streams.insert(stream) {
+                continue;
+            }
+            for form in uses.get(stream).into_iter().flatten() {
+                if of.has.insert(*form) {
+                    pairs += 1;
+                    if pairs > bound {
+                        return Err(Error::limit("resource entries", bound as u64));
+                    }
+                    of.order.push(*form);
+                }
+            }
+        }
+        if let Some(new) = of.order.get_mut(from..) {
+            new.sort_unstable();
+        }
+    }
+    Ok(all.into_iter().map(|(at, of)| (at, of.order)).collect())
+}
+
+/// The names of all forms: `/TPn`, or where that is taken the first free `/TPn_k` (R6). Taken are the
+/// names of the `/XObject` dictionaries that the form is written into, and the taken names of the pages
+/// that show it (`taken_by_page`). `spent` counts the lookups.
+fn form_names(
+    doc: &Document,
+    c: &Collected,
+    uses: &BTreeMap<ObjId, BTreeSet<usize>>,
+    targets: &BTreeMap<Holder, (Target, BTreeSet<ObjId>)>,
+    limits: &crate::Limits,
+    spent: &mut usize,
+    failed: &mut Option<&mut Vec<(Vec<Failed>, Error)>>,
+) -> Result<Vec<Vec<u8>>, Error> {
+    type Taken = Arc<BTreeSet<Name>>;
+    const PREFIX: &[u8] = b"TP";
+    // What is kept of each dictionary, and the dictionaries of each stream.
+    let mut memory = c.memory;
+    let mut dicts: BTreeMap<Target, Taken> = BTreeMap::new();
+    let mut of_stream: BTreeMap<ObjId, BTreeSet<Target>> = BTreeMap::new();
+    for (h, (target, streams)) in targets {
+        for stream in streams {
+            of_stream.entry(*stream).or_default().insert(*target);
+        }
+        if dicts.contains_key(target) {
+            continue;
+        }
+        let parsed = resources_of(doc, *h);
+        let x = parsed
+            .as_ref()
+            .and_then(|parsed| dict_at(doc, resources_in(*h, parsed)?.get(b"XObject")?));
+        let mut names = BTreeSet::new();
+        for (name, _) in x.iter().flat_map(|x| x.iter()) {
+            if name.as_bytes().starts_with(PREFIX) {
+                memory = memory.saturating_add(64 + name.as_bytes().len());
+                if memory > limits.memory {
+                    return Err(Error::limit("memory", limits.memory as u64));
+                }
+                names.insert(name.clone());
+            }
+        }
+        dicts.insert(*target, Arc::new(names));
+    }
+    let pages: BTreeSet<usize> = uses
+        .keys()
+        .flat_map(|stream| c.pages.get(stream).into_iter().flatten().copied())
+        .collect();
+    let pages: Vec<usize> = pages.into_iter().collect();
+    let of = &[ifpdf_model::Category::XObject];
+    let left = limits.memory.saturating_sub(memory);
+    let ask = |pages: &[usize]| {
+        let names = ifpdf_content::edit::taken_by_page(doc, pages, of, PREFIX, left);
+        names.map_err(|e| Error::model(&e))
+    };
+    let taken = match ask(&pages) {
+        Ok(taken) => taken,
+        // With a list the pages that fail are told one by one, and the names are not for use.
+        Err(error) if failed.is_some() && error.code != codes::LIMIT => {
+            let mut known = false;
+            for page in pages {
+                if let Err(error) = ask(&[page]) {
+                    refuse(failed, [Failed::Page(page)], error)?;
+                    known = true;
+                }
+            }
+            if !known {
+                return Err(error);
+            }
+            return Ok((0..c.forms.len()).map(|i| form_name(i, 0)).collect());
+        }
+        Err(error) => return Err(error),
+    };
+    // The forms whose first name is among those taken; a set is told by its address here.
+    let mut met = vec![false; c.forms.len()];
+    let mut seen = BTreeSet::new();
+    for names in taken.iter().chain(dicts.values()) {
+        if !seen.insert(Arc::as_ptr(names)) {
+            continue;
+        }
+        for name in names.iter() {
+            let digits = name.as_bytes().strip_prefix(PREFIX).unwrap_or_default();
+            let number = std::str::from_utf8(digits)
+                .ok()
+                .and_then(|d| d.parse().ok());
+            if let Some(i) = number.and_then(|n: usize| n.checked_sub(1))
+                && let Some(met) = met.get_mut(i)
+            {
+                *met = true;
+            }
+        }
+    }
+    let mut callers: BTreeMap<usize, Vec<ObjId>> = BTreeMap::new();
+    for (stream, forms) in uses {
+        for i in forms.iter().filter(|i| met.get(**i) == Some(&true)) {
+            callers.entry(*i).or_default().push(*stream);
+        }
+    }
+    // The distinct sets of each stream, by address.
+    let sets = |stream: &ObjId| {
+        let ran = c.pages.get(stream).into_iter().flatten();
+        let pages = ran.filter_map(|p| taken.get(pages.binary_search(p).ok()?));
+        let into = of_stream.get(stream).into_iter().flatten();
+        let into = into.filter_map(|target| dicts.get(target));
+        let sets = pages.chain(into).filter(|names| !names.is_empty());
+        sets.map(|names| (Arc::as_ptr(names), names))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut known: BTreeMap<ObjId, BTreeMap<*const BTreeSet<Name>, &Taken>> = BTreeMap::new();
+    let mut names = Vec::with_capacity(c.forms.len());
+    for i in 0..c.forms.len() {
+        let mut all = BTreeMap::new();
+        for stream in callers.get(&i).into_iter().flatten() {
+            let of = known.entry(*stream).or_insert_with(|| sets(stream));
+            compare(spent, of.len())?;
+            all.extend(of.iter().map(|(at, names)| (*at, *names)));
+        }
+        let mut k = 0;
+        loop {
+            let name = form_name(i, k);
+            let asked = Name::new(name.clone());
+            compare(spent, all.len())?;
+            if !all.values().any(|names| names.contains(&asked)) {
+                names.push(name);
+                break;
+            }
+            k += 1;
+        }
+    }
+    Ok(names)
 }
 
 /// The work before the transaction for `writes`, in the order of their streams: names, forms,
@@ -1251,6 +1614,7 @@ fn ready(
     mut writes: Vec<Write>,
     mut holders: Option<Holders>,
     limits: &crate::Limits,
+    spent: &mut usize,
     mut failed: Option<&mut Vec<(Vec<Failed>, Error)>>,
 ) -> Result<Ready, Error> {
     let mut uses: BTreeMap<ObjId, BTreeSet<usize>> = BTreeMap::new();
@@ -1293,17 +1657,27 @@ fn ready(
     for (pieces, _) in groups.values() {
         live.extend(shapes(pieces));
     }
-    let mut targets: BTreeMap<Holder, BTreeSet<usize>> = BTreeMap::new();
-    for (stream, forms) in &uses {
-        let pages = c.contents.get(stream);
-        let hs: Vec<Holder> = match pages {
-            Some(pages) => pages
-                .iter()
-                .filter_map(|p| stream_holder(doc, *stream, Some(*p)))
-                .collect(),
-            None => stream_holder(doc, *stream, None).into_iter().collect(),
+    // The streams with forms of each holder.
+    let mut targets: BTreeMap<Holder, BTreeSet<ObjId>> = BTreeMap::new();
+    let mut of_page: BTreeMap<usize, Option<Holder>> = BTreeMap::new();
+    for stream in uses.keys() {
+        let mut found = false;
+        let mut add = |h: Option<Holder>| {
+            if let Some(h) = h {
+                targets.entry(h).or_default().insert(*stream);
+                found = true;
+            }
         };
-        if hs.is_empty() {
+        match c.contents.get(stream) {
+            Some(pages) => {
+                for p in pages {
+                    let h = of_page.entry(*p);
+                    add(*h.or_insert_with(|| stream_holder(doc, *stream, Some(*p))));
+                }
+            }
+            None => add(stream_holder(doc, *stream, None)),
+        }
+        if !found {
             let error = Error::at(
                 codes::NOT_READY,
                 "stream with glyph forms has no resource dictionary",
@@ -1320,64 +1694,14 @@ fn ready(
                 error,
             )?;
         }
-        for h in hs {
-            targets.entry(h).or_default().extend(forms.iter().copied());
-        }
     }
-    // Form name: /TPn, taken in at least one dictionary where the form is written (the /XObject
-    // entries), or among the taken names of the pages where the form is called (`taken_names`), is
-    // /TPn_k (R6).
-    let mut form_pages: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for (stream, forms) in &uses {
-        for i in forms {
-            form_pages
-                .entry(*i)
-                .or_default()
-                .extend(c.pages.get(stream).into_iter().flatten().copied());
-        }
-    }
-    let mut taken: BTreeMap<usize, BTreeSet<Vec<u8>>> = BTreeMap::new();
-    let mut names = Vec::with_capacity(c.forms.len());
-    for i in 0..c.forms.len() {
-        let dicts: Vec<Dict> = targets
-            .iter()
-            .filter(|(_, f)| f.contains(&i))
-            .filter_map(|(h, _)| resources_of(doc, *h))
-            .filter_map(|r| r.get(b"XObject").and_then(|x| get_dict(doc, x)))
-            .collect();
-        let pages = form_pages.get(&i).cloned().unwrap_or_default();
-        for p in &pages {
-            if let std::collections::btree_map::Entry::Vacant(e) = taken.entry(*p) {
-                let names = match ifpdf_content::edit::taken_names(doc, &[*p]) {
-                    Ok(names) => names,
-                    Err(error) => {
-                        refuse(&mut failed, [Failed::Page(*p)], Error::model(&error))?;
-                        Default::default()
-                    }
-                };
-                e.insert(
-                    names
-                        .into_iter()
-                        .filter(|(cat, _)| *cat == ifpdf_model::Category::XObject)
-                        .map(|(_, n)| n.as_bytes().to_vec())
-                        .collect(),
-                );
-            }
-        }
-        let mut k = 0;
-        loop {
-            let name = form_name(i, k);
-            let busy = dicts.iter().any(|d| d.contains_key(&name))
-                || pages
-                    .iter()
-                    .any(|p| taken.get(p).is_some_and(|t| t.contains(&name)));
-            if !busy {
-                names.push(name);
-                break;
-            }
-            k += 1;
-        }
-    }
+    let targets: BTreeMap<Holder, (Target, BTreeSet<ObjId>)> = targets
+        .into_iter()
+        .map(|(h, streams)| (h, (target(doc, h), streams)))
+        .collect();
+    let entries = entries(&targets, &uses, doc.store().limits().edit_items())?;
+    let names = form_names(doc, c, &uses, &targets, limits, spent, &mut failed)?;
+    let gets = targets.into_keys().collect();
     let mut rewrite = Rewrite::new();
     let mut bytes = 0usize;
     for (k, write) in writes.iter().enumerate() {
@@ -1427,6 +1751,9 @@ fn ready(
             if let Put::Stream { data, .. } = &put {
                 bytes += data.len();
             }
+            if let Form::Type3(t) = f {
+                bytes = bytes.saturating_add(copy_weight([&t.source.matrix]));
+            }
             if bytes > limits.bytes {
                 return Err(Error::limit("bytes", limits.bytes as u64));
             }
@@ -1440,10 +1767,13 @@ fn ready(
         }
     }
     let state_fonts = match &mut holders {
-        Some(h) => StateFonts::find(doc, c, &h.all, &h.kept, std::mem::take(&mut h.whole)),
+        Some(h) => {
+            let whole = std::mem::take(&mut h.whole);
+            StateFonts::find(doc, c, &h.all, &h.kept, whole, limits)?
+        }
         None => {
             let (all, kept) = (BTreeSet::new(), BTreeMap::new());
-            StateFonts::find(doc, c, &all, &kept, BTreeSet::new())
+            StateFonts::find(doc, c, &all, &kept, BTreeSet::new(), limits)?
         }
     };
     let prepared = if failed.is_none() {
@@ -1472,7 +1802,8 @@ fn ready(
         prepared,
         names,
         groups,
-        targets,
+        gets,
+        entries,
         puts,
         state_fonts,
         holders,
@@ -1493,24 +1824,21 @@ fn write(
         prepared,
         names,
         groups,
-        targets,
+        gets,
+        entries,
         puts,
         mut state_fonts,
         holders,
     } = ready;
     let fonts_leave = holders.is_some();
-    let (all, kept, kept_fonts, appearances) = match holders {
+    let (mut all, kept, kept_fonts, appearances) = match holders {
         Some(h) => (h.all, h.kept, h.fonts, h.appearances),
-        None => (
-            targets.keys().copied().collect(),
-            BTreeMap::new(),
-            BTreeMap::new(),
-            0,
-        ),
+        None => (BTreeSet::new(), BTreeMap::new(), BTreeMap::new(), 0),
     };
+    all.extend(&gets);
     let count = puts.len() as u64;
     let options = EditOptions { modified };
-    let forms: Vec<Form> = c.forms.clone();
+    let forms = &c.forms;
     let limit = limits.reachable;
     let mut freed = (0u64, 0u64, 0u64);
     let mut remain: Vec<(String, &'static str)> = Vec::new();
@@ -1560,7 +1888,7 @@ fn write(
                 dict.insert(Name::new("Resources"), Object::Dict(r));
             }
             if let Some(Form::Type3(t)) = forms.get(i)
-                && matches!(t.resources, Some(Object::Dict(_)))
+                && matches!(t.source.resources, Some(Object::Dict(_)))
             {
                 let id = match direct.get(&t.font) {
                     Some(id) => *id,
@@ -1593,51 +1921,43 @@ fn write(
                 Ok(())
             })?;
         }
-        for h in &all {
-            let add: Vec<(Vec<u8>, ObjId)> = targets
-                .get(h)
-                .map(|f| {
-                    f.iter()
-                        .filter_map(|i| Some((names.get(*i)?.clone(), *ids.get(i)?)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let drop_font = fonts_leave && !kept.contains_key(h);
-            if add.is_empty() && !drop_font {
-                continue;
-            }
-            // An indirect /XObject is an edit of its object.
-            let xobj = resources_of_store(edit.batch().store(), *h)
-                .and_then(|r| r.get(b"XObject").and_then(Object::as_ref_id));
-            if let Some(x) = xobj
-                && !add.is_empty()
-            {
-                let add = add.clone();
-                edit.batch().edit(x, move |put| {
-                    if let Put::Object(Object::Dict(d)) = put {
-                        for (n, id) in add {
-                            d.insert(Name::new(n), Object::Ref(id));
-                        }
+        for (target, of) in entries {
+            let named = of
+                .into_iter()
+                .filter_map(|i| Some((Name::new(names.get(i)?.clone()), *ids.get(&i)?)));
+            let insert = |x: &mut Dict| {
+                for (name, id) in named {
+                    x.insert(name, Object::Ref(id));
+                }
+            };
+            match target {
+                Target::Object(x) => edit.batch().edit(x, |put| {
+                    if let Put::Object(Object::Dict(x)) = put {
+                        insert(x);
                     }
                     Ok(())
-                })?;
+                })?,
+                Target::In(h) => edit_resources(edit.batch(), h, |r| {
+                    // In its place: the order of the keys stays.
+                    let mut x = match r.insert(Name::new("XObject"), Object::Null) {
+                        Some(Object::Dict(x)) => x,
+                        _ => Dict::default(),
+                    };
+                    insert(&mut x);
+                    r.insert(Name::new("XObject"), Object::Dict(x));
+                })?,
             }
-            let direct = xobj.is_none();
+        }
+        for h in &all {
+            let drop_font = fonts_leave && !kept.contains_key(h);
+            if !drop_font && !gets.contains(h) {
+                continue;
+            }
             let inside = state_fonts.inside.remove(h).unwrap_or_default();
             edit_resources(edit.batch(), *h, move |r| {
                 if drop_font {
                     r.remove(b"Font");
                     drop_inside(r, &inside);
-                }
-                if direct && !add.is_empty() {
-                    let mut x = match r.get(b"XObject") {
-                        Some(Object::Dict(d)) => d.clone(),
-                        _ => Dict::default(),
-                    };
-                    for (n, id) in add {
-                        x.insert(Name::new(n), Object::Ref(id));
-                    }
-                    r.insert(Name::new("XObject"), Object::Dict(x));
                 }
             })?;
         }
@@ -1761,18 +2081,91 @@ fn first_page(c: &Collected, stream: ObjId) -> usize {
         .unwrap_or(0)
 }
 
-fn resources_of_store(store: &ifpdf_model::Store, h: Holder) -> Option<Dict> {
-    let dict_of = |id: ObjId| match &store.get(id).ok()??.body {
-        Body::Object(Object::Dict(d)) => Some(d.clone()),
-        Body::Stream(s) => Some(s.dict.clone()),
-        _ => None,
-    };
-    match h {
-        Holder::Dict(id) => dict_of(id),
-        Holder::In(id) => match dict_of(id)?.get(b"Resources")? {
-            Object::Dict(d) => Some(d.clone()),
-            Object::Ref(r) => dict_of(*r),
-            _ => None,
-        },
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use ifpdf_model::{Document, ObjId};
+
+    use super::{Holder, Holders, KEPT_DR, KEPT_TYPE3, Target};
+    use crate::collect::tests::{document, stream};
+
+    fn walk(doc: &Document) -> Holders {
+        let none = BTreeSet::new();
+        super::holders(doc, &none, &none, 1 << 20, 1 << 20).unwrap()
+    }
+
+    /// What many objects name is walked once for each role it has, and the reasons stay. A
+    /// dictionary that is an `/AP` and its own states is walked in both roles.
+    #[test]
+    fn what_objects_share_is_walked_once() {
+        let (objects, entries) = (1_000, 1_000);
+        let of = |objects: usize| {
+            let named: String = (0..objects).map(|i| format!("{} 0 R ", 13 + i)).collect();
+            let states: String = (0..entries).map(|i| format!("/S{i} 8 0 R ")).collect();
+            let fonts: String = (0..entries).map(|i| format!("/F{i} 9 0 R ")).collect();
+            let mut all = vec![
+                format!("<< /Type /Catalog /Pages 2 0 R /Other [{named} 10 0 R] >>"),
+                "<< /Type /Pages /Kids [] /Count 0 >>".to_owned(),
+                "<< /N 4 0 R >>".to_owned(),
+                format!("<< {states} >>"),
+                "<< /Fields [] /DR 6 0 R >>".to_owned(),
+                "<< /Font 7 0 R /ExtGState << /G << /Font [12 0 R 1] >> >> >>".to_owned(),
+                format!("<< {fonts} >>"),
+                stream("", "q Q"),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+                "<< /AP 11 0 R >>".to_owned(),
+                format!("<< /N 11 0 R /Off {} 0 R >>", 13 + objects),
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_owned(),
+            ];
+            all.extend((0..objects).map(|_| {
+                "<< /Subtype /Type3 /AP 3 0 R /AcroForm 5 0 R /Resources 6 0 R >>".to_owned()
+            }));
+            all.push(stream("", "BT /F 1 Tf (a) Tj ET"));
+            walk(&document(&all))
+        };
+        let (one, many) = (of(1), of(objects));
+        println!(
+            "entries walked: {:?} and {:?}",
+            one.walks.walked.0, many.walks.walked.0
+        );
+        assert!(one.fonts == many.fonts && one.kept == many.kept);
+        let id = |num| ObjId { num, r#gen: 0 };
+        for (font, why) in [(9, KEPT_DR), (12, KEPT_DR)] {
+            assert_eq!(many.fonts.get(&id(font)), Some(&why));
+        }
+        assert_eq!(many.kept.len(), 1);
+        assert_ne!(many.kept.values().next(), Some(&KEPT_TYPE3));
+        assert_eq!((one.appearances, many.appearances), (1, 1));
+        for (one, many) in one.walks.walked.0.iter().zip(many.walks.walked.0) {
+            assert!(many <= one + objects, "{many} entries against {one}");
+        }
+    }
+
+    /// The entries stop at the bound while they are made, 10,000 of them here; a dictionary of many
+    /// holders has each form once, in the order in which the holders give them.
+    #[test]
+    fn the_entries_of_the_output_are_bounded() {
+        let id = |num| ObjId { num, r#gen: 0 };
+        let uses = BTreeMap::from([
+            (id(1), (0..100).collect()),
+            (id(2), BTreeSet::from([100, 7])),
+        ]);
+        let holder =
+            |at: fn(u32) -> Target| move |n| (Holder::In(id(n)), (at(n), BTreeSet::from([id(1)])));
+        let own = |n| Target::In(Holder::In(ObjId { num: n, r#gen: 0 }));
+        let each: BTreeMap<_, _> = (10..110).map(holder(own)).collect();
+        assert_eq!(
+            super::entries(&each, &uses, 1_000).unwrap_err().code,
+            crate::codes::LIMIT
+        );
+        assert_eq!(super::entries(&each, &uses, 10_000).unwrap().len(), 100);
+        let one = |_| Target::Object(ObjId { num: 5, r#gen: 0 });
+        let mut shared: BTreeMap<_, _> = (10..110).map(holder(one)).collect();
+        shared.insert(Holder::In(id(9)), (one(9), BTreeSet::from([id(2)])));
+        let found = super::entries(&shared, &uses, 101).unwrap();
+        let mut order = vec![7, 100];
+        order.extend((0..100).filter(|form| *form != 7));
+        assert_eq!(found, BTreeMap::from([(one(9), order)]));
     }
 }

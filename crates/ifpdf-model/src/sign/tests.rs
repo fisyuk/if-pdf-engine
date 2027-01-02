@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use ifpdf_cos::testing::{Builder, Row};
 use ifpdf_cos::{Bytes, Limits};
 
-use super::{Source, Walk, signed_with};
+use super::{Source, Walk, docmdp, perms, signed_with};
 use crate::Document;
+use crate::steps::of;
 
 /// A file: catalog 1 with `/AcroForm << /Fields [fields] >>`, root 2, page 3, content 4; `bodies` —
 /// the other bodies in ascending number.
@@ -128,4 +129,161 @@ fn walk_beyond_items_is_a_limit() {
         walk.pushed > limits.items && walk.peak <= limits.items,
         "{walk:?}"
     );
+}
+
+/// Certifying permissions of a file whose signature 21 has the `/Reference` `items`.
+fn certified(items: &str, bodies: &[(u32, String)]) -> (Result<Option<i64>, String>, usize) {
+    let mut all = vec![
+        (
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP 21 0 R >> >>".into(),
+        ),
+        (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into()),
+        (
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>".into(),
+        ),
+        (21, format!("<< /Type /Sig /Reference [{items}] >>")),
+    ];
+    all.extend(bodies.iter().cloned());
+    let doc = crate::steps::open(&all);
+    let src = Source::of(&doc);
+    let (p, _, copied) = of(|| docmdp(src, &perms(src)?.expect("/Perms")));
+    (p, copied)
+}
+
+/// A reference dictionary of 10,000 keys, of the transform `method`.
+fn long_reference(method: &str) -> String {
+    let keys: String = (0..10_000).map(|key| format!("/K{key} 0 ")).collect();
+    format!("<< /TransformMethod /{method} {keys} >>")
+}
+
+/// A thousand references to one reference dictionary, one of them through another object: it is
+/// judged once, and nothing of it is copied.
+#[test]
+fn a_shared_reference_dictionary_is_judged_once() {
+    let items = format!("{}31 0 R", "30 0 R ".repeat(999));
+    let bodies = [(30, long_reference("FieldMDP")), (31, "30 0 R".into())];
+    let (p, copied) = certified(&items, &bodies);
+    eprintln!("T5: copied {copied}");
+    assert_eq!(p, Ok(Some(2)));
+    assert!(copied <= 30_000, "{copied}");
+}
+
+/// What stands behind repeated dictionaries is still read: the certifying one, and a wrong item.
+#[test]
+fn the_search_goes_on_past_a_repeated_dictionary() {
+    let certifying = "<< /TransformMethod /DocMDP /TransformParams << /P 1 >> >>";
+    let bodies = [(30, long_reference("FieldMDP")), (31, certifying.into())];
+    let (p, _) = certified(&format!("{}31 0 R", "30 0 R ".repeat(20)), &bodies);
+    assert_eq!(p, Ok(Some(1)));
+    let (p, _) = certified("30 0 R 30 0 R 7", &bodies);
+    let text = "DocMDP signature /Reference item is not a dictionary";
+    assert_eq!(p, Err(text.into()));
+}
+
+/// Objects by their numbers.
+type Bodies = Vec<(u32, String)>;
+
+/// Field trees whose objects lead to the same few others: every object is read once as a field,
+/// once as a `/Kids` and once as a value, however many fields name it. Without a parse cache each
+/// read is a parse, so what the cache of a large file pushes out is counted too. Each row: the
+/// fields, the further objects, the reads.
+#[test]
+fn what_many_fields_name_is_read_once() {
+    const N: u32 = 3_000;
+    let limits = Limits {
+        cache_items: 0,
+        ..Limits::default()
+    };
+    let n = N as usize;
+    let long = format!("[{}]", "0 ".repeat(1_000));
+    let fields = refs(1_000..1_000 + N);
+    let each = |body: &dyn Fn(u32) -> String| -> Vec<(u32, String)> {
+        (1_000..1_000 + N).map(|at| (at, body(at))).collect()
+    };
+    let with = |first: &[(u32, String)], rest: Vec<(u32, String)>| -> Vec<(u32, String)> {
+        first.iter().cloned().chain(rest).collect()
+    };
+    let two = [(10, long.clone()), (11, long.clone())];
+    let field = |value: u32| format!("<< /FT /Sig /V {value} 0 R >>");
+    // The catalog is read twice: by `Source::catalog` and nothing else of the walk.
+    let shapes: [(&str, String, Bodies, usize); 7] = [
+        (
+            "/V of each field is one of two arrays",
+            fields.clone(),
+            with(&two, each(&|at| field(10 + at % 2))),
+            n + 3,
+        ),
+        (
+            "/FT of each field is one of two arrays",
+            fields.clone(),
+            with(
+                &two,
+                each(&|at| format!("<< /FT {} 0 R /V 1 >>", 10 + at % 2)),
+            ),
+            n + 3,
+        ),
+        (
+            "direct fields, /V one of two arrays",
+            (0..N)
+                .map(|at| format!("{} ", field(10 + at % 2)))
+                .collect(),
+            two.to_vec(),
+            3,
+        ),
+        (
+            "each field is a reference to one of two dictionaries",
+            fields.clone(),
+            with(
+                &two.clone()
+                    .map(|(at, array)| (at, format!("<< /Junk {array} >>"))),
+                each(&|at| format!("{} 0 R", 10 + at % 2)),
+            ),
+            n + 3,
+        ),
+        (
+            "/Kids of each field is a reference to one of two arrays",
+            (1_000..1_000 + N)
+                .map(|at| format!("<< /Kids {at} 0 R >> "))
+                .collect(),
+            with(
+                &two.clone()
+                    .map(|(at, _)| (at, format!("[{}]", "null ".repeat(1_000)))),
+                each(&|at| format!("{} 0 R", 10 + at % 2)),
+            ),
+            n + 3,
+        ),
+        (
+            "wide /Kids of one field",
+            "12 0 R".into(),
+            with(
+                &[
+                    (12, String::from("<< /Kids 13 0 R >>")),
+                    (13, format!("[{fields}]")),
+                ],
+                each(&|_| "<< /T (a) >>".into()),
+            ),
+            n + 3,
+        ),
+        (
+            "shared kids of every field",
+            fields.clone(),
+            with(
+                &[(12, format!("[{}]", refs(1_000..1_100)))],
+                each(&|_| "<< /Kids 12 0 R >>".into()),
+            ),
+            n + 2,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, fields, bodies, reads) in shapes {
+        let (signed, walk, parses, _) = walk(file(&fields, &bodies), &limits);
+        eprintln!("{name}: reads {parses}, onto the stack {}", walk.pushed);
+        assert_eq!(signed, Ok(false), "{name}");
+        if parses > reads {
+            wrong.push((name, parses, reads));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

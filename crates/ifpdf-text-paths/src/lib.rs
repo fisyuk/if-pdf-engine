@@ -81,7 +81,8 @@ pub enum Invisible {
     Drop,
 }
 
-/// Font that is not embedded: the outlines of the substitute with which the renderer draws it.
+/// Font that is not embedded, or whose embedded program is not read: the outlines of the substitute
+/// with which the renderer draws it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unembedded {
     Substitute,
@@ -232,9 +233,11 @@ pub struct Limits {
     pub forms: usize,
     /// Segments and points (`Outline::points`) of all outlines, over the glyph outlines: 2^24.
     pub segments: usize,
-    /// Bytes of new streams and replacements: 1 GiB.
+    /// Bytes of new streams and replacements, and by themselves those decoded of streams that no page
+    /// runs: 1 GiB. Past it for such streams their fonts stay.
     pub bytes: usize,
-    /// Bytes of collection memory (estimate): 1 GiB.
+    /// Bytes of collection memory (estimate): 1 GiB. The names of the pages that the forms avoid, the
+    /// direct resources of Type 3 fonts and, for each stream, the pages that run it are in it too.
     pub memory: usize,
     /// Objects of the walk of holders over the input, before the transaction: 2^24.
     pub holders: usize,
@@ -271,11 +274,11 @@ pub(crate) fn content_options(limits: &Limits) -> ifpdf_content::Options {
 }
 
 /// The stream `id` has a show or `Tf` (a holder with text, R7). A stream that cannot be read counts
-/// as with text: its fonts stay (a refusal, not half).
-pub(crate) fn shows_text(doc: &Document, id: ObjId) -> bool {
-    use ifpdf_content::edit::{OpTarget, each_operator};
+/// as with text, and so does one past what `reading` has left: its fonts stay (a refusal, not half).
+pub(crate) fn shows_text(reading: &mut ifpdf_content::edit::Reading<'_>, id: ObjId) -> bool {
+    use ifpdf_content::edit::{OpTarget, each_operator_within};
     let mut found = false;
-    let read = each_operator(doc, OpTarget::Stream(id), &mut |o| {
+    let read = each_operator_within(OpTarget::Stream(id), reading, &mut |o| {
         found = matches!(o.name.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"" | b"Tf");
         !found
     });

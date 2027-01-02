@@ -7,10 +7,10 @@
 //! The engine's own page tree edits read and refuse with the functions here ([`dict_of`],
 //! [`kids_of`], [`page_of`], [`check_range`], [`distinct`], [`null_kids_refusal`],
 //! [`page_labels_warning`]), so a product's edit gives the same refusals and texts.
-use ifpdf_cos::{Error, ObjId, Object, Store};
+use ifpdf_cos::{Error, ObjId, Object};
 
 use crate::document::Document;
-use crate::edit::{Batch, Shape, argument, plan_insert, record_value, write_nodes};
+use crate::edit::{Batch, Holders, Reads, Shape, argument, plan_insert, record_value, write_nodes};
 use crate::tree::{ATTRIBUTES, CROP, MEDIA, RESOURCES, ROTATE, Raw};
 
 pub use crate::edit::{
@@ -52,8 +52,19 @@ pub struct TreeEntry(usize);
 /// The read-only view of the page tree ([`Document::page_tree`]).
 pub struct PageTree<'d> {
     shape: Shape<'d>,
-    store: &'d Store,
+    holders: Holders,
     doc: &'d Document,
+}
+
+impl Document {
+    /// What the holders of inherited values are found by outside a transaction.
+    pub(crate) fn reads<'r>(&'r self, holders: &'r Holders) -> Reads<'r> {
+        Reads {
+            store: &self.store,
+            ends: &self.ends,
+            holders,
+        }
+    }
 }
 
 impl PageTree<'_> {
@@ -93,14 +104,15 @@ impl PageTree<'_> {
     /// Whether `entry` itself holds `key` with a value that is not passed to its children (a
     /// passed value, such as `/Rotate null`, does not hold).
     pub fn holds(&self, entry: TreeEntry, key: Inheritable) -> bool {
-        self.shape.holds(entry.0, key.index(), self.store)
+        self.shape
+            .holds(entry.0, key.index(), self.doc.reads(&self.holders))
     }
 
     /// The nearest entry from `node` up to the root that holds `key` ([`PageTree::holds`]): the
     /// entry a page under `node` takes the attribute from, as [`crate::Page`] does.
     pub fn source(&self, node: TreeEntry, key: Inheritable) -> Option<TreeEntry> {
         self.shape
-            .source(node.0, key.index(), self.store)
+            .source(node.0, key.index(), self.doc.reads(&self.holders))
             .map(TreeEntry)
     }
 
@@ -149,7 +161,7 @@ impl Document {
     pub fn page_tree(&self) -> PageTree<'_> {
         PageTree {
             shape: Shape::new(&self.tree),
-            store: &self.store,
+            holders: Holders::default(),
             doc: self,
         }
     }

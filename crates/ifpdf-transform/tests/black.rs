@@ -1203,3 +1203,201 @@ fn uncalled_with_conversion_restores_converted() {
     assert_eq!(ops[6], ops[0], "{ops:?}");
     assert!(ops[0].ends_with(" k"), "{ops:?}");
 }
+
+/// A form that no page enters, called in white and in near black of two spaces: no one text serves
+/// both calls, in either order of them.
+#[test]
+fn a_form_not_entered_keeps_its_space_apart() {
+    for order in ["/I cs /F Do /L cs /F Do", "/L cs /F Do /I cs /F Do"] {
+        let mut doc = doc(
+            "/ColorSpace << /I [/ICCBased 5 0 R] /L [/Lab << /WhitePoint [0.9642 1 0.8249] >>] >> \
+             /XObject << /F 6 0 R >>",
+            &[order.as_bytes()],
+            vec![
+                icc(&srgb(), 3),
+                stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 50 50] \
+                     /Resources << /XObject << /H 7 0 R >> >>",
+                    b"1 1 1 sc /H Do",
+                ),
+                stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 0 0] /Resources << >>",
+                    b"0 0 5 5 re f",
+                ),
+            ],
+        );
+        let error = run(&mut doc, &plan(false, true), &Limits::default()).expect_err(order);
+        assert!(
+            error.message.contains("different black edits across calls"),
+            "{order}: {error}"
+        );
+    }
+}
+
+/// An operator takes its last operands (`ifpdf-content` reads them so): one too many before them
+/// changes nothing.
+#[test]
+fn an_operand_too_many_is_passed_over() {
+    let of = |more: &str, content: &str| {
+        let form =
+            format!("/Type /XObject /Subtype /Form /BBox [0 0 50 50] /Resources << {FONT} >>");
+        let mut doc = doc(
+            "/XObject << /U 5 0 R >>",
+            &[b"0.5 g 0 0 5 5 re f"],
+            vec![stream(&form, content.replace('@', more).as_bytes())],
+        );
+        let report = run(&mut doc, &plan(true, true), &Limits::default()).expect("run");
+        let lines = lines(&doc, Some(5)).join("\n").replace("9 ", "");
+        (lines, report.black.text, report.black.vector)
+    };
+    for content in [
+        "@0 0 0.1 rg 0 0 5 5 re f",
+        "0 0 0.1 rg 1 0 0 RG @1 Tr BT /F1 12 Tf (a) Tj ET",
+    ] {
+        assert_eq!(of("9 ", content), of("", content), "{content}");
+    }
+}
+
+/// Forms from object 5 on, the first named by a page that does not call it, under `work` (`None`:
+/// the default): the fills made black.
+fn not_called(content: &str, forms: Vec<Vec<u8>>, work: Option<u64>) -> Result<usize, String> {
+    let mut doc = doc("/XObject << /X 5 0 R >>", &[content.as_bytes()], forms);
+    let mut limits = Limits::default();
+    limits.work = work.unwrap_or(limits.work);
+    let report = run(&mut doc, &plan(true, true), &limits).map_err(|e| e.to_string())?;
+    assert_eq!((report.black.text, report.black.vector.1), ((0, 0), 0));
+    Ok(report.black.vector.0)
+}
+
+fn calling(names: &str, content: &str) -> Vec<u8> {
+    let names = if names.is_empty() {
+        String::new()
+    } else {
+        format!("/XObject << {names} >>")
+    };
+    let dict =
+        format!("/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << {FONT} {names} >>");
+    stream(&dict, content.as_bytes())
+}
+
+/// A chain of forms that each call the next twice is walked once for each state, and its edits
+/// count as often as they are called.
+#[test]
+fn a_form_is_walked_once_for_each_state() {
+    let chain = |length: usize, last: Vec<u8>| -> Vec<Vec<u8>> {
+        let call = |i| calling(&format!("/F {} 0 R", 6 + i), "0.1 g /F Do 0.05 g /F Do");
+        (0..length - 1).map(call).chain([last]).collect()
+    };
+    let paint = "0.02 g 0 0 1 1 re f";
+    let mut named = chain(12, calling("/Z 17 0 R", paint));
+    named.push(calling("", paint));
+    // Eleven forms call twice; the named form is walked once.
+    assert_eq!(not_called("", named, Some(2_000)), Ok((1 << 11) + 1));
+    let deep = chain(65, calling("", paint));
+    assert_eq!(not_called("", deep, Some(10_000)), Ok(usize::MAX));
+}
+
+/// The depth is that of the calls: a chain met before is refused below others where it does not
+/// fit, a form that is only named begins a chain of its own, and a form that calls itself ends.
+///
+#[test]
+fn a_repeat_has_its_depth() {
+    // Objects 5 to 34 call the next, the last of them `after`; 35 to 74 are the chain of 40.
+    let file = |first: &str, after: &str, content: &str| -> Vec<Vec<u8>> {
+        let mut forms = vec![calling(first, "/A Do /F Do")];
+        forms.extend((1..29).map(|i| calling(&format!("/F {} 0 R", 6 + i), "0 g /F Do")));
+        forms.push(calling(after, content));
+        forms.extend((0..39).map(|i| calling(&format!("/F {} 0 R", 36 + i), "0 g /F Do")));
+        forms.push(calling("", "0.02 g 0 0 1 1 re f"));
+        forms
+    };
+    let called = file("/A 35 0 R /F 6 0 R", "/F 35 0 R", "0 g /F Do");
+    let error = not_called("", called, None).expect_err("70 levels");
+    assert!(error.contains("form nesting at obj "), "{error}");
+    // The form called twice only names the chain, which is then walked once, where it is first met.
+    let mut named = file("/A 35 0 R /F 6 0 R", "/F 35 0 R", "0 g /F Do");
+    named[30] = calling("/F 36 0 R", "0 g");
+    assert_eq!(not_called("", named, None), Ok(1));
+    let own = calling("/F 5 0 R", "0.1 g /F Do");
+    let error = not_called("", vec![own], None).expect_err("itself");
+    assert!(error.contains("form nesting"), "{error}");
+}
+
+/// What is decoded for each state, and the numbers of a colour for each call, count.
+#[test]
+fn decoding_and_colours_count_in_black() {
+    let limit = |name: &str, made: Result<usize, String>| {
+        let error = made.expect_err(name);
+        assert!(error.contains("work limit exceeded"), "{name}: {error}");
+    };
+    let states: String = (0..100).map(|i| format!("0.{i:03} g /F Do ")).collect();
+    let blanks = calling("", &" ".repeat(1 << 20));
+    limit(
+        "blanks",
+        not_called(
+            "",
+            vec![calling("/F 6 0 R", &states), blanks],
+            Some(100_000),
+        ),
+    );
+    let names: String = (0..1_000).map(|i| format!("/N{i} ")).collect();
+    let space = format!(
+        "/ColorSpace << /C [/DeviceN [{names}] /DeviceGray << /FunctionType 4 /Domain [{}] \
+         /Range [0 1] /Length 0 >>] >>",
+        "0 1 ".repeat(1_000)
+    );
+    let empty = stream("/Type /XObject /Subtype /Form /BBox [0 0 0 0]", b"");
+    let content = format!("/C cs {}", "/X Do ".repeat(1_000));
+    let mut doc = doc(
+        &format!("{space} /XObject << /X 5 0 R >>"),
+        &[content.as_bytes()],
+        vec![empty],
+    );
+    let mut limits = Limits::default();
+    limits.work = 100_000;
+    let made = run(&mut doc, &plan(true, true), &limits);
+    limit("colours", made.map(|_| 0).map_err(|e| e.to_string()));
+}
+
+/// A stream cut inside its last token is told as that, whatever its operators are.
+#[test]
+fn a_cut_stream_is_told_alone() {
+    let of = |content: &str| not_called("", vec![calling("", content)], None);
+    let refused = "0 0 1 1 re BI /W 1 /H 1 /IM true ID \0 EI f";
+    let whole = of(refused).expect_err("a stencil inside a path");
+    assert!(whole.contains("inside a path"), "{whole}");
+    let cut = of(&format!("{refused} (a"));
+    assert_eq!(cut, of("(a"));
+    assert!(cut.is_err());
+}
+
+/// The black paint counts the objects that its spaces keep in memory, each once.
+#[test]
+fn a_space_counts_the_object_that_holds_it() {
+    const COUNT: usize = 40;
+    let cal = "/CalRGB << /WhitePoint [0.9642 1 0.8249] >>";
+    let idle = " 0".repeat(5_000);
+    let names = |of: &dyn Fn(usize) -> String| -> String {
+        (0..COUNT).map(|i| format!("/C{i} {} ", of(i))).collect()
+    };
+    let content: String = (0..COUNT)
+        .map(|i| format!("/C{i} cs 0 0 1 1 re f "))
+        .collect();
+    let painted = |rest: Vec<Vec<u8>>| {
+        let form = "/Type /XObject /Subtype /Form /BBox [0 0 9 9] \
+                    /Resources << /ColorSpace 6 0 R >>";
+        let mut objects = vec![stream(form, content.as_bytes())];
+        objects.extend(rest);
+        let mut doc = doc("/XObject << /X 5 0 R >>", &[b""], objects);
+        let mut limits = Limits::default();
+        limits.memory = 4 << 20;
+        let report = run(&mut doc, &plan(false, true), &limits).map_err(|e| e.message)?;
+        Ok::<_, String>(report.black.vector.0)
+    };
+    let direct = names(&|_| format!("[{cal}]"));
+    let one = format!("<< {direct} /Idle [{idle}] >>").into_bytes();
+    assert_eq!(painted(vec![one]), Ok(COUNT), "one object holds them all");
+    let mut apart = vec![format!("<< {} >>", names(&|i| format!("{} 0 R", 7 + i))).into_bytes()];
+    apart.extend((0..COUNT).map(|_| format!("[{cal} {idle}]").into_bytes()));
+    assert_eq!(painted(apart), Err("memory limit exceeded".to_string()));
+}

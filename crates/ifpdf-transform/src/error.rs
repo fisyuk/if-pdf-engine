@@ -14,6 +14,12 @@ pub mod code {
     pub const DESTINATION: &str = "transform.destination";
     /// `output_intent: None` with an intent whose profile ≠ P (T10).
     pub const INTENT_MISMATCH: &str = "transform.intent_mismatch";
+    /// A list of chosen objects that names what has no colour of its own, or a plan that does not go
+    /// with a list.
+    pub const COLOR_PLAN: &str = "transform.color_plan";
+    /// A chosen object in a spot colour whose alternate space would have to be converted: the
+    /// definition belongs to all objects in that ink.
+    pub const SPOT_DEFINITION: &str = "transform.spot_definition";
     /// A group with `/CS` ≠ the target with `blend: None`.
     pub const GROUP_SPACE: &str = "transform.group_space";
     /// An image with `image_encode: None` (P2).

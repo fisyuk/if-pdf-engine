@@ -121,6 +121,13 @@ impl<'a> Pattern<'a> {
         d * 65_536.0 < g * g
     }
 
+    /// At most what the transitions on `n` segments of `length` in sum are charged
+    /// ([`Dasher::step`]).
+    pub(crate) fn most(&self, length: f64, n: f64) -> f64 {
+        let size = self.a.len() as f64;
+        length / self.period * size + n * (size + 2.0)
+    }
+
     fn element(&self, i: usize) -> f64 {
         f64::from(self.a.get(i).copied().unwrap_or(0.0))
     }
@@ -143,6 +150,10 @@ pub(crate) struct Dasher<'d, 'w, 'a> {
     suppress: bool,
     cur: P,
     nonzero: bool,
+    /// The first segment of the subpath is to come.
+    fresh: bool,
+    /// [`Step::over`] of the last segment.
+    over: i64,
     /// A segment waiting for the next one: the 'last' will become known later.
     pending: Option<Step>,
     // Dash.
@@ -175,6 +186,8 @@ impl<'d, 'w, 'a> Dasher<'d, 'w, 'a> {
             suppress: false,
             cur: (0, 0),
             nonzero: false,
+            fresh: false,
+            over: 0,
             pending: None,
             active: false,
             segments: 0,
@@ -218,7 +231,13 @@ impl<'d, 'w, 'a> Dasher<'d, 'w, 'a> {
     /// A segment to `e` (§10.3 items 1–4); `true` — the second carry pass has ended.
     fn step(
         &mut self,
-        Step { e, nf, close, line }: Step,
+        Step {
+            e,
+            nf,
+            close,
+            line,
+            over,
+        }: Step,
         last: bool,
         second: bool,
     ) -> Result<bool, Error> {
@@ -250,6 +269,13 @@ impl<'d, 'w, 'a> Dasher<'d, 'w, 'a> {
             estimate,
             self.limit,
         )?;
+        // A dash that begins or ends on the segment is cut there; a closed subpath that begins with
+        // one goes on through its start.
+        let fresh = std::mem::take(&mut self.fresh);
+        if length > self.rem || fresh && self.ink && (!self.wrap || second) {
+            self.walker.tell(over);
+        }
+        self.over = over;
         let mut left = length;
         let mut x = self.cur;
         let size = self.pattern.a.len();
@@ -343,6 +369,8 @@ impl Stream for Dasher<'_, '_, '_> {
         self.closed = closed;
         self.pending = None;
         self.nonzero = false;
+        self.fresh = true;
+        self.over = 0;
         self.done = false;
         self.active = false;
         self.reset();
@@ -375,9 +403,14 @@ impl Stream for Dasher<'_, '_, '_> {
 
     fn close(&mut self, replay: &mut Replay<'_>) -> Result<(), Error> {
         self.take(None, false)?;
+        if self.ink && !self.wrap {
+            self.walker.tell(self.over);
+        }
         if self.wrap {
             // Carry: the second pass from the start finishes the dash up to the first gap; with no
-            // dashes in the first pass the subpath is one closed dash.
+            // dashes in the first pass the subpath is one closed dash. After a gap at its end the
+            // dash at its start is cut there.
+            self.fresh = !self.ink;
             self.reset();
             self.suppress = false;
             if !self.active {

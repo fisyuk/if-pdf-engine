@@ -2494,3 +2494,14 @@ fn forms_with_unknown_filters_as_gs() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// Of the shapes gs `pdfwrite` stops on only the first text is kept.
+#[test]
+fn the_first_pdfwrite_stop_alone_is_kept() {
+    let mark = |name: &str| format!("/Span << /{name}#00 (x) >> DP ");
+    let stops = |content: &str| go(&page(&[content]), true).0.pdfwrite_stops;
+    let first = stops(&mark("Alt"));
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_ne!(first, stops(&mark("Lang")), "the text names the entry");
+    assert_eq!(stops(&(mark("Alt") + &mark("Lang"))), first);
+}

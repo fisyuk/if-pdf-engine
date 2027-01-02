@@ -287,8 +287,10 @@ impl<'s> Sources<'s> {
     fn page(&mut self, number: usize, entry: &PageEntry) -> Result<Arc<PageSource>, Error> {
         let record = entry.record;
         // The entry the page takes, past passed entries, as `Page` does.
-        let holders: [Option<usize>; 4] =
-            std::array::from_fn(|key| self.source.tree.taken(entry, key, &self.source.store));
+        let holders: [Option<usize>; 4] = std::array::from_fn(|key| {
+            let source = self.source;
+            source.tree.taken(entry, key, &source.store, &source.ends)
+        });
         if let Some(known) = self.pages.get(&(record, holders)) {
             return Ok(known.clone());
         }

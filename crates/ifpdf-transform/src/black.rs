@@ -5,6 +5,7 @@
 //! before the next operator that needs it (T10). The stream is not rebuilt: only insertions by
 //! span, the rest is byte for byte (principle 1).
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use ifpdf_color::link::{Link, Space};
@@ -14,15 +15,17 @@ use ifpdf_content::{
     Color, ColorSpace, Flow, Lookup, Operator, Paint, PaintKind, Pos, Scope, Sink, Span, Src,
     StreamRef,
 };
-use ifpdf_model::{Category, Document, ObjId, Object, Resources};
+use ifpdf_model::{Body, Category, Document, ObjId, Object, Parsed, Resources};
 
 use crate::Limits;
 use crate::error::{Error, code};
 use crate::pass::{
-    Edit, Pass, Place, PosKey, ResDict, ResEntry, SetKey, Whole, Wholes, Written, decoded,
-    place_of, same_profile,
+    Edit, Held, KeepList, KeepMap, KeepSet, Pass, Place, Places, PosKey, ResDict, ResEntry, SetKey,
+    ValueAt, Whole, Wholes, Written, decode_cost, decoded, found_at, last_numbers, last_value,
+    named, place_of, same_profile, written_at,
 };
 use crate::plan::Model;
+use crate::spaces::{ENTRY, weight, weight_of};
 
 /// Black text and vector (`-dBlackText`, `-dBlackVector`; T7–T9). Without `Default`:
 /// the thresholds are mandatory fields, the gs values (90, 3) are set by the gs mode of the CLI
@@ -104,6 +107,10 @@ enum LinkKey {
 #[derive(Default)]
 struct Labs {
     links: BTreeMap<LinkKey, Option<Link>>,
+    /// The profiles of [`cal_bytes`] by the place of the parameters.
+    cals: BTreeMap<(Rc<ValueAt>, bool), Option<Vec<u8>>>,
+    /// The bytes of `cals` that no [`Collected::stored`] counts yet.
+    fresh: usize,
 }
 
 impl Labs {
@@ -153,7 +160,22 @@ fn lab_of(
         }
         ColorSpace::CalGray(src) | ColorSpace::CalRGB(src) => {
             let rgb = matches!(space, ColorSpace::CalRGB(_));
-            let bytes = cal_bytes(doc, src, rgb)?;
+            let bytes = match src {
+                Src::Value(value) => {
+                    let fresh = &mut labs.fresh;
+                    let at = written_at(value);
+                    let steps = steps_of(&at);
+                    (labs.cals.entry((at, rgb)))
+                        .or_insert_with(|| {
+                            let bytes = cal_bytes(doc, src, rgb);
+                            let size = bytes.as_ref().map_or(0, Vec::capacity);
+                            *fresh = fresh.saturating_add(ENTRY + steps + size);
+                            bytes
+                        })
+                        .clone()?
+                }
+                Src::Inline(_) => cal_bytes(doc, src, rgb)?,
+            };
             (LinkKey::Cal(bytes.clone()), Box::new(move || Some(bytes)))
         }
         ColorSpace::IccBased {
@@ -183,6 +205,24 @@ fn lab_of(
     ])
 }
 
+/// The bytes of the way in a place.
+fn steps_of(at: &ValueAt) -> usize {
+    at.1.len().saturating_mul(size_of::<ifpdf_model::Step>())
+}
+
+/// The object of the file that `space` keeps in memory, where [`Black::space_of`] made it.
+fn holder_of(space: &ColorSpace) -> Option<&Arc<Parsed>> {
+    let src = match space {
+        ColorSpace::CalGray(src)
+        | ColorSpace::CalRGB(src)
+        | ColorSpace::CalCMYK(src)
+        | ColorSpace::Lab(src)
+        | ColorSpace::IccBased { profile: src, .. } => src,
+        _ => return None,
+    };
+    Some(src.value()?.parsed())
+}
+
 fn number(object: &Object) -> Option<f32> {
     match object {
         Object::Int(i) => Some(*i as f32),
@@ -201,11 +241,10 @@ fn cal_bytes(doc: &Document, src: &Src, rgb: bool) -> Option<Vec<u8>> {
         let Some(value) = dict.get(key) else {
             return Some(None);
         };
-        let value = ifpdf_content::edit::resolve(doc, value).ok()??;
-        match value {
+        found_at(doc, value, |value| match value {
             Object::Array(items) => items.iter().map(number).collect::<Option<_>>().map(Some),
-            other => number(&other).map(|n| Some(vec![n])),
-        }
+            other => number(other).map(|n| Some(vec![n])),
+        })
     };
     let three = |v: Vec<f32>| <[f32; 3]>::try_from(v).ok();
     let white = three(numbers(b"WhitePoint")??)?;
@@ -261,6 +300,15 @@ enum Restore {
         numbers: String,
         op: &'static str,
     },
+}
+
+impl Held for Restore {
+    fn held(&self) -> usize {
+        match self {
+            Restore::Copy(spans) => spans.capacity() * size_of::<SetKey>(),
+            Restore::Synth { numbers, .. } => numbers.capacity(),
+        }
+    }
 }
 
 /// A series of paintings of the class with one result without a change of the source colour (T10).
@@ -369,6 +417,9 @@ impl Lex {
     }
 }
 
+/// The key of repeats of hidden forms: the form, the page, the state.
+type CalledKey = (ObjId, usize, LexKey);
+
 /// A form under `Do` that the interpreter did not enter (a `/BBox` of no width or height, a cycle, a limit):
 /// it is traversed lexically with the caller's state.
 #[derive(Clone)]
@@ -378,41 +429,187 @@ struct Called {
     lex: Lex,
 }
 
-/// The key of repeats of hidden forms: the form, the page, the colour operators, the components,
-/// the flags.
-type CalledKey = (
-    ObjId,
-    usize,
+/// A space in a key: a Device space by its family, as the interpreter makes it anew each time, any
+/// other by its address, which stays its own while the key holds it.
+#[derive(Clone)]
+struct SpaceKey(Arc<ColorSpace>);
+
+impl SpaceKey {
+    fn order(&self) -> (u8, usize) {
+        match *self.0 {
+            ColorSpace::DeviceGray => (1, 0),
+            ColorSpace::DeviceRGB => (2, 0),
+            ColorSpace::DeviceCMYK => (3, 0),
+            _ => (0, Arc::as_ptr(&self.0).addr()),
+        }
+    }
+}
+
+impl PartialEq for SpaceKey {
+    fn eq(&self, other: &SpaceKey) -> bool {
+        self.order() == other.order()
+    }
+}
+
+impl Eq for SpaceKey {}
+
+impl PartialOrd for SpaceKey {
+    fn partial_cmp(&self, other: &SpaceKey) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// The spaces are those of the call, held in [`Called`] too.
+impl Held for [SpaceKey; 2] {}
+
+impl Ord for SpaceKey {
+    fn cmp(&self, other: &SpaceKey) -> std::cmp::Ordering {
+        self.order().cmp(&other.order())
+    }
+}
+
+/// A state in a key: the colour operators, the spaces, the components by their bits, as each walk
+/// makes them anew, the flags, `Tr`, Type 3.
+type LexKey = (
     [Option<Span>; 2],
+    [SpaceKey; 2],
     Vec<u64>,
     [bool; 3],
     u8,
     bool,
 );
 
-impl Called {
-    fn key(&self) -> CalledKey {
-        let l = &self.lex;
-        let bits = l
-            .fill
-            .components
-            .iter()
-            .chain(l.stroke.components.iter())
-            .map(|c| c.to_bits())
-            .chain([
-                u64::from(class_space(&l.fill.space)),
-                u64::from(class_space(&l.stroke.space)),
-            ])
-            .collect();
+impl Lex {
+    /// The key; its components count in `work` before it is made.
+    fn key(&self, work: &mut u64) -> LexKey {
+        let inks = [&self.fill, &self.stroke];
+        for ink in inks {
+            *work = work.saturating_add(ink.components.len() as u64);
+        }
+        let bits = inks.map(|ink| ink.components.iter().map(|c| c.to_bits()));
+        let [fill, stroke] = bits;
         (
-            self.form,
-            self.page,
-            [l.fill.set_by, l.stroke.set_by],
-            bits,
-            [l.op_fill, l.op_stroke, l.opm],
-            l.tr,
-            l.type3,
+            inks.map(|ink| ink.set_by),
+            inks.map(|ink| SpaceKey(ink.space.clone())),
+            fill.chain(stroke).collect(),
+            [self.op_fill, self.op_stroke, self.opm],
+            self.tr,
+            self.type3,
         )
+    }
+}
+
+/// What a walk of a stream gives to its caller: of the stream and of the forms under its `Do`, and
+/// of no form that it only names.
+#[derive(Clone, Copy, Default)]
+struct Walked {
+    /// As [`BlackReport::text`] and [`BlackReport::vector`].
+    text: (usize, usize),
+    vector: (usize, usize),
+    /// The levels of `Do` below the stream.
+    height: usize,
+}
+
+impl Walked {
+    /// A form called `calls` times from the stream.
+    fn add(&mut self, under: Walked, calls: usize) {
+        add(&mut self.text, under.text, calls);
+        add(&mut self.vector, under.vector, calls);
+        self.height = self.height.max(under.height.saturating_add(1));
+    }
+}
+
+/// 64 levels of two calls are past any number.
+fn add(sum: &mut (usize, usize), more: (usize, usize), calls: usize) {
+    sum.0 = sum.0.saturating_add(more.0.saturating_mul(calls));
+    sum.1 = sum.1.saturating_add(more.1.saturating_mul(calls));
+}
+
+/// The calls of one form in one state, until the stream that makes them is at its end.
+struct Waiting {
+    /// The place among the first calls of the stream.
+    order: usize,
+    lex: Lex,
+    calls: usize,
+}
+
+/// Its state is that of the key, but for the components, which the stream's colours hold.
+impl Held for Waiting {}
+
+/// What can be made again, at most `most` bytes of it: emptied when full.
+struct Bounded<K, V> {
+    map: BTreeMap<K, V>,
+    bytes: usize,
+    most: usize,
+}
+
+impl<K: Ord, V> Bounded<K, V> {
+    /// A sixteenth of the memory, as for the colours of a mesh.
+    fn new(memory: usize) -> Bounded<K, V> {
+        Bounded {
+            map: BTreeMap::new(),
+            bytes: 0,
+            most: memory / 16,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.bytes = 0;
+    }
+
+    /// Room for an entry of `held` bytes on the heap; one that is larger than all the room has it
+    /// alone.
+    fn room(&mut self, held: usize) {
+        let bytes = held.saturating_add(2 * (size_of::<K>() + size_of::<V>()));
+        if self.bytes.saturating_add(bytes) > self.most {
+            self.clear();
+        }
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+}
+
+/// Unpacked streams for the colours that are returned: without them each return unpacks its stream
+/// again, which is quadratic in the number of returns.
+struct Streams {
+    read: Bounded<ObjId, Option<Vec<u8>>>,
+    /// The work of the readings that [`Collected::work`] does not count yet.
+    work: u64,
+}
+
+impl Streams {
+    fn new(memory: usize) -> Streams {
+        Streams {
+            read: Bounded::new(memory),
+            work: 0,
+        }
+    }
+
+    /// The stream `id`. What it cost is known from what it gave; only for one that cannot be read
+    /// the filters are asked.
+    fn of(&mut self, doc: &Document, id: ObjId) -> Option<&[u8]> {
+        if !self.read.map.contains_key(&id) {
+            let bytes = decoded(doc, id);
+            let cost = match &bytes {
+                Some(bytes) => 1 + encoded(doc, id) / 64 + bytes.len() as u64 / 64,
+                None => decode_cost(doc, id, u64::MAX),
+            };
+            self.work = self.work.saturating_add(cost);
+            self.read.room(bytes.as_ref().map_or(0, Vec::capacity));
+            self.read.map.insert(id, bytes);
+        }
+        self.read.map.get(&id)?.as_deref()
+    }
+}
+
+/// The bytes of the stream `id` in the file.
+fn encoded(doc: &Document, id: ObjId) -> u64 {
+    match doc.get(id) {
+        Ok(Some(parsed)) => match &parsed.body {
+            Body::Stream(stream) => stream.data.len() as u64,
+            Body::Object(_) => 0,
+        },
+        _ => 0,
     }
 }
 
@@ -427,10 +624,14 @@ pub(crate) struct Collected {
     /// class.
     sets: BTreeMap<(PosKey, u8), BTreeSet<Option<Vec<u8>>>>,
     restores: BTreeMap<(PosKey, u8), BTreeSet<Restore>>,
+    /// The streams without calls that cannot be read to their end: they are refused with that alone.
+    unread: BTreeSet<ObjId>,
     /// Refusals `transform.context`: kind → places.
     pub refusals: BTreeMap<String, BTreeSet<String>>,
     pub report: BlackReport,
     pub work: u64,
+    /// The bytes of the records, as [`crate::pass::Collected::stored`].
+    stored: usize,
     /// `/Default*` entries of the target's Device space above a write in that space: converted
     /// uses for the pass.
     pub defaults: BTreeMap<ResEntry, ifpdf_model::Value>,
@@ -439,9 +640,8 @@ pub(crate) struct Collected {
 impl Collected {
     fn refuse(&mut self, kind: &str, place: String) {
         self.refusals
-            .entry(kind.to_string())
-            .or_default()
-            .insert(place);
+            .keep_at(kind.to_string(), &mut self.stored, BTreeSet::new)
+            .keep(place, &mut self.stored);
     }
 }
 
@@ -456,14 +656,20 @@ pub(crate) struct Black<'d> {
     labs: Labs,
     same_p: BTreeMap<ObjId, bool>,
     frames: Vec<Frame>,
-    /// Unpacked streams of the page for the name of the operator that is the source of a return:
-    /// without a cache each return unpacked the stream again — the time is quadratic in the number
-    /// of returns.
-    decoded: BTreeMap<ObjId, Option<Vec<u8>>>,
+    /// Unpacked streams of the page for the name of the operator that is the source of a return.
+    decoded: Streams,
     work_limit: u64,
+    memory_limit: usize,
     /// DeviceGray, DeviceRGB, DeviceCMYK and 'outside the class' of the lexical account (one `Arc`
     /// per step: series compare the space by pointer).
     device: [Arc<ColorSpace>; 4],
+    /// The spaces of [`Self::space_of`] by the place of their value.
+    spaces: BTreeMap<Rc<ValueAt>, Arc<ColorSpace>>,
+    /// The objects that `spaces` keeps in memory, by address, each counted once: the cache of the
+    /// file may have let go of them.
+    holders: BTreeSet<usize>,
+    /// Where the resource dictionaries lie: the table of the conversion, if there is one.
+    pub places: Places,
     /// Forms that the interpreter entered (not streams without calls).
     entered: BTreeSet<ObjId>,
     /// The walk enters the forms that a stream without calls only names.
@@ -478,6 +684,12 @@ pub(crate) struct Black<'d> {
     hidden_keys: BTreeSet<CalledKey>,
     /// Traversals with an initial state: the stream and the holder of the page resources.
     walked: BTreeSet<(ObjId, Option<ObjId>)>,
+    /// What the walks gave: by the form, the resources in force for it and the state at its `Do`.
+    walks: Bounded<(ObjId, Option<ResDict>, LexKey), Walked>,
+    /// The work of decoding a stream that is walked.
+    costs: BTreeMap<ObjId, u64>,
+    /// The streams whose names were gone through for the forms that they do not call.
+    named_by: BTreeSet<ObjId>,
     pub stopped: bool,
     pub out: Collected,
 }
@@ -488,7 +700,7 @@ impl<'d> Black<'d> {
         options: &'d BlackPaint,
         model: Model,
         p: Arc<[u8]>,
-        work_limit: u64,
+        limits: &Limits,
     ) -> Black<'d> {
         Black {
             doc,
@@ -498,14 +710,18 @@ impl<'d> Black<'d> {
             labs: Labs::default(),
             same_p: BTreeMap::new(),
             frames: Vec::new(),
-            decoded: BTreeMap::new(),
-            work_limit,
+            decoded: Streams::new(limits.memory),
+            work_limit: limits.work,
+            memory_limit: limits.memory,
             device: [
                 Arc::new(ColorSpace::DeviceGray),
                 Arc::new(ColorSpace::DeviceRGB),
                 Arc::new(ColorSpace::DeviceCMYK),
                 Arc::new(ColorSpace::Pattern { base: None }),
             ],
+            spaces: BTreeMap::new(),
+            holders: BTreeSet::new(),
+            places: Places::default(),
             entered: BTreeSet::new(),
             named: true,
             page: 0,
@@ -514,6 +730,9 @@ impl<'d> Black<'d> {
             hidden: Vec::new(),
             hidden_keys: BTreeSet::new(),
             walked: BTreeSet::new(),
+            walks: Bounded::new(limits.memory),
+            costs: BTreeMap::new(),
+            named_by: BTreeSet::new(),
             stopped: false,
             out: Collected::default(),
         }
@@ -525,17 +744,37 @@ impl<'d> Black<'d> {
         self.page += 1;
         self.pending_form = None;
         self.frames.clear();
-        self.decoded.clear();
+        self.decoded.read.clear();
         self.frames.push(Frame::new(true));
     }
 
     fn tick(&mut self) -> Flow {
-        self.out.work += 1;
-        if self.out.work > self.work_limit {
+        self.out.work = (self.out.work)
+            .saturating_add(1)
+            .saturating_add(self.places.take_work())
+            .saturating_add(std::mem::take(&mut self.decoded.work));
+        self.out.stored += self.places.take_stored() + std::mem::take(&mut self.labs.fresh);
+        if self.out.work > self.work_limit || self.out.stored > self.memory_limit {
             self.stopped = true;
             return Flow::Stop;
         }
         Flow::Continue
+    }
+
+    /// The refusal of a walk that is over a limit.
+    fn within(&self) -> Result<(), Error> {
+        if self.out.work > self.work_limit || self.out.stored > self.memory_limit {
+            return Err(Error::new(code::LIMIT, self.limit()));
+        }
+        Ok(())
+    }
+
+    /// The limit that stopped the step.
+    pub(crate) fn limit(&self) -> &'static str {
+        match self.out.stored > self.memory_limit {
+            true => "memory limit exceeded",
+            false => "work limit exceeded",
+        }
     }
 
     fn icc_is_p(&mut self, profile: &Src) -> bool {
@@ -555,13 +794,7 @@ impl<'d> Black<'d> {
         let Some(value) = resources.and_then(|r| lookup(r, b"DefaultCMYK")) else {
             return false;
         };
-        let Some(object) = value
-            .object()
-            .and_then(|o| ifpdf_content::edit::resolve(self.doc, o).ok().flatten())
-        else {
-            return true;
-        };
-        let id = match &object {
+        let profile = |space: &Object| match space {
             Object::Array(items)
                 if items.first().and_then(Object::as_name) == Some(b"ICCBased") =>
             {
@@ -569,7 +802,7 @@ impl<'d> Black<'d> {
             }
             _ => None,
         };
-        let Some(id) = id else {
+        let Some(id) = (value.object()).and_then(|space| found_at(self.doc, space, profile)) else {
             return true;
         };
         if let Some(same) = self.same_p.get(&id) {
@@ -629,7 +862,7 @@ impl<'d> Black<'d> {
     fn uses_default(&mut self, resources: Option<&Resources<'_>>) {
         let name = self.model.default_name();
         if let Some(resources) = resources
-            && let Some(dict) = ResDict::of(resources)
+            && let Some(dict) = self.places.of(resources)
             && let Some(value) = lookup(resources, name)
         {
             self.out
@@ -686,8 +919,8 @@ impl<'d> Black<'d> {
             &mut self.out.report.vector
         };
         match shade {
-            Shade::Black => counts.0 += 1,
-            Shade::White => counts.1 += 1,
+            Shade::Black => counts.0 = counts.0.saturating_add(1),
+            Shade::White => counts.1 = counts.1.saturating_add(1),
         }
         let Some(frame) = self.frames.last_mut() else {
             return false;
@@ -730,11 +963,9 @@ impl<'d> Black<'d> {
         let Some(slot) = SET.get(ch) else {
             return;
         };
-        self.out
-            .sets
-            .entry((PosKey(at), *slot))
-            .or_default()
-            .insert(bytes);
+        let (key, stored) = ((PosKey(at), *slot), &mut self.out.stored);
+        let calls = self.out.sets.keep_at(key, stored, BTreeSet::new);
+        calls.keep_inside(bytes, stored);
     }
 
     /// A channel's series ends before an operator that needs the previous colour: the return is at
@@ -751,11 +982,9 @@ impl<'d> Black<'d> {
         match self.restore(&series, ch) {
             Ok(restore) => {
                 if let Some(slot) = RESTORE.get(ch) {
-                    self.out
-                        .restores
-                        .entry((PosKey(at), *slot))
-                        .or_default()
-                        .insert(restore);
+                    let (key, stored) = ((PosKey(at), *slot), &mut self.out.stored);
+                    let calls = self.out.restores.keep_at(key, stored, BTreeSet::new);
+                    calls.keep_inside(restore, stored);
                 }
             }
             Err(kind) => {
@@ -901,20 +1130,13 @@ fn last_token(bytes: &[u8]) -> &[u8] {
     head.get(start..).unwrap_or_default()
 }
 
-/// The span bytes in one part; a cache of unpacked streams.
-fn span_bytes(
-    doc: &Document,
-    span: &Span,
-    cache: &mut BTreeMap<ObjId, Option<Vec<u8>>>,
-) -> Option<Vec<u8>> {
+/// The span bytes in one part.
+fn span_bytes(doc: &Document, span: &Span, cache: &mut Streams) -> Option<Vec<u8>> {
     if span.from.stream != span.to.stream {
         return None;
     }
     let id = span.from.stream.id();
-    let data = cache
-        .entry(id)
-        .or_insert_with(|| decoded(doc, id))
-        .as_ref()?;
+    let data = cache.of(doc, id)?;
     let from = usize::try_from(span.from.offset).ok()?;
     let to = usize::try_from(span.to.offset).ok()?;
     data.get(from..to).map(<[u8]>::to_vec)
@@ -1119,10 +1341,12 @@ impl Black<'_> {
 
     /// The form of the last `Do` without an entry into it — to the list of hidden ones.
     fn settle(&mut self) {
-        if let Some(called) = self.after_do.take()
-            && self.hidden_keys.insert(called.key())
-        {
-            self.hidden.push(called);
+        if let Some(called) = self.after_do.take() {
+            let state = called.lex.key(&mut self.out.work);
+            let key = (called.form, called.page, state);
+            if self.hidden_keys.keep(key, &mut self.out.stored) {
+                self.hidden.keep_bare(called, &mut self.out.stored);
+            }
         }
     }
 
@@ -1251,12 +1475,17 @@ pub(crate) fn inserts(
     out: &mut Collected,
     places: Option<&BTreeMap<SetKey, Place>>,
     wholes: Option<&Wholes>,
-) -> BTreeMap<PosKey, Vec<u8>> {
-    let mut cache: BTreeMap<ObjId, Option<Vec<u8>>> = BTreeMap::new();
+    limits: &Limits,
+) -> Result<BTreeMap<PosKey, Vec<u8>>, Error> {
+    let mut cache = Streams::new(limits.memory);
     let mut by: BTreeMap<(PosKey, u8), Vec<u8>> = BTreeMap::new();
     let mut conflicts: Vec<String> = Vec::new();
     let mut devicen: Vec<String> = Vec::new();
+    let unread = |at: &PosKey| out.unread.contains(&at.0.stream.id());
     for ((at, slot), sets) in &out.sets {
+        if unread(at) {
+            continue;
+        }
         let mut values = sets.iter();
         match (values.next(), values.next()) {
             (Some(Some(bytes)), None) => {
@@ -1267,6 +1496,9 @@ pub(crate) fn inserts(
         }
     }
     for ((at, slot), restores) in &out.restores {
+        if unread(at) {
+            continue;
+        }
         let mut written: BTreeSet<Option<Vec<u8>>> = BTreeSet::new();
         for restore in restores {
             // The name of a setting in DeviceN is in the resources of its own stream.
@@ -1283,6 +1515,9 @@ pub(crate) fn inserts(
                 continue;
             }
             written.insert(materialize(doc, restore, places, wholes, &mut cache));
+            if out.work.saturating_add(cache.work) > limits.work {
+                return Err(Error::new(code::LIMIT, "work limit exceeded"));
+            }
         }
         let mut values = written.into_iter();
         match (values.next(), values.next()) {
@@ -1294,6 +1529,7 @@ pub(crate) fn inserts(
             _ => conflicts.push(format!("{:?}", at.0)),
         }
     }
+    out.work = out.work.saturating_add(cache.work);
     for place in conflicts {
         out.refuse("different black edits across calls", place);
     }
@@ -1307,7 +1543,7 @@ pub(crate) fn inserts(
     let streams: BTreeSet<ObjId> = merged.keys().map(|p| p.0.stream.id()).collect();
     out.report.streams = streams.len();
     out.report.inserted_bytes = merged.values().map(Vec::len).sum();
-    merged
+    Ok(merged)
 }
 
 /// The colour of the operator `bytes` (`cs`, `CS`) with the insertion `extra` after it, for another
@@ -1339,7 +1575,7 @@ fn materialize(
     restore: &Restore,
     places: Option<&BTreeMap<SetKey, Place>>,
     wholes: Option<&Wholes>,
-    cache: &mut BTreeMap<ObjId, Option<Vec<u8>>>,
+    cache: &mut Streams,
 ) -> Option<Vec<u8>> {
     // The text, and whether it sets the space too.
     let translated = |key: &SetKey, bytes: Vec<u8>| -> Option<(Vec<u8>, bool)> {
@@ -1434,10 +1670,12 @@ impl<'d> Black<'d> {
     /// forms — with the caller's state. The roots are as for the conversion. `extra`: with a
     /// conversion, the forms it walks besides them, by pages ([`crate::calls`]); the others that no
     /// content calls are left out of the output. `kept`: the hidden forms that stay as written.
-    /// `held`: the roots that stay so.
+    /// `held`: the roots that stay so. `states`: as of the conversion.
+    ///
     pub(crate) fn uncalled(
         &mut self,
         limits: &Limits,
+        states: &mut crate::calls::States,
         extra: Option<&[(usize, ObjId)]>,
         kept: &BTreeSet<ObjId>,
         held: &BTreeSet<ObjId>,
@@ -1453,6 +1691,18 @@ impl<'d> Black<'d> {
         });
         let doc = self.doc;
         let hidden = std::mem::take(&mut self.hidden);
+        // The same by page and by form.
+        let mut on_page: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut hidden_forms: BTreeSet<ObjId> = BTreeSet::new();
+        for (at, called) in hidden.iter().enumerate() {
+            let stored = &mut self.out.stored;
+            hidden_forms.keep(called.form, stored);
+            (on_page.keep_at(called.page, stored, Vec::new)).keep_last(at, stored);
+        }
+        // The page resources whose forms were gathered: a later page has the same for them.
+        let mut gathered: BTreeSet<ResDict> = BTreeSet::new();
+        // As [`Self::root`]: once for each holder of page resources.
+        let mut passed = crate::calls::Passed::default();
         let mut index = 0;
         for number in 1..=doc.page_count() {
             let Some(page) = doc.page(number) else {
@@ -1461,32 +1711,36 @@ impl<'d> Black<'d> {
             let page = page?;
             index += 1;
             let resources = page.resources().clone();
-            let views = crate::calls::views(doc, &page, &mut |_| {})?;
-            let mut roots: Vec<ObjId> = views
-                .iter()
-                .filter(|view| !view.current)
-                .map(|view| view.id)
-                .collect();
+            let counts = (&mut self.out.work, &mut self.out.stored);
+            let views = crate::calls::views(doc, &page, states, counts, &mut |_| {})?;
+            let mut roots: Vec<ObjId> = Vec::new();
+            for view in &views {
+                let stored = &mut self.out.stored;
+                roots.extend(passed.fresh(view, resources.holder(), stored).iter());
+            }
+            self.within()?;
             match &extra {
                 Some(extra) => roots.extend(extra.get(&number).into_iter().flatten()),
                 // Forms of the page resources and of the entered forms that were neither entered
                 // themselves nor hidden.
                 None => {
-                    let mut forms: Vec<ObjId> = resources
-                        .entries(Category::XObject)
-                        .map(|read| {
-                            read.value
-                                .iter()
-                                .filter_map(|(_, v)| v.id())
-                                .filter(|id| crate::lexical::is_form(doc, *id))
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let mut forms: Vec<ObjId> = Vec::new();
+                    let fresh = (self.places.of(&resources))
+                        .is_none_or(|dict| gathered.keep(dict, &mut self.out.stored));
+                    if let Some(read) =
+                        (fresh.then(|| resources.entries(Category::XObject))).and_then(Result::ok)
+                    {
+                        self.names(read.value.len());
+                        forms.extend(
+                            (read.value.iter().filter_map(|(_, v)| v.id()))
+                                .filter(|id| crate::lexical::is_form(doc, *id)),
+                        );
+                    }
                     forms.extend(
                         views
                             .iter()
-                            .filter(|view| view.current && self.entered.contains(&view.id))
-                            .map(|view| view.id),
+                            .filter_map(|view| view.current)
+                            .filter(|id| self.entered.contains(id)),
                     );
                     let mut visited: BTreeSet<ObjId> = BTreeSet::new();
                     while let Some(id) = forms.pop() {
@@ -1494,8 +1748,11 @@ impl<'d> Black<'d> {
                             continue;
                         }
                         if self.entered.contains(&id) {
-                            forms.extend(crate::lexical::resource_forms(doc, id));
-                        } else if !hidden.iter().any(|c| c.form == id) {
+                            let (names, found) = crate::lexical::resource_forms(doc, id);
+                            self.names(names);
+                            self.within()?;
+                            forms.extend(found);
+                        } else if !hidden_forms.contains(&id) {
                             roots.push(id);
                         }
                     }
@@ -1506,14 +1763,31 @@ impl<'d> Black<'d> {
                     self.root(id, Some(&resources), 0, limits)?;
                 }
             }
-            for called in hidden.iter().filter(|c| c.page == index) {
+            let here = on_page.get(&index).into_iter().flatten();
+            for called in here.filter_map(|at| hidden.get(*at)) {
+                crate::rows::steps(1);
                 if kept.contains(&called.form) {
                     continue;
                 }
-                self.walk(called.form, called.lex.clone(), Some(&resources), 0, limits)?;
+                let lex = called.lex.clone();
+                let state = lex.key(&mut self.out.work);
+                let walked = self.walk(called.form, lex, state, Some(&resources), 0, limits)?;
+                self.report(walked);
             }
         }
         Ok(())
+    }
+
+    /// So many names of resources gone through.
+    fn names(&mut self, count: usize) {
+        crate::rows::steps(count);
+        self.out.work = self.out.work.saturating_add(count as u64);
+    }
+
+    /// The numbers of a walk that no stream called.
+    fn report(&mut self, walked: Walked) {
+        add(&mut self.out.report.text, walked.text, 1);
+        add(&mut self.out.report.vector, walked.vector, 1);
     }
 
     /// A traversal with an initial state, once per stream and page resources.
@@ -1524,26 +1798,50 @@ impl<'d> Black<'d> {
         depth: usize,
         limits: &Limits,
     ) -> Result<(), Error> {
-        if !self
-            .walked
-            .insert((id, fallback.and_then(Resources::holder)))
-        {
+        let key = (id, fallback.and_then(Resources::holder));
+        if !self.walked.keep(key, &mut self.out.stored) {
             return Ok(());
         }
+        self.within()?;
         let lex = self.initial();
-        self.walk(id, lex, fallback, depth, limits)
+        let state = lex.key(&mut self.out.work);
+        let walked = self.walk(id, lex, state, fallback, depth, limits)?;
+        self.report(walked);
+        Ok(())
     }
 
     /// The space by a resource value or array (T7): Device, ICCBased N = 1, 3, 4,
     /// Cal, Lab; the rest — 'outside the class'.
-    fn space_of(&self, object: &Object) -> Arc<ColorSpace> {
+    ///
+    /// One for each place of a value: an operator that names it again gets the same `Arc`.
+    fn space_of(&mut self, value: &ifpdf_model::Value) -> Arc<ColorSpace> {
+        let Some(value) = last_value(self.doc, value) else {
+            return self.device[3].clone();
+        };
+        let at = written_at(&value);
+        if let Some(space) = self.spaces.get(&at) {
+            return space.clone();
+        }
+        let space = self.space_read(&value);
+        let mut bytes = ENTRY.saturating_add(steps_of(&at));
+        if let Some(holder) = holder_of(&space)
+            && (self.holders).keep(Arc::as_ptr(holder).addr(), &mut self.out.stored)
+        {
+            self.out.work = self.out.work.saturating_add(holder.items as u64);
+            bytes = bytes.saturating_add(match &holder.body {
+                Body::Object(object) => weight(object),
+                Body::Stream(stream) => weight_of(&stream.dict),
+            });
+        }
+        self.out.stored = self.out.stored.saturating_add(bytes);
+        self.spaces.insert(at, space.clone());
+        space
+    }
+
+    fn space_read(&self, value: &ifpdf_model::Value) -> Arc<ColorSpace> {
         let doc = self.doc;
         let [gray, rgb, cmyk, other] = &self.device;
-        let object = match object {
-            Object::Ref(_) => ifpdf_content::edit::resolve(doc, object).ok().flatten(),
-            direct => Some(direct.clone()),
-        };
-        match object {
+        match value.object() {
             Some(Object::Name(name)) => match name.as_bytes() {
                 b"DeviceGray" => gray.clone(),
                 b"DeviceRGB" => rgb.clone(),
@@ -1551,11 +1849,14 @@ impl<'d> Black<'d> {
                 _ => other.clone(),
             },
             Some(Object::Array(items)) => {
-                let family = items.first().and_then(Object::as_name).map(<[u8]>::to_vec);
+                let family = items.first().and_then(Object::as_name);
                 // Cal and Lab — the parameter dictionary (the second element), as in
                 // `ifpdf-content` on the called path: one form of `src` for `cal_bytes`.
-                let inline = || Src::Inline(items.get(1).cloned().unwrap_or(Object::Null));
-                match family.as_deref() {
+                let held = || {
+                    let held = value.item(1).and_then(|held| last_value(doc, &held));
+                    held.map_or(Src::Inline(Object::Null), Src::Value)
+                };
+                match family {
                     Some(b"ICCBased") => {
                         let value = items
                             .get(1)
@@ -1564,9 +1865,7 @@ impl<'d> Black<'d> {
                         let n = value
                             .as_ref()
                             .and_then(|v| v.dict())
-                            .and_then(|d| d.get(b"N").cloned())
-                            .and_then(|n| ifpdf_content::edit::resolve(doc, &n).ok().flatten())
-                            .and_then(|n| n.as_int());
+                            .and_then(|d| found_at(doc, d.get(b"N")?, Object::as_int));
                         match (value, n) {
                             (Some(value), Some(n @ (1 | 3 | 4))) => {
                                 Arc::new(ColorSpace::IccBased {
@@ -1580,10 +1879,10 @@ impl<'d> Black<'d> {
                             _ => other.clone(),
                         }
                     }
-                    Some(b"CalGray") => Arc::new(ColorSpace::CalGray(inline())),
-                    Some(b"CalRGB") => Arc::new(ColorSpace::CalRGB(inline())),
-                    Some(b"CalCMYK") => Arc::new(ColorSpace::CalCMYK(inline())),
-                    Some(b"Lab") => Arc::new(ColorSpace::Lab(inline())),
+                    Some(b"CalGray") => Arc::new(ColorSpace::CalGray(held())),
+                    Some(b"CalRGB") => Arc::new(ColorSpace::CalRGB(held())),
+                    Some(b"CalCMYK") => Arc::new(ColorSpace::CalCMYK(held())),
+                    Some(b"Lab") => Arc::new(ColorSpace::Lab(held())),
                     _ => other.clone(),
                 }
             }
@@ -1622,21 +1921,21 @@ impl<'d> Black<'d> {
         self.used(ch, text, enabled, ink, op && lex.opm, resources, at);
     }
 
-    /// The lexical traversal of a stream without calls (T11) with the state `lex`; its own
-    /// resources, without them `fallback` (the page's or the caller's, §7.8.3). Nested forms — with
-    /// the caller's state; forms of the resources that the stream does not call and the pass did
-    /// not execute — with the initial one. Patterns, `sh`, images are not traversed: they only end
-    /// a series.
+    /// The lexical traversal of a stream without calls (T11) with the state `lex`, whose key is
+    /// `state`; its own resources, without them `fallback` (the page's or the caller's, §7.8.3). One
+    /// walk for one state: another call of it adds the same numbers, where the forms below it fit
+    /// under the depth.
     fn walk(
         &mut self,
         id: ObjId,
         lex: Lex,
+        state: LexKey,
         fallback: Option<&Resources<'d>>,
         depth: usize,
         limits: &Limits,
-    ) -> Result<(), Error> {
-        let place = format!("obj {} {}", id.num, id.r#gen);
+    ) -> Result<Walked, Error> {
         if depth > limits.depth {
+            let place = format!("obj {} {}", id.num, id.r#gen);
             return Err(Error::new(code::LIMIT, format!("form nesting at {place}")));
         }
         let doc = self.doc;
@@ -1647,22 +1946,48 @@ impl<'d> Black<'d> {
             .and_then(|v| Resources::of(doc, &v).ok())
             .and_then(|read| read.value);
         let resources = own.or_else(|| fallback.cloned());
-        let resources = resources.as_ref();
-        let mut records = Vec::new();
-        if let Err(e) = each_operator(doc, OpTarget::Stream(id), &mut |record| {
-            records.push(record);
-            true
-        }) {
-            self.out.refuse(
-                &format!("unreadable uncalled stream ({})", e.kind.code()),
-                place,
-            );
-            return Ok(());
+        let dict = resources.as_ref().and_then(|r| self.places.of(r));
+        let key = (id, dict, state);
+        if let Some(walked) = self.walks.map.get(&key)
+            && depth.saturating_add(walked.height) <= limits.depth
+        {
+            return Ok(*walked);
         }
+        let walked = self.stream(id, lex, resources.as_ref(), depth, limits)?;
+        if key.held() <= self.walks.most {
+            self.walks.room(key.held());
+            self.walks.map.insert(key, walked);
+        }
+        Ok(walked)
+    }
+
+    /// The operators of the stream `id`, then the forms that it calls, each once for its state, so
+    /// that one unpacked stream is held at a time; then the forms of its resources that it does not
+    /// call and the pass did not execute, with the initial state. Patterns, `sh`, images are not
+    /// traversed: they only end a series.
+    fn stream(
+        &mut self,
+        id: ObjId,
+        lex: Lex,
+        resources: Option<&Resources<'d>>,
+        depth: usize,
+        limits: &Limits,
+    ) -> Result<Walked, Error> {
+        let doc = self.doc;
+        let cost = match self.costs.get(&id) {
+            Some(cost) => *cost,
+            None => {
+                let cost = decode_cost(doc, id, self.work_limit.saturating_sub(self.out.work));
+                *(self.costs).keep_at(id, &mut self.out.stored, || cost)
+            }
+        };
+        self.out.work = self.out.work.saturating_add(cost);
+        self.within()?;
         let [gray, rgb, cmyk, other] = self.device.clone();
         let defaults = [&b"DefaultGray"[..], b"DefaultRGB", b"DefaultCMYK"].map(|key| {
             let value = resources.and_then(|r| lookup(r, key))?;
-            Some(self.space_of(value.object()?))
+            value.object()?;
+            Some(self.space_of(&value))
         });
         let res = |category: Category, name: &[u8]| -> Option<ifpdf_model::Value> {
             resources?.lookup(category, name).ok()?.value
@@ -1670,24 +1995,35 @@ impl<'d> Black<'d> {
         let mut lex = lex;
         let mut stack: Vec<Lex> = Vec::new();
         let mut path: Option<Span> = None;
-        let mut called: BTreeSet<ObjId> = BTreeSet::new();
+        // The forms under `Do`, until the end of the stream.
+        let mut waiting: BTreeMap<(ObjId, LexKey), Waiting> = BTreeMap::new();
+        let (mut waits, mut deep) = (0usize, false);
+        // What the stream gives by itself: its caller adds the numbers, and the refusals of a stream
+        // that cannot be read to its end are not told.
+        let numbers_before = (self.out.report.text, self.out.report.vector);
+        (self.out.report.text, self.out.report.vector) = Default::default();
+        let refusals_before = std::mem::take(&mut self.out.refusals);
         self.frames.push(Frame::new(true));
-        for record in &records {
+        let read = each_operator(doc, OpTarget::Stream(id), &mut |record| {
+            crate::rows::steps(1);
             if self.tick() == Flow::Stop {
-                return Err(Error::new(code::LIMIT, "work limit exceeded"));
+                return false;
             }
             let name = record.name.as_slice();
             let span = record.span;
-            let operand = record.operands.first().and_then(Object::as_name);
-            let numbers = || -> Arc<[f64]> {
-                record
-                    .operands
+            let operand = named(name, &record.operands);
+            let numbers = |space: usize| -> Arc<[f64]> {
+                last_numbers(name, &record.operands, space)
                     .iter()
                     .filter_map(|o| number(o).map(f64::from))
                     .collect()
             };
             self.on_op(name, span);
             match name {
+                b"q" if stack.len() >= crate::lexical::saves() => {
+                    deep = true;
+                    return false;
+                }
                 b"q" => stack.push(lex.clone()),
                 b"Q" => {
                     if let Some(saved) = stack.pop() {
@@ -1702,7 +2038,7 @@ impl<'d> Black<'d> {
                     };
                     *lex.ink(name) = Owned {
                         space: space.clone(),
-                        components: numbers(),
+                        components: numbers(0),
                         set_by: Some(span),
                     };
                 }
@@ -1713,9 +2049,7 @@ impl<'d> Black<'d> {
                         Some(b"DeviceCMYK") => cmyk.clone(),
                         Some(b"Pattern") | None => other.clone(),
                         Some(n) => match res(Category::ColorSpace, n) {
-                            Some(value) => value
-                                .object()
-                                .map_or_else(|| other.clone(), |o| self.space_of(o)),
+                            Some(value) => self.space_of(&value),
                             None => other.clone(),
                         },
                     };
@@ -1732,22 +2066,13 @@ impl<'d> Black<'d> {
                     if pattern {
                         ink.space = other.clone();
                     }
-                    ink.components = numbers();
+                    ink.components = numbers(ink.space.components());
                     ink.set_by = Some(span);
                 }
                 b"gs" => {
-                    if let Some(d) = operand
-                        .and_then(|n| res(Category::ExtGState, n))
-                        .and_then(|v| v.dict().cloned())
-                    {
-                        let value = |key: &[u8]| {
-                            d.get(key)
-                                .and_then(|v| ifpdf_content::edit::resolve(doc, v).ok().flatten())
-                        };
-                        let flag = |key: &[u8]| match value(key) {
-                            Some(Object::Bool(b)) => Some(b),
-                            _ => None,
-                        };
+                    let found = operand.and_then(|n| res(Category::ExtGState, n));
+                    if let Some(d) = found.as_ref().and_then(|v| v.dict()) {
+                        let flag = |key: &[u8]| found_at(doc, d.get(key)?, as_bool);
                         // Table 57: `OP` — stroke and, without `op`, fill.
                         if let Some(op) = flag(b"OP") {
                             lex.op_stroke = op;
@@ -1758,7 +2083,8 @@ impl<'d> Black<'d> {
                         if let Some(op) = flag(b"op") {
                             lex.op_fill = op;
                         }
-                        if let Some(mode) = value(b"OPM").as_ref().and_then(Object::as_int) {
+                        let mode = d.get(b"OPM");
+                        if let Some(mode) = mode.and_then(|v| found_at(doc, v, Object::as_int)) {
                             lex.opm = mode == 1;
                         }
                     }
@@ -1766,7 +2092,7 @@ impl<'d> Black<'d> {
                 b"Tr" => {
                     if let Some(mode) = record
                         .operands
-                        .first()
+                        .last()
                         .and_then(Object::as_int)
                         .and_then(|m| u8::try_from(m).ok())
                         .filter(|m| *m <= 7)
@@ -1777,8 +2103,10 @@ impl<'d> Black<'d> {
                 b"Tf" => {
                     lex.type3 = operand
                         .and_then(|n| res(Category::Font, n))
-                        .and_then(|v| v.dict().and_then(|d| d.get(b"Subtype")).cloned())
-                        .is_some_and(|s| s.as_name() == Some(b"Type3"));
+                        .is_some_and(|v| {
+                            let subtype = v.dict().and_then(|d| d.get(b"Subtype"));
+                            subtype.and_then(Object::as_name) == Some(b"Type3")
+                        });
                 }
                 b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
                     path.get_or_insert(span);
@@ -1817,29 +2145,86 @@ impl<'d> Black<'d> {
                         .filter(|f| crate::lexical::is_form(doc, *f));
                     let stencil = || {
                         let mask = found.as_ref()?.dict()?.get(b"ImageMask")?;
-                        ifpdf_content::edit::resolve(doc, mask).ok().flatten()
+                        found_at(doc, mask, as_bool)
                     };
-                    if path.is_some() && (form.is_some() || stencil() == Some(Object::Bool(true))) {
+                    if path.is_some() && (form.is_some() || stencil() == Some(true)) {
                         self.painted_in_path(span);
                     }
                     if let Some(form) = form {
-                        called.insert(form);
-                        self.walk(form, lex.clone(), resources, depth + 1, limits)?;
+                        let state = lex.key(&mut self.out.work);
+                        let (before, order) = (self.out.stored, waiting.len());
+                        let call = waiting.keep_at((form, state), &mut self.out.stored, || {
+                            let lex = lex.clone();
+                            Waiting {
+                                order,
+                                lex,
+                                calls: 0,
+                            }
+                        });
+                        call.calls = call.calls.saturating_add(1);
+                        waits = waits.saturating_add(self.out.stored - before);
                     }
                 }
                 _ => {}
             }
-        }
+            true
+        });
         self.frames.pop();
-        if !self.named {
-            return Ok(());
+        let mut walked = Walked {
+            text: self.out.report.text,
+            vector: self.out.report.vector,
+            height: 0,
+        };
+        (self.out.report.text, self.out.report.vector) = numbers_before;
+        let refusals = std::mem::replace(&mut self.out.refusals, refusals_before);
+        if deep {
+            let text = format!("q nesting at obj {} {}", id.num, id.r#gen);
+            return Err(Error::new(code::LIMIT, text));
         }
-        for form in crate::lexical::resource_forms(doc, id) {
-            if !called.contains(&form) && !self.entered.contains(&form) {
-                self.root(form, resources, depth + 1, limits)?;
+        if let Err(e) = read {
+            self.out.stored = self.out.stored.saturating_sub(waits);
+            self.out.unread.keep(id, &mut self.out.stored);
+            self.out.refuse(
+                &format!("unreadable uncalled stream ({})", e.kind.code()),
+                format!("obj {} {}", id.num, id.r#gen),
+            );
+            return Ok(Walked::default());
+        }
+        for (kind, places) in refusals {
+            self.out.refusals.entry(kind).or_default().extend(places);
+        }
+        self.within()?;
+        // What the operators call does not depend on the state: the names are for one walk.
+        let names = self.named && !self.named_by.contains(&id);
+        let called: BTreeSet<ObjId> = match names {
+            true => waiting.keys().map(|(form, _)| *form).collect(),
+            false => BTreeSet::new(),
+        };
+        let mut waiting: Vec<_> = waiting.into_iter().collect();
+        waiting.sort_unstable_by_key(|(_, call)| call.order);
+        for ((form, state), call) in waiting {
+            let under = self.walk(form, call.lex, state, resources, depth + 1, limits)?;
+            walked.add(under, call.calls);
+        }
+        self.out.stored = self.out.stored.saturating_sub(waits);
+        if names && self.named_by.keep(id, &mut self.out.stored) {
+            let (names, forms) = crate::lexical::resource_forms(doc, id);
+            self.names(names);
+            self.within()?;
+            for form in forms {
+                if !called.contains(&form) && !self.entered.contains(&form) {
+                    self.root(form, resources, depth + 1, limits)?;
+                }
             }
         }
-        Ok(())
+        Ok(walked)
+    }
+}
+
+fn as_bool(object: &Object) -> Option<bool> {
+    match object {
+        Object::Bool(flag) => Some(*flag),
+        _ => None,
     }
 }
 
@@ -1871,7 +2256,7 @@ pub(crate) fn pass_alone(
             ..ifpdf_content::Options::default()
         },
     );
-    let mut black = Black::new(doc, options, model_of(&p), p, limits.work);
+    let mut black = Black::new(doc, options, model_of(&p), p, limits);
     for number in 1..=doc.page_count() {
         let Some(page) = doc.page(number) else {
             continue;
@@ -1880,10 +2265,11 @@ pub(crate) fn pass_alone(
         black.start();
         interpreter.run(&page, &mut black)?;
         if black.stopped {
-            return Err(Error::new(code::LIMIT, "work limit exceeded"));
+            return Err(Error::new(code::LIMIT, black.limit()));
         }
     }
-    black.uncalled(limits, None, &BTreeSet::new(), &BTreeSet::new())?;
+    let (states, none) = (&mut crate::calls::States::default(), BTreeSet::new());
+    black.uncalled(limits, states, None, &none, &none)?;
     Ok(black.out)
 }
 
@@ -1917,5 +2303,31 @@ mod tests {
         assert_eq!(last_token(b"0.5 0 0 sc"), b"sc");
         assert_eq!(last_token(b"/CS0 cs\n"), b"cs");
         assert_eq!(last_token(b"[/a]rg"), b"rg");
+    }
+    /// The profile made for a CalRGB space counts, once for each place.
+    #[test]
+    fn profiles_of_cal_spaces_count() {
+        let space = "/WhitePoint [0.9642 1 0.8249]";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Count 0 /Kids [] >>".to_string(),
+            format!("[<< {space} >> << {space} >>]"),
+        ];
+        let bytes = ifpdf_cos::testing::document(&objects.map(String::into_bytes));
+        let doc = Document::open(bytes.into(), &ifpdf_model::Limits::default()).expect("open");
+        let held = doc.value(ObjId::new(3, 0)).expect("read").expect("there");
+        let (sources, mut labs) = (Profiles::builtin(), Labs::default());
+        let mut counts = Vec::new();
+        for index in [0, 1, 0, 1] {
+            let space = ColorSpace::CalRGB(Src::Value(held.item(index).expect("a space")));
+            lab_of(&doc, &sources, &mut labs, &space, &[0.5; 3]).expect("a colour");
+            counts.push(std::mem::take(&mut labs.fresh));
+        }
+        let kept = labs.cals.values().flatten().map(Vec::len).sum::<usize>();
+        assert!(
+            counts[0] + counts[1] > kept && kept > 0,
+            "{counts:?} {kept}"
+        );
+        assert_eq!(counts[2..], [0, 0]);
     }
 }

@@ -6,6 +6,7 @@
 //! The lists do not depend on how the pages are split into calls: the selection is over all source
 //! OCGs transferred by the registry, and the source's contribution to the target lists is replaced
 //! in place, not appended.
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ifpdf_cos::{Body, Dict, Error, Name, ObjId, Object, Put, Store};
@@ -15,7 +16,7 @@ use super::{malformed, warning};
 use crate::document::Document;
 use crate::edit::Batch;
 use crate::layers::with_every_group_on;
-use crate::read::{Ends, limit, reach_in};
+use crate::read::{Ends, Held, end_in, limit, reach_in};
 
 /// The `/D` lists that the transfer appends to.
 const LISTS: [&str; 6] = ["OFF", "ON", "Order", "RBGroups", "Locked", "AS"];
@@ -32,21 +33,25 @@ pub(crate) struct Contribution {
     lists: BTreeMap<&'static str, Vec<Object>>,
 }
 
-/// A value by reference: the number (if there was a reference) and the value; a stream — a refusal.
-/// `ends` — the chain memo: the source document's, or one of a read of the target.
-fn deref(
+/// What a reference of `/OCProperties` is called in its refusals.
+const VALUE: &str = "/OCProperties: a value";
+
+/// A value by reference: the number (if there was a reference) and the value where it lies; a
+/// stream — a refusal. `ends` — the chain memo: the source document's, or one of a read of the
+/// target.
+fn deref<'v>(
     store: &Store,
     ends: &Ends,
-    object: &Object,
-) -> Result<Option<(Option<ObjId>, Object)>, Error> {
+    object: &'v Object,
+) -> Result<Option<(Option<ObjId>, Held<'v>)>, Error> {
     match object {
         // A reference chain to its end: the number is the end's, where a change is
         // written.
-        Object::Ref(id) => match reach_in(store, ends, *id, Some(*id), "/OCProperties: a value")? {
+        Object::Ref(id) => match reach_in(store, ends, *id, Some(*id), VALUE)? {
             (_, None) => Ok(None),
             (end, Some(parsed)) => match &parsed.body {
                 Body::Object(Object::Null) => Ok(None),
-                Body::Object(value) => Ok(Some((Some(end), value.clone()))),
+                Body::Object(_) => Ok(Some((Some(end), Held::Read(parsed)))),
                 Body::Stream(_) => Err(malformed(
                     Some(end),
                     "/OCProperties: a stream instead of a value",
@@ -54,12 +59,60 @@ fn deref(
             },
         },
         Object::Null => Ok(None),
-        other => Ok(Some((None, other.clone()))),
+        other => Ok(Some((None, Held::Here(other)))),
     }
 }
 
-fn deref_doc(doc: &Document, object: &Object) -> Result<Option<Object>, Error> {
-    Ok(deref(&doc.store, &doc.ends, object)?.map(|(_, value)| value))
+/// The value of `key` in the source dictionary `dict`, if it has one.
+fn value_of<'v>(
+    source: &Document,
+    dict: Option<&'v Dict>,
+    key: &[u8],
+) -> Result<Option<Held<'v>>, Error> {
+    match dict.and_then(|dict| dict.get(key)) {
+        Some(value) => Ok(deref(&source.store, &source.ends, value)?.map(|(_, value)| value)),
+        None => Ok(None),
+    }
+}
+
+/// The dictionary `value` is.
+fn dict_of<'h>(value: &'h Option<Held<'_>>) -> Option<&'h Dict> {
+    value.as_ref().and_then(|value| value.object().as_dict())
+}
+
+/// The items of the array `value` is; any other value has none.
+fn items_of<'h>(value: &'h Option<Held<'_>>) -> &'h [Object] {
+    match value.as_ref().map(Held::object) {
+        Some(Object::Array(items)) => items,
+        _ => &[],
+    }
+}
+
+/// The object at the end of the chain of the source reference `object`; `None`: no reference.
+fn end_of(source: &Document, object: &Object) -> Result<Option<ObjId>, Error> {
+    let Object::Ref(id) = object else {
+        return Ok(None);
+    };
+    end_in(&source.store, &source.ends, *id, Some(*id), VALUE).map(Some)
+}
+
+/// A copy of `items`, counted in the tests.
+fn copy_of(items: &[Object]) -> Vec<Object> {
+    #[cfg(test)]
+    crate::steps::copied(items.len());
+    items.to_vec()
+}
+
+/// Copies of the references to the layers `kept` among `items`, counted in the tests.
+fn members(items: &[Object], kept: &BTreeSet<ObjId>) -> Vec<Object> {
+    let members: Vec<Object> = items
+        .iter()
+        .filter(|item| item.as_ref_id().is_some_and(|id| kept.contains(&id)))
+        .cloned()
+        .collect();
+    #[cfg(test)]
+    crate::steps::copied(members.len());
+    members
 }
 
 /// A dictionary or array of `/OCProperties` with a place: an object number or a direct value.
@@ -85,17 +138,19 @@ struct TargetProps {
 fn dict_at(store: &Store, ends: &Ends, object: Option<&Object>) -> Result<Option<At<Dict>>, Error> {
     Ok(
         match object.map(|o| deref(store, ends, o)).transpose()?.flatten() {
-            Some((id, Object::Dict(value))) => Some(At {
-                id,
-                value,
-                changed: false,
-            }),
-            Some((id, _)) => {
-                return Err(malformed(
+            Some((id, value)) => match value.object() {
+                Object::Dict(dict) => Some(At {
                     id,
-                    "target /OCProperties: a dictionary was expected",
-                ));
-            }
+                    value: dict.clone(),
+                    changed: false,
+                }),
+                _ => {
+                    return Err(malformed(
+                        id,
+                        "target /OCProperties: a dictionary was expected",
+                    ));
+                }
+            },
             None => None,
         },
     )
@@ -104,14 +159,16 @@ fn dict_at(store: &Store, ends: &Ends, object: Option<&Object>) -> Result<Option
 fn array_at(store: &Store, ends: &Ends, object: Option<&Object>) -> Result<At<Vec<Object>>, Error> {
     Ok(
         match object.map(|o| deref(store, ends, o)).transpose()?.flatten() {
-            Some((id, Object::Array(value))) => At {
-                id,
-                value,
-                changed: false,
+            Some((id, value)) => match value.object() {
+                Object::Array(items) => At {
+                    id,
+                    value: copy_of(items),
+                    changed: false,
+                },
+                _ => {
+                    return Err(malformed(id, "target /OCProperties: an array was expected"));
+                }
             },
-            Some((id, _)) => {
-                return Err(malformed(id, "target /OCProperties: an array was expected"));
-            }
             None => At {
                 id: None,
                 value: Vec::new(),
@@ -251,74 +308,69 @@ pub(crate) fn plan(
     };
     // The source `/D` and `/Configs` lists.
     let catalog = source.catalog();
-    let props = match catalog.get(b"OCProperties") {
-        Some(value) => match deref_doc(source, value)? {
-            Some(Object::Dict(dict)) => Some(dict),
-            _ => None,
-        },
-        None => None,
-    };
-    let d = match props.as_ref().and_then(|p| p.get(b"D")) {
-        Some(value) => match deref_doc(source, value)? {
-            Some(Object::Dict(dict)) => dict,
-            _ => Dict::default(),
-        },
-        None => Dict::default(),
-    };
+    let props = value_of(source, Some(catalog), b"OCProperties")?;
+    let props = dict_of(&props);
+    let d = value_of(source, props, b"D")?;
+    let d = dict_of(&d);
     let kept: BTreeSet<ObjId> = copies.iter().copied().collect();
-    let list = |key: &[u8]| -> Result<Vec<Object>, Error> {
-        Ok(match d.get(key) {
-            Some(value) => match deref_doc(source, value)? {
-                Some(Object::Array(items)) => items,
-                _ => Vec::new(),
-            },
-            None => Vec::new(),
-        })
-    };
-    let order = filter_order(source, &list(b"Order")?, &kept)?;
+    let order = filter_order(source, items_of(&value_of(source, d, b"Order")?), &kept)?;
+    // A group or an entry behind a reference is taken once, by the object at the end of its chain:
+    // a second reference says nothing new (ISO 32000-2, Table 99 and 8.11.4.4).
     let mut rbgroups = Vec::new();
-    for group in list(b"RBGroups")? {
-        if let Some(Object::Array(items)) = deref_doc(source, &group)? {
-            let members: Vec<Object> = items
-                .into_iter()
-                .filter(|item| item.as_ref_id().is_some_and(|id| kept.contains(&id)))
-                .collect();
-            if !members.is_empty() {
-                rbgroups.push(Object::Array(members));
-            }
+    let mut taken = BTreeSet::new();
+    for group in items_of(&value_of(source, d, b"RBGroups")?) {
+        if end_of(source, group)?.is_some_and(|end| !taken.insert(end)) {
+            continue;
+        }
+        let group = deref(&source.store, &source.ends, group)?.map(|(_, group)| group);
+        let members = members(items_of(&group), &kept);
+        if !members.is_empty() {
+            rbgroups.push(Object::Array(members));
         }
     }
-    let locked: Vec<ObjId> = list(b"Locked")?
+    let locked: Vec<ObjId> = items_of(&value_of(source, d, b"Locked")?)
         .iter()
         .filter_map(Object::as_ref_id)
         .filter(|id| kept.contains(id))
         .collect();
     let mut usage = Vec::new();
-    for item in list(b"AS")? {
-        if let Some(Object::Dict(mut dict)) = deref_doc(source, &item)? {
-            let groups = match dict.get(b"OCGs") {
-                Some(value) => match deref_doc(source, value)? {
-                    Some(Object::Array(items)) => items,
-                    _ => Vec::new(),
-                },
-                None => Vec::new(),
-            };
-            let members: Vec<Object> = groups
-                .into_iter()
-                .filter(|item| item.as_ref_id().is_some_and(|id| kept.contains(&id)))
-                .collect();
-            if !members.is_empty() {
-                dict.insert(Name::new("OCGs"), Object::Array(members));
-                usage.push(Object::Dict(dict));
-            }
+    let mut taken = BTreeSet::new();
+    let mut shared = Shared::default();
+    for item in items_of(&value_of(source, d, b"AS")?) {
+        if end_of(source, item)?.is_some_and(|end| !taken.insert(end)) {
+            continue;
         }
+        let entry = deref(&source.store, &source.ends, item)?.map(|(_, entry)| entry);
+        let Some(dict) = dict_of(&entry) else {
+            continue;
+        };
+        let members = match dict.get(b"OCGs") {
+            Some(groups) => shared.members(source, groups, &kept)?,
+            None => continue,
+        };
+        if members.is_empty() {
+            continue;
+        }
+        let mut members = Some(Object::Array(members));
+        let pairs = dict.iter().map(|(key, value)| {
+            let value = match key.as_bytes() == b"OCGs" {
+                true => members.take(),
+                false => None,
+            }
+            .unwrap_or_else(|| value.clone());
+            (key.clone(), value)
+        });
+        usage.push(Object::Dict(Dict::from_pairs(pairs.collect())?));
     }
     let meta = ["Name", "Creator", "ListMode"]
         .iter()
-        .filter_map(|key| d.get(key.as_bytes()).map(|v| (Name::new(*key), v.clone())))
+        .filter_map(|key| {
+            let value = d?.get(key.as_bytes())?;
+            Some((Name::new(*key), value.clone()))
+        })
         .collect();
     // Warnings.
-    if props.as_ref().is_some_and(|p| p.contains_key(b"Configs")) {
+    if props.is_some_and(|props| props.contains_key(b"Configs")) {
         session.warnings.push(warning(
             "transfer.layer_configs",
             "source layer /Configs are not transferred: only the /D configuration in the target"
@@ -358,33 +410,36 @@ pub(crate) fn plan(
             .iter()
             .filter_map(|id| session.tr.map.get(id).copied())
             .collect();
-        let names = names_of(batch.store(), &target.ocgs.value, &own)?;
-        // The states of target OCGs with the same name — once per name: (there is an on one, there
-        // is an off one).
-        let mut states: BTreeMap<&[u8], (bool, bool)> = BTreeMap::new();
-        let mut clashed: BTreeSet<&[u8]> = BTreeSet::new();
-        let mut clashes = BTreeSet::new();
+        let names = Names::of(batch.store(), &target.ocgs.value, &own)?;
+        let mut found = NameEnds::default();
+        // The states of target OCGs with the same name — once per name, by its number: (there is
+        // an on one, there is an off one).
+        let mut states: BTreeMap<usize, (bool, bool)> = BTreeMap::new();
+        let mut clashed: BTreeSet<usize> = BTreeSet::new();
         for id in &fresh {
-            let Some(name) = ocg_name(&source.store, &source.ends, *id)? else {
+            let name = found.number(&source.store, &source.ends, *id, |name| {
+                names.numbers.get(name).copied()
+            })?;
+            let Some(name) = name.filter(|name| !clashed.contains(name)) else {
                 continue;
             };
-            let Some((known, others)) = names.get_key_value(&name) else {
-                continue;
-            };
-            if clashed.contains(known.as_slice()) {
-                continue;
-            }
-            let (any_on, any_off) = *states.entry(known.as_slice()).or_insert_with(|| {
+            let (any_on, any_off) = *states.entry(name).or_insert_with(|| {
+                let others = names.layers.get(name).map_or(&[][..], Vec::as_slice);
                 others.iter().fold((false, false), |(on, off), other| {
                     let base = target.base(*other);
                     (on || base, off || !base)
                 })
             });
             if if state(*id) { any_off } else { any_on } {
-                clashed.insert(known.as_slice());
-                clashes.insert(String::from_utf8_lossy(&name).into_owned());
+                clashed.insert(name);
             }
         }
+        let clashes: BTreeSet<String> = names
+            .numbers
+            .iter()
+            .filter(|(_, number)| clashed.contains(number))
+            .map(|(name, _)| String::from_utf8_lossy(name).into_owned())
+            .collect();
         if !clashes.is_empty() {
             session.warnings.push(warning(
                 "transfer.layer_name",
@@ -453,41 +508,140 @@ fn hides(source: &Document, id: ObjId, left: &mut Option<usize>) -> Result<bool,
     ))
 }
 
-fn ocg_name(store: &Store, ends: &Ends, id: ObjId) -> Result<Option<Vec<u8>>, Error> {
-    // An OCG and its `/Name` by a reference chain: the ones at its end.
-    let what = format!("object {}", crate::read::number(id));
-    let (_, parsed) = reach_in(store, ends, id, Some(id), &what)?;
-    Ok(match parsed.as_deref().map(|p| &p.body) {
-        Some(Body::Object(Object::Dict(dict))) => match dict.get(b"Name") {
-            Some(Object::Str(name)) => Some(name.clone()),
-            Some(other) => match deref(store, ends, other)? {
-                Some((_, Object::Str(name))) => Some(name),
-                _ => None,
-            },
-            None => None,
-        },
-        _ => None,
-    })
+/// The layers of shared `/OCGs` arrays of `/AS` that are transferred.
+#[derive(Default)]
+struct Shared {
+    /// By the array at the end of a reference chain: found once.
+    members: BTreeMap<ObjId, Vec<Object>>,
+    /// The layers copied out of them for the entries of this call.
+    copied: usize,
 }
 
-/// The target OCG names, except `own`, → numbers.
-fn names_of(
-    store: &Store,
-    ocgs: &[Object],
-    own: &BTreeSet<ObjId>,
-) -> Result<BTreeMap<Vec<u8>, Vec<ObjId>>, Error> {
-    let mut names: BTreeMap<Vec<u8>, Vec<ObjId>> = BTreeMap::new();
-    let ends = &Ends::default();
-    for id in ocgs
-        .iter()
-        .filter_map(Object::as_ref_id)
-        .filter(|id| !own.contains(id))
-    {
-        if let Some(name) = ocg_name(store, ends, id)? {
-            names.entry(name).or_default().push(id);
+impl Shared {
+    /// The transferred layers of the `/OCGs` value `groups` for one entry. Entries of their own on
+    /// one array get a list each, so the lists are counted before the copy; a direct array is paid
+    /// for by the file.
+    fn members(
+        &mut self,
+        source: &Document,
+        groups: &Object,
+        kept: &BTreeSet<ObjId>,
+    ) -> Result<Vec<Object>, Error> {
+        let read = |groups| -> Result<Vec<Object>, Error> {
+            let groups = deref(&source.store, &source.ends, groups)?.map(|(_, groups)| groups);
+            Ok(members(items_of(&groups), kept))
+        };
+        let Some(end) = end_of(source, groups)? else {
+            return read(groups);
+        };
+        let list = match self.members.entry(end) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(place) => place.insert(read(groups)?),
+        };
+        self.copied = self.copied.saturating_add(list.len());
+        if self.copied > source.store.limits().items {
+            return Err(limit(
+                &source.store,
+                Some(end),
+                "the /AS entries copy too many layers out of shared /OCGs arrays (Limits::items)",
+            ));
         }
+        Ok(copy_of(list))
     }
-    Ok(names)
+}
+
+/// The numbers of the layer names behind references, each name looked at once: by the layer and by
+/// its `/Name`, both at the end of a reference chain. `None`: no name, or one without a number.
+///
+#[derive(Default)]
+struct NameEnds {
+    layers: BTreeMap<ObjId, Option<usize>>,
+    names: BTreeMap<ObjId, Option<usize>>,
+}
+
+impl NameEnds {
+    /// The number of the name of the layer `id`, by `number` for a name not seen yet.
+    fn number(
+        &mut self,
+        store: &Store,
+        ends: &Ends,
+        id: ObjId,
+        mut number: impl FnMut(&[u8]) -> Option<usize>,
+    ) -> Result<Option<usize>, Error> {
+        let mut number = |name: &[u8]| {
+            #[cfg(test)]
+            crate::steps::copied(name.len());
+            number(name)
+        };
+        // An OCG and its `/Name` by a reference chain: the ones at its end.
+        let what = format!("object {}", crate::read::number(id));
+        let layer = end_in(store, ends, id, Some(id), &what)?;
+        if let Some(known) = self.layers.get(&layer) {
+            return Ok(*known);
+        }
+        let (_, parsed) = reach_in(store, ends, id, Some(id), &what)?;
+        let name = match parsed.as_deref().map(|parsed| &parsed.body) {
+            Some(Body::Object(Object::Dict(dict))) => dict.get(b"Name"),
+            _ => None,
+        };
+        let found = match name {
+            Some(Object::Str(name)) => number(name),
+            Some(value @ Object::Ref(name)) => {
+                let end = end_in(store, ends, *name, Some(*name), VALUE)?;
+                match self.names.get(&end) {
+                    Some(known) => *known,
+                    None => {
+                        let value = deref(store, ends, value)?;
+                        let found = match value.as_ref().map(|(_, value)| value.object()) {
+                            Some(Object::Str(name)) => number(name),
+                            _ => None,
+                        };
+                        self.names.insert(end, found);
+                        found
+                    }
+                }
+            }
+            _ => None,
+        };
+        self.layers.insert(layer, found);
+        Ok(found)
+    }
+}
+
+/// The names of the target's OCGs: each once, with its number.
+#[derive(Default)]
+struct Names {
+    numbers: BTreeMap<Vec<u8>, usize>,
+    /// The OCGs of a name by its number.
+    layers: Vec<Vec<ObjId>>,
+}
+
+impl Names {
+    /// The names of `ocgs`, except `own`.
+    fn of(store: &Store, ocgs: &[Object], own: &BTreeSet<ObjId>) -> Result<Names, Error> {
+        let mut names = Names::default();
+        let mut found = NameEnds::default();
+        let ends = &Ends::default();
+        for id in ocgs
+            .iter()
+            .filter_map(Object::as_ref_id)
+            .filter(|id| !own.contains(id))
+        {
+            let number = found.number(store, ends, id, |name| {
+                if let Some(known) = names.numbers.get(name) {
+                    return Some(*known);
+                }
+                let number = names.layers.len();
+                names.numbers.insert(name.to_vec(), number);
+                names.layers.push(Vec::new());
+                Some(number)
+            })?;
+            if let Some(layers) = number.and_then(|number| names.layers.get_mut(number)) {
+                layers.push(id);
+            }
+        }
+        Ok(names)
+    }
 }
 
 /// The `/Order` selection frame.
@@ -508,9 +662,11 @@ fn filter_order(
     order: &[Object],
     kept: &BTreeSet<ObjId>,
 ) -> Result<Vec<Object>, Error> {
-    let mut visited: BTreeSet<ObjId> = BTreeSet::new();
+    // The objects at the ends of the references met: whether each is an array, which is then
+    // expanded once.
+    let mut visited: BTreeMap<ObjId, bool> = BTreeMap::new();
     let mut stack = vec![Frame {
-        items: order.to_vec(),
+        items: copy_of(order),
         pos: 0,
         out: Vec::new(),
         parent_gone: false,
@@ -565,17 +721,27 @@ fn filter_order(
                 if kept.contains(&id) {
                     frame.out.push(item);
                     frame.parent_gone = false;
-                } else if let Some(Object::Array(items)) = deref_doc(source, &item)? {
-                    if visited.insert(id) {
-                        stack.push(Frame {
-                            items,
-                            pos: 0,
-                            out: Vec::new(),
-                            parent_gone: false,
-                        });
-                    }
-                } else {
-                    frame.parent_gone = true;
+                    continue;
+                }
+                let end = end_in(&source.store, &source.ends, id, Some(id), VALUE)?;
+                if let Some(array) = visited.get(&end) {
+                    frame.parent_gone |= !array;
+                    continue;
+                }
+                let value = deref(&source.store, &source.ends, &item)?;
+                let array = match value.as_ref().map(|(_, value)| value.object()) {
+                    Some(Object::Array(items)) => Some(copy_of(items)),
+                    _ => None,
+                };
+                visited.insert(end, array.is_some());
+                match array {
+                    Some(items) => stack.push(Frame {
+                        items,
+                        pos: 0,
+                        out: Vec::new(),
+                        parent_gone: false,
+                    }),
+                    None => frame.parent_gone = true,
                 }
             }
             _ => {}
@@ -769,3 +935,6 @@ fn write_back(batch: &mut Batch<'_>, mut target: TargetProps) -> Result<(), Erro
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

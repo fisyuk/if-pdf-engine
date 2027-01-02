@@ -236,3 +236,225 @@ fn a_long_bbox_of_a_shading_is_not_read() {
     let lists = calls * entries * std::mem::size_of::<f64>();
     assert!(total < lists, "allocated {total}, the lists take {lists}");
 }
+
+/// The bytes that `items` of the type `T` take in a copy of their dictionary or array.
+fn copy<T>(items: usize) -> usize {
+    items * std::mem::size_of::<T>()
+}
+
+/// The conversion of `doc` under `limits`, its peak and the bytes of all its allocations.
+fn measured(
+    doc: &mut Document,
+    limits: &Limits,
+) -> (
+    Result<ifpdf_text_paths::Report, ifpdf_text_paths::Error>,
+    usize,
+    usize,
+) {
+    let before = TOTAL.load(Ordering::Relaxed);
+    let (report, peak) = peak(|| run(doc, &TextPaths::default(), limits));
+    (report, peak, TOTAL.load(Ordering::Relaxed) - before)
+}
+
+/// The direct `/Resources` of a Type 3 font are kept once, not for each form, and are not copied
+/// for each glyph shown or for each procedure read.
+#[test]
+fn a_type3_font_keeps_one_copy_of_its_resources() {
+    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let (items, glyphs, shows) = (10_000, 256, 2_000);
+    let names: String = (0..glyphs).map(|i| format!("/g{i} ")).collect();
+    let procs: String = (0..glyphs)
+        .map(|i| format!("/g{i} {} 0 R ", i + 6))
+        .collect();
+    let font = format!(
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FirstChar 0 /LastChar 255 \
+         /FontMatrix [0.001 0 0 0.001 0 0] /Widths [{}] /CharProcs << {procs} >> \
+         /Encoding << /Differences [0 {names}] >> /Resources << /Other [{}] >> >>",
+        "1000 ".repeat(glyphs),
+        "7 ".repeat(items)
+    );
+    let all: String = (0..glyphs).map(|i| format!("{i:02x}")).collect();
+    let content = format!("BT /T9 1 Tf <{all}> Tj {} ET", "<07> Tj ".repeat(shows));
+    let [catalogue, pages, page] = front("/Font << /T9 5 0 R >>");
+    let mut objects = vec![
+        catalogue,
+        pages,
+        page,
+        stream("", content.as_bytes()),
+        font.into_bytes(),
+    ];
+    for i in 0..glyphs {
+        let glyph = format!("1000 0 0 0 1000 1000 d1 {i} 0 500 500 re f");
+        objects.push(stream("", glyph.as_bytes()));
+    }
+    let (report, peak, total) = measured(&mut document(&objects), &Limits::default());
+    assert_eq!(report.unwrap().forms, glyphs as u64);
+    let copy = copy::<ifpdf_model::Object>(items);
+    let (peak, total) = (peak / copy, total / copy);
+    println!("copies: peak {peak}, total {total}");
+    assert!(peak < 40, "the peak is {peak} copies");
+    assert!(total < 200, "{total} copies are made");
+}
+
+/// What is asked of a font written directly is asked once for it: (a) its name, at each show; (b)
+/// its bytes, at each `gs` and for each state that names its array.
+#[test]
+fn a_direct_font_is_looked_up_once() {
+    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let (items, times) = (10_000, 1_000);
+    let copy = copy::<ifpdf_model::Object>(items);
+    let made = |objects: &[Vec<u8>], what: &str| {
+        let (report, _, total) = measured(&mut document(objects), &Limits::default());
+        assert_eq!(report.unwrap().forms, 1, "{what}");
+        println!("{what}: {} copies", total / copy);
+        total / copy
+    };
+    let glyph = stream("", b"1000 0 0 0 1000 1000 d1 200 200 500 500 re f");
+    let direct = String::from_utf8(font("")).unwrap();
+    let [catalogue, pages, page] = front(&format!("/Font << /T9 {direct} >>"));
+    let page = String::from_utf8(page).unwrap();
+    let page = page.replacen("<<", &format!("<< /Other [{}]", "7 ".repeat(items)), 1);
+    let content = format!("BT /T9 1 Tf {} ET", "(a) Tj ".repeat(times));
+    let shows = made(
+        &[
+            catalogue,
+            pages,
+            page.into_bytes(),
+            stream("", content.as_bytes()),
+            b"null".to_vec(),
+            glyph.clone(),
+        ],
+        "shows",
+    );
+    let states: String = (0..times)
+        .map(|i| format!("/G{i} << /Font 7 0 R /LW {i} >> "))
+        .collect();
+    let [catalogue, pages, page] =
+        front(&format!("/Font << /T9 5 0 R >> /ExtGState << {states} >>"));
+    let sets: String = (0..times).map(|i| format!("/G{i} gs ")).collect();
+    let array = format!(
+        "[<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Other [{}] >> 12]",
+        "1234567890 ".repeat(items)
+    );
+    let gs = made(
+        &[
+            catalogue,
+            pages,
+            page,
+            stream("", &[sets.as_bytes(), SHOW].concat()),
+            font(""),
+            glyph,
+            array.into_bytes(),
+        ],
+        "gs",
+    );
+    assert!(shows < 100, "{shows} copies for the shows");
+    assert!(gs < 100, "{gs} copies for the states");
+}
+
+/// 100 pages with one content and one `/XObject` object of 10,000 names do not copy it for each
+/// page, neither for the names nor for the edit. The new entries stand behind the old.
+#[test]
+fn a_shared_dictionary_of_forms_is_read_once() {
+    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let (items, count) = (10_000, 100);
+    let first = 11;
+    let kids: String = (0..count).map(|i| format!("{} 0 R ", first + i)).collect();
+    let old: Vec<String> = (0..items).map(|i| format!("Im{i:05}")).collect();
+    let names: String = old.iter().map(|n| format!("/{n} 10 0 R ")).collect();
+    let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FirstChar 97 /LastChar 99 \
+                /FontMatrix [0.001 0 0 0.001 0 0] /Widths [1000 1000 1000] \
+                /CharProcs << /a 6 0 R /b 7 0 R /c 8 0 R >> \
+                /Encoding << /Differences [97 /a /b /c] >> /Resources << >> >>";
+    let glyph = |side: u32| {
+        let proc = format!("1000 0 0 0 1000 1000 d1 0 0 {side} {side} re f");
+        stream("", proc.as_bytes())
+    };
+    let image =
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1 /ImageMask true";
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>").into_bytes(),
+        b"null".to_vec(),
+        stream("", b"BT /T9 40 Tf 10 100 Td (abc) Tj ET"),
+        font.as_bytes().to_vec(),
+        glyph(300),
+        glyph(400),
+        glyph(500),
+        format!("<< {names} >>").into_bytes(),
+        stream(image, b"\0"),
+    ];
+    for _ in 0..count {
+        objects.push(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R \
+              /Resources << /Font << /T9 5 0 R >> /XObject 9 0 R >> >>"
+                .to_vec(),
+        );
+    }
+    let mut doc = document(&objects);
+    let (report, peak, total) = measured(&mut doc, &Limits::default());
+    assert_eq!(report.unwrap().forms, 3);
+    let parsed = doc.get(ifpdf_model::ObjId::new(9, 0)).unwrap().unwrap();
+    let ifpdf_model::Body::Object(ifpdf_model::Object::Dict(all)) = &parsed.body else {
+        panic!("no dictionary");
+    };
+    let stand: Vec<&[u8]> = all.iter().map(|(name, _)| name.as_bytes()).collect();
+    let mut expected: Vec<&[u8]> = old.iter().map(String::as_bytes).collect();
+    expected.extend([&b"TP1"[..], b"TP2", b"TP3"]);
+    assert!(stand == expected, "the entries of /XObject");
+    let copy = copy::<(ifpdf_model::Name, ifpdf_model::Object)>(items);
+    let (peak, total) = (peak / copy, total / copy);
+    println!("copies: peak {peak}, total {total}");
+    assert!(peak < 40, "the peak is {peak} copies");
+    assert!(total < 100, "{total} copies are made");
+}
+
+/// The streams that no page runs are read for text within one `Limits::bytes`; past it a stream
+/// counts as one with text, and its fonts stay.
+#[test]
+fn streams_that_no_page_runs_share_one_budget() {
+    let _lock = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let (forms, decoded) = (20, 1 << 20);
+    let [_, pages, page] = front("/Font << /T9 5 0 R >>");
+    let others: String = (0..forms).map(|i| format!("{} 0 R ", 7 + 2 * i)).collect();
+    let mut objects = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /Other [{others}] >>").into_bytes(),
+        pages,
+        page,
+        stream("", SHOW),
+        font(""),
+        stream("", b"1000 0 0 0 1000 1000 d1 200 200 500 500 re f"),
+    ];
+    // 128 spaces behind every pair.
+    let spaces = [&[129, b' '].repeat(decoded / 128)[..], &[128]].concat();
+    for i in 0..forms {
+        let keys = format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Filter /RunLengthDecode \
+             /Resources << /Font << /F {} 0 R >> >>",
+            8 + 2 * i
+        );
+        objects.push(stream(&keys, &spaces));
+        let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /Other{i:02} >>");
+        objects.push(font.into_bytes());
+    }
+    let (report, _, _) = measured(&mut document(&objects), &Limits::default());
+    assert_eq!(report.unwrap().fonts_remain, []);
+    let limits = Limits {
+        bytes: 4 * decoded,
+        ..Limits::default()
+    };
+    let (report, _, total) = measured(&mut document(&objects), &limits);
+    let report = report.unwrap();
+    println!("total {total}, fonts left {}", report.fonts_remain.len());
+    assert_eq!(report.forms, 1);
+    assert!(total < 24 << 20, "allocated {total}");
+    let why = "stream that page printing does not execute";
+    let last = ("Other19".to_owned(), why);
+    assert!(
+        report.fonts_remain.contains(&last),
+        "{:?}",
+        report.fonts_remain
+    );
+    let read = forms - report.fonts_remain.len();
+    assert!((1..=4).contains(&read), "{read} streams are read");
+}

@@ -9,12 +9,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use ifpdf_content::{ColorSpace, Src, TintCheck};
+use ifpdf_content::{ColorSpace, Src, TintCheck, TintWalk};
 use ifpdf_model::filter::Work;
-use ifpdf_model::{Document, Name, ObjId, Object, Step};
+use ifpdf_model::{Document, Name, ObjId, Object, Step, Value};
 
-use super::{Fault, Function, Node, Reader};
-use crate::{Limits, Reading};
+use super::{Fault, Function, Node, Purse, Reader};
+use crate::{Error, Limits, Reading};
 
 /// The colourants a target paints through the tint function of their space.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -37,6 +37,33 @@ struct Kept {
     memory: usize,
     work: Work,
     ops_left: u64,
+}
+
+/// The budget of a check that tells the arrays it goes through ([`TintWalk`]).
+struct Telling<'w, 't> {
+    work: &'w mut Work,
+    walk: &'w mut TintWalk<'t>,
+    /// The error of `walk`: that of the run, not of the function.
+    refused: Option<ifpdf_model::Error>,
+}
+
+impl Purse for Telling<'_, '_> {
+    const COUNTS: bool = false;
+
+    fn work(&mut self) -> &mut Work {
+        self.work
+    }
+
+    fn take(&mut self, _: usize) -> bool {
+        true
+    }
+
+    fn walk(&mut self, list: &Value, elements: usize) -> Result<(), Error> {
+        (self.walk)(list, elements).map_err(|error| {
+            self.refused = Some(error.clone());
+            Error::Pdf(error)
+        })
+    }
 }
 
 /// What a check that has run its questions passes on to a later check of the same document,
@@ -129,7 +156,7 @@ pub fn tint_check_from(
     }
     let kept = Arc::new(Mutex::new(start));
     let shared = Arc::clone(&kept);
-    let check = fewer_check(&kept, limits, target).with_fault(move |doc, space| {
+    let check = fewer_check(&kept, limits, target).with_counted_fault(move |doc, space, walk| {
         let (tint, alternate) = match space {
             ColorSpace::Separation {
                 tint, alternate, ..
@@ -137,10 +164,12 @@ pub fn tint_check_from(
             | ColorSpace::DeviceN {
                 tint, alternate, ..
             } => (tint, alternate),
-            _ => return None,
+            _ => return Ok(None),
         };
-        let mut kept = shared.lock().ok()?;
-        match kept.parsed(doc, &limits, tint) {
+        let Ok(mut kept) = shared.lock() else {
+            return Ok(None);
+        };
+        Ok(match kept.parsed(doc, &limits, tint, walk)? {
             Parsed::Broken(clause) => Some(format!(
                 "tint function does not parse (ISO 32000-2 {clause})"
             )),
@@ -153,7 +182,7 @@ pub fn tint_check_from(
                 ))
             }
             Parsed::Sound(_) | Parsed::Over => None,
-        }
+        })
     });
     (check, TintHandle(kept))
 }
@@ -161,7 +190,7 @@ pub fn tint_check_from(
 //
 fn fewer_check(kept: &Arc<Mutex<Kept>>, limits: Limits, target: TintTarget) -> TintCheck {
     let kept = Arc::clone(kept);
-    TintCheck::new(move |doc, space, components, mask| {
+    TintCheck::counted(move |doc, space, components, mask, walk| {
         let (tint, alternate) = match space {
             ColorSpace::Separation {
                 tint, alternate, ..
@@ -169,21 +198,21 @@ fn fewer_check(kept: &Arc<Mutex<Kept>>, limits: Limits, target: TintTarget) -> T
             | ColorSpace::DeviceN {
                 tint, alternate, ..
             } => (tint, alternate),
-            _ => return false,
+            _ => return Ok(false),
         };
         if !painted(space, &target, mask) {
-            return false;
+            return Ok(false);
         }
         let Ok(mut kept) = kept.lock() else {
-            return false;
+            return Ok(false);
         };
-        let Some(function) = kept.function(doc, &limits, tint) else {
-            return false;
+        let Parsed::Sound(function) = kept.parsed(doc, &limits, tint, walk)? else {
+            return Ok(false);
         };
         if function.inputs() != components.len() || function.outputs() != alternate.components() {
-            return false;
+            return Ok(false);
         }
-        kept.fewer(&function, components)
+        Ok(kept.fewer(&function, components))
     })
 }
 
@@ -218,17 +247,16 @@ impl Kept {
         }
     }
 
-    /// The tint function of `tint` where it parses within the limits.
-    fn function(&mut self, doc: &Document, limits: &Limits, tint: &Src) -> Option<Arc<Function>> {
-        match self.parsed(doc, limits, tint) {
-            Parsed::Sound(function) => Some(function),
-            Parsed::Broken(_) | Parsed::Over => None,
-        }
-    }
-
     /// The parse of the tint function of `tint`: by place from the cache; the function of an
-    /// inline image's space parsed at each call.
-    fn parsed(&mut self, doc: &Document, limits: &Limits, tint: &Src) -> Parsed {
+    /// inline image's space parsed at each call. A parse tells `walk` its arrays; an error of `walk`
+    /// is not kept as an answer.
+    fn parsed(
+        &mut self,
+        doc: &Document,
+        limits: &Limits,
+        tint: &Src,
+        walk: &mut TintWalk<'_>,
+    ) -> Result<Parsed, ifpdf_model::Error> {
         let node = match tint {
             Src::Value(value) => Node::Value(value.clone()),
             Src::Inline(object) => Node::Object(object.clone()),
@@ -243,12 +271,17 @@ impl Kept {
         if let Some(id) = &id
             && let Some(found) = self.functions.get(id)
         {
-            return found.clone();
+            return Ok(found.clone());
         }
+        let mut purse = Telling {
+            work: &mut self.work,
+            walk,
+            refused: None,
+        };
         let mut reader = Reader {
             doc,
             limits,
-            work: &mut self.work,
+            work: &mut purse,
             reading: Reading::Gs,
         };
         let parsed = match Function::parse(&mut reader, node.clone()) {
@@ -258,6 +291,9 @@ impl Kept {
             Ok(Err(_)) => Parsed::Broken(type_clause(&mut reader, node)),
             _ => Parsed::Over,
         };
+        if let Some(error) = purse.refused {
+            return Err(error);
+        }
         if let Some(id) = id {
             let memory = match &parsed {
                 Parsed::Sound(function) => function.memory(),
@@ -270,7 +306,7 @@ impl Kept {
             self.memory += memory;
             self.functions.insert(id, parsed.clone());
         }
-        parsed
+        Ok(parsed)
     }
 
     /// Whether `function` at `components` leaves fewer results than outputs; over the function
@@ -292,7 +328,7 @@ impl Kept {
 
 /// The clause of the type of the function `node` that does not parse (ISO 32000-2 7.10): 7.10.2
 /// to 7.10.5 for types 0, 2, 3, 4, else (no type, another type, not a dictionary) 7.10.1.
-fn type_clause(reader: &mut Reader<'_>, node: Node) -> &'static str {
+fn type_clause<P: Purse>(reader: &mut Reader<'_, P>, node: Node) -> &'static str {
     let kind = match reader.resolve(node) {
         Ok(Some(node)) => reader
             .integer(&node, b"FunctionType")

@@ -1825,6 +1825,7 @@ fn a_break_ends_the_push() {
         let limits = crate::Limits::default();
         let mut filter =
             Filter::new(&spec, 0..100, 0..100, &FilterRules::default(), &limits).unwrap();
+        let weights = filter.work();
         let mut given = 0;
         filter
             .push_window(0, 0, &[7], |i, _| {
@@ -1835,7 +1836,7 @@ fn a_break_ends_the_push() {
                 }
             })
             .unwrap();
-        (given, filter.work())
+        (given, filter.work() - weights)
     };
     let (whole, work) = given(100);
     let (cut, less) = given(2);
@@ -1843,6 +1844,42 @@ fn a_break_ends_the_push() {
     // One input row passes the axis x, 100 weights, and an output row takes 100.
     let work_of = |rows: u64| 100u64.div_ceil(128) + (rows * 100).div_ceil(8);
     assert_eq!((work, less), (work_of(100), work_of(3)));
+}
+
+/// The weights are work, a quarter for each, before they are made: with a unit less than that of
+/// the 2²² of ten columns the filter is refused, and with no row pushed the work is theirs.
+#[test]
+fn weights_are_work() {
+    let axis = |n: u32, m: u32| Axis { n, m };
+    let spec = FilterSpec {
+        x: axis(1 << 20, 10),
+        y: axis(1, 1),
+        components: 1,
+        depth: Depth::Byte,
+        target: Target::Image,
+        reverse_row: false,
+    };
+    let rules = FilterRules::default();
+    let made = |work: u64| {
+        let limits = crate::Limits {
+            work,
+            ..crate::Limits::default()
+        };
+        Filter::new(&spec, 0..10, 0..1, &rules, &limits)
+    };
+    // The windows of item 3 in whole numbers: centres N/D, half a window of n/m samples; that of the
+    // other axis has the five samples of the Mitchell kernel.
+    let (n, m) = (1i64 << 20, 10i64);
+    let window = |i: i64| {
+        let centre = 2 * i * n + n - m;
+        (centre + 2 * n).div_euclid(2 * m) + (2 * n - centre).div_euclid(2 * m) + 1
+    };
+    let weights = 5 + (0..m).map(window).sum::<i64>() as u64;
+    let work = made(u64::MAX).unwrap().work();
+    assert_eq!(work, weights.div_ceil(4));
+    assert_eq!(made(work).unwrap().work(), work);
+    let crate::Error::Limit { what, need, limit } = made(work - 1).unwrap_err();
+    assert_eq!((what, need, limit), ("work", work, work - 1));
 }
 
 /// The visible part: the output by the columns and rows of a subset equals the whole output (item
@@ -1960,11 +1997,12 @@ fn filter_limits() {
         y: Axis { n: 1, m: 1 },
         ..spec
     };
-    let limits = crate::Limits {
-        work: 100,
-        ..crate::Limits::default()
-    };
-    let mut f = Filter::new(&spec, 0..1000, 0..1, &FilterRules::default(), &limits).unwrap();
+    // That of the weights comes first.
+    let rules = FilterRules::default();
+    let made = |limits: &crate::Limits| Filter::new(&spec, 0..1000, 0..1, &rules, limits).unwrap();
+    let mut limits = crate::Limits::default();
+    limits.work = made(&limits).work() + 100;
+    let mut f = made(&limits);
     let err = f.push(0, &[0; 10], |_, _| {}).unwrap_err();
     assert!(
         matches!(err, crate::Error::Limit { what: "work", .. }),
@@ -2204,6 +2242,8 @@ fn filter_work_counts_multiplications() {
         "a column has more than one weight"
     );
     let row = vec![100u16; 7 * 3];
+    // Beside them that of the weights (`weights_are_work`), which is there before a row.
+    let weights = filter.work();
     let mut emitted = Vec::new();
     let (mut along, mut down) = (0u64, 0u64);
     for j in 0..spec.y.n {
@@ -2213,7 +2253,7 @@ fn filter_work_counts_multiplications() {
             along += x_pass;
         }
         down += now.iter().map(|&i| y_pass(i)).sum::<u64>();
-        let want = along.div_ceil(128) + down.div_ceil(8);
+        let want = weights + along.div_ceil(128) + down.div_ceil(8);
         assert_eq!(filter.work(), want, "row {j}");
         emitted.extend(now);
     }

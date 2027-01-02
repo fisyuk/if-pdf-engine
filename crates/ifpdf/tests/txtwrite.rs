@@ -126,8 +126,9 @@ fn bare_cff_advances_by_widths() {
 
 /// Format 4 of a Type 3 font by its FontMatrix (ISO 32000-2 §9.2.4): `t3m` shows one text at one
 /// place under 0.001 with the widths 610, 640, under 0.01 with 61, 64 and under [0.0006 0.0008
-/// -0.0008 0.0006] (b ≠ 0, the length 0.001) with 610, 640, so its three spans are equal, `x`,
-/// `adv` and the end; gs writes `adv` 0.061 in the second.
+/// -0.0008 0.0006] with 610, 640. The first two spans are equal, `x`, `adv` and the end; gs writes
+/// `adv` 0.061 in the second. In the third a glyph moves by W·0.0006, the horizontal component of
+/// its width (ISO 32000-2 Table 110, `Widths`), where gs takes the length of the vector.
 #[test]
 fn type3_advances_by_font_matrix() {
     let (got, _, _) = txtwrite("t3m", &["-dTextFormat=4"], "out.txt");
@@ -138,7 +139,23 @@ fn type3_advances_by_font_matrix() {
     };
     assert!(one.contains("adv=\"0.610000\""), "{one}");
     assert_eq!(one, two);
-    assert_eq!(*one, turned.trim_end_matches("</page>\n"));
+    let of = |name: &str| -> Vec<f64> {
+        let values = turned.split(name).skip(1);
+        values
+            .filter_map(|v| v.split('"').next()?.parse().ok())
+            .collect()
+    };
+    let widths = [610.0, 640.0, 610.0, 640.0].map(|w: f64| w * 0.0006);
+    let near = |a: f64, b: f64| (a - b).abs() < 2e-6;
+    let (adv, x) = (of(" adv=\""), of("<char x=\""));
+    assert!(turned.contains("adv=\"0.366000\""), "{turned}");
+    assert_eq!((adv.len(), x.len()), (4, 4), "{turned}");
+    assert!(adv.iter().zip(widths).all(|(a, w)| near(*a, w)), "{turned}");
+    let steps = x.windows(2).zip(widths);
+    assert!(
+        steps.into_iter().all(|(x, w)| near(x[1] - x[0], 12.0 * w)),
+        "{turned}"
+    );
 }
 
 /// The objects named by the warning lines of `code`.

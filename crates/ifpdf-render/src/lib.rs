@@ -72,6 +72,7 @@ mod kept_record;
 mod keys;
 mod limits;
 mod list;
+mod live;
 mod prepared;
 mod shading;
 mod spots;
@@ -182,6 +183,9 @@ pub struct Limits {
     /// inside it another one. For such a page give the `memory` of
     /// `ifpdf_host::Resources::for_machine`, or draw it with [`render_rows`], which draws a page
     /// that does not fit in passes.
+    ///
+    /// The marks of a tiling cell that is being recorded to be repeated count too; where they do not
+    /// fit, on a page without transparency, they are dropped and the tiles are drawn one by one.
     pub memory: u64,
     /// The edges of one fill or clip area after flattening: 2^22.
     pub edges: usize,
@@ -191,7 +195,8 @@ pub struct Limits {
     /// for each plane), a sample being about a nanosecond or less: 2^38. What is done once for a
     /// span or a row counts beside its samples: 8 for a span of a fill, a stroke or a glyph that the
     /// raster writes, 64 for a segment of a shading, for a mark of the compositor that is not an
-    /// image's and for a row of a group or a mask; a pixel of a shading of types 1 and 4 to 7 counts
+    /// image's and for a row of a group or a mask; 1 for each level past 64 that a row begun in
+    /// nested groups looks at for its backdrop; a pixel of a shading of types 1 and 4 to 7 counts
     /// 64 more and one under a mode of ISO 32000-2, 11.3.5.3 32 more; a row of a shading that meets
     /// nothing of a region that is no rectangle counts 64. The raster and the compositor
     /// are held to it apart as they go and together at the end of the page.
@@ -202,16 +207,19 @@ pub struct Limits {
     /// operator 64 and a glyph shown 64, on the page or not; an image or a stencil under a clip
     /// that is no rectangle one more for each segment of the clip in its box beyond the first on a
     /// device row. What a skewed image examines and does not paint counts a sixteenth, one drawn by
-    /// [`ImageFilter::Greatest`] a quarter for all it examines, a multiplication of the
-    /// `/Interpolate` filter a 128th along the rows and an eighth down the columns, a pixel of a
-    /// repeated tiling cell a sixteenth. A clip built counts 4 beside its edges and records, or the
-    /// steps of its path where it lies beside the clip around it, or the glyphs and the segments read
-    /// of a text clip that is empty or changes nothing. Under a clip that is no rectangle
-    /// a fill, a stroke, a clip and the first paint of a Type 3 glyph count an eighth of the segments
-    /// they are cut into, and a rectangle filled with transparency, a blend mode or overprint one for
-    /// each of its rows. In a window the edges of a path count again for each further round of the
-    /// search for its pixels. The passes of a page that each interpret it again may
-    /// together take four times this. The largest production page at 600 ppi takes about a fifth
+    /// [`ImageFilter::Greatest`] a quarter for all it examines, a weight of the `/Interpolate`
+    /// filter a quarter, a multiplication of it a 128th along the rows and an eighth down the
+    /// columns, a pixel of a
+    /// repeated tiling cell a sixteenth, a span of it 4: in every tile of the box of the area, in a
+    /// window of less than half the page's rows, not a rough one, in the rows of the tiles it
+    /// shows, with a sixteenth for each row of the cell. A clip built counts 4 beside its edges and
+    /// records, or the steps of its path where it lies beside the clip around it, or the glyphs and
+    /// the segments read of a text clip that is empty or changes nothing. Under a clip that is no
+    /// rectangle a fill, a stroke, a clip and the first paint of a Type 3 glyph count an eighth of
+    /// the segments they are cut into, and a rectangle filled with transparency, a blend mode or
+    /// overprint one for each of its rows. In a window the edges of a path count again for each
+    /// further round of the search for its pixels. The passes of a page that each interpret it again
+    /// may together take four times this. The largest production page at 600 ppi takes about a fifth
     /// of it.
     pub work: u64,
     /// The data or codec output of one image, bytes: 1 GiB.
@@ -2925,6 +2933,9 @@ pub(crate) struct Pass {
     /// up (the first attempt found none) and no shading draw or image reading is answered from its
     /// record.
     pub(crate) redo: bool,
+    /// The render rendered again walks the content: the replay of the prepared page departed
+    /// from its record.
+    pub(crate) walk: bool,
     /// The band work of the past passes.
     pub(crate) carry: BandWork,
     /// The result: the first and the end page row of the render and the rows in a pass by the
@@ -4672,10 +4683,16 @@ fn run(
     if !pass.redo {
         return result;
     }
-    // A served call that took a shading or image record and refused is rendered again without
-    // them, and that outcome is returned.
-    let result = run_attempt(doc, page, options, spent, content, pass);
+    // A served call that took a shading or image record and refused is rendered again without them,
+    // and that outcome is returned. One whose replay departed from the prepared page is rendered
+    // again from the content, be it the second render of a refusal.
+    let walk = pass.walk;
+    let mut result = run_attempt(doc, page, options, spent, content, pass);
+    if pass.walk && !walk {
+        result = run_attempt(doc, page, options, spent, content, pass);
+    }
     pass.redo = false;
+    pass.walk = false;
     result
 }
 
@@ -4740,7 +4757,9 @@ fn run_attempt(
     // The prepared page of this level: a window render that no page record serves replays its
     // calls instead of the walk; never a budget render.
     let prepared = match (&kept, &key, options.window) {
-        (Some(kept), Some(key), Some(_)) if !budget_first && pass.budget.is_none() => {
+        (Some(kept), Some(key), Some(_))
+            if !budget_first && pass.budget.is_none() && !pass.walk =>
+        {
             kept.prepared(key)
         }
         _ => None,
@@ -5056,7 +5075,7 @@ fn run_attempt(
         _ => None,
     };
     let mut calls = None;
-    let mut cancelled = false;
+    let mut ended = prepared::Replayed::Done;
     let resources = page.resources();
     // The test switch that replays every call.
     let whole = kept.as_ref().is_some_and(KeptDocument::whole);
@@ -5070,14 +5089,13 @@ fn run_attempt(
             if let Some(fresh) = fresh.as_mut() {
                 ran = Some(walk(fresh, page, &mut device, charge.take(), &mut calls));
             } else if let Some(prepared) = &prepared {
-                let replayed = prepared::replay(
+                ended = prepared::replay(
                     &prepared.calls,
                     &mut device,
                     resources,
                     &options.cancel,
                     whole,
                 );
-                cancelled = replayed == prepared::Replayed::Cancelled;
                 ran = Some(prepared.ran.clone());
             }
             None
@@ -5107,14 +5125,13 @@ fn run_attempt(
                     }
                     (None, None) => {
                         if let Some(prepared) = &prepared {
-                            let replayed = prepared::replay(
+                            ended = prepared::replay(
                                 &prepared.calls,
                                 &mut device,
                                 resources,
                                 &options.cancel,
                                 whole,
                             );
-                            cancelled = replayed == prepared::Replayed::Cancelled;
                             ran = Some(prepared.ran.clone());
                             device.seal();
                         }
@@ -5130,15 +5147,20 @@ fn run_attempt(
     };
     pass.walks = std::mem::take(&mut device.walks);
     // A served call that refused and answered a shading draw or an image reading from its record
-    // is rendered again: it refuses in another order. A cancel is not a refusal.
-    if (device.shades_taken() > 0 || device.images_taken() > 0)
-        && !cancelled
-        && (list_error.is_some() || device.has_error())
+    // is rendered again: it refuses in another order. A cancel is not a refusal. So is one whose
+    // replay departed from the prepared page, from the content.
+    let cancelled = ended == prepared::Replayed::Cancelled;
+    let departed = ended == prepared::Replayed::Departed;
+    if departed
+        || (device.shades_taken() > 0 || device.images_taken() > 0)
+            && !cancelled
+            && (list_error.is_some() || device.has_error())
     {
         if let Some(kept) = &kept {
             kept.redone();
         }
         pass.redo = true;
+        pass.walk = departed;
         return Err(Error::Cancelled);
     }
     // The replay's sites served by the shortcut, a refused call's included.

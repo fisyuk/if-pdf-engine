@@ -691,7 +691,7 @@ fn settings_count_against_memory() {
             "a long value set 100 times",
             long,
             set.repeat(100),
-            100_000,
+            150_000,
             true,
         ),
         ("1000 settings", short, set.repeat(1000), 100_000, false),
@@ -831,4 +831,131 @@ fn versions_with_a_claim() {
     plan.colors.as_mut().expect("colors").claims_guarded = true;
     let report = run(&mut make(), &plan, &Limits::default()).expect("guarded");
     assert_eq!(report.space_versions, 1);
+}
+
+/// What a search for an equal space or context goes through counts in the work.
+#[test]
+fn comparisons_count_against_work() {
+    let refused = |name: &str, mut doc: Document| {
+        let mut limits = Limits::default();
+        limits.work = 1_000_000;
+        let error = run(&mut doc, &plan(), &limits).expect_err(name);
+        assert_eq!(error.code, code::LIMIT, "{name}: {error}");
+    };
+    // DeviceN spaces that differ in their last name, over one function and the destination.
+    let most: String = (0..999).map(|i| format!("/N{i} ")).collect();
+    let space = |i: usize| format!("/C{i} [/DeviceN [{most} /L{i}] [/ICCBased 6 0 R] 5 0 R]");
+    let all: String = (0..100).map(space).collect();
+    let domain = "0 1 ".repeat(1_000);
+    let program = format!("{{ {} 0 0 0 0 }}", "pop ".repeat(1_000));
+    let dict = format!("/FunctionType 4 /Domain [{domain}] /Range [0 1 0 1 0 1 0 1]");
+    let content: String = (0..100)
+        .map(|i| format!("/C{i} cs 0 0 1 1 re f "))
+        .collect();
+    let content = content + &"0 0 1 1 re f ".repeat(100);
+    let rest = vec![
+        stream(&dict, program.as_bytes()),
+        stream("/N 4", &profile(P)),
+    ];
+    refused(
+        "DeviceN",
+        document(&format!("/ColorSpace << {all} >>"), &content, rest),
+    );
+    // One shading under a `/DefaultRGB` of each form.
+    let form = |i: usize| {
+        let white = format!("[/CalRGB << /WhitePoint [0.95 1 1.{i:05}] >>]");
+        let dict = format!(
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /Shading << /S 5 0 R >> \
+             /ColorSpace << /DefaultRGB {white} >> >>"
+        );
+        stream(&dict, b"/S sh")
+    };
+    let shading = "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 9 9] /Function \
+                   << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >> >>";
+    let names: String = (0..2_000)
+        .map(|i| format!("/F{i} {} 0 R ", 6 + i))
+        .collect();
+    let content: String = (0..2_000).map(|i| format!("/F{i} Do ")).collect();
+    let mut rest = vec![shading.as_bytes().to_vec()];
+    rest.extend((0..2_000).map(form));
+    refused(
+        "shading",
+        document(&format!("/XObject << {names} >>"), &content, rest),
+    );
+}
+
+/// Two dictionaries over one category, of which one paints in one of its names and the other in
+/// two, both with a DeviceN name of their own: all are written.
+#[test]
+fn a_shared_category_takes_all_changes() {
+    let white = |last: &str| format!("[/CalRGB << /WhitePoint [0.95 1 {last}] >>]");
+    let category = format!("<< /A {} /B {} >>", white("1.08"), white("1.09"));
+    let form = |content: &str| {
+        let dict = "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /ColorSpace 5 0 R \
+                    /ExtGState << /G << /OP true /op true /OPM 1 >> >> >>";
+        stream(dict, content.as_bytes())
+    };
+    let one = form("/G gs 1 0 0 rg 0 0 1 1 re f /A cs 1 0 0 sc 0 0 1 1 re f");
+    let two =
+        form("/G gs 1 0 0 rg 0 0 1 1 re f /A cs 1 0 0 sc 0 0 1 1 re f /B cs 1 0 0 sc 0 0 1 1 re f");
+    let rest = vec![category.into_bytes(), one, two];
+    let mut plan = plan();
+    plan.colors.as_mut().expect("colors").overprint = ifpdf_transform::Overprint::Visible;
+    let mut doc = document("/XObject << /F 6 0 R /H 7 0 R >>", "/F Do /H Do", rest);
+    run(&mut doc, &plan, &Limits::default()).expect("run");
+    for (holder, paints) in [(6, 2), (7, 3)] {
+        let (form, _) = written(&doc, holder);
+        let resources = form.as_dict().and_then(|form| form.get(b"Resources"));
+        let spaces = resources
+            .and_then(Object::as_dict)
+            .and_then(|all| all.get(b"ColorSpace"));
+        let spaces = match spaces.expect("spaces") {
+            Object::Ref(id) => written(&doc, id.num).0,
+            direct => direct.clone(),
+        };
+        let ops = ops(&doc, holder);
+        let names: Vec<&str> = ops.iter().filter_map(|op| op.strip_suffix(" cs")).collect();
+        assert_eq!(names.len(), paints, "{ops:?}");
+        for name in names {
+            let space = spaces
+                .as_dict()
+                .and_then(|all| all.get(&name.as_bytes()[1..]));
+            let space = show(space.expect(name));
+            assert!(!space.contains("CalRGB"), "{holder} {name}: {space}");
+        }
+    }
+}
+
+/// A space that a converted stream finds first and a soft mask after it: the mask keeps the object,
+/// the page gets one of its own.
+#[test]
+fn a_space_that_a_mask_finds_later_is_left_to_it() {
+    let mask = "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Group << /S /Transparency /CS \
+                /DeviceRGB >> /Resources << /ColorSpace 5 0 R >>";
+    let rest = vec![
+        b"<< /C 6 0 R >>".to_vec(),
+        b"[/Separation /Spot [/CalRGB << /WhitePoint [0.95 1 1.09] >>] 7 0 R]".to_vec(),
+        b"<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [1 0 0] /N 1 >>".to_vec(),
+        stream(mask, b"/C cs 1 scn 0 0 5 5 re f"),
+    ];
+    let page = "/ColorSpace 5 0 R /ExtGState << /M << /SMask << /S /Luminosity /G 8 0 R >> >> >>";
+    let content = "/C cs 1 scn 0 0 5 5 re f /M gs 1 0 0 rg 0 0 5 5 re f";
+    let mut doc = document(page, content, rest);
+    let (before, _) = written(&doc, 6);
+    converted("shared", &mut doc);
+    let found = |holder: u32| {
+        let named = |object: &Object| match object {
+            Object::Ref(id) => written(&doc, id.num).0,
+            direct => direct.clone(),
+        };
+        let (holder, _) = written(&doc, holder);
+        let resources = named(holder.as_dict()?.get(b"Resources")?);
+        let spaces = named(resources.as_dict()?.get(b"ColorSpace")?);
+        Some(named(spaces.as_dict()?.get(b"C")?))
+    };
+    let Some(Object::Array(of_page)) = found(3) else {
+        panic!("page: {:?}", found(3))
+    };
+    assert_eq!(show(&of_page[2]), "/DeviceRGB");
+    assert_eq!(found(8).expect("mask"), before);
 }

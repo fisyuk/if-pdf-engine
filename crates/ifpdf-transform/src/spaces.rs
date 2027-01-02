@@ -8,15 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ifpdf_color::Reading;
-use ifpdf_color::function::{Function, Node, Reader};
+use ifpdf_color::function::{Function, Node};
 use ifpdf_content::{ColorSpace, Span, Src};
-use ifpdf_model::filter::Work;
 use ifpdf_model::{Dict, Document, Name, ObjId, Object, Value};
 
 use crate::numbers;
 use crate::pass::{
-    Collected, Colors, FunctionUse, Kind, ResDict, ResEntry, SetKey, SpaceEntry, TableUse, Way,
-    contains_ref, name_token,
+    Collected, Colors, Compared, FunctionRead, FunctionUse, Kind, ResDict, ResEntry, SetKey,
+    SpaceEntry, TableUse, UseIndex, Uses, Way, contains_ref, name_token,
 };
 use crate::plan::Model;
 use crate::tint::{At, Colours};
@@ -90,6 +89,32 @@ pub(crate) fn converted_table(
     Ok(Ok(table))
 }
 
+/// An Indexed `space` in the target's numbers, for an object that gets it as an array of its
+/// own: the Device name of the base and the table. `Err`: why not.
+pub(crate) fn indexed_device(
+    colors: &mut Colors<'_>,
+    space: &Arc<ColorSpace>,
+    way: Way,
+) -> Result<(&'static [u8], Vec<u8>), String> {
+    let ColorSpace::Indexed {
+        base,
+        hival,
+        lookup,
+    } = space.as_ref()
+    else {
+        return Err("not an Indexed space".into());
+    };
+    let kind = colors.kind(base);
+    let name = kind.device_name(colors.target.model.device());
+    if !kind.as_is() {
+        return Ok((name, converted_table(colors, space, way)??));
+    }
+    let table = (colors.converter)
+        .indexed_table(base, *hival, lookup, false)
+        .map_err(|e| format!("{e:?}"))?;
+    Ok((name, table.ok_or("short Indexed table")?))
+}
+
 /// A new sample of an alternate in the target's Device space (§7.10.2): samples of 16 bits
 /// big-endian, the model's components each, the first input varies fastest.
 #[derive(Clone, Debug)]
@@ -104,6 +129,13 @@ pub(crate) struct Sampled {
     pub data: Arc<[u8]>,
     /// The bound is not met at the node ceiling, or was not checked: `transform.sampled`.
     pub ceiling: bool,
+}
+
+/// The samples count when they are made.
+impl crate::pass::Held for Sampled {
+    fn held(&self) -> usize {
+        self.size.capacity() * size_of::<u32>() + self.domain.capacity() * size_of::<f64>()
+    }
 }
 
 /// The order is by fields (sizes, outputs, domain, samples, flag); a shared `Arc` of samples equals itself
@@ -486,19 +518,11 @@ pub(crate) fn sampled_parts(
         Src::Value(value) => Node::Value(value.clone()),
         Src::Inline(object) => Node::Object(object.clone()),
     };
-    let limits = colors.color_limits;
-    let mut decoded = Work::new(limits.decoded);
-    let function = Function::parse(
-        &mut Reader {
-            doc: colors.doc,
-            limits: &limits,
-            work: &mut decoded,
-            reading: Reading::Gs,
-        },
-        node,
-    )
-    .map_err(|e| Refused::NotReady(format!("{e:?}")))?
-    .map_err(|_| Refused::from("tint function not readable"))?;
+    let function = match colors.function(node) {
+        FunctionRead::Function(function) => function,
+        FunctionRead::Broken => return Err("tint function not readable".into()),
+        FunctionRead::Limit(text) => return Err(Refused::NotReady(text)),
+    };
     let outputs = alternate.components();
     if function.inputs() != n || function.outputs() != outputs {
         return Err("tint function inputs or outputs".into());
@@ -551,7 +575,7 @@ pub(crate) fn sampled_parts(
 }
 
 /// An ICCBased alternate with a Lab profile space (the render has it not ready).
-fn is_lab_icc(colors: &Colors<'_>, alternate: &ColorSpace) -> bool {
+fn is_lab_icc(colors: &mut Colors<'_>, alternate: &ColorSpace) -> bool {
     let ColorSpace::IccBased { profile, .. } = alternate else {
         return false;
     };
@@ -559,8 +583,7 @@ fn is_lab_icc(colors: &Colors<'_>, alternate: &ColorSpace) -> bool {
         Src::Value(value) => value.id(),
         Src::Inline(object) => object.as_ref_id(),
     };
-    id.and_then(|id| crate::pass::decoded(colors.doc, id))
-        .is_some_and(|bytes| bytes.get(16..20) == Some(&b"Lab "[..]))
+    id.is_some_and(|id| colors.is_lab_profile(id))
 }
 
 /// `override_embedded` with a CMYK target (as `Colors::plates`; another model —
@@ -602,6 +625,8 @@ pub(crate) struct Rewrite<'a> {
     pub doc: &'a Document,
     pub tables: &'a [TableUse],
     pub functions: &'a [FunctionUse],
+    /// The numbers in `tables` and in `functions`.
+    index: [&'a UseIndex; 2],
     /// Indirect objects of spaces → the new value.
     pub objects: BTreeMap<ObjId, Object>,
     /// The number of the next new function.
@@ -623,10 +648,23 @@ pub(crate) struct Rewrite<'a> {
     pub device_n: usize,
     /// `/Colorants` entries rewritten as Separation.
     pub colorants: usize,
+    /// The attributes, `/Colorants` and `/Process` objects gone through without a change of their
+    /// own: what one more walk adds to `colorants`.
+    unchanged: BTreeMap<(ObjId, Within), usize>,
+    /// What the walks so far would add to `colorants` if they were gone through again.
+    again: usize,
     /// The place of the space object being rewritten.
     pub at: Option<String>,
     /// `pdf.gs_reading` lines with their places: a tint read as an ink ([`Rewrite::read_as_inks`]).
     pub notes: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// A dictionary inside a DeviceN space, by what is rewritten in it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Within {
+    Attributes,
+    Colorants,
+    Process,
 }
 
 impl<'a> Rewrite<'a> {
@@ -634,6 +672,7 @@ impl<'a> Rewrite<'a> {
         doc: &'a Document,
         tables: &'a [TableUse],
         functions: &'a [FunctionUse],
+        index: [&'a UseIndex; 2],
         next: u32,
         left: u64,
     ) -> Rewrite<'a> {
@@ -641,6 +680,7 @@ impl<'a> Rewrite<'a> {
             doc,
             tables,
             functions,
+            index,
             objects: BTreeMap::new(),
             next,
             added: Vec::new(),
@@ -654,6 +694,8 @@ impl<'a> Rewrite<'a> {
             separations: 0,
             device_n: 0,
             colorants: 0,
+            unchanged: BTreeMap::new(),
+            again: 0,
             at: None,
             notes: BTreeMap::new(),
         }
@@ -756,7 +798,7 @@ impl Rewrite<'_> {
                 }
                 if let (Some(Src::Value(value)), Some(slot)) = (attributes, rest.first_mut()) {
                     self.read_as_inks(colors, names, value);
-                    self.in_place(colors, value, slot, Self::attributes)?;
+                    self.in_place(colors, value, slot, Within::Attributes)?;
                 }
                 self.device_n += 1;
             }
@@ -775,11 +817,8 @@ impl Rewrite<'_> {
         alternate_slot: &mut Object,
         tint_slot: &mut Object,
     ) -> Result<(), String> {
-        let result = self
-            .functions
-            .iter()
-            .find(|used| used.src.same(tint))
-            .map(|used| used.written().cloned().flatten());
+        let used = self.slot(tint).and_then(|slot| self.functions.get(slot));
+        let result = used.map(|used| used.written().cloned().flatten());
         let kind = colors.kind(alternate);
         if result.is_none() && !kind.as_is() {
             return Err("tint function without a converted use".into());
@@ -825,12 +864,22 @@ impl Rewrite<'_> {
     }
 
     /// The use of the function `tint`.
-    fn slot(&self, tint: &Src) -> Option<usize> {
-        self.functions.iter().position(|used| used.src.same(tint))
+    fn slot(&mut self, tint: &Src) -> Option<usize> {
+        let [_, index] = self.index;
+        self.found(index, self.functions, tint)
     }
 
-    /// The tint functions of `space` that a version can change.
-    fn parts(&self, colors: &mut Colors<'_>, space: &ColorSpace) -> Vec<Part> {
+    /// The number of `src` in `uses`; what is compared counts. Past the limit: `None`.
+    fn found<T>(&mut self, index: &UseIndex, uses: &[Uses<T>], src: &Src) -> Option<usize> {
+        let mut compared = Compared::new(self.compared, self.left);
+        let found = index.find(src, |i| uses.get(i).map(|used| &used.src), &mut compared);
+        self.compared = compared.work;
+        found
+    }
+
+    /// The tint functions of `space` that a version can change. The entries read count in the work
+    /// of the comparisons.
+    fn parts(&mut self, colors: &mut Colors<'_>, space: &ColorSpace) -> Vec<Part> {
         let (alternate, tint, attributes) = match space {
             ColorSpace::Separation {
                 alternate, tint, ..
@@ -857,7 +906,10 @@ impl Rewrite<'_> {
         let Some(colorants) = read(attributes, b"Colorants") else {
             return found;
         };
+        let entries = colorants.dict().map_or(0, Dict::len) as u64;
+        self.compared = self.compared.saturating_add(entries);
         for (name, _) in colorants.dict().into_iter().flat_map(Dict::iter) {
+            crate::rows::steps(1);
             let entry = read(&colorants, name.as_bytes());
             let entry = entry.and_then(|entry| {
                 crate::attributes::separation(self.doc, &entry, name.clone()).ok()
@@ -914,15 +966,20 @@ impl Rewrite<'_> {
         id
     }
 
-    /// Editing the value `value` in `slot` by the rule `edit`: a reference — the object in place
-    /// under the same number (once), a direct one — in `slot`. The result — `slot` changed.
+    /// Editing the value `value` in `slot` as `within`: a reference — the object in place under the
+    /// same number (once), a direct one — in `slot`. The result — `slot` changed.
     fn in_place(
         &mut self,
         colors: &mut Colors<'_>,
         value: &Value,
         slot: &mut Object,
-        edit: fn(&mut Self, &mut Colors<'_>, &Value, &mut Object) -> Result<bool, String>,
+        within: Within,
     ) -> Result<bool, String> {
+        let edit = match within {
+            Within::Attributes => Self::attributes,
+            Within::Colorants => Self::colorants,
+            Within::Process => Self::process,
+        };
         let Some(target) = crate::attributes::resolved(self.doc, value.clone()) else {
             return Ok(false);
         };
@@ -932,11 +989,20 @@ impl Rewrite<'_> {
         if self.objects.contains_key(id) {
             return Ok(false);
         }
+        if let Some(more) = self.unchanged.get(&(*id, within)) {
+            self.colorants += more;
+            self.again += more;
+            return Ok(false);
+        }
         let Some(mut object) = target.object().cloned() else {
             return Ok(false);
         };
+        let before = self.again;
         if edit(self, colors, &target, &mut object)? {
+            self.again = before;
             self.objects.insert(*id, object);
+        } else {
+            self.unchanged.insert((*id, within), self.again - before);
         }
         Ok(false)
     }
@@ -1023,18 +1089,14 @@ impl Rewrite<'_> {
             }
             changed = true;
         }
-        for (key, edit) in [
-            (
-                &b"Colorants"[..],
-                Self::colorants
-                    as fn(&mut Self, &mut Colors<'_>, &Value, &mut Object) -> Result<bool, String>,
-            ),
-            (&b"Process"[..], Self::process),
+        for (key, within) in [
+            (&b"Colorants"[..], Within::Colorants),
+            (&b"Process"[..], Within::Process),
         ] {
             let (Some(inner), Some(mut slot)) = (value.key(key), dict.get(key).cloned()) else {
                 continue;
             };
-            if self.in_place(colors, &inner, &mut slot, edit)? {
+            if self.in_place(colors, &inner, &mut slot, within)? {
                 dict.insert(Name::new(key), slot);
                 changed = true;
             }
@@ -1056,6 +1118,7 @@ impl Rewrite<'_> {
         let names: Vec<Name> = dict.iter().map(|(name, _)| name.clone()).collect();
         let mut changed = false;
         for name in names {
+            crate::rows::steps(1);
             let Some(entry) = value
                 .key(name.as_bytes())
                 .and_then(|v| crate::attributes::resolved(self.doc, v))
@@ -1083,9 +1146,12 @@ impl Rewrite<'_> {
             let new = self.value(colors, &slot, &colorant.space)?;
             self.separations = separations;
             self.colorants += 1;
-            if !matches!(slot, Object::Ref(_)) {
-                dict.insert(name, new);
-                changed = true;
+            match slot {
+                Object::Ref(_) => self.again += 1,
+                _ => {
+                    dict.insert(name, new);
+                    changed = true;
+                }
             }
         }
         Ok(changed)
@@ -1126,10 +1192,10 @@ impl Rewrite<'_> {
     }
 
     /// The written table of an Indexed object (the `Src` of the table, T9): one result — its bytes.
-    fn table(&self, lookup: &Src) -> Result<Vec<u8>, String> {
-        self.tables
-            .iter()
-            .find(|used| used.src.same(lookup))
+    fn table(&mut self, lookup: &Src) -> Result<Vec<u8>, String> {
+        let [index, _] = self.index;
+        self.found(index, self.tables, lookup)
+            .and_then(|slot| self.tables.get(slot))
             .and_then(|used| used.results().iter().next().cloned().flatten())
             .ok_or_else(|| "Indexed table without a converted use".into())
     }
@@ -1198,7 +1264,7 @@ fn numbered(
     Ok((found.into_keys().cloned().collect(), numbers))
 }
 
-fn over(what: &str) -> crate::Error {
+pub(crate) fn over(what: &str) -> crate::Error {
     crate::Error::new(crate::code::LIMIT, format!("{what} limit exceeded"))
 }
 
@@ -1352,7 +1418,43 @@ pub(crate) const ENTRY: usize = 256;
 
 /// The counted size of a value.
 pub(crate) fn weight(object: &Object) -> usize {
-    usize::try_from(crate::pass::size(object).saturating_mul(8)).unwrap_or(usize::MAX)
+    weight_all(vec![object])
+}
+
+/// As [`weight`], of a dictionary.
+pub(crate) fn weight_of(dict: &Dict) -> usize {
+    let mut values = Vec::new();
+    size_of::<Dict>()
+        .saturating_add(keys(dict, &mut values))
+        .saturating_add(weight_all(values))
+}
+
+/// The size of the keys of `dict`; its values go to `left`.
+fn keys<'o>(dict: &'o Dict, left: &mut Vec<&'o Object>) -> usize {
+    let mut keys = 0usize;
+    for (key, value) in dict.iter() {
+        keys = keys.saturating_add(size_of::<Name>() + key.as_bytes().len());
+        left.push(value);
+    }
+    keys
+}
+
+fn weight_all(mut left: Vec<&Object>) -> usize {
+    let mut total = 0usize;
+    while let Some(object) = left.pop() {
+        let text = match object {
+            Object::Array(items) => {
+                left.extend(items);
+                0
+            }
+            Object::Dict(dict) => keys(dict, &mut left),
+            Object::Str(text) => text.len(),
+            Object::Name(name) => name.as_bytes().len(),
+            _ => 0,
+        };
+        total = total.saturating_add(size_of::<Object>().saturating_add(text));
+    }
+    total
 }
 
 /// The object behind `object` in the file.
@@ -1445,6 +1547,7 @@ impl Versions {
         }
         let mut taken = out.cs_names.clone();
         let mut dicts: BTreeSet<ResDict> = BTreeSet::new();
+        let mut read: BTreeSet<ObjId> = BTreeSet::new();
         let mut names: BTreeMap<(Name, NameKey), Vec<u8>> = BTreeMap::new();
         for (key, results) in &wanted.settings {
             let named = name_key(results);
@@ -1452,9 +1555,10 @@ impl Versions {
                 out.work = out.work.saturating_add(1);
                 names.entry((name.clone(), named.clone())).or_default();
                 if dicts.insert(*dict) {
-                    let found = crate::run::colorspace_names(rewrite.doc, *dict);
-                    out.work = out.work.saturating_add(found.len() as u64);
-                    taken.extend(found);
+                    let (doc, places) = (rewrite.doc, &colors.places);
+                    let found =
+                        crate::run::colorspace_names(doc, places, *dict, &mut read, &mut taken);
+                    out.work = out.work.saturating_add(found as u64);
                 }
                 if out.work > limits.work {
                     return Err(over("work"));
@@ -1493,8 +1597,7 @@ impl Versions {
                     continue;
                 }
                 versions.bytes = versions.bytes.saturating_add(ENTRY);
-                // The search below reads every function.
-                out.work = out.work.saturating_add(rewrite.functions.len() as u64);
+                out.work = out.work.saturating_add(1);
                 if out.work > limits.work {
                     return Err(over("work"));
                 }
@@ -1504,8 +1607,11 @@ impl Versions {
                     std::collections::btree_map::Entry::Vacant(slot) => {
                         let space = spaces.get(entry).map(|(_, _, space)| space.as_ref());
                         let found = space.map_or_else(Vec::new, |s| rewrite.parts(colors, s));
-                        let read = found.len().saturating_mul(rewrite.functions.len());
-                        out.work = out.work.saturating_add(read as u64);
+                        rewrite.count(&mut out.work, limits.work)?;
+                        let held = found.iter().map(|(name, _)| {
+                            size_of::<Part>() + name.as_ref().map_or(0, |n| n.as_bytes().len())
+                        });
+                        versions.bytes = versions.bytes.saturating_add(held.sum());
                         slot.insert(found)
                     }
                 };

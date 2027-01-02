@@ -635,6 +635,10 @@ impl Run<'_, '_> {
         let mut places: BTreeSet<Place> = BTreeSet::new();
         let mut contexts = vec![self.page_context];
         let mut done_contexts = BTreeSet::new();
+        // The sub-dictionaries looked through, by the object at the end of the reference and the
+        // category: `places` and `seen` hold all their entries, so a second look gives nothing
+        // new. At most one a category of a context, whose own entry counts for it.
+        let mut subs: BTreeSet<(ObjId, Category)> = BTreeSet::new();
         // The `/AP /N` of all page annotations, if it is a stream, only when annotations are drawn
         // (`-dShowAnnots`).
         let choice = self.it.options.annotations;
@@ -665,12 +669,12 @@ impl Run<'_, '_> {
             if !done_contexts.insert(context) {
                 continue;
             }
-            for (_, value, place) in self.scan_entries(context, Category::ColorSpace)? {
+            for (_, value, place) in self.scan_entries(context, Category::ColorSpace, &mut subs)? {
                 if places.insert(place) {
                     self.declare(value, &mut seen, &mut names)?;
                 }
             }
-            for (_, value, _) in self.scan_entries(context, Category::XObject)? {
+            for (_, value, _) in self.scan_entries(context, Category::XObject, &mut subs)? {
                 let Some(id) = value.id() else { continue };
                 if !seen.insert(id) {
                     continue;
@@ -683,7 +687,7 @@ impl Run<'_, '_> {
                     contexts.push(next);
                 }
             }
-            for (_, value, place) in self.scan_entries(context, Category::Shading)? {
+            for (_, value, place) in self.scan_entries(context, Category::Shading, &mut subs)? {
                 if !places.insert(place) {
                     continue;
                 }
@@ -691,7 +695,7 @@ impl Run<'_, '_> {
                     self.declare(space, &mut seen, &mut names)?;
                 }
             }
-            for (_, value, place) in self.scan_entries(context, Category::Pattern)? {
+            for (_, value, place) in self.scan_entries(context, Category::Pattern, &mut subs)? {
                 if !places.insert(place) {
                     continue;
                 }
@@ -710,7 +714,7 @@ impl Run<'_, '_> {
                     contexts.push(next);
                 }
             }
-            for (_, value, place) in self.scan_entries(context, Category::Font)? {
+            for (_, value, place) in self.scan_entries(context, Category::Font, &mut subs)? {
                 if !places.insert(place.clone()) || !self.name_is(&value, b"Subtype", b"Type3")? {
                     continue;
                 }
@@ -752,12 +756,19 @@ impl Run<'_, '_> {
         }
     }
 
+    /// The entries of a sub-dictionary for the look-through; of one in `subs` none.
     fn scan_entries(
         &mut self,
         context: usize,
         category: Category,
+        subs: &mut BTreeSet<(ObjId, Category)>,
     ) -> Result<Vec<(Name, Value, Place)>, Error> {
-        match self.memo.entries(context, category) {
+        let entries = match self.memo.sub_end(context, category) {
+            Ok(Some(sub)) if !subs.insert((sub, category)) => return Ok(Vec::new()),
+            Ok(_) => self.memo.entries(context, category),
+            Err(error) => Err(error),
+        };
+        match entries {
             Ok(found) => Ok(found),
             Err(error) if error.kind == ErrorKind::Limit => Err(error),
             Err(_) => Ok(Vec::new()),
@@ -972,6 +983,7 @@ fn colorant_entry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memo::LOOKS;
     use crate::{Interpreter, Options, Outcome};
 
     /// One page: the content, the resources, the objects from 5 on.
@@ -1156,5 +1168,61 @@ mod tests {
             (inks.spots[0].as_bytes(), name.as_bytes()),
             (&b"X"[..], &b"P"[..])
         );
+    }
+
+    /// The capacity goes through a shared sub-dictionary once, and through one that stands under
+    /// two categories once as each.
+    #[test]
+    fn the_capacity_looks_through_a_sub_dictionary_once() {
+        let counted = |resources: &str, objects: &[String]| {
+            let objects: Vec<&str> = objects.iter().map(|body| &**body).collect();
+            let doc = page("/S cs 1 scn", resources, &objects);
+            let interpreter = Interpreter::new(&doc, Options::default())
+                .expect("interpreter")
+                .value;
+            let page = doc.page(1).expect("page").expect("page");
+            LOOKS.with(|looks| looks.borrow_mut().clear());
+            let outcome = interpreter.inks(&page).expect("run");
+            outcome.inks.capacity
+        };
+        let looks = |number: u32, category: Category| {
+            let look = ("entries", ObjId::new(number, 0), Some(category));
+            LOOKS.with(|looks| {
+                looks
+                    .borrow()
+                    .iter()
+                    .filter(|found| **found == look)
+                    .count()
+            })
+        };
+        let spot = |name: &str| separation("/DeviceGray", "1").replace("/X", name);
+        let form = |resources: &str| {
+            format!(
+                "<</Subtype /Form /BBox [0 0 9 9] /Resources <<{resources}>> /Length 0>>\nstream\n\nendstream"
+            )
+        };
+
+        let listed: String = (0..20)
+            .map(|at| format!("/F{at} {} 0 R ", 6 + at))
+            .collect();
+        let mut objects = vec![format!("<</A {} /B {}>>", spot("/A"), spot("/B"))];
+        objects.extend(vec![form("/ColorSpace 5 0 R"); 20]);
+        let resources = format!(
+            "<</ColorSpace <</S {}>> /XObject <<{listed}>>>>",
+            spot("/S")
+        );
+        assert_eq!(counted(&resources, &objects), Some(3));
+        assert_eq!(looks(5, Category::ColorSpace), 1);
+
+        let objects = [
+            format!("<</S {} /F 6 0 R>>", spot("/S")),
+            form(&format!("/ColorSpace <</A {}>>", spot("/A"))),
+        ];
+        let both = "<</ColorSpace 5 0 R /XObject 5 0 R>>";
+        // `/A` is not counted: the form was taken for a space first.
+        assert_eq!(counted(both, &objects), Some(1));
+        for category in [Category::ColorSpace, Category::XObject] {
+            assert_eq!(looks(5, category), 1, "{category:?}");
+        }
     }
 }

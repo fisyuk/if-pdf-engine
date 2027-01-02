@@ -881,12 +881,20 @@ fn named_stream_keeps_its_originals() {
 /// T2: past the share of the work, or of the memory, a stream stays as written and is named.
 #[test]
 fn unshown_within_the_limits() {
+    // Large beside the records of a walk, and noise, so Flate does not make it small.
+    let samples = ifpdf_cos::testing::noise(4 * 64 * 64, 255, 7);
+    let hex: String = samples.iter().map(|byte| format!("{byte:02x}")).collect();
+    let image = stream(
+        "/Type/XObject/Subtype/Image/Width 64/Height 64/BitsPerComponent 8\
+         /ColorSpace/DeviceCMYK/Filter/ASCIIHexDecode",
+        &format!("{hex}>"),
+    );
     let own = "/Resources<</XObject<</I 6 0 R>>>>";
     let page = "/Resources<</Pattern<</P 5 0 R>>>>";
     let file = |content: &str| {
         let objects = [
             (5, stream(&format!("{TILE}{own}"), content)),
-            (6, image("")),
+            (6, image.clone()),
         ];
         open(document("", page, "", &objects))
     };
@@ -901,7 +909,7 @@ fn unshown_within_the_limits() {
     assert_eq!(with(&long, None, None), Vec::<String>::new());
     // The walk alone is 300 operators, and it is made twice in half of the work.
     assert_eq!(with(&long, Some(900), None), ["obj 5 0"]);
-    assert_eq!(with("/I Do", None, Some(2)), ["obj 5 0"]);
+    assert_eq!(with("/I Do", None, Some(8_000)), ["obj 5 0"]);
     // The walk of each glyph reads the names of its font again: ten glyphs with 1000 names.
     let glyphs = |names: usize| {
         let procs: String = (0..10).map(|i| format!("/g{i} {} 0 R", 6 + i)).collect();
@@ -922,16 +930,41 @@ fn unshown_within_the_limits() {
     };
     assert_eq!(glyphs(1), 0);
     assert!(glyphs(1000) > 0);
-    // Room for one of two images: a converted one is 3 samples, 11 bytes with Flate.
+    // Room for one of two images: a converted one is 12,288 samples.
     let page = "/Resources<</Pattern<</P 5 0 R/Q 7 0 R>>>>";
     let tile = |image: u32| {
         let own = format!("{TILE}/Resources<</XObject<</I {image} 0 R>>>>");
         stream(&own, "/I Do")
     };
-    let objects = [(5, tile(6)), (6, image("")), (7, tile(8)), (8, image(""))];
+    let objects = [(5, tile(6)), (6, image.clone()), (7, tile(8)), (8, image)];
     let mut two = open(document("", page, "", &objects));
     let mut limits = Limits::default();
-    limits.memory = 16;
+    limits.memory = 20_000;
     let report = run(&mut two, &plan(Some(Model::Rgb), false), &limits).expect("one of two");
     assert_eq!(kept(&report), ["obj 7 0"], "{report}");
+}
+
+/// The records of a try count in it: past the memory the stream stays as written, and the run
+/// goes on to the next one, which has the whole room again.
+#[test]
+fn records_of_a_try_stay_in_it() {
+    let tile = stream(
+        &format!("{TILE}/Resources<<>>"),
+        &"0 1 0 0 k ".repeat(10_000),
+    );
+    let light = stream(&format!("{TILE}/Resources<<>>"), "0 1 0 0 k 0 0 5 5 re f");
+    let page = "/Resources<</Pattern<</P 5 0 R/Q 6 0 R>>>>";
+    let with = |memory: usize| {
+        let mut limits = Limits::default();
+        limits.memory = memory;
+        let mut doc = open(document(
+            "",
+            page,
+            "",
+            &[(5, tile.clone()), (6, light.clone())],
+        ));
+        kept(&run(&mut doc, &plan(Some(Model::Rgb), false), &limits).expect("run"))
+    };
+    assert_eq!(with(1 << 30), Vec::<String>::new());
+    assert_eq!(with(2 << 20), ["obj 5 0"]);
 }

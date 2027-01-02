@@ -16,8 +16,8 @@ use std::sync::Arc;
 use ifpdf_cos::{Body, Error, Limits, ObjId, Object, Parsed, Store};
 
 use crate::read::{
-    ABSENT, BEYOND_GS, BY_STANDARD, Defect, GS_REPAIR, Got, NullItem, Nulls, Odd, Reach, Reader,
-    STOP, Unusable, kind_of, limit, malformed, number, shape, warning,
+    ABSENT, BEYOND_GS, BY_STANDARD, Defect, Ends, GS_REPAIR, Got, NullItem, Nulls, Odd, Reach,
+    Reader, STOP, Unusable, kind_of, limit, malformed, number, shape, warning,
 };
 use crate::value::{Step, Value};
 
@@ -290,8 +290,8 @@ pub(crate) enum NoBox {
 ///
 /// For MediaBox, CropBox and `/Rotate` the entry is judged once, when its link is made: `held`,
 /// `null`, `missing` and `missed` answer a page without a walk of the chain. For `/Resources` the
-/// four are empty: its reference is not read at open, a reader walks `up`.
-///
+/// four are empty: its reference is not read at open, a reader asks [`Tree::above`], which walks
+/// `up` once.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Link {
     pub(crate) record: usize,
@@ -324,12 +324,64 @@ pub(crate) enum Pass {
 
 /// Whether an entry's raw value is passed: one predicate for the page reader, the tree check,
 /// editing and transfer. A reference is judged by the objects read at open; one outside them
-/// (`/Resources`) by `store`; a failed read holds, so its reader refuses it as before.
-pub(crate) fn pass(raw: &Raw, derefs: &BTreeMap<ObjId, Deref>, store: &Store) -> Pass {
-    judge(raw, derefs).unwrap_or_else(|| match raw {
-        Raw::Value(Object::Ref(id)) => read_pass(*id, store.get(*id)),
-        _ => Pass::Holds,
-    })
+/// (`/Resources`) by `store`, past a chain to its end as `ends` has it (§7.3.10); a loop and a
+/// failed read hold, so their reader refuses them as before.
+pub(crate) fn pass(raw: &Raw, derefs: &BTreeMap<ObjId, Deref>, store: &Store, ends: &Ends) -> Pass {
+    let mut reader = Reader::new(store, None, ends);
+    judge(raw, derefs).unwrap_or_else(|| follow_pass(raw, &mut reader).0)
+}
+
+/// [`pass`] of a value outside the objects read at open, and the object at the end of its chain.
+fn follow_pass(raw: &Raw, reader: &mut Reader<'_>) -> (Pass, Option<(ObjId, Arc<Parsed>)>) {
+    let Raw::Value(Object::Ref(id)) = raw else {
+        return (Pass::Holds, None);
+    };
+    match reader.light(*id) {
+        Ok(Some((end, parsed))) => (
+            read_pass(end, Ok(parsed.clone())),
+            parsed.map(|parsed| (end, parsed)),
+        ),
+        _ => (Pass::Holds, None),
+    }
+}
+
+/// What the `/Resources` entries from a link up to the one a page takes come to: as the fields of
+/// [`Link`] for the other keys.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Above {
+    /// The link where the walk stops: its entry is not passed.
+    pub(crate) stop: Option<usize>,
+    pub(crate) null: bool,
+    /// The nearest missing entry: its record and the undefined object.
+    pub(crate) missing: Option<(usize, ObjId)>,
+    pub(crate) missed: usize,
+    /// The nearest link of [`PassedLinks::told`] at or above this one, below `stop`.
+    told: Option<usize>,
+}
+
+/// The passed `/Resources` links a walk went over, by their indices in [`Tree::links`].
+#[derive(Debug, Default)]
+pub(crate) struct PassedLinks {
+    above: BTreeMap<usize, Above>,
+    told: BTreeMap<usize, Told>,
+}
+
+/// The objects of a passed link whose reading leaves warnings: a null object that is damaged. An
+/// object stands at its topmost link only, so the links of a page name it once.
+#[derive(Debug)]
+struct Told {
+    objects: Vec<ObjId>,
+    /// [`Above::missed`] of the link.
+    missed: usize,
+    next: Option<usize>,
+}
+
+/// An answer of [`Tree::above`].
+pub(crate) struct Walked {
+    pub(crate) all: Above,
+    /// The objects between the first and the end of the chains that this walk was the first to
+    /// follow: [`Told`] does not name them.
+    between: BTreeSet<ObjId>,
 }
 
 /// [`pass`] without a read: `None` for a reference outside the objects read at open.
@@ -372,28 +424,6 @@ fn alike(links: &[Link], [a, b]: [Option<usize>; 2]) -> bool {
     }
     let link = |chain: Option<usize>| links.get(chain?);
     matches!((link(a), link(b)), (Some(x), Some(y)) if x.record == y.record && x.up == y.up)
-}
-
-/// The entry a page takes for the attribute `key` from its chain `chain`: the first holder whose
-/// value is not passed (§7.7.3.4). A walk of the chain: for `/Resources`, whose links are not
-/// judged at open.
-fn taken(
-    records: &[Record],
-    links: &[Link],
-    derefs: &BTreeMap<ObjId, Deref>,
-    store: &Store,
-    chain: Option<usize>,
-    key: usize,
-) -> Option<usize> {
-    let mut at = chain;
-    while let Some(Link { record, up, .. }) = at.and_then(|index| links.get(index)) {
-        at = *up;
-        let raw = records.get(*record).and_then(|own| own.attrs.get(key));
-        if raw.is_some_and(|raw| pass(raw, derefs, store) == Pass::Holds) {
-            return Some(*record);
-        }
-    }
-    None
 }
 
 #[derive(Clone, Debug, Default)]
@@ -644,22 +674,180 @@ impl Tree {
 
     /// The entry the page `entry` takes for the attribute `key` in the run ([`PageEntry::read`]),
     /// past passed entries.
-    pub(crate) fn read_taken(&self, entry: &PageEntry, key: usize, store: &Store) -> Option<usize> {
-        let chain = entry.read.get(key).copied().flatten();
-        if key == RESOURCES {
-            return taken(&self.records, &self.links, &self.derefs, store, chain, key);
-        }
-        held(&self.links, chain)
+    pub(crate) fn read_taken(
+        &self,
+        entry: &PageEntry,
+        key: usize,
+        store: &Store,
+        ends: &Ends,
+    ) -> Option<usize> {
+        self.holder(entry.read.get(key).copied().flatten(), key, store, ends)
     }
 
     /// The entry the page `entry` takes for the attribute `key`, past passed entries.
-    pub(crate) fn taken(&self, entry: &PageEntry, key: usize, store: &Store) -> Option<usize> {
-        let chain = entry.chains.get(key).copied().flatten();
-        if key == RESOURCES {
-            return taken(&self.records, &self.links, &self.derefs, store, chain, key);
-        }
-        held(&self.links, chain)
+    pub(crate) fn taken(
+        &self,
+        entry: &PageEntry,
+        key: usize,
+        store: &Store,
+        ends: &Ends,
+    ) -> Option<usize> {
+        self.holder(entry.chains.get(key).copied().flatten(), key, store, ends)
     }
+
+    /// The entry a page takes for the attribute `key` from its chain `chain`: the first holder
+    /// whose value is not passed (§7.7.3.4). The links of `/Resources` are not judged at open: the
+    /// first is judged here, those above it once for the document.
+    fn holder(
+        &self,
+        chain: Option<usize>,
+        key: usize,
+        store: &Store,
+        ends: &Ends,
+    ) -> Option<usize> {
+        if key != RESOURCES {
+            return held(&self.links, chain);
+        }
+        let link = self.links.get(chain?)?;
+        #[cfg(test)]
+        crate::steps::walked(1);
+        let raw = self.records.get(link.record)?.attrs.get(key)?;
+        if pass(raw, &self.derefs, store, ends) == Pass::Holds {
+            return Some(link.record);
+        }
+        let above = self.above(link.up, &mut Reader::new(store, None, ends));
+        Some(self.links.get(above.all.stop?)?.record)
+    }
+
+    /// The `/Resources` entries from the link `at` up to the first that is not passed, judged once
+    /// for the document: a walk stops at a link the memo knows, and every link it passed is then
+    /// in the memo. An entry whose read fails is not passed. The warnings of the objects read stay
+    /// in `reader`; [`Tree::tell`] gives them, in one order for a walk and for the memo.
+    ///
+    pub(crate) fn above(&self, at: Option<usize>, reader: &mut Reader<'_>) -> Walked {
+        let ends = reader.ends();
+        let mut passed = Vec::new();
+        let mut at = at;
+        let (known, stop) = loop {
+            let Some((index, link)) = at.and_then(|index| Some((index, self.links.get(index)?)))
+            else {
+                break (Above::default(), None);
+            };
+            let known = ends.passed().above.get(&index).copied();
+            if let Some(known) = known {
+                break (known, known.stop);
+            }
+            #[cfg(test)]
+            crate::steps::walked(1);
+            let raw = self
+                .records
+                .get(link.record)
+                .and_then(|own| own.attrs.get(RESOURCES));
+            let mut told = Vec::new();
+            let pass = match raw {
+                None => Pass::Absent,
+                Some(raw) => {
+                    judge(raw, &self.derefs).unwrap_or_else(|| told_pass(raw, reader, &mut told))
+                }
+            };
+            if pass == Pass::Holds {
+                break (Above::default(), Some(index));
+            }
+            passed.push((index, link.record, pass, told));
+            at = link.up;
+        };
+        let mut all = Above { stop, ..known };
+        let mut memo = ends.passed();
+        let mut named: Option<BTreeSet<ObjId>> = None;
+        for (index, record, pass, mut objects) in passed.into_iter().rev() {
+            match pass {
+                Pass::Null => all.null = true,
+                Pass::Missing(end) => {
+                    all.missing = Some((record, end));
+                    all.missed += 1;
+                }
+                Pass::Absent | Pass::Holds => {}
+            }
+            if !objects.is_empty() {
+                let named = named.get_or_insert_with(|| memo.objects(all.told).collect());
+                objects.retain(|id| named.insert(*id));
+            }
+            if !objects.is_empty() {
+                let told = Told {
+                    objects,
+                    missed: all.missed,
+                    next: all.told,
+                };
+                memo.told.insert(index, told);
+                all.told = Some(index);
+            }
+            memo.above.insert(index, all);
+        }
+        drop(memo);
+        let between = std::mem::take(&mut reader.chained);
+        Walked { all, between }
+    }
+
+    /// Give the warnings of the objects at the links of `walked`; the place for the note of the
+    /// nearest missing entry.
+    pub(crate) fn tell(&self, walked: &Walked, reader: &mut Reader<'_>) -> usize {
+        let mut mark = None;
+        let links = reader.ends().passed().links(walked.all.told);
+        for (missed, objects) in links {
+            // Past the nearest missing entry fewer are left.
+            if mark.is_none() && missed < walked.all.missed {
+                mark = Some(reader.mark());
+            }
+            for id in objects {
+                // It was read when its link was judged; a failure would be one of the cache.
+                let _ = reader.get(id);
+            }
+        }
+        let mark = mark.unwrap_or_else(|| reader.mark());
+        for id in &walked.between {
+            let _ = reader.get(*id);
+        }
+        mark
+    }
+}
+
+impl PassedLinks {
+    /// The links of [`PassedLinks::told`] from `at` up: [`Told::missed`] and the objects.
+    fn links(&self, at: Option<usize>) -> Vec<(usize, Vec<ObjId>)> {
+        let mut links = Vec::new();
+        let mut at = at;
+        while let Some(told) = at.and_then(|index| self.told.get(&index)) {
+            links.push((told.missed, told.objects.clone()));
+            at = told.next;
+        }
+        links
+    }
+
+    fn objects(&self, at: Option<usize>) -> impl Iterator<Item = ObjId> {
+        self.links(at).into_iter().flat_map(|(_, objects)| objects)
+    }
+}
+
+/// [`follow_pass`], with the objects whose reading leaves warnings: the one the entry names and
+/// the end of its chain.
+fn told_pass(raw: &Raw, reader: &mut Reader<'_>, told: &mut Vec<ObjId>) -> Pass {
+    let (pass, end) = follow_pass(raw, reader);
+    if pass == Pass::Holds {
+        return pass;
+    }
+    if let Raw::Value(Object::Ref(id)) = raw
+        && end.as_ref().is_none_or(|(end, _)| end != id)
+        && let Ok(Some(first)) = reader.get(*id)
+        && reader.tells(*id, &first)
+    {
+        told.push(*id);
+    }
+    if let Some((end, parsed)) = end
+        && reader.tells(end, &parsed)
+    {
+        told.push(end);
+    }
+    pass
 }
 
 /// What `repeats` already knows about `/Resources`: the entry each walked link gives and how each

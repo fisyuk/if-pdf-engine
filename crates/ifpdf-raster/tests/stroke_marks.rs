@@ -54,10 +54,17 @@ fn painted(path: &Path, s: &Stroke<'_>) -> Vec<Mark> {
 /// The marks of the entry in `window`.
 fn entry(path: &Path, s: &Stroke<'_>, window: Option<[i64; 4]>) -> Vec<Mark> {
     let mut got = Vec::new();
-    ifpdf_raster::stroke_marks(path, s, window, &mut StrokeWork::default(), &mut |m| {
-        got.push(m);
-        Ok(())
-    })
+    ifpdf_raster::stroke_marks(
+        path,
+        s,
+        window,
+        None,
+        &mut StrokeWork::default(),
+        &mut |m| {
+            got.push(m);
+            Ok(())
+        },
+    )
     .unwrap();
     got
 }

@@ -2852,6 +2852,8 @@ fn check_served_pair(
         panic!("{name} {window:?}: {diff}");
     }
     let stats = kept.stats();
+    // First, as a window rendered again counts no hit.
+    assert_eq!(stats.redone, 0, "{name}: {stats:?}");
     let gained =
         (stats.page_hits - before.page_hits) + (stats.prepared_hits - before.prepared_hits);
     assert_eq!(gained, 1, "{name}: {stats:?}");
@@ -3656,6 +3658,18 @@ fn cut_facts() {
             true,
         ),
     ];
+    // Two glyphs of a tall font at `/TK false` whose arms overlap in rows 190 to 330 alone, each
+    // over two tiles.
+    let pair = |mode: &str| {
+        let show = "BT /F1 560 Tf 0.1 0 0 1 3 94 Tm [(V) 131 (V)] TJ ET";
+        let painted = format!("{first} /H gs /N gs {mode} Tr 2 w {show} Q");
+        let mut pdf = tiled_group(300, &up(&lean), &painted);
+        let page = String::from_utf8(std::mem::take(&mut pdf.objects[0])).expect("ASCII");
+        let off = "/ExtGState << /N << /TK false >>";
+        pdf.objects[0] = page.replacen("/ExtGState <<", off, 1).into_bytes();
+        pdf
+    };
+    let pairs = [("fills", pair("0")), ("strokes", pair("1"))];
     let mut options = Options::new(144);
     options.threads = 2;
     for (name, pdf, served) in &cases {
@@ -3687,6 +3701,12 @@ fn cut_facts() {
         ..FACTS_PUT
     };
     let show = "/Pattern cs /P2 scn BT /T3 1 Tf (a) Tj ET";
+    // Past their overlap and in half of the page, where the glyphs are built whole.
+    for (name, pdf) in &pairs {
+        for put in [rows(700, 84), rows(576, 576)] {
+            check_served_pair(name, pdf, &options, (put, FACTS_WINDOW));
+        }
+    }
     for (name, glyph, put, served) in [
         // Rows 200 to 580: past the put, which builds the clip whole; the other knows its facts,
         // for the path too, which its own rows alone meet.
@@ -3827,6 +3847,31 @@ fn cut_clip_counted() {
     for state in ["", "/O gs", "/OA gs"] {
         let more = glyphs(state, &clip, 9) - glyphs(state, &clip, 1);
         assert!(more < walk, "{state}: {more} beside {walk}");
+    }
+}
+
+/// The area of a dashed stroke with a tiling pattern is built again in the rows of a tall cell
+/// after the strokes of that cell, by the dash of the stroke and not by theirs, kept last. The
+/// clip of the cell, no rectangle, asks for those rows.
+#[test]
+fn a_tiled_stroke_keeps_its_dash_beside_that_of_its_cell() {
+    let dash = |pair: &str| format!("[{}] 0 d", pair.repeat(150));
+    // A cell with a shading runs tile by tile.
+    let each = "/Shading << /S << /ShadingType 2 >> >>";
+    let cell = format!(
+        "0 1 0 0 K 4 w {} 36 0 m 36 400 l S 1 0 0 0 k 0 0 m 72 0 l 0 400 l h W n 0 0 72 400 re f",
+        dash("7 5 ")
+    );
+    let painted = format!("30 w {} 36 10 m 36 580 l S", dash("3 2 "));
+    let pdf = tiling_page((72, 400), &cell, each, &painted);
+    for y in [100, 900] {
+        let window = Window {
+            x: 0,
+            y,
+            width: 144,
+            height: 40,
+        };
+        check_crop("a dash in a cell", &pdf, window, &Options::new(144));
     }
 }
 
@@ -9617,4 +9662,251 @@ fn tall_cell_falls_back() {
     );
     let windows = (HALF_PUT, FACTS_WINDOW);
     check_tall_cell("inline image", (300, &marks), TALL_BARS, windows);
+}
+
+/// The counts of `window`'s fresh render of `doc` at `ppi` with the limit `work`; `None`: refused by
+/// that limit.
+fn spent_of(
+    doc: &ifpdf_model::Document,
+    options: &Options,
+    window: Option<Window>,
+    work: Option<u64>,
+) -> Option<ifpdf_render::Spent> {
+    let mut options = options.clone();
+    options.window = window;
+    options.limits.work = work.unwrap_or(options.limits.work);
+    let page = doc.page(1).expect("page 1").expect("page");
+    match ifpdf_render::render_measured(doc, &page, &options) {
+        (Ok(_), spent, _) => Some(spent),
+        (Err(ifpdf_render::Error::Limit { what: "work", .. }), ..) => None,
+        (Err(error), ..) => panic!("{window:?}: {error}"),
+    }
+}
+
+/// Under a limit of work one below what `half` spends, `half` draws the cell of the fill tile by
+/// tile and `small` repeats it; each is served from the page that the other prepared, equals its
+/// fresh render, and was rendered again for that.
+fn check_departed(name: &str, pdf: &Pdf, (half, small): (Window, Window)) {
+    let doc = Arc::new(open(&pdf.bytes()));
+    let options = Options::new(PPI);
+    let all = spent_of(&doc, &options, Some(half), None).expect("no limit");
+    let work = all.work - 1;
+    let tiles = [half, small]
+        .map(|window| spent_of(&doc, &options, Some(window), Some(work)).map(|spent| spent.tiles));
+    assert_eq!(all.tiles, 1, "{name}: {all:?}");
+    assert_eq!(tiles[1], Some(1), "{name}: {tiles:?}");
+    assert!(tiles[0] > Some(2), "{name}: {tiles:?}");
+    for (put, served) in [(half, small), (small, half)] {
+        let limits = |options: &mut Options| options.limits.work = work;
+        let (fresh, got, before, after) = put_under_then_serve(&doc, (put, limits), served, limits);
+        assert_eq!(got, fresh, "{name}: {put:?} to {served:?}");
+        assert_eq!(after.redone, before.redone + 1, "{name}: {after:?}");
+        assert_eq!(after.prepared_hits, before.prepared_hits, "{name}");
+    }
+}
+
+/// An area (rows 25 to 55) filled by a cell 20 steps wide, after paths that the larger window
+/// alone builds (rows 65 to 95).
+#[test]
+fn departed_replay_plain() {
+    let paths: String = (0..40)
+        .map(|i| format!("{} {} l ", 20 + i * 2, 42 + (i % 2) * 16))
+        .collect();
+    let content = format!("0 0 1 0 k 20 42 m {paths} h f /Pattern cs /T scn 20 70 80 18 re f");
+    let mut pdf = Pdf::new(MEDIA, &content);
+    pdf.resources = "/Pattern << /T 5 0 R >>".into();
+    pdf.objects = vec![stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 72 9] \
+         /XStep 3.6 /YStep 9 /Resources << >>",
+        b"1 0 0 0 k 0 0 2 5 re f 0 1 0 0 k 68 3 3 4 re f",
+    )];
+    let window = |y, height| Window {
+        x: 0,
+        y,
+        width: 200,
+        height,
+    };
+    check_departed("plain", &pdf, (window(0, 100), window(20, 40)));
+}
+
+//
+//
+#[test]
+fn departed_replay_composed() {
+    let bars: String = (0..12)
+        .map(|i| format!("{} 0 0 0 k {} 4 1 130 re f ", f64::from(i) / 12.0, 3 * i))
+        .collect();
+    let pdf = tiling_page((36, 144), &bars, "", "5 10 60 560 re f");
+    let window = |y, height| Window {
+        x: 0,
+        y,
+        width: 100,
+        height,
+    };
+    check_departed("composed", &pdf, (window(200, 400), window(300, 60)));
+}
+
+/// Of 40 areas, whose box is the page, a window of a sixteenth of the rows pays for its rows, and
+/// under a limit that refuses the page it is drawn. The cell is narrow and full of spans, so that
+/// its repeat outweighs its one run and the building of the area, which do not follow the rows.
+#[test]
+fn small_window_pays_its_rows() {
+    let bars: String = (0..6)
+        .map(|i| format!("{} 0 0 0 k {i}.5 4 0.5 140 re f ", f64::from(i) / 6.0))
+        .collect();
+    let window = Window {
+        x: 0,
+        y: 540,
+        width: 144,
+        height: 72,
+    };
+    let mut options = Options::new(144);
+    options.threads = 2;
+    for (name, area) in [
+        ("two far squares", "5 5 20 20 re 45 550 20 20 re f "),
+        ("a rectangle", "5 5 60 565 re f "),
+    ] {
+        let [pdf, more] = [40, 41].map(|n| tiling_page((6, 150), &bars, "", &area.repeat(n)));
+        let [doc, more] = [&pdf, &more].map(|pdf| open(&pdf.bytes()));
+        let work = |doc, window| {
+            let spent = spent_of(doc, &options, window, None);
+            spent.expect("no limit").work
+        };
+        let [page, part] = [None, Some(window)].map(|w| work(&more, w) - work(&doc, w));
+        assert!(part * 16 <= page * 2, "{name}: {part} beside {page}");
+        let limit = work(&doc, Some(window));
+        assert!(
+            spent_of(&doc, &options, None, Some(limit)).is_none(),
+            "{name}: the page is drawn within {limit}"
+        );
+        let whole = plates(&doc, &options, false);
+        let mut limited = options.clone();
+        limited.window = Some(window);
+        limited.limits.work = limit;
+        let got = plates(&doc, &limited, false);
+        if let Some(diff) = first_difference(&got, &crop(&whole, &window, &[])) {
+            panic!("{name}: {diff}");
+        }
+    }
+}
+
+/// The sums of a repeated cell are built for every row of it in every fill, so a fill of which a
+/// small window shows a row or two pays at least in proportion to the rows of the cell: a unit
+/// each, of which sixteen are one of `work`.
+#[test]
+fn small_window_pays_for_the_rows_of_the_cell() {
+    let mut options = Options::new(144);
+    options.threads = 2;
+    for height in [30_000, 300_000] {
+        let [one, two] = [1, 2].map(|n| {
+            let mut pdf = tiling_page((72, 72), "", "", &"5 443.5 1 1 re f ".repeat(n));
+            pdf.objects[1] = stream(
+                &format!(
+                    "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 \
+                     /BBox [0 0 0.5 {height}] /XStep 0.5 /YStep {height} /Resources << >>"
+                ),
+                b"1 0 0 0 k 0 440 0.5 10 re f",
+            );
+            let spent = spent_of(&open(&pdf.bytes()), &options, Some(FACTS_WINDOW), None);
+            spent.expect("no limit")
+        });
+        assert_eq!((one.tiles, two.tiles), (1, 2), "{height}: {two:?}");
+        let (fill, rows) = (two.work - one.work, 2 * height);
+        assert!(fill >= rows / 16, "{height}: {fill} for {rows} rows");
+    }
+}
+
+/// A window that pays for a part of an area keeps its page record to itself, and a larger one is
+/// served by the prepared page; of an area it holds whole the record serves both.
+#[test]
+fn part_of_an_area_cuts_the_record() {
+    let mut options = Options::new(144);
+    options.threads = 2;
+    let windows = (FACTS_WINDOW, FACTS_PUT);
+    for (name, area, hits) in [
+        ("taller", "5 10 60 540 re f", (0, 1)),
+        ("inside", "5.3 450.3 40.4 20.4 re f", (1, 0)),
+    ] {
+        let marks = "1 0 0 0 k 0 0 9 19 re f 0 1 0 0 k 10 2 7 10 re f";
+        let pdf = tiling_page((20, 20), marks, "", area);
+        let stats = check_served_pair(name, &pdf, &options, windows);
+        assert_eq!((stats.page_hits, stats.prepared_hits), hits, "{name}");
+    }
+}
+
+/// At 16 bits the marks of the whole page are read for the hull of a group. Here the glyph,
+/// mostly below the window, lies between the marks of the cell, so every tile is read for every
+/// fill and none marks: the window pays what the page does.
+#[test]
+fn walk_past_the_window_is_paid() {
+    let mut options = Options::new(144);
+    options.threads = 2;
+    options.bits = ifpdf_render::Bits::Sixteen;
+    let marks = "1 0 0 0 k 0 0 4 20 re f 68 0 4 20 re f";
+    let show = "BT /F1 500 Tf 10 Tz 1 0 0 1 20 100 Tm (H) Tj ET ";
+    let docs = [1, 2].map(|n| open(&tiling_page((72, 20), marks, "", &show.repeat(n)).bytes()));
+    let fill = |window| {
+        let [one, two] = [&docs[0], &docs[1]].map(|doc| {
+            let spent = spent_of(doc, &options, window, None);
+            spent.expect("no limit").work
+        });
+        two - one
+    };
+    assert_eq!(fill(Some(FACTS_WINDOW)), fill(None));
+}
+
+/// The walk of the page outside a small window ends once it has spent what is left of the limit of
+/// work, and the tiles then go one by one, as on the page under that limit: the window is drawn
+/// where the page is. At 16 bits every one of the tall tiles is read for the hull.
+#[test]
+fn walk_past_the_window_ends_at_the_limit() {
+    let mut options = Options::new(144);
+    options.threads = 2;
+    options.bits = ifpdf_render::Bits::Sixteen;
+    let bars: String = (0..12)
+        .map(|i| format!("{} 0 0 0 k {} 4 1 130 re f ", f64::from(i) / 12.0, 3 * i))
+        .collect();
+    let doc = open(&tiling_page((36, 144), &bars, "", "5 10 60 560 re f").bytes());
+    let both = [None, Some(FACTS_WINDOW)];
+    let all = both.map(|window| spent_of(&doc, &options, window, None).expect("no limit"));
+    assert_eq!(all.each_ref().map(|spent| spent.tiles), [1, 1], "{all:?}");
+    let work = all[0].work.min(all[1].work) - 1;
+    for window in both {
+        let spent = spent_of(&doc, &options, window, Some(work));
+        assert!(
+            spent.as_ref().is_some_and(|spent| spent.tiles > 2),
+            "{window:?}: {spent:?}"
+        );
+    }
+    let whole = plates(&doc, &options, false);
+    options.window = Some(FACTS_WINDOW);
+    options.limits.work = work;
+    let got = plates(&doc, &options, false);
+    if let Some(diff) = first_difference(&got, &crop(&whole, &FACTS_WINDOW, &[])) {
+        panic!("{diff}");
+    }
+}
+
+/// No tile of a cell without marks is visited for the charge of a small window: on a turned lattice
+/// it costs its columns, however many tiles they hold.
+#[test]
+fn empty_cell_visits_no_tile() {
+    let mut options = Options::new(144);
+    options.threads = 2;
+    let fill = |step: f64| {
+        let [none, one] = ["", "5 10 60 560 re f"].map(|painted| {
+            let mut pdf = tiling_page((72, 72), "", "", painted);
+            pdf.objects[1] = stream(
+                &format!(
+                    "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 72 72] \
+                     /XStep 72 /YStep {step} /Matrix [0.866 0.5 -0.5 0.866 0 0] /Resources << >>"
+                ),
+                b"",
+            );
+            let spent = spent_of(&open(&pdf.bytes()), &options, Some(FACTS_WINDOW), None);
+            spent.expect("no limit").work
+        });
+        one - none
+    };
+    assert_eq!(fill(0.5), fill(72.0));
 }

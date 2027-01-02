@@ -2258,3 +2258,35 @@ fn the_copies_of_a_direct_dr_count_before_they_are_made() {
         assert!(refusal.contains("retained-memory limit"), "{refusal}");
     }
 }
+
+/// The three states of a question for presence. `/Resources` behind a chain that loops is
+/// there, so an appearance without `/BBox` goes to the page run, which names the loop; `null`
+/// and a missing object are not there, and it has no run.
+#[test]
+fn a_looping_resources_is_there_and_null_is_not() {
+    let run = |resources: &str| {
+        let mut d = Doc::new();
+        let looping = d.add(b"5 0 R".to_vec());
+        assert_eq!(looping, 5);
+        let keys = format!("/Type /XObject /Subtype /Form /Resources {resources}");
+        let ap = d.add(inputs::stream(&keys, b"0 0 1 1 re f"));
+        let body = format!(
+            "<< /Type /Annot /Subtype /Stamp /F 4 /Rect [40 40 41 41] /AP << /N {ap} 0 R >> >>"
+        );
+        d.annot(body, "Stamp", None, true);
+        let mut doc = open(&d.build("").bytes);
+        let plan = Annotations::gs(&flat());
+        let report = annots::apply(&mut doc, &plan, &EditOptions::default());
+        report.map(|report| report.stamped.values().sum::<usize>())
+    };
+    assert_eq!(run("<< >>"), Ok(1));
+    let refusal = run("5 0 R").expect_err("a loop").message;
+    assert!(
+        refusal.contains("the page run: /Resources refers"),
+        "{refusal}"
+    );
+    for absent in ["null", "999 0 R"] {
+        let refusal = run(absent).expect_err(absent);
+        assert!(!refusal.message.contains("the page run"), "{refusal:?}");
+    }
+}

@@ -4,12 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use ifpdf_content::edit::Selection;
+use ifpdf_content::edit::{Reach, Selection};
 use ifpdf_content::{GState, Pos, Span, StreamRef};
-use ifpdf_model::{Chain, Document, ObjId, Object, Page, Step};
+use ifpdf_model::{Document, ObjId, Object, Page};
 
-use super::{Form, PIECE, Piece, Site, invert, known, weight};
-use crate::write::{StateFont, Write, agreed};
+use super::{Form, PIECE, Piece, Places, Site, invert, known, weight};
+use crate::write::{Write, agreed};
 use crate::{Error, Item, Outcome, Place, Report, codes};
 
 /// An operator: the object of its stream and its offset there.
@@ -178,12 +178,10 @@ pub(crate) struct Chosen {
     /// Calls of [`Chosen::leave_object`].
     #[cfg(test)]
     pub objects_asked: usize,
-    /// Type 3 fonts that a `gs` has set and that are no objects.
-    pub state_fonts: BTreeSet<StateFont>,
-    /// Objects reached from the pages that failed.
-    walked: BTreeSet<ObjId>,
-    /// Where those pages begin: what is taken from it in part, or is no object.
-    seeds: BTreeSet<(Seed, ObjId, Vec<Step>)>,
+    /// The places of the Type 3 fonts that a `gs` has set and that are no objects.
+    pub state_fonts: Places,
+    /// The walk from the pages that failed.
+    reach: Reach,
     /// Values gone over from those pages.
     pub visited: usize,
     /// The page that runs: its number, the parts of its `/Contents`, its items, the ranges of its text
@@ -192,28 +190,6 @@ pub(crate) struct Chosen {
     parts: Vec<ObjId>,
     here: BTreeSet<Key>,
     ranges: BTreeMap<Key, (u64, Vec<usize>)>,
-}
-
-/// What a page that failed gives to the walk ([`Chosen::failed`]), each once.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Seed {
-    /// The page object: its `/Contents` and its `/Annots`.
-    Page,
-    /// Resources written in the object that holds them, the page or a node above it.
-    Resources,
-    /// An array of annotations, for its elements; an annotation, for its `/AP`.
-    Annotations,
-    Annotation,
-}
-
-/// Whether `/Type` names a page or a node of the page tree. One that is a reference is not followed: the
-/// object is then walked as any other.
-fn in_tree(object: &Object) -> bool {
-    let Object::Dict(dict) = object else {
-        return false;
-    };
-    let kind = dict.get(b"Type").and_then(Object::as_name);
-    matches!(kind, Some(b"Page" | b"Pages"))
 }
 
 /// Bytes of an entry of a table with the keys `K`.
@@ -245,9 +221,8 @@ impl Chosen {
             asked: 0,
             #[cfg(test)]
             objects_asked: 0,
-            state_fonts: BTreeSet::new(),
-            walked: BTreeSet::new(),
-            seeds: BTreeSet::new(),
+            state_fonts: Places::default(),
+            reach: Reach::default(),
             visited: 0,
             page: 0,
             parts: Vec::new(),
@@ -580,83 +555,19 @@ impl Chosen {
             }
             self.heads.entry(*part).or_default().kept = true;
         }
-        let mut queue = Vec::new();
-        let resources = page.resources();
-        match (resources.id(), resources.holder()) {
-            (Some(id), _) => queue.push(Object::Ref(id)),
-            (None, Some(holder)) => {
-                let seed = (Seed::Resources, holder, resources.path().to_vec());
-                if self.seeds.insert(seed) {
-                    queue.push(Object::Dict(resources.dict().clone()));
-                }
-            }
-            (None, None) => {}
-        }
-        let first = |id| self.seeds.insert((Seed::Page, id, Vec::new()));
-        if page.id().is_none_or(first) {
-            queue.extend(page.dict().get(b"Contents").cloned());
-            let annotations = page.dict().get(b"Annots");
-            let annotations = annotations.and_then(|o| self.first(doc, Seed::Annotations, o));
-            if let Some(Object::Array(all)) = annotations {
-                for annotation in &all {
-                    self.visit(limit)?;
-                    let annotation = self.first(doc, Seed::Annotation, annotation);
-                    if let Some(Object::Dict(annotation)) = annotation {
-                        queue.extend(annotation.get(b"AP").cloned());
-                    }
-                }
-            }
-        }
-        while let Some(value) = queue.pop() {
-            self.visit(limit)?;
-            match value {
-                Object::Ref(id) if self.walked.insert(id) => {
-                    let items: Vec<Key> = self
-                        .items
-                        .range((id, 0)..=(id, u64::MAX))
-                        .map(|(key, _)| *key)
-                        .collect();
-                    bytes += self.leave_all(items, error);
-                    match doc.get(id).ok().flatten().map(|parsed| parsed.body.clone()) {
-                        // Behind a page or a node stands what this page does not reach.
-                        Some(ifpdf_model::Body::Object(object)) if !in_tree(&object) => {
-                            queue.push(object);
-                        }
-                        Some(ifpdf_model::Body::Stream(stream)) => {
-                            queue.push(Object::Dict(stream.dict));
-                        }
-                        _ => {}
-                    }
-                }
-                Object::Array(all) => queue.extend(all),
-                Object::Dict(dict) => queue.extend(dict.iter().map(|(_, value)| value.clone())),
-                _ => {}
-            }
-        }
+        let mut reach = std::mem::take(&mut self.reach);
+        let walked = reach.page(doc, page, limit, &mut |id| {
+            let items: Vec<Key> = self
+                .items
+                .range((id, 0)..=(id, u64::MAX))
+                .map(|(key, _)| *key)
+                .collect();
+            bytes += self.leave_all(items, error);
+        });
+        self.visited = reach.visited();
+        self.reach = reach;
+        walked.map_err(|_| Error::limit("reachable", limit as u64))?;
         Ok(bytes)
-    }
-
-    /// A value more from the pages that failed: an object or a direct one.
-    fn visit(&mut self, limit: usize) -> Result<(), Error> {
-        self.visited += 1;
-        if self.visited > limit {
-            return Err(Error::limit("reachable", limit as u64));
-        }
-        Ok(())
-    }
-
-    /// What `o` is, past its references; `None` also for an object that a page before gave as `seed`.
-    fn first(&mut self, doc: &Document, seed: Seed, o: &Object) -> Option<Object> {
-        let Object::Ref(id) = o else {
-            return Some(o.clone());
-        };
-        let Ok(Chain::End(end)) = doc.follow(*id) else {
-            return None;
-        };
-        let first = self.seeds.insert((seed, end, Vec::new()));
-        first
-            .then(|| ifpdf_content::edit::resolve(doc, &Object::Ref(end)).ok()?)
-            .flatten()
     }
 
     /// The items that the pass has not met have to be shows of the document, and an object is none.

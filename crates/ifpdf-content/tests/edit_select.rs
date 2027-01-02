@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{build, stream};
-use ifpdf_content::edit::Selection;
+use ifpdf_content::edit::{Selection, Side};
 use ifpdf_content::{Pos, Span, StreamRef};
 use ifpdf_model::{Bytes, Document, ErrorKind, Limits, ObjId};
 
@@ -121,4 +121,33 @@ fn refuses_what_no_reading_shows() {
         );
         assert!(error.message.contains(what), "{error:?}");
     }
+}
+
+/// The fill and the stroke of one operator, in any order and from any part of `/Contents`, are both
+/// sides of one item; an operator added whole has both.
+#[test]
+fn two_sides_are_one_item() {
+    let span = |part, number, offset| {
+        let stream = StreamRef::Contents {
+            part,
+            id: id(number),
+        };
+        let at = Pos { stream, offset };
+        Span { from: at, to: at }
+    };
+    let mut list = Selection::default();
+    list.add_side(span(0, 20, 5), Side::Stroke);
+    assert_eq!(list.side(id(20), 5), Some(Side::Stroke));
+    list.add_side(span(1, 20, 5), Side::Fill);
+    list.add_side(span(0, 20, 7), Side::Fill);
+    list.add_side(span(0, 20, 7), Side::Fill);
+    list.add_operator(span(0, 20, 9));
+    list.add_side(span(0, 20, 9), Side::Fill);
+    assert_eq!(
+        list.operators().collect::<Vec<_>>(),
+        [(id(20), 5), (id(20), 7), (id(20), 9)]
+    );
+    let sides = [5, 7, 9, 11].map(|offset| list.side(id(20), offset));
+    let both = Some(Side::Both);
+    assert_eq!(sides, [both, Some(Side::Fill), both, None]);
 }

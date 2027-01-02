@@ -324,6 +324,7 @@ impl<'d, 'l> Walk<'d, 'l> {
         let bounds = match (node, kind) {
             // D13: the clip region, within the shading's `/BBox` when present.
             (Some(node), Kind::Shading) if bounds == self.media => node.bounds,
+            (Some(node), _) if stroke.is_some() => meet_beside(bounds, node.bounds),
             (Some(node), _) => meet(bounds, node.bounds),
             (None, _) => bounds,
         };
@@ -615,6 +616,11 @@ impl<'d, 'l> Walk<'d, 'l> {
                 clip,
             );
         }
+        // Text under a matrix without an inverse is not on the page: its object stays, so the
+        // numbers of the others do, with no glyph.
+        let glyph = |glyph: &ifpdf_content::Glyph| glyph.matrix.is_some_and(|m| m.singular());
+        let flat = state.text.matrix.singular() || state.ctm.singular() || shown.iter().any(glyph);
+        let shown = if flat { &[] } else { shown };
         let (glyphs, bounds) = self.placed(font, shown, stroke.is_some())?;
         let bounds = grow_box(bounds, grow);
         self.count(glyphs.len() as u64)?;
@@ -1358,6 +1364,34 @@ impl Sink for Walk<'_, '_> {
     fn tiles(&mut self, _tiling: &ifpdf_content::Tiling<'_>) -> Option<usize> {
         None
     }
+}
+
+/// The box of a stroked object within that of its clip. A line along a side of the clip may lie
+/// beside it by the rounding of its numbers, which are in single precision: boxes that miss each
+/// other by no more on an axis meet on the clip's side there.
+fn meet_beside(own: [f64; 4], clip: [f64; 4]) -> [f64; 4] {
+    let finite = own.iter().chain(&clip).filter(|v| v.is_finite());
+    let far = finite.fold(0.0, |far: f64, v| far.max(v.abs()));
+    let least = far / f64::from(1u32 << 21);
+    let axis = |own: [f64; 2], clip: [f64; 2]| {
+        if own[0] > own[1] || clip[0] > clip[1] {
+            None
+        } else if own[0] > clip[1] && own[0] - clip[1] <= least {
+            Some(clip[1])
+        } else if clip[0] > own[1] && clip[0] - own[1] <= least {
+            Some(clip[0])
+        } else {
+            None
+        }
+    };
+    let mut b = meet(own, clip);
+    if let Some(side) = axis([own[0], own[2]], [clip[0], clip[2]]) {
+        (b[0], b[2]) = (side, side);
+    }
+    if let Some(side) = axis([own[1], own[3]], [clip[1], clip[3]]) {
+        (b[1], b[3]) = (side, side);
+    }
+    b
 }
 
 #[cfg(test)]

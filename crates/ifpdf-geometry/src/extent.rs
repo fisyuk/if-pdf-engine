@@ -397,7 +397,13 @@ impl Run<'_, '_> {
         // The box the line is cut to, and the same for the question whether its part is known.
         let (b, near, area) = match room {
             Room::Nothing => return Ok(()),
-            Room::Rect(r) | Room::Thin(r) => (meet(*r, within), meet(*r, within), None),
+            Room::Rect(r) | Room::Thin(r) => {
+                let b = meet(*r, within);
+                if !closed(b) {
+                    return Ok(());
+                }
+                (b, b, None)
+            }
             Room::Area(area, hull) => {
                 // A thin line is cut farther out: the corner where an edge of the clip ends then
                 // lies farther than `eps` from the end of the line and cuts it. The box found is
@@ -412,12 +418,16 @@ impl Run<'_, '_> {
             }
         };
         let near = meet(own, near);
-        if !closed(meet(own, b)) || closed(near) && self.found.known(near) {
+        let reach = if area.is_some() { b } else { grow(b, off) };
+        if !closed(meet(own, reach)) || closed(near) && self.found.known(near) {
             return Ok(());
         }
         let point = own[0] == own[2] && own[1] == own[3];
         let keep = point || matches!(room, Room::Thin(_));
-        let mut parts = cut::polyline(points, b).0;
+        let mut parts = match area {
+            Some(_) => cut::polyline(points, b).0,
+            None => cut::thin_line(points, b, off, keep),
+        };
         if let Some(area) = area {
             let segments: u64 = parts
                 .iter()
@@ -526,7 +536,7 @@ impl Run<'_, '_> {
             user,
             &stroke.ctm,
             &stroke.line,
-            &mut |geo, piece| found.piece(geo, &piece, &room),
+            &mut |geo, _, piece| found.piece(geo, &piece, &room),
         )?;
         self.unmade += u64::from(made.unmade);
         // A line of width 0 has no area; one thinner than the tolerance has.

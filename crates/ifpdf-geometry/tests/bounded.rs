@@ -264,8 +264,9 @@ fn query_regions_and_budget() {
         "the work {}",
         answer.work()
     );
-    // A stroke whose matrix to the stroker passes single precision (a CTM of 10^40) and a
-    // `Tr 1` text under a singular CTM give no outline, with one warning.
+    // A stroke whose matrix to the stroker passes single precision (a CTM of 10^40) gives no
+    // outline, with one warning. A `Tr 1` text under a singular CTM is not on the page, so
+    // nothing of it is left out.
     let content = "q 1e20 0 0 1e20 0 0 cm 1e20 0 0 1e20 0 0 cm 1e-37 w /CX CS 1 SCN \
                    0 0 m 2e-38 2e-38 l S Q \
                    q 1 0 0 0 0 100 cm BT 1 Tr /F 24 Tf /CX CS 1 SCN (A) Tj ET Q";
@@ -275,7 +276,7 @@ fn query_regions_and_budget() {
     assert!(matches!(answer, Answer::Done { .. }), "{answer:?}");
     assert_eq!(codes(answer.warnings()), ["geometry.content"]);
     assert!(
-        answer.warnings()[0].text.starts_with("2 stroke"),
+        answer.warnings()[0].text.starts_with("1 stroke"),
         "{:?}",
         answer.warnings()
     );

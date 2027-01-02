@@ -16,16 +16,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ifpdf_content::ColorSpace;
-use ifpdf_content::edit::{OpRecord, OpTarget, each_operator, resolve, resolve_dict};
-use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object, Value};
+use ifpdf_content::edit::{OpRecord, OpTarget, each_operator, resolve};
+use ifpdf_model::{Body, Dict, Document, Name, ObjId, Object, Parsed, Value};
 
 use crate::Limits;
 use crate::attributes::resolved;
 use crate::calls::{FontNames, entry_at, weight};
 use crate::code;
 use crate::pass::{
-    Collected, Colors, Drawn, Kind, Paints, Pass, Place, ResDict, SetKey, ShadingAt, Unit, Way,
-    at_end, bpc_key, decode_cost, end_of, fill_operator, last, place_of, rule, zero_tone,
+    Collected, Colors, Drawn, Held, KeepList, KeepMap, KeepSet, Kind, Paints, Pass, Place, Places,
+    ResDict, SetKey, ShadingAt, Unit, Way, at_end, bpc_key, decode_cost, dict_at, end_of, enough,
+    fill_operator, found_at, last, last_numbers, name_at, named, place_at, place_of, rule,
+    takes_space, zero_tone,
 };
 use crate::plan::{Model, Overprint};
 
@@ -117,9 +119,10 @@ pub(crate) struct Images {
 }
 
 impl Images {
-    pub(crate) fn push(&mut self, id: ObjId, drawn: Drawn) {
-        if self.known.entry(id).or_default().insert(drawn.clone()) {
-            self.list.push((id, drawn));
+    pub(crate) fn push(&mut self, id: ObjId, drawn: Drawn, stored: &mut usize) {
+        let known = self.known.entry(id).or_default();
+        if known.keep(drawn.clone(), stored) {
+            self.list.keep_last((id, drawn), stored);
         }
     }
 }
@@ -138,12 +141,24 @@ pub(crate) struct Got {
 /// The refusal of a try that draws what keeps its source colours.
 pub(crate) const KEPT_BELOW: &str = "uncalled stream: an object of a soft mask or left as written";
 
+/// The depth of `q` in one stream without calls: that of the interpreter for all streams of a page
+/// together, so what a page draws is never refused for it.
+pub(crate) fn saves() -> usize {
+    ifpdf_content::Limits::default().saves
+}
+
 #[derive(Clone)]
 struct State {
     intent: Name,
     g: Caller,
     /// The colour in force: fill, stroke.
     set: [InForce; 2],
+}
+
+impl Held for State {
+    fn held(&self) -> usize {
+        self.intent.held()
+    }
 }
 
 impl State {
@@ -190,7 +205,7 @@ pub(crate) struct Answer {
     /// Overprint and mode 1 were both on while it was in force: fill, stroke.
     rule: [bool; 2],
     /// `sc`, `scn`, `SC`, `SCN` that had it as the setting before.
-    after: Vec<SetKey>,
+    after: BTreeSet<SetKey>,
     /// The stream, or one below it, was refused: a root that draws it is left as written.
     ///
     pub refused: bool,
@@ -205,6 +220,10 @@ pub(crate) struct Seen {
     /// are still those of the try ([`skim`]).
     skimmed: BTreeSet<(ObjId, Skim)>,
 }
+
+/// Its set counts as it grows.
+impl Held for Rc<Answer> {}
+impl Held for Skim {}
 
 /// A stream with what it is entered in: intent, `/Default*` of the page, the caller's state, the
 /// chain of a mask.
@@ -297,13 +316,14 @@ pub(crate) fn walk(
         return refused();
     }
     let signature = out.signature;
-    out.read_on.entry(id).or_default().insert(signature);
+    let on = out.read_on.entry(id).or_default();
+    on.keep(signature, &mut out.stored);
     let key = (id, intent.clone(), page_defaults, caller, chain);
     if let Some(answer) = seen.walked.get(&key) {
         return answer.clone();
     }
     // In a cycle the form inside is not drawn: it answers nothing.
-    seen.walked.insert(key.clone(), nothing.clone());
+    (seen.walked).keep_at(key.clone(), &mut out.stored, || nothing.clone());
     let before = out.refused;
     let left = limits.work.saturating_sub(out.work);
     out.work = out.work.saturating_add(decode_cost(doc, id, left));
@@ -316,34 +336,27 @@ pub(crate) fn walk(
         );
         return nothing;
     }
-    out.walked.push((id, out.signature));
+    let walked = (id, out.signature);
+    out.walked.keep_last(walked, &mut out.stored);
     out.foreign_streams.insert(id);
     out.walk_streams.insert(id);
     // The names of a glyph are those of its font (ISO 32000-2, 9.6.4).
     let glyph = out.strict.as_ref().filter(|_| depth == 0);
     let glyph = glyph.and_then(|strict| strict.font.clone());
-    let own;
+    let (own, none) = (OwnNames::of(doc, id), Dict::default());
     let (dict, resources) = match &glyph {
         Some(font) => (font.dict, &font.names),
-        None => {
-            own = stream_resources(doc, id).unwrap_or_default();
-            (res_holder(doc, id), &own)
-        }
+        None => (
+            res_holder(doc, id),
+            own.as_ref().and_then(OwnNames::read).unwrap_or(&none),
+        ),
     };
     // The region of the copies: a converted stream draws the copies of the region.
     out.region_streams.insert(id);
     out.region_objs.extend(dict.map(|dict| dict.holder));
-    let sub = |category: &[u8]| {
-        resources
-            .get(category)
-            .and_then(|v| resolve_dict(doc, v).ok().flatten())
-            .unwrap_or_default()
-    };
-    let spaces = sub(b"ColorSpace");
-    let xobjects = sub(b"XObject");
     let own_defaults = [&b"DefaultRGB"[..], b"DefaultGray", b"DefaultCMYK"]
         .iter()
-        .any(|k| spaces.get(k).is_some());
+        .any(|k| name_at(doc, resources, b"ColorSpace", k, |_| Some(())).is_some());
     let defaults = own_defaults || page_defaults;
     let chain = group(doc, colors, out, id, chain, defaults, limits);
     let keep_blend = colors.target.blend == Some(crate::Blend::Keep);
@@ -367,10 +380,12 @@ pub(crate) fn walk(
     };
     let mut answer = Answer {
         rule: [visible && caller.rule(true), visible && caller.rule(false)],
-        after: Vec::new(),
+        after: BTreeSet::new(),
         refused: false,
     };
     let mut nested: Vec<(ObjId, State)> = Vec::new();
+    // What `nested` counts while it waits for the end of the stream.
+    let mut waits = 0usize;
     let result = each_operator(doc, OpTarget::Stream(id), &mut |record| {
         out.work += 1;
         if out.work > limits.work {
@@ -382,10 +397,30 @@ pub(crate) fn walk(
             );
             return false;
         }
+        if out.stored > limits.memory {
+            out.refuse(
+                code::LIMIT,
+                "memory limit exceeded",
+                format!("obj {} {}", id.num, id.r#gen),
+                Unit::None,
+            );
+            return false;
+        }
         let name = record.name.as_slice();
         let fill = fill_operator(name);
         let key = SetKey(record.span);
-        let numbers: Vec<f64> = record.operands.iter().filter_map(number).collect();
+        // The numbers that the operator takes in the space in force.
+        let space = match (takes_space(name), state.g.space(fill)) {
+            (false, _) | (true, Space::Translated | Space::Other) => 0,
+            (true, Space::Rgb) => 3,
+            (true, Space::Cmyk | Space::Held) => 4,
+            (true, Space::Named(number)) => {
+                (colors.named(*number)).map_or(0, |(space, _)| space.components())
+            }
+            (true, Space::Stays(count)) => *count,
+        };
+        let numbers = last_numbers(name, &record.operands, space);
+        let numbers: Vec<f64> = numbers.iter().filter_map(number).collect();
         let place = place_of(&record.span);
         let refuse = |out: &mut Collected, kind: &str| {
             out.refuse(code::NOT_READY, kind, place.clone(), Unit::Stream(id));
@@ -417,13 +452,13 @@ pub(crate) fn walk(
                     if zero && !visible && st.g.rule(fill) {
                         out.opm_zero += 1;
                     }
-                    let entry = out
-                        .places
-                        .entry(SetKey(record.span))
-                        .or_insert_with(|| Place::new(name, &record.operands));
-                    entry.painted.insert(edit);
+                    let stored = &mut out.stored;
+                    let (_, entry) = place_at(&mut out.places, stored, record.span, || {
+                        Place::new(name, &record.operands)
+                    });
+                    entry.paint(edit, stored);
                     if visible {
-                        entry.under(dict);
+                        entry.under(dict, stored);
                     }
                     zero
                 }
@@ -460,7 +495,7 @@ pub(crate) fn walk(
                 });
             }
         };
-        let operand = record.operands.first().and_then(Object::as_name);
+        let operand = named(name, &record.operands);
         // A name that is not found: a viewer may look it up elsewhere (7.8.3), so the stream may stay
         // unconverted in part.
         if let Some((category, wanted)) = lookup(name, &record)
@@ -469,6 +504,12 @@ pub(crate) fn walk(
             out.missing.insert(id);
         }
         match name {
+            b"q" if stack.len() >= saves() => {
+                let place = format!("obj {} {}", id.num, id.r#gen);
+                let kind = format!("q nesting at {place}");
+                out.refuse(code::LIMIT, &kind, place, Unit::None);
+                return false;
+            }
             b"q" => stack.push(state.clone()),
             b"Q" => {
                 if let Some(saved) = stack.pop() {
@@ -481,7 +522,7 @@ pub(crate) fn walk(
                 }
             }
             b"gs" => {
-                if let Some(d) = operand.and_then(|n| res_dict(doc, resources, b"ExtGState", n)) {
+                let mut read = |d: &Dict| {
                     if let Some(ri) = d.get(b"RI").and_then(Object::as_name) {
                         state.intent = Name::new(ri);
                     }
@@ -497,9 +538,11 @@ pub(crate) fn walk(
                     }
                     let g = &mut state.g;
                     let mut op = [g.op_fill, g.op_stroke, g.opm];
-                    overprint(doc, &d, &mut op);
+                    overprint(doc, d, &mut op);
                     [g.op_fill, g.op_stroke, g.opm] = op;
-                }
+                    Some(())
+                };
+                operand.and_then(|n| res_dict(doc, resources, b"ExtGState", n, &mut read));
             }
             b"rg" | b"RG" if rgb_translated => {
                 let zero = edit_place(out, colors, &state, &rgb, &numbers, Kind::Translate);
@@ -555,7 +598,7 @@ pub(crate) fn walk(
                                 colors
                                     .inks
                                     .as_mut()
-                                    .and_then(|inks| inks.output(doc, &entry))
+                                    .and_then(|inks| inks.output(doc, &colors.places, &entry))
                             });
                         let value = entry(doc, resources, b"ColorSpace", other);
                         if replaced.is_some() {
@@ -578,7 +621,8 @@ pub(crate) fn walk(
                             && translatable(doc, colors, value, 0)
                         {
                             let found = dict.filter(|_| !defaults).and_then(|dict| {
-                                let value = entry_value(doc, dict, b"ColorSpace", other)?;
+                                let value =
+                                    entry_value(doc, &colors.places, dict, b"ColorSpace", other)?;
                                 let at = (dict, Name::new(other));
                                 let number = colors.named_entry(&at, &value, &mut out.work)?;
                                 let (space, kind) = colors.named(number)?;
@@ -630,7 +674,7 @@ pub(crate) fn walk(
                     // Alone in the plain space `/Pattern`: one with a base has its numbers too.
                     let plain = current == Space::Stays(0) && record.operands.len() == 1;
                     let found = dict.filter(|_| plain && !defaults).and_then(|dict| {
-                        let entry = entry_value(doc, dict, b"Pattern", name)?;
+                        let entry = entry_value(doc, &colors.places, dict, b"Pattern", name)?;
                         let kind = entry.key(b"PatternType");
                         let kind = kind.and_then(|kind| resolved(doc, kind))?;
                         Some((dict, kind.object()?.as_int()?, entry))
@@ -681,8 +725,8 @@ pub(crate) fn walk(
                             )),
                             Some((space, _)) => {
                                 tint(out, colors, &state, &space, true);
-                                if numbers.len() == space.components() {
-                                    out.taken.entry(key).or_default().1 = true;
+                                if enough(numbers.len(), space.components()) {
+                                    taken(out, key).1 = true;
                                 }
                                 None
                             }
@@ -694,12 +738,12 @@ pub(crate) fn walk(
                         }
                         // The numbers stay for this call: another one may not change them.
                         Space::Other => {
-                            out.taken.entry(key).or_default().0 = true;
+                            taken(out, key).0 = true;
                             None
                         }
                         Space::Stays(n) => {
-                            if n == numbers.len() {
-                                out.taken.entry(key).or_default().1 = true;
+                            if enough(numbers.len(), n) {
+                                taken(out, key).1 = true;
                             }
                             None
                         }
@@ -709,10 +753,12 @@ pub(crate) fn walk(
                         match state.set(fill) {
                             InForce::Set(before, Zero::Covers) => {
                                 out.work += 1;
-                                out.dn_pairs.insert((key, before));
+                                out.dn_pairs.keep((key, before), &mut out.stored);
                             }
                             InForce::Set(..) => {}
-                            InForce::Caller => answer.after.push(key),
+                            InForce::Caller => {
+                                answer.after.keep(key, &mut out.stored);
+                            }
                         }
                     }
                     let zero = match zero {
@@ -724,13 +770,19 @@ pub(crate) fn walk(
                 }
             }
             b"sh" => {
-                let space = operand
-                    .and_then(|n| res_dict(doc, resources, b"Shading", n))
-                    .and_then(|d| d.get(b"ColorSpace").cloned());
+                let space = operand.and_then(|n| {
+                    res_dict(doc, resources, b"Shading", n, |d| {
+                        d.get(b"ColorSpace").cloned()
+                    })
+                });
                 if defaults || space.is_none_or(|s| translatable(doc, colors, &s, 0)) {
                     let found = dict.filter(|_| !defaults).zip(operand);
                     let found = found.and_then(|(dict, name)| {
-                        Some((dict, name, entry_value(doc, dict, b"Shading", name)?))
+                        Some((
+                            dict,
+                            name,
+                            entry_value(doc, &colors.places, dict, b"Shading", name)?,
+                        ))
                     });
                     let read = match found {
                         Some((dict, name, entry)) => {
@@ -770,8 +822,10 @@ pub(crate) fn walk(
                         b"G" | b"DeviceGray" => false,
                         b"CMYK" | b"DeviceCMYK" => cmyk_translated,
                         b"RGB" | b"DeviceRGB" => rgb_translated,
-                        other => entry(doc, resources, b"ColorSpace", other)
-                            .is_none_or(|v| translatable(doc, colors, &v, 0)),
+                        other => name_at(doc, resources, b"ColorSpace", other, |value| {
+                            found_at(doc, value, |v| Some(translatable(doc, colors, v, 0)))
+                        })
+                        .unwrap_or(true),
                     },
                     other => translatable(doc, colors, other, 0),
                 });
@@ -781,33 +835,36 @@ pub(crate) fn walk(
             }
             b"Do" => {
                 if let Some(n) = operand
-                    && let Some(xid) = xobjects.get(n).and_then(|value| end_of(doc, value))
+                    && let Some(xid) =
+                        name_at(doc, resources, b"XObject", n, |value| end_of(doc, value))
                 {
                     if is_form(doc, xid) {
-                        out.paints
-                            .entry(id)
-                            .or_default()
-                            .insert((xid, Paints::Form));
-                        nested.push((xid, state.clone()));
-                    } else if let Some(d) = stream_dict(doc, xid)
+                        let painted = (xid, Paints::Form);
+                        let paints = out.paints.entry(id).or_default();
+                        paints.keep(painted, &mut out.stored);
+                        let before = out.stored;
+                        nested.keep_last((xid, state.clone()), &mut out.stored);
+                        waits = waits.saturating_add(out.stored - before);
+                    } else if let Some(d) = dict_at(doc, xid, |d| Some(d.clone()))
                         && d.get(b"Subtype")
                             .and_then(Object::as_name)
                             .is_some_and(|s| s == b"Image")
                     {
                         out.lexical_images.insert(xid);
-                        out.paints
-                            .entry(id)
-                            .or_default()
-                            .insert((xid, Paints::Image(defaults)));
+                        let painted = (xid, Paints::Image(defaults));
+                        let paints = out.paints.entry(id).or_default();
+                        paints.keep(painted, &mut out.stored);
                         if out.walk_shown && !out.seen_images.contains(&xid) {
-                            out.shown.entry(xid).or_default().insert(out.signature);
+                            let on = out.shown.entry(xid).or_default();
+                            on.keep(out.signature, &mut out.stored);
                             if defaults {
                                 out.shown_defaults.insert(xid);
                             }
                         }
                         // A try converts the image as a called one ([`crate::calls`]).
                         if let Some(strict) = &mut out.strict {
-                            strict.images.push(xid, (state.intent.clone(), state.g.bpc));
+                            let drawn = (state.intent.clone(), state.g.bpc);
+                            strict.images.push(xid, drawn, &mut out.stored);
                             return true;
                         }
                         // A stencil is painted with the current fill: its setting is converted
@@ -889,16 +946,20 @@ pub(crate) fn walk(
             break;
         }
         for after in &below.after {
+            crate::rows::steps(1);
             let fill = out.places.get(after).is_some_and(Place::fill);
             match state.set(fill) {
                 InForce::Set(before, Zero::Covers) => {
-                    out.dn_pairs.insert((*after, before));
+                    out.dn_pairs.keep((*after, before), &mut out.stored);
                 }
                 InForce::Set(..) => {}
-                InForce::Caller => answer.after.push(*after),
+                InForce::Caller => {
+                    answer.after.keep(*after, &mut out.stored);
+                }
             }
         }
     }
+    out.stored = out.stored.saturating_sub(waits);
     answer.refused |= out.refused != before;
     let answer = Rc::new(answer);
     seen.walked.insert(key, answer.clone());
@@ -998,11 +1059,13 @@ fn tiling(
         return Err(KEPT_BELOW);
     }
     let painted = (id, Paints::Cell);
-    out.paints.entry(by).or_default().insert(painted);
+    let paints = out.paints.entry(by).or_default();
+    paints.keep(painted, &mut out.stored);
     // What a page paints here paints with the cell too.
     if out.walk_shown {
         out.lost.insert((id, Vec::new()));
-        out.lost_cells.insert((id, out.signature));
+        let cell = (id, out.signature);
+        out.lost_cells.keep(cell, &mut out.stored);
     }
     Ok(())
 }
@@ -1056,14 +1119,21 @@ fn noted(
 }
 
 /// The entry `name` of a category of the resource dictionary `dict`, as a value of the file.
-fn entry_value(doc: &Document, dict: ResDict, category: &[u8], name: &[u8]) -> Option<Value> {
-    let holder = doc.value(dict.holder).ok().flatten()?;
-    let resources = match dict.indirect {
-        true => holder,
-        false => resolved(doc, holder.key(b"Resources")?)?,
-    };
+fn entry_value(
+    doc: &Document,
+    places: &Places,
+    dict: ResDict,
+    category: &[u8],
+    name: &[u8],
+) -> Option<Value> {
+    let resources = places.value(doc, dict)?;
     let entries = resolved(doc, resources.key(category)?)?;
     resolved(doc, entries.key(name)?)
+}
+
+/// The entry of `key` in [`Collected::taken`].
+fn taken(out: &mut Collected, key: SetKey) -> &mut (bool, bool) {
+    (out.taken).keep_at(key, &mut out.stored, Default::default)
 }
 
 /// The colour in force of a channel is under the rule: its setting is marked, that of the caller
@@ -1071,10 +1141,10 @@ fn entry_value(doc: &Document, dict: ResDict, category: &[u8], name: &[u8]) -> O
 fn under_rule(out: &mut Collected, state: &State, fill: bool, answer: &mut Answer) {
     match state.set(fill) {
         InForce::Set(key, Zero::Covers) => {
-            out.dn_marks.insert(key);
+            out.dn_marks.keep(key, &mut out.stored);
         }
         InForce::Set(key, Zero::Leaves) => {
-            out.dn_own.insert(key);
+            out.dn_own.keep(key, &mut out.stored);
         }
         InForce::Set(_, Zero::None) => {}
         InForce::Caller => {
@@ -1095,7 +1165,7 @@ fn skim(
     limits: &Limits,
     seen: &mut Seen,
 ) {
-    if out.work > limits.work || !seen.skimmed.insert((id, (op, callers))) {
+    if out.work > limits.work || !(seen.skimmed).keep((id, (op, callers)), &mut out.stored) {
         return;
     }
     let place = format!("obj {} {}", id.num, id.r#gen);
@@ -1120,16 +1190,19 @@ fn skim(
         );
         return;
     }
-    let resources = stream_resources(doc, id).unwrap_or_default();
+    let (own, none) = (OwnNames::of(doc, id), Dict::default());
+    let resources = own.as_ref().and_then(OwnNames::read).unwrap_or(&none);
     let mut stack: Vec<Skim> = Vec::new();
     let mut nested: Vec<(ObjId, Skim)> = Vec::new();
+    let (mut waits, mut deep) = (0usize, false);
     let mut found: Option<&str> = None;
     let read = each_operator(doc, OpTarget::Stream(id), &mut |record| {
         out.work += 1;
         let name = record.name.as_slice();
-        let operand = record.operands.first().and_then(Object::as_name);
+        let operand = named(name, &record.operands);
         let [fill_space, stroke_space] = &mut callers;
         match name {
+            b"q" if stack.len() >= saves() => deep = true,
             b"q" => stack.push((op, callers)),
             b"Q" => {
                 if let Some(saved) = stack.pop() {
@@ -1137,33 +1210,40 @@ fn skim(
                 }
             }
             b"gs" => {
-                if let Some(d) = operand.and_then(|n| res_dict(doc, &resources, b"ExtGState", n)) {
-                    overprint(doc, &d, &mut op);
-                    if on(op) {
-                        found = Some(DEVICEN);
-                    }
+                let read = |d: &Dict| {
+                    overprint(doc, d, &mut op);
+                    Some(())
+                };
+                let read = operand.and_then(|n| res_dict(doc, resources, b"ExtGState", n, read));
+                if read.is_some() && on(op) {
+                    found = Some(DEVICEN);
                 }
             }
             b"rg" | b"g" | b"k" | b"cs" => *fill_space = false,
             b"RG" | b"G" | b"K" | b"CS" => *stroke_space = false,
             b"sc" | b"scn" if *fill_space => found = Some(CALLERS_SPACE),
             b"SC" | b"SCN" if *stroke_space => found = Some(CALLERS_SPACE),
-            b"Tf" if type3(doc, &resources, operand) => found = Some(TYPE3),
+            b"Tf" if type3(doc, resources, operand) => found = Some(TYPE3),
             b"Do" => {
                 if let Some(n) = operand
-                    && let Some(xid) = resources
-                        .get(b"XObject")
-                        .and_then(|v| resolve_dict(doc, v).ok().flatten())
-                        .and_then(|xobjects| end_of(doc, xobjects.get(n)?))
+                    && let Some(xid) =
+                        name_at(doc, resources, b"XObject", n, |value| end_of(doc, value))
                     && is_form(doc, xid)
                 {
-                    nested.push((xid, (op, callers)));
+                    let before = out.stored;
+                    nested.keep_last((xid, (op, callers)), &mut out.stored);
+                    waits = waits.saturating_add(out.stored - before);
                 }
             }
             _ => {}
         }
-        found.is_none() && out.work <= limits.work
+        found.is_none() && !deep && out.work <= limits.work && out.stored <= limits.memory
     });
+    if deep {
+        let kind = format!("q nesting at {place}");
+        out.refuse(code::LIMIT, &kind, place.clone(), Unit::None);
+        return;
+    }
     if read.is_err() {
         found = Some("unreadable uncalled stream");
     }
@@ -1171,9 +1251,16 @@ fn skim(
         refuse(out, kind);
         return;
     }
+    // The rest of the form was not looked at, and what waits leaves the count below. Work never
+    // goes down: past it no try holds and the run ends.
+    if out.stored > limits.memory {
+        out.refuse(code::LIMIT, "memory limit exceeded", place, Unit::None);
+        return;
+    }
     for (form, state) in nested {
         skim(doc, out, form, state, depth + 1, limits, seen);
     }
+    out.stored = out.stored.saturating_sub(waits);
 }
 
 /// `OP`, `op` and `OPM` of a graphics state dictionary: into `op`, `OP`, mode 1.
@@ -1200,12 +1287,8 @@ fn overprint(doc: &Document, state: &Dict, [fill, stroke, mode]: &mut [bool; 3])
 
 /// The font `name` of the resources is a Type 3 font.
 fn type3(doc: &Document, resources: &Dict, name: Option<&[u8]>) -> bool {
-    name.and_then(|n| res_dict(doc, resources, b"Font", n))
-        .is_some_and(|d| {
-            d.get(b"Subtype")
-                .and_then(Object::as_name)
-                .is_some_and(|s| s == b"Type3")
-        })
+    let subtype = |font: &Dict| Some(font.get(b"Subtype")?.as_name()? == b"Type3");
+    name.and_then(|n| res_dict(doc, resources, b"Font", n, subtype)) == Some(true)
 }
 
 /// The `/Group` of the stream `id` without calls — by the value of `blend` and isolation, as in the
@@ -1223,7 +1306,7 @@ fn group(
     defaults: bool,
     limits: &Limits,
 ) -> Option<bool> {
-    let Some(raw) = stream_dict(doc, id).and_then(|d| d.get(b"Group").cloned()) else {
+    let Some(raw) = dict_at(doc, id, |d| d.get(b"Group").cloned()) else {
         return chain;
     };
     // The group is read again for each stream that names it.
@@ -1262,8 +1345,7 @@ fn group(
                 .get(1)
                 .and_then(Object::as_ref_id)
                 .and_then(|profile| {
-                    let m = stream_dict(doc, profile)
-                        .and_then(|d| d.get(b"N").and_then(Object::as_int))
+                    let m = dict_at(doc, profile, |d| d.get(b"N").and_then(Object::as_int))
                         .and_then(|m| usize::try_from(m).ok());
                     (m == Some(n)).then(|| colors.icc_is_p(profile))
                 }),
@@ -1311,44 +1393,32 @@ fn group(
     cie.or(chain)
 }
 
-/// The `/XObject` forms of the resources of the stream `id`.
-pub(crate) fn resource_forms(doc: &Document, id: ObjId) -> Vec<ObjId> {
-    stream_resources(doc, id)
-        .and_then(|r| {
-            r.get(b"XObject")
-                .and_then(|v| resolve_dict(doc, v).ok().flatten())
-        })
-        .map(|x| {
-            x.iter()
-                .filter_map(|(_, v)| end_of(doc, v))
-                .filter(|f| is_form(doc, *f))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The dictionary of the object `id`: a stream dictionary or the dictionary itself.
-fn stream_dict(doc: &Document, id: ObjId) -> Option<Dict> {
-    let parsed = doc.get(id).ok()??;
-    match &parsed.body {
-        Body::Stream(stream) => Some(stream.dict.clone()),
-        Body::Object(object) => resolve_dict(doc, object).ok().flatten(),
-    }
+/// The `/XObject` forms of the resources of the stream `id`, and how many names these have.
+pub(crate) fn resource_forms(doc: &Document, id: ObjId) -> (usize, Vec<ObjId>) {
+    let forms = |names: &Object| {
+        let names = names.as_dict()?;
+        let forms = names.iter().filter_map(|(_, v)| end_of(doc, v));
+        let forms = forms.filter(|form| is_form(doc, *form)).collect();
+        Some((names.len(), forms))
+    };
+    let found = resources_at(doc, id, |resources| {
+        found_at(doc, resources.get(b"XObject")?, forms)
+    });
+    found.unwrap_or_default()
 }
 
 /// The name that the operator `name` looks up in the resources, with its category; `None`: none, or
 /// a name that needs no entry.
 pub(crate) fn lookup(name: &[u8], record: &OpRecord) -> Option<(&'static [u8], Vec<u8>)> {
-    let last = record.operands.last().and_then(Object::as_name);
-    let first = record.operands.first().and_then(Object::as_name);
+    let operand = named(name, &record.operands);
     let space = |name: &&[u8]| !crate::pass::inline_device(name) && *name != b"Pattern";
     let (category, found): (&'static [u8], _) = match name {
-        b"cs" | b"CS" => (b"ColorSpace", first.filter(space)),
-        b"scn" | b"SCN" => (b"Pattern", last),
-        b"sh" => (b"Shading", first),
-        b"Do" => (b"XObject", first),
-        b"gs" => (b"ExtGState", first),
-        b"Tf" => (b"Font", first),
+        b"cs" | b"CS" => (b"ColorSpace", operand.filter(space)),
+        b"scn" | b"SCN" => (b"Pattern", operand),
+        b"sh" => (b"Shading", operand),
+        b"Do" => (b"XObject", operand),
+        b"gs" => (b"ExtGState", operand),
+        b"Tf" => (b"Font", operand),
         b"BI" => {
             let dict = record
                 .inline
@@ -1365,32 +1435,28 @@ pub(crate) fn lookup(name: &[u8], record: &OpRecord) -> Option<(&'static [u8], V
 
 /// The resource dictionary of the stream `id`, as in the pass: the holder is the stream (direct
 /// `/Resources`) or the resource dictionary (a reference).
-pub(crate) fn res_holder(doc: &Document, id: ObjId) -> Option<crate::pass::ResDict> {
-    let dict = stream_dict(doc, id)?;
-    let holder = match dict.get(b"Resources")? {
-        Object::Ref(resources) => crate::pass::ResDict {
-            holder: *resources,
-            indirect: true,
-        },
-        Object::Dict(_) => crate::pass::ResDict {
-            holder: id,
-            indirect: false,
-        },
-        _ => return None,
-    };
-    Some(holder)
+pub(crate) fn res_holder(doc: &Document, id: ObjId) -> Option<ResDict> {
+    dict_at(doc, id, |dict| match dict.get(b"Resources")? {
+        Object::Ref(resources) => Some(ResDict::object(*resources)),
+        Object::Dict(_) => Some(ResDict::own(id)),
+        _ => None,
+    })
 }
 
-/// The resource dictionary `name` of the category `category` (a stream — its dictionary).
-fn res_dict(doc: &Document, resources: &Dict, category: &[u8], name: &[u8]) -> Option<Dict> {
-    let sub = resources
-        .get(category)
-        .and_then(|v| resolve_dict(doc, v).ok().flatten())?;
-    let value = sub.get(name)?;
-    match value.as_ref_id() {
-        Some(id) => stream_dict(doc, id),
-        None => resolve_dict(doc, value).ok().flatten(),
-    }
+/// What `read` finds in the dictionary `name` of the category `category` (a stream: its dictionary).
+fn res_dict<T>(
+    doc: &Document,
+    resources: &Dict,
+    category: &[u8],
+    name: &[u8],
+    read: impl FnOnce(&Dict) -> Option<T>,
+) -> Option<T> {
+    name_at(doc, resources, category, name, |value| {
+        match value.as_ref_id() {
+            Some(id) => dict_at(doc, id, read),
+            None => read(value.as_dict()?),
+        }
+    })
 }
 
 fn number(object: &Object) -> Option<f64> {
@@ -1403,12 +1469,43 @@ fn number(object: &Object) -> Option<f64> {
 
 /// The `/Resources` of the stream `id` (direct or by reference).
 pub(crate) fn stream_resources(doc: &Document, id: ObjId) -> Option<Dict> {
+    resources_at(doc, id, |resources| Some(resources.clone()))
+}
+
+/// The `/Resources` of a stream, held and not copied.
+struct OwnNames(Arc<Parsed>);
+
+impl OwnNames {
+    fn of(doc: &Document, id: ObjId) -> Option<Self> {
+        let parsed = doc.get(id).ok()??;
+        let Body::Stream(stream) = &parsed.body else {
+            return None;
+        };
+        match stream.dict.get(b"Resources")? {
+            value @ Object::Ref(_) => {
+                let end = doc.get(end_of(doc, value)?).ok()??;
+                matches!(end.body, Body::Object(_)).then_some(Self(end))
+            }
+            _ => Some(Self(Arc::clone(&parsed))),
+        }
+    }
+
+    fn read(&self) -> Option<&Dict> {
+        match &self.0.body {
+            Body::Stream(stream) => stream.dict.get(b"Resources")?.as_dict(),
+            Body::Object(object) => object.as_dict(),
+        }
+    }
+}
+
+/// What `read` finds in the `/Resources` of the stream `id`.
+fn resources_at<T>(doc: &Document, id: ObjId, read: impl FnOnce(&Dict) -> Option<T>) -> Option<T> {
     let parsed = doc.get(id).ok()??;
     let Body::Stream(stream) = &parsed.body else {
         return None;
     };
     let value = stream.dict.get(b"Resources")?;
-    resolve_dict(doc, value).ok().flatten()
+    found_at(doc, value, |value| read(value.as_dict()?))
 }
 
 /// Whether the resources have an entry of this name with a value.
@@ -1427,11 +1524,9 @@ fn holds_name(doc: &Document, resources: &Dict, category: &[u8], name: &[u8]) ->
 }
 
 fn entry(doc: &Document, resources: &Dict, category: &[u8], name: &[u8]) -> Option<Object> {
-    let sub = resources
-        .get(category)
-        .and_then(|v| resolve_dict(doc, v).ok().flatten())?;
-    let value = sub.get(name)?.clone();
-    resolve(doc, &value).ok().flatten()
+    name_at(doc, resources, category, name, |value| {
+        found_at(doc, value, |value| Some(value.clone()))
+    })
 }
 
 pub(crate) fn is_form(doc: &Document, id: ObjId) -> bool {
@@ -1463,14 +1558,12 @@ fn held_cmyk(doc: &Document, colors: &mut Colors<'_>, value: &Object) -> Option<
     if family != Some(b"ICCBased") || colors.is_p_id(profile) || !colors.override_is_p() {
         return None;
     }
-    let dict = stream_dict(doc, profile)?;
-    if dict.get(b"N").and_then(Object::as_int) != Some(4) {
-        return None;
-    }
+    let range = dict_at(doc, profile, |dict| {
+        let four = dict.get(b"N").and_then(Object::as_int) == Some(4);
+        let range = || resolve(doc, dict.get(b"Range")?).ok().flatten();
+        four.then(range)
+    })?;
     let mut initial = [0.0; 4];
-    let range = dict
-        .get(b"Range")
-        .and_then(|range| resolve(doc, range).ok().flatten());
     if let Some(Object::Array(range)) = range {
         let range: Vec<f64> = range.iter().filter_map(number).collect();
         for (value, bounds) in initial.iter_mut().zip(range.as_chunks::<2>().0) {
@@ -1503,10 +1596,14 @@ fn named_space(doc: &Document, colors: &mut Colors<'_>, value: Option<&Object>) 
 /// A `/Default*` maps the named space `value`: CalCMYK, which is DeviceCMYK (ISO 32000-2,
 /// 8.6.5.1), and Indexed or Pattern over it or over a Device space (8.6.5.6).
 fn default_maps(doc: &Document, value: &Object, depth: usize) -> bool {
-    let value = resolve(doc, value).ok().flatten();
-    let (family, base) = match &value {
-        Some(Object::Name(name)) => (Some(name.as_bytes()), None),
-        Some(Object::Array(items)) => (items.first().and_then(Object::as_name), items.get(1)),
+    found_at(doc, value, |value| Some(default_maps_at(doc, value, depth))) == Some(true)
+}
+
+/// [`default_maps`] of a value that is no reference.
+fn default_maps_at(doc: &Document, value: &Object, depth: usize) -> bool {
+    let (family, base) = match value {
+        Object::Name(name) => (Some(name.as_bytes()), None),
+        Object::Array(items) => (items.first().and_then(Object::as_name), items.get(1)),
         _ => (None, None),
     };
     match family {
@@ -1521,10 +1618,17 @@ fn default_maps(doc: &Document, value: &Object, depth: usize) -> bool {
 
 /// The number of components of a colour space; for Pattern, those of the base. 0: not known.
 fn components(doc: &Document, value: Option<&Object>, depth: usize) -> usize {
-    let value = value.and_then(|value| resolve(doc, value).ok().flatten());
-    let (family, items) = match &value {
-        Some(Object::Name(name)) => (Some(name.as_bytes()), &[][..]),
-        Some(Object::Array(items)) => (items.first().and_then(Object::as_name), items.as_slice()),
+    let read = |value: &Object| Some(components_at(doc, value, depth));
+    value
+        .and_then(|value| found_at(doc, value, read))
+        .unwrap_or_default()
+}
+
+/// [`components`] of a value that is no reference.
+fn components_at(doc: &Document, value: &Object, depth: usize) -> usize {
+    let (family, items) = match value {
+        Object::Name(name) => (Some(name.as_bytes()), &[][..]),
+        Object::Array(items) => (items.first().and_then(Object::as_name), items.as_slice()),
         _ => (None, &[][..]),
     };
     match family {
@@ -1534,18 +1638,15 @@ fn components(doc: &Document, value: Option<&Object>, depth: usize) -> usize {
         Some(b"ICCBased") => items
             .get(1)
             .and_then(Object::as_ref_id)
-            .and_then(|profile| {
-                stream_dict(doc, profile)?
-                    .get(b"N")
-                    .and_then(Object::as_int)
-            })
+            .and_then(|profile| dict_at(doc, profile, |d| d.get(b"N").and_then(Object::as_int)))
             .and_then(|n| usize::try_from(n).ok())
             .unwrap_or_default(),
         Some(b"DeviceN") => (items.get(1))
-            .and_then(|names| resolve(doc, names).ok().flatten())
-            .and_then(|names| match names {
-                Object::Array(names) => Some(names.len()),
-                _ => None,
+            .and_then(|names| {
+                found_at(doc, names, |names| match names {
+                    Object::Array(names) => Some(names.len()),
+                    _ => None,
+                })
             })
             .unwrap_or_default(),
         Some(b"Pattern") if depth < 8 => components(doc, items.get(1), depth + 1),
@@ -1563,8 +1664,14 @@ pub(crate) fn translatable(
     if depth > 8 {
         return true;
     }
-    let value = resolve(doc, value).ok().flatten().unwrap_or(Object::Null);
-    match &value {
+    found_at(doc, value, |value| {
+        Some(translatable_at(doc, colors, value, depth))
+    }) == Some(true)
+}
+
+/// [`translatable`] of a value that is no reference.
+fn translatable_at(doc: &Document, colors: &mut Colors<'_>, value: &Object, depth: usize) -> bool {
+    match value {
         Object::Name(n) => match n.as_bytes() {
             b"DeviceRGB" | b"RGB" => colors.target.model != Model::Rgb,
             b"DeviceCMYK" | b"CMYK" => colors.target.model != Model::Cmyk,
